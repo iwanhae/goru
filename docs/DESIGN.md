@@ -2,7 +2,7 @@
 
 | 항목 | 값 |
 | --- | --- |
-| 문서 상태 | Stage 1 Iteration 4. 통합 wire assembler, durable compact/watermark pointer, 비성공 턴 pair 닫기, Responses wire 구조체, MCP/`Bash` 프로세스 그룹, LTM 단일 mutex를 구현 기준으로 닫음 |
+| 문서 상태 | Stage 1 Iteration 5. live tail 절단, drain 항목 소속, 원자 그룹 키, Fork/Task 조립, 취소 멱등, MCP 설정 스키마를 구현 기준으로 닫음 |
 | 대상 저장소 | `github.com/iwanhae/goru` |
 | 구현 언어 | Go |
 | 배포 형태 | 소유자 Linux 서버의 단일 바이너리, 프로세스 단위 분산 |
@@ -33,6 +33,8 @@ Iteration 2는 에이전트 하네스를 구현 기준으로 닫는다. Main, Fo
 Iteration 3는 하네스 와이어와 쓰기 경로를 닫는다. Responses `input`의 assistant 측 원본은 `provider_output_item` 하나다. overflow는 HTTP 400과 `[input_too_large]` 또는 정규화된 `context_length_exceeded`만으로 분류하고, 로컬 저널 compaction 뒤 같은 step을 한 번 다시 조립한다. MidTurn compaction은 현재 drain의 encrypted reasoning, message, function_call, 닫힌 tool pair를 접지 않는다. 프로세스 안 취소는 열린 `call_id`를 error 또는 `outcome_unknown` `tool_result`로 닫은 뒤 `turn_interrupted`를 남긴다. LTM을 바꾸는 모든 경로는 `memory/gen.<n>/` generation swap과 Git commit을 쓴다.
 
 Iteration 4는 drain이 끝난 뒤의 history 재전송을 닫는다. Main live tail, fork snapshot, Task `inherit_recent`는 하나의 wire assembler를 쓴다. 조립기는 `owner_message`/인용문과 수정 없는 `provider_output_item` 원자 응답 그룹(`reasoning` + `message` + `function_call` + 닫힌 `function_call_output`)만 `input`에 넣고, `assistant_message`는 감사 행으로만 둔다. recent window와 compaction 절단은 원자 그룹 경계에서만 한다. `sessions.compact_boundary_seq`와 singleton `dreaming_watermark`를 SQLite에 고정한다. 비성공 턴 종료는 pair를 닫은 뒤 종단 이벤트를 남긴다. Responses 요청·스트림·output item 구조체, MCP `IsError`와 stdio process group, `Bash` 기본 timeout/`cwd`/process group, LTM 프로세스 전역 mutex, `Skill`/`MemoryCommit` 계약을 구현이 발명하지 않게 고정한다.
+
+Iteration 5는 live tail 절단과 남은 상태 기계·와이어 공백을 닫는다. Main live tail은 현재 `compact_boundary_seq` 이후 pair-complete Main 이벤트 전부다. 성공한 compaction은 나머지 live tail을 `session.recent_window_tokens`(기본 `8000`)로 만들고, 이후 새 턴은 다음 compaction 전까지 다시 쌓인다. Fork snapshot과 Task `inherit_recent`는 항상 그 창으로 자른다. drain 중 항목 7은 이번 drain 이전 history, 항목 8은 아직 항목 7에 없는 이번 step 입력, 항목 9는 이번 drain 출력이다. 원자 응답 그룹은 `(session_id, turn_id, step_id, response_id)`로 묶는다. Fork/Task drain은 고정 Main snapshot과 그 세션의 drain 항목을 함께 넣는다. pair 닫기는 `(session_id, call_id)`에 대해 멱등이다. `StopAll`은 진행 중 Main 턴을 `CancelTurn` 순서로 끊는다. `mcp/servers.yaml` 스키마와 MCP 결과 문자열 직렬화를 고정한다.
 
 ---
 
@@ -186,7 +188,7 @@ fork된 에이전트 간 세션에 쓰는 최근 대화 윈도우 8,000 tokens�
 - 키가 없으면 기본값 `8000`만 쓴다.
 - 허용 범위: `512` 이상 `64000` 이하.
 - 키가 있는데 값이 `0`, 음수, `511`, `64001`이거나 정수가 아니면 프로세스 시작을 거부한다. 조용히 보정하지 않는다.
-- 같은 설정은 compaction 이후 Main Session의 live tail 길이로도 사용한다.
+- 같은 설정은 성공한 compaction 직후 Main Session에 남기는 live tail 길이로도 사용한다. compaction은 `compact_boundary_seq`를 앞으로 옮겨 나머지 live tail을 이 창으로 만든다. 그 뒤 새 턴은 새 boundary 뒤에 쌓이고, 다음 compaction 전까지 Main live tail은 `compact_boundary_seq` 이후 pair-complete 이벤트 전부다. Fork snapshot과 Task `inherit_recent`는 항상 이 창으로 자른다. 규칙은 §3.5–§3.7에 있다.
 - 시작 시 `recent_window_tokens`와 다른 예산·hard limit·모델 한도를 교차 검증한다. 규칙은 §3.10에 있다.
 
 이 원칙이 G4의 설정 계약이다.
@@ -211,7 +213,7 @@ Python 에이전트 런타임은 실험 속도는 빠르지만, 24/7 프로세�
 소유자 원칙을 운영 규칙으로 내린 항목이다.
 
 1. **신뢰성 우선.** 마법 같은 자동 복구보다 저널, 명시적 실패, 소유자 트리거를 택한다. 읽기 실패를 빈 목록으로 바꾸지 않는다. 백그라운드 태스크가 실패하면 자동 재시도, 내부 재시도, fallback 없이 `failed`로 닫고 Main Session에 실패 인용만 보낸다.
-2. **프롬프트 캐시 규율.** 이름 정렬한 도구는 Responses `tools` 필드에 두고, 안정 prefix(`input`의 system/역할, skill 목록, `profile.md`와 잘린 `INDEX.md`, summary)와 가변 suffix(검색 hit, recent window의 `owner_message`/인용문/`provider_output_item` 원자 그룹, 현재 입력, 이번 drain의 output item과 tool result)를 분리한다. 세션마다 고정 `prompt_cache_key`를 보내고 history는 append만 한다. idle compaction은 `session.prompt_cache_ttl`이 있으면 그 TTL이 지난 뒤에만 수행하고, 값이 없으면 soft limit만 본다.
+2. **프롬프트 캐시 규율.** 이름 정렬한 도구는 Responses `tools` 필드에 두고, 안정 prefix(`input`의 system/역할, skill 목록, `profile.md`와 잘린 `INDEX.md`, summary)와 가변 suffix(검색 hit, live history 또는 recent window의 `owner_message`/인용문/`provider_output_item` 원자 그룹, 현재 입력, 이번 drain의 output item과 tool result)를 분리한다. Main live history는 현재 `compact_boundary_seq` 이후 pair-complete 이벤트 전부다. 성공한 compaction은 그 나머지를 recent window로 만들고, 이후 새 턴은 다음 compaction 전까지 다시 쌓인다. 세션마다 고정 `prompt_cache_key`를 보내고 history는 append만 한다. idle compaction은 `session.prompt_cache_ttl`이 있으면 그 TTL이 지난 뒤에만 수행하고, 값이 없으면 soft limit만 본다.
 3. **비용 상한.** 에이전트, 세션, 태스크, peer hop마다 토큰·시간·동시성 예산을 둔다. 예산 초과는 실패 상태로 기록하고 Main Session에 인용한다.
 4. **세션 기록의 진실은 SQLite 저널이다.** 세션 재구성, fork, Dreaming 입력, 세션 감사의 원본은 에이전트 SQLite의 append-only 이벤트 저널이다. 모델 제공자 측 대화 ID는 캐시일 뿐이다. 장기 메모리의 진실은 이 저널이 아니라 Git으로 버전 관리되는 Markdown 파일이다. 재구성은 중단 작업의 자동 재개를 뜻하지 않는다.
 5. **제공자 독립 재구성.** 세션 기록은 제공자를 바꿔도 저널과 요약 메모리로 다시 조립할 수 있어야 한다. 프로세스 재시작 뒤에는 이 재구성만 수행하고, 중단된 턴·도구·태스크는 소유자 트리거 전까지 실행하지 않는다.
@@ -352,7 +354,8 @@ GORU가 이번 설계에서 하지 않는 일이다.
 | Owner gateway | 소유자 입력을 Main Session으로 넣는 조작면. MVP에서는 `goru ctl` CLI와 선택적 로컬 HTTP이며, 별도 바이너리가 아니다 |
 | Main Session | 에이전트와 소유자의 지속 대화. 에이전트당 활성 Main Session은 1개 |
 | Fork Session | Main Session에서 분기한 에이전트 간 통신 세션 |
-| Recent window | fork 및 compaction 이후 live tail에 넣는 최근 대화. 길이는 `session.recent_window_tokens` |
+| Recent window | Fork snapshot, Task `inherit_recent`, 그리고 성공한 compaction 직후 Main에 남기는 최근 대화. 길이는 `session.recent_window_tokens`. compaction과 다음 compaction 사이의 Main live tail은 이 창으로 자르지 않는다 |
+| Main live tail | Main 조립의 항목 7. 현재 `compact_boundary_seq` 이후 pair-complete Main 이벤트 전부. 성공한 compaction은 boundary를 옮겨 이 나머지를 recent window로 만든다. 이후 새 턴은 다음 compaction 전까지 다시 쌓인다 |
 | Pair-complete | 열린 `tool_call`/`tool_result_ref` 쌍이 모두 닫힌 Main 경계. snapshot과 steer 삽입의 기준 |
 | Summary memory | 세션 compaction으로 만든 롤링 요약. 프로세스 로컬. 열린 작업과 보류 결정을 담는다 |
 | Session records | 세션 저널, turn, fork, citation, task, inbox, runtime state. 권위 저장소는 에이전트 SQLite |
@@ -369,10 +372,10 @@ GORU가 이번 설계에서 하지 않는 일이다.
 | Room log | 그룹 룸의 전달 기록. 공유 메모리가 아니다 |
 | Node | Supervisor와 그 위의 에이전트 프로세스들이 실행되는 Linux 호스트 |
 | Generation | 에이전트 프로세스 재시작마다 증가하는 세대 번호. stale peer 결과를 거절하는 데 쓴다 |
-| Recovery wait | 재시작 복구가 끝난 뒤 명시적 recovery 해제를 기다리는 유휴 상태. 일반 대화만으로 해제되지 않는다. 일반 Main 대화, 새 도구, `Task`/`AskAgent` enqueue, 소유자가 연 새 `MemoryCommit`은 허용한다. queued dispatch, inbox fork open, 중단 작업 resume, 스케줄 Dreaming은 명시적 해제 전까지 막는다 |
+| Recovery wait | 재시작 복구가 끝난 뒤 명시적 recovery 해제를 기다리는 유휴 상태. 일반 대화만으로 해제되지 않는다. 일반 Main 대화, 새 도구, `Task`/`AskAgent` enqueue, 소유자가 연 새 `MemoryCommit`은 허용한다. 새 `AskAgent`는 송신 Fork를 열고 peer에 보낼 수 있다. queued dispatch, inbox fork open, 중단 작업 resume, 스케줄 Dreaming, 보존된 wake citation의 새 Main 턴 시작은 명시적 해제 전까지 막는다 |
 | Drain/step loop | Main, Fork, Task가 공유하는 턴 루프. 패키지는 `internal/session`이고 진입점은 `DrainLoop`다. 한 step은 조립, 모델 호출, 도구 실행, tool result 기록이고, 도구 없는 최종 메시지에서 drain이 끝난다 |
 | `provider_output_item` | Responses API output item 원문. `input` 재구성의 유일한 assistant 측 wire 원본. encrypted reasoning 포함 |
-| 원자 응답 그룹 | 한 완료 응답의 `reasoning` + `message` + `function_call`과, 그 응답의 닫힌 `function_call_output`. recent window, compaction, fork snapshot, `inherit_recent` 절단의 최소 단위 |
+| 원자 응답 그룹 | 한 완료 응답의 `reasoning` + `message` + `function_call`과, 그 응답의 닫힌 `function_call_output`. 그룹 키는 `(session_id, turn_id, step_id, response_id)`다. `turn_id`만으로 묶지 않는다. recent window, compaction, fork snapshot, `inherit_recent`, Main live tail 절단의 최소 단위 |
 | Wire assembler | Main live tail, fork snapshot, Task `inherit_recent`가 공유하는 `input` 조립기. `owner_message`/인용문과 수정 없는 `provider_output_item` 그룹만 넣고 `assistant_message`는 넣지 않는다 |
 | `CancelTurn` | 소유자가 진행 중 Main 턴을 끊는 런타임 연산. CLI는 `goru ctl turn cancel` |
 | Claim ledger | `categories/*.md`의 사실 원장. 컴파일 페이지보다 우선한다 |
@@ -543,7 +546,7 @@ Supervisor가 죽은 에이전트 **프로세스**를 다시 띄우는 것과, �
 1. Supervisor가 에이전트 프로세스를 시작한다.
 2. 에이전트는 flock을 잡고, 자기 SQLite 저널과 메모리 generation을 연다.
 3. `run/`의 worker pid 파일을 읽는다. 살아 있는 로컬 child worker가 있으면 종료를 요청하고, timeout 후 kill한다. worktree, 브라우저 프로필, 로컬 artifact는 보존한다. 이 정리는 로컬 프로세스와 파일만 다루며, 외부 결제·발송·원격 변경을 새로 실행하지 않는다. 고아 worker가 프로필이나 worktree를 계속 쓰는 상태를 허용하지 않는다.
-4. Main Session은 `sessions.compact_boundary_seq`와 마지막 pair-complete 이벤트까지 저널에서 재구성한다. compact boundary와 Dreaming watermark는 각각 `sessions.compact_boundary_seq`와 singleton `dreaming_watermark` 행에서 읽는다. 마지막 `dreaming_runs`나 마지막 `compaction_completed`로 추론하지 않는다. 진행 중이던 턴은 `interrupted`로 닫는다. `provider_output_item`의 `function_call`만 있고 같은 `call_id`의 `function_call_output`이 없으면 결과를 `outcome_unknown`으로 기록하고, 그 도구를 다시 호출하지 않는다. `tool_call` 행은 이 판정의 인덱스일 뿐이다.
+4. Main Session은 `sessions.compact_boundary_seq`와 마지막 pair-complete 이벤트까지 저널에서 재구성한다. compact boundary와 Dreaming watermark는 각각 `sessions.compact_boundary_seq`와 singleton `dreaming_watermark` 행에서 읽는다. 재구성은 `summary_meta.compact_boundary_seq`를 읽지 않는다. 마지막 `dreaming_runs`나 마지막 `compaction_completed`로 추론하지 않는다. 진행 중이던 턴은 `interrupted`로 닫는다. `provider_output_item`의 `function_call`만 있고 같은 `call_id`의 `function_call_output`이 없으면 결과를 `outcome_unknown`으로 기록하고, 그 도구를 다시 호출하지 않는다. `tool_call` 행은 이 판정의 인덱스일 뿐이다.
 5. 진행 중이던 fork는 `interrupted`로 표시한다. 같은 `idempotency_key`로 Ask나 도구를 자동 재시도하지 않는다. 이전 generation의 `DeliverResult`는 거절한다. 상대에게 실패를 알리는 새 외부 호출도 소유자 트리거 전에는 보내지 않는다.
 6. `in_progress` 태스크와 서브에이전트는 `for_review`로 올리고, 저널과 태스크 상태에 `interrupted` 표시를 남긴다. 새 worker를 붙이지 않는다. 코딩 worktree는 보존한다. 재시작 시점에 아직 시작하지 않은 `queued` 태스크도 dispatch하지 않는다.
 7. 복구 알림을 남긴다. 알림에는 crash 직전 마지막으로 커밋된 저널 `seq`, `event_id`, 중단된 turn/task/fork ID, `outcome_unknown` 도구 호출을 짧게 적는다.
@@ -567,6 +570,7 @@ Supervisor가 죽은 에이전트 **프로세스**를 다시 띄우는 것과, �
 - `queued` 태스크 dispatch
 - inbox에 보존된 peer 요청의 Fork open
 - 중단된 턴, 도구 호출, 태스크, fork의 resume/retry
+- 보존된 wake citation이 새 Main 턴을 시작하는 일. 인용문은 저널과 큐에 남긴다. 새 Main 턴은 새 소유자 메시지로만 시작한다
 - 스케줄 Dreaming
 - 재시작 전에 진행 중이던 `MemoryCommit`/Dreaming/forget/rollback의 자동 재실행. §6.11의 로컬 generation/Git/index 맞춤만 한다
 
@@ -579,7 +583,7 @@ Supervisor가 죽은 에이전트 **프로세스**를 다시 띄우는 것과, �
 - 재시작 뒤 일반 소유자 메시지는 Main Session 대화를 다시 열 수 있다. 그 메시지가 recovery 해제를 명시하지 않으면 에이전트는 `recovery_wait`에 남고, 중단된 태스크·fork·도구 호출은 계속 `for_review`/`interrupted`로 남는다.
 - `resume`은 소유자가 지정한 작업만 이어간다. `retry`는 소유자가 이전 부작용이 없었다고 확인했거나 멱등하다고 지정한 작업에만 적용한다. 결과가 불확실한 결제·발송·구매·비멱등 변경은 자동 retry 대상이 아니다.
 - 종단 `failed` 태스크의 소유자 `retry`는 원래 행을 다시 열지 않는다. 새 `queued` 행과 새 `enqueue_seq`를 만든다. 규칙은 §5.3에 있다. 런타임은 `failed`를 자동 retry하지 않는다. `recovery_wait` 중이면 새 행은 `queued`로만 남고, 명시적 해제 전에는 dispatch하지 않는다.
-- 트리거 없는 타이머, Supervisor 재시작, peer inbox, wake citation, 일반 소유자 대화는 중단 작업을 다시 시작하지 않는다.
+- 트리거 없는 타이머, Supervisor 재시작, peer inbox, wake citation, 일반 소유자 대화는 중단 작업을 다시 시작하지 않는다. `recovery_wait` 중 보존된 wake citation은 새 Main 턴도 시작하지 않는다. 일반 소유자 메시지는 새 Main 턴을 열 수 있으나, 그 턴이 중단 작업을 재개하지는 않는다.
 
 자동 프로세스 재시작은 같은 generation 실패가 짧은 시간에 반복되면 중단한다. 기본값: 10분 안에 5회 실패 시 `stopped`로 두고 소유자 확인을 기다린다. 프로세스 재시작 한도와 작업 자동 재개 금지는 별개다.
 
@@ -592,7 +596,7 @@ Supervisor가 죽은 에이전트 **프로세스**를 다시 띄우는 것과, �
 3. 새 `Task`와 새 outbound fork를 거부한다.
 4. 진행 중 fork와 태스크에 취소 신호를 보낸다. 기본 drain timeout 30초. 진행 중 Main 턴이 있으면 `CancelTurn`과 같은 순서로 열린 `call_id`를 닫는다.
 5. 저널에 `shutdown` 이벤트를 append하고 fsync한다.
-6. 워커 프로세스와 MCP stdio child를 종료한다. MCP는 `session.Close()` 뒤 process group `-pgid`에 `SIGTERM`, grace 뒤 `SIGKILL`을 보낸다.
+6. 워커 프로세스와 MCP stdio child를 종료한다. MCP는 `Connect`가 자식을 시작한 직후 저장한 `pgid`를 쓴다. `session.Close()`가 `CommandTransport.Close()`로 직접 자식을 기다린 뒤, 저장한 `-pgid`에 `SIGTERM`, grace 뒤 `SIGKILL`을 보낸다.
 7. flock을 해제하고 종료한다. lock 파일의 pid 기록은 남겨도 되며, 다음 시작은 flock과 pid/starttime으로 판정한다.
 
 Supervisor 자체 종료는 에이전트를 위 순서로 내린 뒤 수행한다. Supervisor가 갑자기 죽어도 에이전트 프로세스는 즉시 자살하지 않는다. 에이전트는 Supervisor 재접속을 시도하고, 재접속 전까지 소유자 턴과 peer 요청은 계속 처리할 수 있다. 이 동작은 설정 `supervisor.agent_survive_supervisor_exit`로 켜며 기본값은 true다. 생존 중인 에이전트는 flock을 계속 보유하므로, 재기동한 Supervisor는 같은 `agent_id`를 중복 기동하지 않는다.
@@ -702,7 +706,7 @@ Main Session 불변조건:
 - Main Session은 fork 또는 Task가 끝날 때까지 대기하지 않는다.
 - Main Session 컨텍스트에는 협업 전문과 태스크 도구 출력 전문을 넣지 않는다. 인용문과 핸들만 넣는다.
 - Main Session의 모든 입력과 출력은 저널에 남는다.
-- Task 동시 실행이 `task.max_concurrent`에 도달하면 새 `Task`는 `queued`로만 받고, 실행 슬롯이 날 때까지 시작하지 않는다. 슬롯이 나면 `queued` 태스크는 도착 순서의 FIFO로만 dispatch한다. `recovery_wait`에서는 dispatch하지 않는다.
+- `task.max_concurrent` 슬롯은 `in_progress` 태스크만 점유한다. `queued`와 `for_review`는 슬롯을 점유하지 않는다. stall 일시정지는 worker를 멈춘 뒤에만 슬롯을 반환한다. Task 동시 실행이 `task.max_concurrent`에 도달하면 새 `Task`는 `queued`로만 받고, 실행 슬롯이 날 때까지 시작하지 않는다. 슬롯이 나면 `queued` 태스크는 도착 순서의 FIFO로만 dispatch한다. `recovery_wait`에서는 dispatch하지 않는다.
 
 ### 3.2 턴 생명주기. drain/step 루프
 
@@ -737,11 +741,11 @@ sequenceDiagram
 
 Drain 규칙:
 
-1. 입력을 저널에 `turn_accepted`로 기록한 뒤 drain을 시작한다. drain 시작 때 이 세션에 `function_call`만 있고 같은 `call_id`의 `function_call_output`이 없으면, 그 호출을 다시 실행하지 않고 §3.2 닫기 규칙으로 pair를 닫는다. 닫은 뒤에도 열린 pair가 남아 있으면 sampling하지 않고 오류를 기록한다.
-2. 각 step 시작 때 도구 목록, skill 목록, memory generation을 snapshot한다. 진행 중 step의 목록은 바꾸지 않는다.
-3. 컨텍스트를 §3.5 순서로 조립한다. 각 모델 호출 직전에 hard limit을 검사하고, 필요하면 MidTurn compaction을 수행한다.
-4. 제공자 스트림을 읽는다. 성공 종단은 `response.completed`이고 `status`가 `completed`일 때만이다. 완료된 output item 전체, encrypted reasoning 포함,를 `provider_output_item`에 수정 없이 남긴다. `tool_call`과 `assistant_message`는 같은 호출·메시지의 인덱스·감사 행이다.
-5. tool call이 있으면 각 호출을 저널에 먼저 `tool_call` 인덱스 행으로 기록한 뒤 실행한다. MVP 도구 실행은 순차다. 모델이 한 응답에 여러 `function_call`을 내더라도 출력 순서대로 실행하고, 모든 `function_call_output`을 붙인 뒤 다음 sampling을 한다.
+1. 입력을 저널에 `turn_accepted`로 기록한 뒤 drain을 시작한다. 이 입력 행은 이번 drain의 항목 8 후보이며, 항목 7에는 넣지 않는다. drain 시작 때 이 세션에 `function_call`만 있고 같은 `call_id`의 `function_call_output`이 없으면, 그 호출을 다시 실행하지 않고 §3.2 닫기 규칙으로 pair를 닫는다. 닫은 뒤에도 열린 pair가 남아 있으면 sampling하지 않고 오류를 기록한다.
+2. 각 step 시작 때 도구 목록, skill 목록, memory generation을 snapshot한다. 진행 중 step의 목록은 바꾸지 않는다. 각 step은 새 `step_id`를 가진다.
+3. 컨텍스트를 §3.5 순서로 조립한다. 각 모델 호출 직전에 hard limit을 검사하고, 필요하면 MidTurn compaction을 수행한다. hard/idle 추정은 실제로 조립한 컨텍스트를 쓴다.
+4. 제공자 스트림을 읽는다. 성공 종단은 `response.completed`이고 `status`가 `completed`일 때만이다. 완료된 output item 전체, encrypted reasoning 포함,를 `provider_output_item`에 수정 없이 남긴다. 각 `provider_output_item`과 짝이 되는 `tool_result_ref`에는 `step_id`와 `response_id`를 함께 남긴다. `response_id`는 그 완료 응답의 ID다. `tool_call`과 `assistant_message`는 같은 호출·메시지의 인덱스·감사 행이다.
+5. tool call이 있으면 각 호출을 저널에 먼저 `tool_call` 인덱스 행으로 기록한 뒤 실행한다. MVP 도구 실행은 순차다. 모델이 한 응답에 여러 `function_call`을 내더라도 출력 순서대로 실행하고, 모든 `function_call_output`을 붙인 뒤 다음 sampling을 한다. 닫힌 `tool_result_ref`는 `(session_id, call_id)`에 대해 하나만 남긴다.
 6. 도구 성공과 도구 실패는 모두 `tool_result`로 모델에 돌려주고 다음 step으로 간다. 런타임은 같은 호출을 다시 실행하지 않는다.
 7. `Task`는 큐에 넣고 `task_id`를 tool result로 즉시 반환한다. drain은 그 결과를 붙여 다음 step을 돈다. 서브에이전트가 `Task`를 다시 호출하면 MVP는 거절하고 error `tool_result`를 반환한다.
 8. `AskAgent`는 송신 Fork를 열고 `request_id`를 tool result로 즉시 반환한다.
@@ -764,12 +768,12 @@ Drain 규칙:
 
 취소는 턴, sampling, 각 tool call을 하나의 Go `context` 트리에 묶는다. 소유자가 진행 중 Main 턴을 끊는 연산은 `CancelTurn`이다. CLI는 `goru ctl turn cancel --agent <id>`다. `CancelTurn`은 그 Main 턴과 그 턴의 in-flight 도구만 끊는다. 이미 `task_id` 또는 `request_id`를 반환한 `Task`/`AskAgent` 작업은 취소하지 않는다. 그 작업은 `CancelTask`, `StopAll`, fork 취소로만 끊는다. Main 턴 취소, `CancelTask`, `StopAll`, fork 취소, 그리고 비성공 턴 종료는 같은 닫기 순서를 쓴다.
 
-1. 해당 턴·태스크·fork의 context를 취소하고 스트림과 도구 실행을 중단한다. 비성공 제공자 종료는 스트림이 이미 끝난 뒤에도 이 닫기를 수행한다.
-2. 열린 각 `call_id`를 닫는다. 도구가 이미 끝났으면 실제 결과를 `tool_result`로 남긴다. 아직 시작하지 않았거나 실행이 중단된 것이 분명하면 error `tool_result`를 남긴다. 실행 여부가 불확실하면 `outcome_unknown`을 남긴다. 어느 경우에도 같은 호출을 다시 실행하지 않는다.
+1. 해당 턴·태스크·fork의 context를 취소하고 스트림과 도구 실행을 중단한다. `model_running` 스트림도 이 취소로 끊는다. 비성공 제공자 종료는 스트림이 이미 끝난 뒤에도 이 닫기를 수행한다.
+2. 열린 각 `call_id`를 닫는다. 도구가 이미 끝났으면 실제 결과를 `tool_result`로 남긴다. 아직 시작하지 않았거나 실행이 중단된 것이 분명하면 error `tool_result`를 남긴다. 실행 여부가 불확실하면 `outcome_unknown`을 남긴다. 어느 경우에도 같은 호출을 다시 실행하지 않는다. 닫힌 `tool_result_ref`는 `(session_id, call_id)` unique다. 첫 닫기가 이기고, 같은 pair를 다시 닫는 시도는 no-op이다.
 3. 부분 assistant 텍스트와 미완료 output item은 완료 응답이 아니다. 미완료 item은 `provider_output_item`으로 남기지 않는다.
 4. 그다음에 종단 이벤트를 기록한다. 취소는 `turn_interrupted`, 비성공 제공자·상한·decrypt 종료는 `turn_failed`다. 결과 없는 `function_call`을 남긴 채 다음 턴을 조립하지 않는다.
 
-`StopAll`은 Main 턴의 in-flight 도구도 같은 규칙으로 닫는다. Main Session 자체는 유지한다. 프로세스 재시작 경로의 `outcome_unknown`은 §2.4에 있고, 이 절의 닫기는 프로세스 안 취소와 비성공 턴 종료에 적용한다.
+`StopAll`은 진행 중 Main 턴을 위 `CancelTurn` pair 닫기 순서로 끊는다. `model_running` 스트림과 in-flight 도구를 모두 취소한다. 그다음 Main Session은 유휴로 남고 새 소유자 메시지를 받을 수 있다. 이미 반환된 `Task`/`AskAgent`는 §5.7의 태스크·fork 취소 경로로 끊는다. 프로세스 재시작 경로의 `outcome_unknown`은 §2.4에 있고, 이 절의 닫기는 프로세스 안 취소와 비성공 턴 종료에 적용한다.
 
 MVP 이후 병렬 도구를 허용하려면, 결과 기록은 호출 순서로 하고 취소는 해당 step의 모든 in-flight 호출에 전파한다고 먼저 고정해야 한다. MVP는 순차 실행만 한다.
 
@@ -778,7 +782,7 @@ MVP 이후 병렬 도구를 허용하려면, 결과 기록은 호출 순서로 �
 한 턴이 `model_running` 또는 `tool_running`이면 아래 규칙을 적용한다.
 
 - citation과 informational 완료는 큐에 넣고, 턴이 pair-complete로 끝난 뒤 다음 조립에 넣는다.
-- wake citation은 현재 턴을 중간에 끊지 않는다. pair-complete 이후 Main을 깨운다.
+- wake citation은 현재 턴을 중간에 끊지 않는다. pair-complete 이후 Main을 깨운다. `recovery_wait`에서는 보존된 wake citation이 새 Main 턴을 시작하지 않는다.
 - 소유자 follow-up 기본값은 `session.follow_up_mode=steer`다.
 - steer는 진행 중 tool pair가 닫힌 다음 모델 호출에만 붙인다. assistant `tool_call` 직후, 대응 `tool_result_ref` 전에 user 또는 steer 메시지를 끼우지 않는다.
 - `follow_up_mode=queue`이면 follow-up도 pair-complete 이후 다음 턴으로 넣는다.
@@ -793,12 +797,12 @@ MVP 이후 병렬 도구를 허용하려면, 결과 기록은 호출 순서로 �
 - `session_opened`, `session_reconstructed`
 - `turn_accepted`, `turn_completed`, `turn_interrupted`, `turn_failed`
 - `step_started`, `step_completed`
-- `provider_output_item` — Responses API output item 원문. encrypted reasoning 포함. `input` 재구성의 유일한 assistant 측 wire 원본
+- `provider_output_item` — Responses API output item 원문. encrypted reasoning 포함. `input` 재구성의 유일한 assistant 측 wire 원본. 각 행은 `step_id`와 `response_id`를 가진다
 - `tool_outcome_unknown`
 - `recovery_notice`, `recovery_wait`, `recovery_released`
-- `assistant_message` — 사람이 읽는 감사 행. recent window, fork snapshot, `inherit_recent`, compaction 이후 live tail의 `input`에 넣지 않는다
+- `assistant_message` — 사람이 읽는 감사 행. recent window, fork snapshot, `inherit_recent`, Main live tail의 `input`에 넣지 않는다
 - `owner_message` — 소유자 입력. wire assembler가 `user`로 넣는다
-- `tool_call`, `tool_result_ref` — 도구 쌍 인덱스·감사 행. `tool_call`을 `function_call`로 다시 투영하지 않는다. `tool_result_ref`는 같은 `call_id`의 `function_call_output`을 붙일 때만 쓴다
+- `tool_call`, `tool_result_ref` — 도구 쌍 인덱스·감사 행. `tool_call`을 `function_call`로 다시 투영하지 않는다. `tool_result_ref`는 같은 `call_id`의 `function_call_output`을 붙일 때만 쓴다. 닫힌 `tool_result_ref`는 `step_id`와 `response_id`를 가지고, `(session_id, call_id)`에 대해 하나만 남는다
 - `task_queued`, `task_state_changed`, `task_citation`
 - `fork_opened`, `fork_compacted`, `fork_closed`, `citation_appended`
 - `compaction_started`, `compaction_completed`
@@ -809,7 +813,9 @@ MVP 이후 병렬 도구를 허용하려면, 결과 기록은 호출 순서로 �
 저널 규칙:
 
 - 이벤트는 `seq` 단조 증가.
-- 각 이벤트는 `session_id`를 가진다. recent window, compaction 입력, fork snapshot, `inherit_recent`는 Main `session_id` 이벤트만 사용한다.
+- 각 이벤트는 `session_id`를 가진다. recent window, fork snapshot, `inherit_recent`의 Main 구간은 Main `session_id` 이벤트만 사용한다. Fork/Task drain의 항목 9와 그 세션의 이전 drain history는 그 Fork/Task `session_id` 이벤트를 사용한다. Main 전용 필터를 Fork/Task drain 항목에 적용하지 않는다.
+- `provider_output_item`과 짝이 되는 `tool_result_ref`는 `step_id`와 `response_id`를 가진다. 원자 응답 그룹은 `(session_id, turn_id, step_id, response_id)`로 묶는다.
+- 닫힌 `tool_result_ref`는 `(session_id, call_id)` unique다. 두 번째 닫기는 새 행을 만들지 않는다.
 - 각 이벤트는 `payload_sha256`을 가진다.
 - 턴 수락과 인용문 append는 트랜잭션으로 기록한 뒤에만 외부에 성공을 반환한다.
 - 저널은 삭제하지 않는다. 보존 기간이 지나면 blob만 정책에 따라 압축 보관하고, 이벤트 메타데이터는 남긴다.
@@ -835,7 +841,7 @@ MVP 이후 병렬 도구를 허용하려면, 결과 기록은 호출 순서로 �
 
 - 저널로 Main Session 기록을 재구성하는 것은 허용한다.
 - 재구성은 중단된 턴, 도구 호출, 서브에이전트, 태스크, fork를 다시 실행하지 않는다.
-- 복구가 끝나면 세션은 `recovery_wait`로 유휴한다. 해제는 §2.4의 명시적 recovery 해제만 따른다. 일반 소유자 메시지는 Main 대화를 다시 열고, §2.4의 허용 연산을 쓸 수 있다. queued dispatch, inbox fork open, 중단 작업 resume, 스케줄 Dreaming은 시작하지 않는다.
+- 복구가 끝나면 세션은 `recovery_wait`로 유휴한다. 해제는 §2.4의 명시적 recovery 해제만 따른다. 일반 소유자 메시지는 Main 대화를 다시 열고, §2.4의 허용 연산을 쓸 수 있다. 새 `AskAgent`는 송신 Fork를 열고 peer에 보낼 수 있다. queued dispatch, inbox fork open, 중단 작업 resume, 스케줄 Dreaming, 보존된 wake citation의 새 Main 턴 시작은 시작하지 않는다.
 - `session_reconstructed`는 기록을 다시 읽었다는 뜻이다. 중단 작업의 자동 재개를 뜻하지 않는다.
 - 소유자가 resume 또는 retry를 명시한 뒤에만, 그때의 재구성 입력으로 새 모델 요청을 만든다.
 
@@ -895,11 +901,14 @@ MVP 이후 병렬 도구를 허용하려면, 결과 기록은 호출 순서로 �
 가변 suffix. 이번 호출에만 append한다.
 
 6. 이번 턴 검색 hit와 선택된 메모리 페이지. 이 구간만 `session.budget.memory_tokens`로 자른다.
-7. compact boundary 이후 live history. Main live tail, fork snapshot, Task `inherit_recent`는 같은 wire assembler를 쓴다. 조립기는 `owner_message`와 인용문을 넣고, 그 사이의 완료 응답은 수정 없는 `provider_output_item` 원자 그룹과 닫힌 `function_call_output`으로 넣는다. `assistant_message`는 넣지 않는다.
-8. 현재 입력
-9. 이번 drain의 `provider_output_item`과 닫힌 tool pair. encrypted reasoning, message, function_call, `function_call_output`을 포함한다.
+7. live history. Main, Fork, Task는 같은 wire assembler를 쓴다. 조립기는 `owner_message`와 인용문을 넣고, 그 사이의 완료 응답은 수정 없는 `provider_output_item` 원자 그룹과 닫힌 `function_call_output`으로 넣는다. `assistant_message`는 넣지 않는다. drain 중 항목 7의 소속은 아래와 같다.
+   - Main: 현재 `compact_boundary_seq` 이후이면서 이번 drain보다 앞선 pair-complete Main history 전부. 성공한 compaction은 boundary를 옮겨 이 나머지를 `session.recent_window_tokens`로 만든다. 이후 새 턴은 다음 compaction 전까지 다시 쌓이며, 조립 때 8000으로 다시 자르지 않는다. 이번 drain의 입력과 출력은 항목 7에 넣지 않는다.
+   - Fork와 `inherit_recent` Task: enqueue 또는 fork open 때 고정한 Main snapshot(`snapshot_cursor`, `compact_boundary_seq`, summary, memory generation)과, 그 세션의 이번 drain 이전 pair-complete history. snapshot의 Main 구간은 항상 `session.recent_window_tokens`로 자른다. Main 전용 필터를 이 세션의 drain 항목에 적용하지 않는다.
+   - `fresh_spec` Task: Main recent window는 넣지 않는다. summary, 장기 메모리, spec과 그 Task 세션의 이번 drain 이전 pair-complete history를 넣는다.
+8. 현재 입력. 이번 step의 새 소유자 메시지, steer, 인용문만 넣는다. 그 입력이 이미 항목 7에 있으면 다시 넣지 않는다. 첫 sampling의 `owner_message`는 drain 시작 때 저널에 기록됐더라도 항목 7이 아니라 항목 8이다.
+9. 이번 drain의 수정 없는 `provider_output_item`과 닫힌 tool pair. encrypted reasoning, message, function_call, `function_call_output`을 포함한다. 이번 drain의 출력은 `turn_completed` 전까지 항목 7에 넣지 않는다.
 
-검색 hit, timestamp, 현재 입력을 system 앞에 넣지 않는다. history는 append만 한다. 도구 목록 변경과 skill 목록 변경은 다음 step snapshot부터 적용한다. 세션마다 고정 `prompt_cache_key`를 보낸다. 이번 drain이 끝나기 전에는 항목 9의 item을 요약하거나 빼지 않는다. `turn_completed`가 기록되면 그 drain의 항목 9는 항목 7의 live history로 옮겨진다. 다음 턴 조립은 그 history를 `assistant_message` 텍스트로 바꾸지 않는다.
+검색 hit, timestamp, 현재 입력을 system 앞에 넣지 않는다. history는 append만 한다. 도구 목록 변경과 skill 목록 변경은 다음 step snapshot부터 적용한다. 세션마다 고정 `prompt_cache_key`를 보낸다. 이번 drain이 끝나기 전에는 항목 9의 item을 요약하거나 빼지 않는다. `turn_completed`가 기록되면 그 drain의 항목 9는 항목 7의 live history로 옮겨진다. 다음 턴 조립은 그 history를 `assistant_message` 텍스트로 바꾸지 않는다. 조립기는 한 `call_id`에 `function_call_output`을 하나만 넣는다.
 
 Skill 로딩:
 
@@ -920,7 +929,7 @@ Skill 로딩:
 | recent window | 8,000 tokens | `session.recent_window_tokens` |
 | 현재 턴과 도구 미리보기 | 4,000 tokens | `session.budget.turn_tokens` |
 
-기본 조립 합은 24,500 tokens다. `session.budget.memory_tokens`는 suffix 검색 예산이다. prefix INDEX 예산과 합치지 않는다. `session.recent_window_tokens`의 기본값은 `8000`이며 P7에 따라 설정 가능하다. 다른 예산도 설정 가능하지만, recent window만 소유자 원칙이 기본값과 설정 가능성을 직접 지정한다.
+기본 조립 합 24,500 tokens는 prefix와 recent window·현재 턴 예산의 합이다. Main live tail은 현재 `compact_boundary_seq` 이후 pair-complete 이벤트 전부이므로, 실제 조립 크기는 이 합보다 클 수 있다. idle/hard compaction 추정은 예산 합이 아니라 실제로 조립한 컨텍스트를 쓴다. `session.budget.memory_tokens`는 suffix 검색 예산이다. prefix INDEX 예산과 합치지 않는다. `session.recent_window_tokens`의 기본값은 `8000`이며 P7에 따라 설정 가능하다. 다른 예산도 설정 가능하지만, recent window만 소유자 원칙이 기본값과 설정 가능성을 직접 지정한다.
 
 토큰 계산:
 
@@ -933,11 +942,17 @@ Skill 로딩:
 - 도구 출력은 오프로드 이후의 미리보기 길이로 계산한다.
 - 추정 또는 tokenizer 호출이 실패하면 모델 호출을 진행하지 않고 오류를 기록한다.
 
-recent window 합계는 Main `session_id` 이벤트만 모은다. fork 내부 이벤트와 task 내부 이벤트는 넣지 않는다.
+recent window와 Fork/Task의 고정 Main snapshot 합계는 Main `session_id` 이벤트만 모은다. fork 내부 이벤트와 task 내부 이벤트는 그 snapshot에 넣지 않는다. Fork/Task drain의 항목 9와 그 세션의 이전 drain history는 해당 Fork/Task `session_id`에서 읽는다.
 
 ### 3.6 Recent window 규칙과 통합 wire assembler
 
-Recent window는 Main 저널에서 `sessions.compact_boundary_seq` 이후 이벤트를 뒤에서부터 모아 `session.recent_window_tokens`를 넘지 않게 자른 구간이다. Main live tail, fork snapshot, Task `inherit_recent`는 이 절의 **하나의 wire assembler**를 쓴다. 세 경로가 서로 다른 assistant 투영을 만들지 않는다.
+절단 규칙은 경로마다 하나다.
+
+- Main live tail: Main 저널에서 현재 `sessions.compact_boundary_seq` 이후 pair-complete 이벤트 전부. 원자 그룹 중간에서 자르지 않는다. 조립 때 `session.recent_window_tokens`로 자르지 않는다.
+- 성공한 Main compaction: `compact_boundary_seq`를 앞으로 옮겨, 남는 live tail이 `session.recent_window_tokens`가 되게 한다. 그 직후 조립의 live tail은 그 창이다. 이후 완료된 턴은 새 boundary 뒤에 쌓이고, 다음 compaction 전까지 다시 전부 넣는다.
+- Fork snapshot과 Task `inherit_recent`: 항상 Main 저널의 고정 snapshot을 `session.recent_window_tokens`로 자른다. Main live tail이 창보다 길어도 snapshot은 창으로 자른다.
+
+Main live tail, fork snapshot, Task `inherit_recent`는 이 절의 **하나의 wire assembler**를 쓴다. 세 경로가 서로 다른 assistant 투영을 만들지 않는다. Fork와 `inherit_recent` Task의 이후 step은 고정 Main snapshot 뒤에 그 세션의 drain 항목을 붙인다. `fresh_spec` Task는 Main recent window 없이 그 Task 세션의 drain 항목을 붙인다.
 
 포함. assembler가 `input`에 넣는 것:
 
@@ -952,19 +967,20 @@ Recent window는 Main 저널에서 `sessions.compact_boundary_seq` 이후 이벤
 - `assistant_message` 감사 행
 - `tool_call` 인덱스 행
 - 오프로드된 도구 원문
-- fork 세션 내부의 중간 추론
-- 서브에이전트 내부 대화 전문
+- Main snapshot과 recent window에 넣는 fork 세션 내부의 중간 추론. Fork 자신의 drain 항목은 그 Fork 조립에 넣는다
+- Main snapshot과 recent window에 넣는 서브에이전트 내부 대화 전문. Task 자신의 drain 항목은 그 Task 조립에 넣는다
 - 비밀로 표시된 필드
 - forgotten 또는 hard-forgotten claim의 원문
 
 원자 응답 그룹:
 
 - 한 `response.completed`가 남긴 `provider_output_item`들은 출력 순서를 유지한 한 그룹이다.
-- 그 응답에 `function_call`이 있으면, 같은 `call_id`의 닫힌 `function_call_output`까지가 그 그룹이다.
+- 그룹 키는 `(session_id, turn_id, step_id, response_id)`다. `turn_id`만으로 묶지 않는다. 한 drain에 완료 응답이 여러 개여도 step과 response가 다르면 다른 그룹이다.
+- 그 응답에 `function_call`이 있으면, 같은 `call_id`의 닫힌 `function_call_output`까지가 그 그룹이다. 짝이 되는 `tool_result_ref`도 같은 `step_id`와 `response_id`를 가진다.
 - 그룹 안의 `reasoning.encrypted_content`는 수정하지 않고 다시 넣는다.
 - `turn_completed` 뒤의 다음 턴, fork snapshot, `inherit_recent`는 이 그룹을 history로 재전송한다. 그룹을 `assistant_message` 텍스트로 접지 않는다.
 
-자르기 규칙. recent window, compaction 입력, fork snapshot, `inherit_recent`에 모두 적용한다.
+자르기 규칙. recent window, compaction 입력, fork snapshot, `inherit_recent`에 적용한다. Main live tail은 창 길이로 자르지 않고, 원자 그룹과 pair-complete 경계만 지킨다. 성공한 compaction이 남기는 live tail만 recent window 길이로 맞춘다.
 
 - 원자 응답 그룹 중간에서 자르지 않는다. `reasoning`과 그 응답의 `message`/`function_call` 사이, 또는 `function_call`과 `function_call_output` 사이에서 창을 시작하지 않는다.
 - 메시지 중간에서 자르지 않는다. 한 소유자 메시지 또는 인용문이 윈도우보다 크면 그 이벤트는 요약 핸들로 대체한다.
@@ -978,7 +994,7 @@ Recent window는 Main 저널에서 `sessions.compact_boundary_seq` 이후 이벤
 
 #### 제공자 메시지 재구성
 
-Responses `input`의 assistant 측 원본은 `provider_output_item` 하나다. `tool_call`, `assistant_message`, `tool_result_ref`는 인덱스·감사 이벤트다. 조립기는 한 완료 응답의 `provider_output_item`을 출력 순서대로 넣고, 그 뒤에 같은 `call_id`의 `function_call_output`만 붙인다. 이 규칙은 이번 drain뿐 아니라 compact boundary 이후 live history, fork snapshot, `inherit_recent`에도 같다. `tool_call` 행을 `input`에 다시 투영하지 않는다. `assistant_message`도 `input`에 다시 넣지 않는다.
+Responses `input`의 assistant 측 원본은 `provider_output_item` 하나다. `tool_call`, `assistant_message`, `tool_result_ref`는 인덱스·감사 이벤트다. 조립기는 한 완료 응답의 `provider_output_item`을 출력 순서대로 넣고, 그 뒤에 같은 `call_id`의 `function_call_output`만 붙인다. 한 `call_id`에는 `function_call_output`을 하나만 넣는다. 이 규칙은 이번 drain뿐 아니라 compact boundary 이후 live history, fork snapshot, `inherit_recent`에도 같다. `tool_call` 행을 `input`에 다시 투영하지 않는다. `assistant_message`도 `input`에 다시 넣지 않는다.
 
 | 저널 이벤트 | Responses API `input`에 넣는가 | 역할 |
 | --- | --- | --- |
@@ -990,7 +1006,7 @@ Responses `input`의 assistant 측 원본은 `provider_output_item` 하나다. `
 | `assistant_message` | 넣지 않는다 | 사람이 읽는 감사 행. recent window에도 넣지 않는다 |
 | `tool_call` | 넣지 않는다 | 도구 쌍 인덱스·감사 |
 
-재구성 결과는 항상 제공자 계약을 만족해야 한다. 짝 없는 function output 또는 결과 없는 function call을 보내지 않는다. 취소·재시작으로 닫힌 pair는 error 또는 `outcome_unknown` `function_call_output`으로 보낸다. Chat Completions legacy 경로만 `tool` role 메시지로 재구성하며, 그 경로에는 reasoning item이 없다. legacy 경로에서도 `tool_call`과 `assistant_message`를 이중 투영하지 않는다.
+재구성 결과는 항상 제공자 계약을 만족해야 한다. 짝 없는 function output 또는 결과 없는 function call을 보내지 않는다. 한 `call_id`에 `function_call_output`을 두 개 보내지 않는다. 취소·재시작으로 닫힌 pair는 error 또는 `outcome_unknown` `function_call_output`으로 보낸다. Chat Completions legacy 경로만 `tool` role 메시지로 재구성하며, 그 경로에는 reasoning item이 없다. legacy 경로에서도 `tool_call`과 `assistant_message`를 이중 투영하지 않는다.
 
 ### 3.7 Compaction
 
@@ -1000,12 +1016,12 @@ fork open 시에는 예산 초과 여부와 관계없이 compaction 파이프라
 
 #### 트리거
 
-- idle compaction: Main Session이 `session.compact_idle_after`(기본 15분) 동안 새 턴이 없고, 추정 컨텍스트가 `session.compact_soft_limit_tokens`(기본 32,000)를 넘을 때. `session.prompt_cache_ttl`이 있으면 마지막 성공 호출 이후 그 TTL이 지난 뒤에만 수행한다. 값이 없으면 idle compaction은 soft limit만 본다.
-- PreTurn hard compaction: 턴의 첫 모델 호출 직전에 추정 컨텍스트가 `session.compact_hard_limit_tokens`(기본 64,000)를 넘을 때.
-- MidTurn hard compaction: 같은 drain의 다음 sampling 직전에 hard limit을 넘을 때. 도구 쌍이 닫힌 뒤에만 수행한다. 현재 drain의 `provider_output_item`과 닫힌 tool pair는 요약 입력에서 제외한다.
+- idle compaction: Main Session이 `session.compact_idle_after`(기본 15분) 동안 새 턴이 없고, 실제로 조립한 컨텍스트 추정이 `session.compact_soft_limit_tokens`(기본 32,000)를 넘을 때. Main live tail은 현재 `compact_boundary_seq` 이후 pair-complete 이벤트 전부이므로, 이 추정은 8000으로 자른 창이 아니라 그 전체 조립을 쓴다. `session.prompt_cache_ttl`이 있으면 마지막 성공 호출 이후 그 TTL이 지난 뒤에만 수행한다. 값이 없으면 idle compaction은 soft limit만 본다.
+- PreTurn hard compaction: 턴의 첫 모델 호출 직전에 실제로 조립한 컨텍스트 추정이 `session.compact_hard_limit_tokens`(기본 64,000)를 넘을 때.
+- MidTurn hard compaction: 같은 drain의 다음 sampling 직전에 실제로 조립한 컨텍스트가 hard limit을 넘을 때. 도구 쌍이 닫힌 뒤에만 수행한다. 현재 drain의 `provider_output_item`과 닫힌 tool pair는 요약 입력에서 제외한다.
 - overflow compaction: §3.4의 overflow 분류 뒤 한 번만 수행하고 같은 step을 다시 만든다. 로컬 저널만 줄인다.
 - fork open compaction: Fork Session을 열 때 파이프라인을 적용한다.
-- task compaction: Task Session의 PreTurn/MidTurn에서 hard limit을 넘을 때.
+- task compaction: Task Session의 PreTurn/MidTurn에서 실제로 조립한 컨텍스트가 hard limit을 넘을 때. 조립은 고정 Main snapshot(`inherit_recent`일 때)과 그 Task 세션 항목을 포함한다.
 
 기본 조립 합 24,500보다 soft limit 32,000을 크게 둔다. 운영 중 예산을 바꾸면 §3.10의 교차 검증을 다시 통과해야 한다.
 
@@ -1013,27 +1029,29 @@ fork open 시에는 예산 초과 여부와 관계없이 compaction 파이프라
 
 - 안정 prefix가 바뀌지 않았고 `session.prompt_cache_ttl`이 남아 있으면, idle compaction을 미룬다. TTL 값이 없으면 캐시 생존을 추정하지 않고 soft limit만 본다.
 - hard limit을 넘으면 캐시보다 한도 준수가 우선이다.
-- compaction 결과는 summary memory에 저장하고, `sessions.compact_boundary_seq`를 접은 마지막 원자 응답 그룹의 끝 `seq`로 갱신한다. recent window는 설정값 그대로 둔다. hard compaction이 recent window를 설정값 아래로 조용히 자르지 않는다.
+- compaction 결과는 summary memory에 저장하고, 같은 트랜잭션에서 `sessions.compact_boundary_seq`와 `summary_meta.compact_boundary_seq`를 접은 마지막 원자 응답 그룹의 끝 `seq`로 함께 갱신한다. 재구성은 `sessions.compact_boundary_seq`만 읽는다. 성공한 compaction 직후 Main의 나머지 live tail은 `session.recent_window_tokens`다. 이후 새 턴은 새 boundary 뒤에 쌓이고, 다음 compaction 전까지 조립 때 그 창으로 다시 자르지 않는다. recent window 설정값은 그대로 둔다. hard compaction이 recent window를 설정값 아래로 조용히 자르지 않는다.
 - 요약 요청도 `store: false`와 같은 `tools`/system prefix를 쓴다. Letta self-compaction처럼 캐시 prefix를 유지한다.
-- 다음 호출에는 `compact_boundary_seq` 이후의 live history를 §3.6 wire assembler로 넣고, 현재 drain의 원문 `provider_output_item`과 닫힌 tool pair를 그 뒤에 붙인다. live history의 assistant 측은 수정 없는 `provider_output_item` 그룹이다. `assistant_message`를 넣지 않는다. 현재 drain item을 boundary 뒤로 밀어 빼지 않는다.
+- 다음 호출에는 성공한 compaction 뒤의 Main live tail을 §3.6 wire assembler로 넣고, 현재 drain의 원문 `provider_output_item`과 닫힌 tool pair를 그 뒤에 붙인다. live tail의 assistant 측은 수정 없는 `provider_output_item` 그룹이다. `assistant_message`를 넣지 않는다. 현재 drain item을 boundary 뒤로 밀어 빼지 않는다.
 - compaction 뒤에도 blob 핸들과 `BlobRead` 안내가 남아야 한다. 최근 도구 결과를 짧게 잘라 spill 경로를 잃지 않는다.
 - 조립 결과가 compaction 뒤에도 hard limit을 넘으면 해당 턴 또는 태스크를 실패로 기록한다. 시작 시 교차 검증이 설정 오류로 막을 수 있는 경우는 시작을 거부한다.
 - 장기 메모리 generation이 바뀌면 prefix가 바뀐 것으로 보고, 이후 요청의 캐시 hit는 새 prefix부터 다시 쌓인다. `prompt_cache_key` 자체는 세션이 유지되는 동안 바꾸지 않는다.
 
 #### Drain 중 compaction
 
-한 drain이 끝날 때까지 그 drain의 `provider_output_item`과 닫힌 tool pair는 compaction 입력에서 제외하고, 다음 step에 원문 그대로 재전송한다. 대상은 encrypted `reasoning`, `message`, `function_call`, 같은 `call_id`의 `function_call_output`이다. MidTurn과 overflow compaction은 그 drain 시작 이전 history만 summary로 접는다. 접는 단위는 원자 응답 그룹이다. recent window `8000`은 그대로 둔다. `store: false`에서 이번 루프의 reasoning을 빼면 다음 step이 `function_call_output`만 보내게 되므로, compact boundary가 현재 drain 안으로 들어오지 않게 한다. drain이 `turn_completed`로 끝나면 그 drain item은 더 이상 “이번 drain”이 아니고, `compact_boundary_seq` 이후 live history로 §3.6 assembler가 재전송한다.
+한 drain이 끝날 때까지 그 drain의 `provider_output_item`과 닫힌 tool pair는 compaction 입력에서 제외하고, 다음 step에 원문 그대로 재전송한다. 대상은 encrypted `reasoning`, `message`, `function_call`, 같은 `call_id`의 `function_call_output`이다. MidTurn과 overflow compaction은 그 drain 시작 이전 history만 summary로 접는다. 접는 단위는 원자 응답 그룹이다. 성공한 compaction 뒤 나머지 live tail은 `session.recent_window_tokens`다. `store: false`에서 이번 루프의 reasoning을 빼면 다음 step이 `function_call_output`만 보내게 되므로, compact boundary가 현재 drain 안으로 들어오지 않게 한다. drain이 `turn_completed`로 끝나면 그 drain item은 더 이상 “이번 drain”이 아니고, 항목 7 live history로 §3.6 assembler가 재전송한다.
+
+Fork/Task의 mid-session compaction은 그 세션의 drain 시작 이전 이벤트만 접는다. 고정 Main snapshot(`snapshot_cursor`, `compact_boundary_seq`, summary, memory generation)은 유지한다. snapshot 자체를 요약하는 경우는 fork open compaction뿐이다. Main 전용 필터로 Fork/Task drain 항목을 빼지 않는다.
 
 #### Compaction 절차
 
 1. 저널에 `compaction_started`를 기록한다.
-2. recent window 이전 구간을 요약 입력으로 만든다. 입력에는 인용문과 미완료 태스크 ID를 포함한다. 입력 이벤트는 해당 세션 ID만 사용하고, 원자 응답 그룹과 도구 쌍을 보존한다. 그룹 중간에서 요약 입력을 자르지 않는다. 현재 drain 항목은 넣지 않는다.
+2. 남길 live tail 이전 구간을 요약 입력으로 만든다. Main은 성공한 compaction 뒤 남길 구간이 `session.recent_window_tokens`이므로, 그보다 앞선 pair-complete history를 접는다. 입력에는 인용문과 미완료 태스크 ID를 포함한다. Main compaction 입력은 Main `session_id`만 사용한다. Fork/Task mid-session compaction 입력은 그 세션 ID의 drain 이전 이벤트만 사용하고, 고정 Main snapshot은 넣지 않는다. 원자 응답 그룹과 도구 쌍을 보존한다. 그룹 중간에서 요약 입력을 자르지 않는다. 현재 drain 항목은 넣지 않는다.
 3. `session.compact_model`로 summary를 만든다. 값이 비어 있으면 `provider.model`을 쓴다. 요약 호출도 `store: false`다.
 4. summary에 필수 보존 항목이 있는지 검사한다. 필수 항목: 목표, 결정, 진행 중 작업, 다음 행동, 열린 `task_id`, 최근 인용문의 결론, 살아 있는 blob 핸들.
 5. 검사 실패 시 이전 summary를 유지하고 실패를 기록한다. 원문 저널은 그대로다. compaction 실패를 자동 재시도하지 않는다.
-6. 성공 시 summary memory를 교체하고, 같은 트랜잭션에서 `sessions.compact_boundary_seq`를 갱신한 뒤 `compaction_completed`를 기록한다. 사람이 읽는 summary에는 encrypted reasoning blob을 넣지 않는다. summary 파일과 `provider_output_item` 저널은 저장소가 다르다. 재시작 재구성은 `compact_boundary_seq`를 읽고, summary 파일 mtime이나 마지막 `compaction_completed`로 boundary를 추론하지 않는다.
+6. 성공 시 summary memory를 교체하고, 같은 트랜잭션에서 `sessions.compact_boundary_seq`와 `summary_meta.compact_boundary_seq`를 함께 갱신한 뒤 `compaction_completed`를 기록한다. 사람이 읽는 summary에는 encrypted reasoning blob을 넣지 않는다. summary 파일과 `provider_output_item` 저널은 저장소가 다르다. 재시작 재구성은 `sessions.compact_boundary_seq`만 읽고, `summary_meta`, summary 파일 mtime, 마지막 `compaction_completed`로 boundary를 추론하지 않는다.
 
-Compaction은 저널 원문을 삭제하지 않는다. 컨텍스트 조립만 요약과 recent window를 사용한다. compaction 전용 별도 에이전트 프로세스는 두지 않는다.
+Compaction은 저널 원문을 삭제하지 않는다. 성공한 Main compaction 직후 조립은 요약과 나머지 live tail(`session.recent_window_tokens`)을 사용한다. 이후 새 턴이 쌓이면 Main 조립은 요약과 현재 `compact_boundary_seq` 이후 pair-complete history 전부를 사용한다. compaction 전용 별도 에이전트 프로세스는 두지 않는다.
 
 Task Session이 hard limit을 넘고 compaction도 실패하면 태스크를 `failed`로 닫고 Main에는 실패 인용문만 넣는다. 자동 재시도하지 않는다.
 
@@ -1179,9 +1197,10 @@ Fork 생성 규칙:
 - 요청을 받는 에이전트는 자기 프로세스 안에서 Main Session을 fork한 뒤 답한다.
 - Fork ID는 전역 고유하다.
 - Fork는 생성 시점 Main Session의 pair-complete journal cursor, `compact_boundary_seq`, summary memory, 장기 메모리 generation을 고정한 **읽기 스냅샷**이다. Goose/OpenCode처럼 메시지 전문을 복사해 Main을 따라가지 않는다.
-- Fork 초기 컨텍스트 = compact된 요약 + §3.6 wire assembler가 만든 recent window 기본 8000 + 장기 메모리 검색 결과 + 협업 요청 또는 수신한 요청. recent window의 assistant 측은 수정 없는 `provider_output_item` 원자 그룹이다. `assistant_message`를 넣지 않는다.
+- Fork 초기 컨텍스트 = compact된 요약 + §3.6 wire assembler가 만든 recent window 기본 8000 + 장기 메모리 검색 결과 + 협업 요청 또는 수신한 요청. recent window의 assistant 측은 수정 없는 `provider_output_item` 원자 그룹이다. `assistant_message`를 넣지 않는다. Fork snapshot은 항상 `session.recent_window_tokens`로 자른다.
 - Recent window 길이는 그 Fork를 연 에이전트의 `session.recent_window_tokens`다.
 - Fork는 Main Session의 이후 턴을 자동으로 따라가지 않는다. 이 규칙은 수명 종료까지 유지한다.
+- Fork drain의 각 step 입력은 고정 Main snapshot(`snapshot_cursor`, `compact_boundary_seq`, summary, memory generation)과 그 Fork `session_id`의 이번 drain 항목이다. 이전 Fork drain이 끝났으면 그 Fork의 pair-complete history도 항목 7에 넣는다.
 - Fork 종료 후 내부 전문은 저널과 blob에 남기고, Main Session에는 인용문만 넣는다.
 - snapshot은 Main 저널의 pair-complete cursor를 **읽기만** 한다. Main이 `tool_running`이어도 Main 루프를 멈추지 않는다. 미완성 도구 쌍과 미완성 원자 응답 그룹은 snapshot에 넣지 않고, 마지막 pair-complete cursor를 쓴다.
 
@@ -1191,18 +1210,30 @@ Fork 생성 규칙:
 
 수신 경로도 송신과 같은 수명을 쓴다. 수신 Fork 상태는 `opened → answering → citing → closed`다.
 
-- `opened`: inbox ack 이후 pair-complete snapshot, summary, memory generation을 고정하고 Fork를 연다. 진행 중 Main 턴은 중단하지 않는다.
+- `opened`: inbox ack 이후 pair-complete snapshot, `compact_boundary_seq`, summary, memory generation을 고정하고 Fork를 연다. 진행 중 Main 턴은 중단하지 않는다.
 - `answering`: compaction, §3.6 recent window, summary, LTM으로 답을 만든다. Fork drain은 §3.2와 같다.
 - `citing`: 결과 또는 실패를 정리하고 수신 Main Session에 인용문을 넣은 뒤 `DeliverResult`를 보낸다.
 - `closed`: goroutine context 취소, `fork_closed` 저널, `closed_at` 기록, 동시 fork 슬롯 반환.
 
 1. B의 Ask는 A inbox에 durable write된 뒤 ack만 반환한다. A Main 턴 큐에 요청 전문을 넣지 않는다.
-2. A는 pair-complete cursor, summary, memory generation을 읽어 responder fork를 `opened`로 연다. 진행 중 Main 턴은 중단하지 않는다.
+2. A는 pair-complete cursor, `compact_boundary_seq`, summary, memory generation을 읽어 responder fork를 `opened`로 연다. 진행 중 Main 턴은 중단하지 않는다.
 3. Fork는 `answering`에서 compaction, recent window, summary, LTM으로 답을 만든다. Fork drain은 §3.2와 같다.
 4. Fork가 끝나면 `citing` 뒤 `closed`로 한 절차로 닫는다. goroutine context 취소, `fork_closed` 저널, `closed_at` 기록, 동시 fork 슬롯 반환.
 5. A Main에는 인용문만 넣는다. Main이 바쁘면 pair-complete 이후 전달한다.
 6. `priority=wake`의 Main 깨우기는 인용 전달 **뒤**의 동작이다. 처리 중 Main 턴을 끊지 않는다.
 7. Fork 실패, timeout, 취소도 같은 종료 절차를 밟고 실패 인용만 Main에 남긴다.
+
+#### `PeerCancel`과 로컬 fork 취소
+
+수신 측이 `PeerSession.Cancel`을 받거나, 로컬에서 fork를 취소할 때의 유일한 순서다.
+
+1. 해당 fork의 Go context를 취소하고 스트림과 도구 실행을 중단한다.
+2. 열린 각 `call_id`를 §3.2 규칙으로 닫는다. 첫 닫기가 이기고, 두 번째 닫기는 no-op이다.
+3. 실패 인용문을 한 번만 기록한다. 같은 `(kind, request_id, task_id, fork_id)` 인용문을 두 번째 넣지 않는다.
+4. §4.2 종료 절차로 `fork_closed`, `closed_at`을 남기고 `collab.max_concurrent_forks` 슬롯을 반환한다.
+5. 그 뒤 도착한 `DeliverResult`는 기존 timeout/`late_result` 규칙을 따른다. 결과를 `peer_results`에 저장하고, timeout 인용을 덮지 않으며, 필요하면 `kind=late_result`만 허용한다.
+
+송신 측이 `PeerCancel`을 보내는 경우에도 로컬 fork는 같은 순서로 닫는다. 상대가 이미 닫혔으면 저장된 ack만 반환한다.
 
 송신 측:
 
@@ -1227,7 +1258,8 @@ Fork 생성 규칙:
 - Fork가 끝난 뒤 인용문 이벤트만 Main Session에 넣는다.
 - `priority=wake`이면 인용문 도착이 pair-complete 이후 Main Session을 깨운다. 진행 중 Main 턴은 끊지 않는다.
 - `priority=informational`이면 인용문은 큐에 쌓이고, 다음 소유자 턴 또는 다음 wake 때 함께 전달된다.
-- `recovery_wait`에서는 inbox 요청으로 Fork를 열지 않는다.
+- `recovery_wait`에서는 inbox 요청으로 Fork를 열지 않는다. 새 `AskAgent`의 송신 Fork는 열 수 있다.
+- `recovery_wait`에서는 보존된 wake citation이 새 Main 턴을 시작하지 않는다.
 
 비동기 RPC 계약:
 
@@ -1452,9 +1484,9 @@ Task Session도 Main과 같은 drain/step 루프를 쓴다.
 | 모드 | 추가 컨텍스트 | 사용 시점 |
 | --- | --- | --- |
 | `fresh_spec` | spec과 메모리만. Main recent window는 넣지 않음 | 명세가 독립적으로 충분한 작업 |
-| `inherit_recent` | 위 항목 + 생성 시점 Main Session recent window | 소유자와의 방금 대화에 의존하는 작업 |
+| `inherit_recent` | 위 항목 + enqueue 시점 Main Session recent window | 소유자와의 방금 대화에 의존하는 작업 |
 
-기본값은 `task.default_context_mode=inherit_recent`다. recent window 길이는 부모 에이전트의 `session.recent_window_tokens`를 따른다. `inherit_recent` 윈도우는 Main live tail, fork snapshot과 같은 §3.6 wire assembler를 쓴다. assistant 측은 수정 없는 `provider_output_item` 원자 그룹이고, `assistant_message`를 넣지 않는다. 도구 쌍·원자 그룹 규칙과 Main `session_id` 필터를 따른다.
+기본값은 `task.default_context_mode=inherit_recent`다. recent window 길이는 부모 에이전트의 `session.recent_window_tokens`를 따른다. `inherit_recent`는 enqueue 때 fork snapshot과 같은 pair-complete cursor, `compact_boundary_seq`, summary, memory generation을 고정한다. Main이 `tool_running`이어도 열린 `function_call`이나 갈라진 원자 그룹을 snapshot에 넣지 않는다. 윈도우는 항상 `session.recent_window_tokens`로 자른다. `inherit_recent` 윈도우는 Main live tail, fork snapshot과 같은 §3.6 wire assembler를 쓴다. assistant 측은 수정 없는 `provider_output_item` 원자 그룹이고, `assistant_message`를 넣지 않는다. snapshot 구간은 Main `session_id` 필터를 따른다. Task drain의 항목 9와 그 Task 세션의 이전 drain history는 Task `session_id`에서 읽는다. `inherit_recent` drain의 각 step 입력은 고정 Main snapshot과 그 Task 세션의 이번 drain 항목이다. `fresh_spec` drain은 Main recent window 없이 summary, 장기 메모리, spec과 그 Task 세션의 drain 항목을 넣는다.
 
 Task Session에도 `compact_hard_limit_tokens`와 recent/tool 예산을 적용한다.
 
@@ -1496,9 +1528,9 @@ stateDiagram-v2
 
 | 상태 | 의미 |
 | --- | --- |
-| `queued` | 수락됐고 아직 실행 전. dispatch는 FIFO 도착 순서만 따른다 |
-| `in_progress` | 서브에이전트 또는 워커가 실행 중 |
-| `for_review` | `needs_review=true`인 성공 결과, stall로 일시정지된 실행, 또는 프로세스 재시작으로 중단된 작업. 재시작 중단은 `interrupted` 표시를 함께 남긴다. 실패 종단 상태가 아니다 |
+| `queued` | 수락됐고 아직 실행 전. dispatch는 FIFO 도착 순서만 따른다. `task.max_concurrent` 슬롯을 점유하지 않는다 |
+| `in_progress` | 서브에이전트 또는 워커가 실행 중. `task.max_concurrent` 슬롯을 점유하는 유일한 상태다 |
+| `for_review` | `needs_review=true`인 성공 결과, stall로 일시정지된 실행, 또는 프로세스 재시작으로 중단된 작업. 재시작 중단은 `interrupted` 표시를 함께 남긴다. 실패 종단 상태가 아니다. 슬롯을 점유하지 않는다 |
 | `done` | 결과가 수락됨 |
 | `failed` | 실패, timeout, worker 사망, compaction 실패의 종단 상태. 자동 재시도하지 않고 Main에 실패 인용만 보낸다 |
 | `canceled` | 취소됨. 부분 산출물은 보존. 종단 상태 |
@@ -1529,7 +1561,8 @@ stateDiagram-v2
 
 - `Task`가 수락되면 SQLite `tasks`에 단조 증가 `enqueue_seq`를 부여한다. `created_at`도 함께 기록한다.
 - dispatch는 `state=queued`인 행을 `enqueue_seq` 오름차순으로만 고른다. `enqueue_seq`가 같으면 `created_at`, 그다음 `task_id`로 안정 정렬한다.
-- `task.max_concurrent` 슬롯이 비면 큐의 맨 앞 태스크부터 시작한다. 뒤 태스크가 앞 태스크를 추월하지 않는다.
+- `task.max_concurrent` 슬롯은 `in_progress`만 점유한다. `queued`와 `for_review`는 점유하지 않는다. 슬롯이 비면 큐의 맨 앞 태스크부터 시작한다. 뒤 태스크가 앞 태스크를 추월하지 않는다.
+- stall 일시정지는 worker를 멈춘 뒤에만 슬롯을 반환하고 `for_review`로 올린다. `for_review` resume은 빈 슬롯을 기다린다. 소유자 resume은 기존 규칙대로 그 검토 태스크를 `in_progress`로 올릴 수 있으나, 이미 `queued`인 다른 태스크의 FIFO를 바꾸지 않는다.
 - `kind`나 `needs_review`는 실행 방식만 바꾸고 큐 순서를 바꾸지 않는다.
 - 취소된 `queued` 태스크는 큐에서 빠지고, 남은 태스크의 상대 순서는 유지된다.
 - 프로세스 재시작 뒤 `queued` 행의 `enqueue_seq`는 유지한다. 소유자 트리거 전에는 dispatch하지 않고, 해제 후에는 같은 FIFO 순서로 이어간다.
@@ -1586,8 +1619,8 @@ Main Session은 소유자 follow-up을 관련 태스크로 전달할 수 있다.
 - 워커가 grace 안에 끝나지 않으면 process group을 종료한다.
 - 취소된 코딩 태스크의 worktree는 보존한다.
 - `StopAll` 이후 Main Session은 계속 살아 있다. 에이전트 프로세스 종료와 `StopAll`은 다른 동작이다.
-- `CancelTask`, `StopAll`, fork 취소는 열린 각 `call_id`를 §3.2 규칙으로 닫은 뒤에 종단 이벤트를 남긴다. 도구가 이미 끝났으면 실제 결과, 실행이 중단됐으면 error `tool_result`, 실행 여부가 불확실하면 `outcome_unknown`이다. 같은 호출을 다시 실행하지 않는다.
-- `StopAll`은 Main 턴의 in-flight 도구도 같은 규칙으로 닫는다. Main Session 자체는 유지한다. `StopAll`과 프로세스 종료는 MCP `session.Close()` 뒤 stdio process group `-pgid`를 종료한다. `StopAll` 뒤에는 다음 Main snapshot 전에 MCP를 다시 연결한다.
+- `CancelTask`, `StopAll`, fork 취소는 열린 각 `call_id`를 §3.2 규칙으로 닫은 뒤에 종단 이벤트를 남긴다. 도구가 이미 끝났으면 실제 결과, 실행이 중단됐으면 error `tool_result`, 실행 여부가 불확실하면 `outcome_unknown`이다. 같은 호출을 다시 실행하지 않는다. 닫힌 `tool_result_ref`는 `(session_id, call_id)` unique이고, 두 번째 닫기는 no-op이다.
+- `StopAll`은 진행 중 Main 턴을 `CancelTurn` pair 닫기 순서로 끊는다. `model_running` 스트림과 in-flight 도구를 모두 취소한 뒤 Main Session은 유휴로 남고 새 소유자 메시지를 받을 수 있다. 이미 반환된 작업은 태스크·fork 취소 경로로 끊는다. `StopAll`과 프로세스 종료는 MCP `session.Close()` 뒤, `Connect` 직후 저장한 stdio process group `-pgid`를 종료한다. `StopAll` 뒤에는 다음 Main snapshot 전에 MCP를 다시 연결한다.
 - `CancelTurn`은 이미 반환된 `Task`/`AskAgent`를 취소하지 않는다.
 
 기본 grace:
@@ -1605,7 +1638,7 @@ Main Session은 소유자 follow-up을 관련 태스크로 전달할 수 있다.
 2. 해당 태스크의 Go `context.CancelFunc`를 호출한다. 이 context는 서브에이전트 drain, `Provider` 스트림, `ToolAdapter` 호출, worker RPC에 전달된다.
 3. `task.cancel_grace` 동안 정리를 기다린다.
 4. worker와 그 자식 셸은 process group에 `SIGTERM`을 보낸다. `task.worker_kill_grace` 뒤에도 살아 있으면 `SIGKILL`을 보낸다.
-5. Task Session의 열린 각 `call_id`에 §3.2 규칙으로, 관찰된 결과에 따라 `tool_result`를 남긴다. 이미 끝난 도구는 실제 결과, 중단이 분명하면 error, 불확실하면 `outcome_unknown`이다. 같은 호출을 다시 실행하지 않는다.
+5. Task Session의 열린 각 `call_id`에 §3.2 규칙으로, 관찰된 결과에 따라 `tool_result`를 남긴다. 이미 끝난 도구는 실제 결과, 중단이 분명하면 error, 불확실하면 `outcome_unknown`이다. 같은 호출을 다시 실행하지 않는다. 첫 닫기가 이기고, 두 번째 닫기는 no-op이다.
 6. 그다음 Task 턴에 `turn_interrupted`를 기록한다.
 7. `canceled` 이후 도착한 완료·실패 전이는 종단 가드가 거부한다.
 8. Main Session에 해당 `task_id`의 취소 인용문을 남긴다.
@@ -1614,13 +1647,14 @@ Main Session은 소유자 follow-up을 관련 태스크로 전달할 수 있다.
 
 1. Main Session이 `stop_all` 이벤트를 저널에 기록한다.
 2. 대상 태스크를 각각 SQLite에서 `canceled`로 원자 전이한다. version 충돌이 나도 종단 상태가 아니면 다시 시도해 `canceled`를 고정한다.
-3. 각 서브에이전트·제공자·도구 context를 cancel한다. 진행 중 Main 턴의 in-flight 도구 context도 cancel한다.
-4. 각 worker process group에 `SIGTERM`, `task.worker_kill_grace` 후 `SIGKILL`. MCP는 `session.Close()` 뒤 stdio child process group `-pgid`에 같은 신호를 보낸다.
-5. 각 Task Session, 열린 Fork, 진행 중 Main 턴의 열린 `call_id`를 §3.2 규칙으로 닫는다. 같은 호출을 다시 실행하지 않는다.
-6. 열린 fork에 cancel을 보내고, 상대 에이전트에 `PeerCancel`을 보낸다. 각 fork는 pair를 닫은 뒤 §4.2의 종료 절차로 슬롯을 반환한다.
-7. Main Session에 취소 요약 인용문을 하나 남긴다. Main Session 자체는 유지한다.
-8. 다음 Main snapshot 전에 MCP 서버를 다시 `Connect`하고 `Tools()`로 목록을 고정한다. 재연결 실패 서버만 빼고 Main은 유지한다.
-9. 늦은 완료는 모두 거부한다.
+3. 진행 중 Main 턴이 있으면 그 턴의 context를 취소한다. `model_running` 스트림과 in-flight 도구를 중단한다. 이미 반환된 `Task`/`AskAgent`는 이 단계에서 유지하고, 아래 태스크·fork 취소로 끊는다. pair 닫기와 `turn_interrupted`는 아래 6·8단계에서 `CancelTurn`과 같은 순서로 한 번만 수행한다.
+4. 각 서브에이전트·제공자·도구 context를 cancel한다.
+5. 각 worker process group에 `SIGTERM`, `task.worker_kill_grace` 후 `SIGKILL`. MCP는 `session.Close()` 뒤, `Connect` 직후 저장한 stdio child process group `-pgid`에 같은 신호를 보낸다.
+6. 각 Task Session, 열린 Fork, 진행 중 Main 턴의 열린 `call_id`를 §3.2 규칙으로 닫는다. 같은 호출을 다시 실행하지 않는다. 첫 닫기가 이기고, 두 번째 닫기는 no-op이다.
+7. 열린 fork에 cancel을 보내고, 상대 에이전트에 `PeerCancel`을 보낸다. 수신 측과 로컬 fork는 §4.2의 `PeerCancel`/로컬 fork 취소 순서를 따른다. pair를 닫고, 실패 인용을 한 번 남기고, 슬롯을 반환한다.
+8. 진행 중 Main 턴이 있었으면 `turn_interrupted`를 남긴다. Main Session에 취소 요약 인용문을 하나 남긴다. Main Session은 유휴로 남고 새 소유자 메시지를 받을 수 있다.
+9. 다음 Main snapshot 전에 MCP 서버를 다시 `Connect`하고 `Tools()`로 목록을 고정한다. 재연결 실패 서버만 빼고 Main은 유지한다.
+10. 늦은 완료는 모두 거부한다.
 
 ### 5.8 Timeout, 실패, stall 감지
 
@@ -1629,7 +1663,7 @@ Main Session은 소유자 follow-up을 관련 태스크로 전달할 수 있다.
 | 검사 | 기본값 | 조치 |
 | --- | --- | --- |
 | 태스크 timeout | 종류별. coding 기본 60분 | 실행을 취소하고 `failed`. Main에 실패 인용 |
-| heartbeat stall | 서브에이전트 진행 이벤트 5분 부재 | stall 표시, Main Session에 알림, 실행 일시정지. `for_review`로 올려 소유자 결정을 기다림. 자동 재시도 없음 |
+| heartbeat stall | 서브에이전트 진행 이벤트 5분 부재 | stall 표시, Main Session에 알림, 실행 일시정지. worker를 멈춘 뒤 슬롯을 반환하고 `for_review`로 올려 소유자 결정을 기다림. 자동 재시도 없음 |
 | 도구 실행 실패 | 즉시 | 오류 `tool_result`를 모델에 한 번 반환. 런타임은 같은 호출을 재실행하지 않음 |
 | 워커 프로세스 사망, 에이전트 프로세스는 생존 | 즉시 | 태스크를 `failed`로 닫고 Main에 알림. 결과 불확실하면 `outcome_unknown`을 인용에 남김. 자동 재시도 없음 |
 | compaction 실패로 Task 한도 초과 | 즉시 | `failed` + Main 실패 인용 |
@@ -1637,7 +1671,7 @@ Main Session은 소유자 follow-up을 관련 태스크로 전달할 수 있다.
 
 Stall 또는 재시작 `for_review` 승격 시:
 
-- 서브에이전트와 worker에 일시정지를 보낸다.
+- 서브에이전트와 worker에 일시정지를 보낸다. stall 일시정지는 worker를 멈춘 뒤에만 `task.max_concurrent` 슬롯을 반환한다.
 - 검토가 끝날 때까지 worktree를 추가 변경하지 않는다.
 - 인용문에 적은 diff와 실제 worktree가 검토 중에 갈라지지 않게 한다.
 
@@ -1661,7 +1695,7 @@ Stall은 자동 성공으로 닫지 않는다. 소유자가 재개, 재시도, �
 
 - Main이 drain 중이면 인용문을 큐에 넣고, pair-complete 이후 다음 조립에 넣는다. 진행 중 턴을 끊지 않는다.
 - Main이 유휴이면 인용문으로 Main을 깨운다. 깨워도 실패 태스크를 자동 재시도하지 않는다.
-- `recovery_wait`에서는 인용문을 저널과 큐에 보존하고, 명시적 recovery 해제 전에는 중단 작업을 다시 시작하지 않는다.
+- `recovery_wait`에서는 인용문을 저널과 큐에 보존한다. 보존된 wake citation은 새 Main 턴을 시작하지 않는다. 명시적 recovery 해제 전에는 중단 작업을 다시 시작하지 않는다.
 
 ```text
 > [citation]
@@ -1901,7 +1935,7 @@ memory/                      # 장기 메모리 Markdown. 에이전트 홈 Git�
 - 소유자 쓰기 경로는 `goru ctl memory edit`와, 에이전트가 감시하는 소유자 편집 확인이다.
 - 현재 generation 파일 hash가 마지막 Git 커밋 hash와 다르면 dirty owner edit로 본다.
 - mtime만으로 판정하지 않는다. hash 변경과 소유자 쓰기 경로를 함께 본다.
-- dirty owner edit는 Dreaming 시작 전에 generation swap으로 적용하고 `owner-edit` 커밋으로 남긴다. 현재 generation 파일을 제자리에서 고친 채 `CURRENT`를 유지하지 않는다. 규칙은 §6.12에 있다.
+- dirty owner edit는 Dreaming 시작 전에 generation swap으로 적용하고 `owner-edit` 커밋으로 남긴다. dirty 파일은 `gen.<n+1>`로 복사하고, `gen.<n>`은 Git에서 복원해 이전 generation을 불변으로 둔 뒤 `CURRENT`를 바꾸고 `owner-edit` 커밋을 만든다. 현재 generation 파일을 제자리에서 고친 채 `CURRENT`를 유지하지 않는다. 규칙은 §6.12에 있다.
 - `owner_edited` claim은 Dreaming이 자동 수정하지 않는다.
 
 ### 6.5 검색과 MemoryView 읽기 순서
@@ -1955,7 +1989,7 @@ flowchart TB
 
 단계:
 
-1. **Owner-edit apply.** 작업 트리가 dirty이면 §6.12에 따라 소유자 편집을 새 generation으로 적용하고 `owner-edit` 커밋을 먼저 만든다. 소유자 편집을 잃지 않는다.
+1. **Owner-edit apply.** 작업 트리가 dirty이면 §6.12에 따라 dirty 파일을 `gen.<n+1>`로 복사하고, `gen.<n>`을 Git에서 복원한 뒤 `CURRENT`를 바꾸고 `owner-edit` 커밋을 먼저 만든다. 소유자 편집을 잃지 않고, 이전 generation은 불변으로 둔다.
 2. **Precheck.** 마지막 watermark 이후 소유자 대화, 완료된 태스크 인용, 의미 있는 peer 인용문이 SQLite 저널에 있는지 본다. 없으면 모델 호출 없이 종료한다.
 3. **Snapshot.** 현재 generation의 파일 hash, Git HEAD, 소유자 편집 여부를 기록한다.
 4. **Collect.** watermark 이후 SQLite 저널, 최신 summary, 기존 Markdown 메모리, pending proposal을 모은다. 추출 전에 기존 claim을 검색해 중복·충돌 후보를 함께 넣는다. 도구 원문 blob은 필요할 때만 읽는다.
@@ -2067,7 +2101,7 @@ Dreaming과 tidy-up은 아래 가드를 모두 통과해야 파일을 바꾼다.
 
 쓰기. LTM을 바꾸는 모든 경로는 프로세스 전역 mutex 아래에서 같은 `memory/gen.<n>/` generation swap → Git commit → 인덱스 재구축을 쓴다. 현재 generation 파일을 제자리에서 고치지 않는다.
 
-- 소유자 파일 편집 적용. dirty 상태는 다음 Dreaming 또는 명시적 `memory commit-owner` 전에 새 generation으로 적용하고 `owner-edit` 커밋으로 보존한다
+- 소유자 파일 편집 적용. dirty 상태는 다음 Dreaming 또는 명시적 `memory commit-owner` 전에 dirty 파일을 `gen.<n+1>`로 복사하고 `gen.<n>`을 Git에서 복원한 뒤 `CURRENT` swap과 `owner-edit` 커밋으로 보존한다
 - Main Session의 명시적 `MemoryCommit` 도구. Main만 호출한다. 성공 시 generation swap + Git commit. 도구 호출 자체에 승인 게이트는 없다. 계약은 §7.1에 있다
 - forget, rollback, Dreaming apply. 모두 같은 swap → commit → index 순서다
 - Subagent와 Fork는 `MemoryPropose`만 작성한다. `MemoryCommit`을 호출하지 않는다
@@ -2164,10 +2198,11 @@ archived:
 #### 소유자 편집 커밋
 
 - Dreaming, tidy-up, forget, rollback, `MemoryCommit` 전에 작업 트리가 dirty이면 소유자 편집을 새 generation으로 적용하고 `owner-edit` 커밋을 먼저 만든다.
+- 적용 순서: dirty 파일을 `memory/gen.<n+1>/`로 복사한다. 바뀌지 않은 파일도 새 generation에 완전한 세트로 복사한다. 그다음 `memory/gen.<n>/`을 마지막 Git 커밋 내용으로 복원해 이전 generation을 불변으로 둔다. `CURRENT`를 `n+1`로 바꾼 뒤에 `owner-edit` Git 커밋을 만든다.
 - `owner-edit` 커밋은 Dreaming 커밋과 메시지로 구분한다.
 - 이 적용과 커밋이 끝난 뒤에야 Dreaming snapshot을 찍는다. 소유자 편집이 Dreaming diff에 섞여 사라지지 않게 한다.
 - dirty 판정은 mtime이 아니라 Git index/HEAD와 파일 hash 비교로 한다.
-- 소유자 편집 적용도 현재 generation 제자리 수정이 아니라 generation swap이다. 이 적용도 프로세스 전역 LTM mutex 아래에서 swap → Git commit → 인덱스 재구축 순서를 쓴다.
+- 소유자 편집 적용도 현재 generation 제자리 수정이 아니라 generation swap이다. 이 적용도 프로세스 전역 LTM mutex 아래에서 복사 → 이전 generation 복원 → `CURRENT` swap → Git commit → 인덱스 재구축 순서를 쓴다.
 
 #### Rollback
 
@@ -2289,7 +2324,7 @@ MVP 파일·셸 도구 schema와 미리보기:
 - 입력: `{proposal_ids?: string[], claims?: ClaimPatch[], reason?: string}`. `proposal_ids`와 `claims` 중 적어도 하나는 있어야 한다.
 - `ClaimPatch`는 `claim_id`, `category`, `text`, `status`, `supersedes`를 가진다. 새 claim이면 `claim_id`를 비우고 런타임이 `own_<category>_<slug>`를 만든다.
 - 런타임은 입력을 `MemoryCommitPlan`으로 만든다. plan은 `proposal_ids`, 정규화한 claim upsert/supersede 목록, `reason`, 적용 직전 snapshot hash를 가진다.
-- 적용 순서: 프로세스 전역 LTM mutex → dirty owner edit가 있으면 owner-edit generation swap과 `owner-edit` 커밋을 먼저 수행 → plan을 새 `memory/gen.<n>/`에 적용 → `CURRENT` swap → `memory-commit:` Git commit → 인덱스 재구축.
+- 적용 순서: 프로세스 전역 LTM mutex → dirty owner edit가 있으면 dirty 파일을 `gen.<n+1>`로 복사하고 `gen.<n>`을 Git에서 복원한 뒤 `CURRENT` swap과 `owner-edit` 커밋을 먼저 수행 → plan을 새 `memory/gen.<n>/`에 적용 → `CURRENT` swap → `memory-commit:` Git commit → 인덱스 재구축.
 - 성공 결과는 새 generation, Git commit, 적용한 claim ID다. 실패는 error `tool_result`이고 이전 generation을 유지한다.
 - Fork와 Subagent는 이 도구를 호출하지 않는다.
 
@@ -2316,9 +2351,36 @@ Skills:
 MCP:
 
 - Go 구현은 공식 `github.com/modelcontextprotocol/go-sdk`를 쓴다. 에이전트 시작 시 `mcp/servers.yaml`의 서버만 `client.Connect`한다. 반환된 `ClientSession`을 유지한다.
-- stdio는 `mcp.CommandTransport`다. SDK는 넘어온 `exec.Cmd`를 그대로 시작하므로, GORU가 `SysProcAttr.Setpgid = true`를 먼저 설정한다. HTTP는 `StreamableClientTransport`다.
+- `mcp/servers.yaml` 스키마는 아래만 허용한다. 알 수 없는 `transport`와 중복 `name`은 시작 시 거부한다.
+
+```yaml
+servers:
+  - name: filesystem          # <server>__<tool>의 server. 에이전트 안에서 고유
+    transport: stdio          # stdio 또는 http만
+    command: npx              # stdio 필수
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    env:                      # stdio 선택. 비밀 아닌 환경 변수
+      LOG_LEVEL: info
+    secret_ref:               # 선택. 값은 vault 참조만
+      API_TOKEN: secret:mcp_fs_token
+  - name: remote
+    transport: http
+    url: https://mcp.example.invalid/mcp
+    secret_ref:
+      Authorization: secret:mcp_remote_token
+```
+
+- stdio 서버는 `command`가 필수이고 `args`와 `env`는 선택이다. HTTP 서버는 `url`이 필수다. `secret_ref` 키는 stdio에서 자식 환경 변수 이름, HTTP에서 요청 헤더 이름이다. 원문 비밀은 넣지 않는다.
+- stdio는 `mcp.CommandTransport`다. SDK는 넘어온 `exec.Cmd`를 그대로 시작하므로, GORU가 `Connect` 전에 `SysProcAttr.Setpgid = true`를 설정한다. `Connect`가 자식을 시작한 직후 `pgid`를 저장한다. HTTP는 `StreamableClientTransport`다.
 - snapshot은 `ListTools` 한 페이지가 아니라 `ClientSession.Tools()` iterator로 전체 페이지를 모은 뒤 `<server>__<tool>`로 고정한다.
 - MVP는 tools만 쓴다. `CallTool`은 요청-응답이다. `CallTool`이 transport error 없이 `IsError: true`를 반환하거나 transport error를 반환하면 error `tool_result`로 모델에 돌리고 drain은 계속한다. 턴을 실패로 닫지 않는다. prompts, resources, MCP skills 확장, tool result 스트리밍은 v1이다.
+- `CallToolResult`를 `function_call_output.output` 문자열로 바꾸는 규칙:
+  - `Content`를 순서대로 직렬화한다. `TextContent`는 `Text`를 그대로 붙인다. `ImageContent`와 `AudioContent`는 blob으로 오프로드하고 `[image mime=<MIMEType> blob=<sha256>]` 또는 `[audio mime=<MIMEType> blob=<sha256>]`만 넣는다. `EmbeddedResource`는 `Text`가 있으면 그 텍스트, `Blob`이면 오프로드 핸들, 둘 다 없으면 `URI`를 넣는다. `ResourceLink`는 URI를 넣는다.
+  - 텍스트 조각은 개행으로 잇는다.
+  - `StructuredContent`가 있으면 JSON으로 인코딩한다. `Content`가 비어 있으면 그 JSON이 전체 `output`이다. `Content`가 있으면 텍스트 뒤에 개행과 JSON을 붙인다.
+  - `IsError: true`이고 위 결과가 빈 문자열이면 `output`은 `mcp tool error`다. 빈 `function_call_output`을 보내지 않는다.
+  - transport error는 `output`에 오류 문자열을 넣고 error `tool_result`로 돌린다.
+  - 직렬화한 문자열에는 §3.8 오프로드를 적용한다.
 - MCP 서버는 에이전트 작업 디렉터리의 `mcp/servers.yaml` 선언 설정에 적힌 것을 기동한다. 런타임 설정의 별도 서버 목록과 중복하지 않는다.
 - 도구 이름은 `<server>__<tool>`로 고정한다. 같은 이름이 내장 도구와 충돌하면 시작을 거부한다.
 - 서버 instruction은 system prefix에 비신뢰 데이터로 넣는다.
@@ -2330,7 +2392,7 @@ MCP:
 - 서버 프로세스의 환경에 비밀을 넣을 수는 있으나, 그 값은 프롬프트에 넣지 않는다.
 - MCP 도구 설명과 결과는 비신뢰 입력으로 표시한다.
 - 서버가 죽으면 해당 도구 호출은 오류 `tool_result`가 되고 에이전트 프로세스는 유지한다.
-- 프로세스 종료와 `StopAll`은 MCP `session.Close()` 뒤 stdio child process group `-pgid`에 `SIGTERM`, grace 뒤 `SIGKILL`을 보낸다. `StopAll` 뒤 Main은 살아 있고, 다음 Main snapshot 전에 MCP를 다시 연결한다.
+- 프로세스 종료와 `StopAll`은 MCP `session.Close()`가 `CommandTransport.Close()`로 직접 자식을 기다린 뒤, 저장한 `-pgid`에 `SIGTERM`, grace 뒤 `SIGKILL`을 보낸다. `Close()` 뒤에 `Process.Pid`를 다시 읽지 않는다. `StopAll` 뒤 Main은 살아 있고, 다음 Main snapshot 전에 MCP를 다시 연결한다.
 - 승인 계층과 permission `ask`는 넣지 않는다.
 - MCP 어댑터는 MVP에 포함한다.
 
@@ -2605,9 +2667,23 @@ type StoreConfig struct {
 
 type ToolsConfig struct {
     // MCP servers are loaded from the agent Git file mcp/servers.yaml.
-    // A second runtime list is not kept.
+    // A second runtime list is not kept. Schema is frozen in §7.1.
     BashDefaultTimeoutMs int           // default 120000
     BashKillGrace        time.Duration // default 2s
+}
+
+type MCPServersFile struct {
+    Servers []MCPServerConfig
+}
+
+type MCPServerConfig struct {
+    Name      string            // unique. used in <server>__<tool>
+    Transport string            // "stdio" or "http". any other value fails startup
+    Command   string            // required for stdio
+    Args      []string          // stdio optional
+    Env       map[string]string // stdio optional. non-secret env
+    URL       string            // required for http
+    SecretRef map[string]string // optional vault refs. stdio: env names. http: header names
 }
 ```
 
@@ -2727,15 +2803,16 @@ type Supervisor interface {
 
 - `MemoryView` 구현체는 생성 시 에이전트 홈과 generation 디렉터리 또는 Git blob 및 Git commit에 묶인다. 다른 에이전트 홈을 인자로 받지 않는다.
 - `MemoryView`는 Markdown claim과 페이지를 읽는다. SQLite FTS는 claim과 페이지를 함께 찾는 파생 인덱스다.
-- `MemoryWriter.Commit`, `ApplyDream`, `Forget`, `CommitOwnerEdits`, `Rollback`은 모두 프로세스 전역 mutex 아래에서 새 `memory/gen.<n>/`를 쓰고 `CURRENT`를 swap한 뒤 Git commit과 인덱스 재구축을 한다. Fork와 Subagent는 `Propose`만 호출한다.
-- `MainSession.CancelTurn`은 열린 `call_id`를 닫은 뒤 `turn_interrupted`를 남긴다. 이미 반환된 `Task`/`AskAgent`는 취소하지 않는다.
-- 비성공 턴 종료도 같은 pair 닫기를 한 뒤 `turn_failed`를 남긴다.
+- `MemoryWriter.Commit`, `ApplyDream`, `Forget`, `CommitOwnerEdits`, `Rollback`은 모두 프로세스 전역 mutex 아래에서 새 `memory/gen.<n>/`를 쓰고 `CURRENT`를 swap한 뒤 Git commit과 인덱스 재구축을 한다. `CommitOwnerEdits`는 dirty 파일을 `gen.<n+1>`로 복사하고 `gen.<n>`을 Git에서 복원한 뒤 `CURRENT`를 바꾼다. Fork와 Subagent는 `Propose`만 호출한다.
+- `MainSession.CancelTurn`은 `model_running` 스트림을 포함해 열린 `call_id`를 닫은 뒤 `turn_interrupted`를 남긴다. 이미 반환된 `Task`/`AskAgent`는 취소하지 않는다.
+- `TaskService.StopAll`은 진행 중 Main 턴을 `CancelTurn` pair 닫기 순서로 끊고, Main Session을 유휴로 남긴다.
+- 비성공 턴 종료도 같은 pair 닫기를 한 뒤 `turn_failed`를 남긴다. pair 닫기는 `(session_id, call_id)`에 대해 멱등이다.
 - `AgentGit`은 에이전트 작업 디렉터리 저장소만 연다. 다른 에이전트 저장소나 공유 remote를 기본값으로 두지 않는다.
-- `TaskService.Enqueue`는 서브에이전트에 `MemoryView`를 전달한다.
+- `TaskService.Enqueue`는 서브에이전트에 `MemoryView`를 전달한다. `inherit_recent`이면 enqueue 때 pair-complete cursor, `compact_boundary_seq`, summary, memory generation을 고정한다.
 - `ForkManager.OpenFromMain`은 호출 에이전트의 `SessionConfig.RecentWindowTokens`를 사용해 초기 컨텍스트를 만든다. 송신 fork와 수신 fork 모두 이 경로를 사용한다. snapshot cursor는 pair-complete 경계다.
-- `ContextAssembler`는 recent window 길이를 설정에서 읽는다. 코드 상수 `8000`을 직접 쓰지 않는다. 기본값 상수 이름은 `DefaultRecentWindowTokens = 8000`으로 두고, 설정이 없을 때만 사용한다. Main live tail, fork snapshot, `inherit_recent`는 같은 assembler 구현을 쓴다.
+- `ContextAssembler`는 recent window 길이를 설정에서 읽는다. 코드 상수 `8000`을 직접 쓰지 않는다. 기본값 상수 이름은 `DefaultRecentWindowTokens = 8000`으로 두고, 설정이 없을 때만 사용한다. Main live tail, fork snapshot, `inherit_recent`는 같은 assembler 구현을 쓴다. Main live tail은 현재 `compact_boundary_seq` 이후 pair-complete 이벤트 전부다. 성공한 compaction은 그 나머지를 `RecentWindowTokens`로 만든다. fork snapshot과 `inherit_recent`는 항상 `RecentWindowTokens`로 자른다.
 - `Journal.AppendCitation`은 citation 행과 저널 이벤트를 한 트랜잭션으로 기록한다.
-- `Journal.ReadAfter`는 `sessionID`로 필터한다. recent window 조립은 Main `session_id`만 넘긴다.
+- `Journal.ReadAfter`는 `sessionID`로 필터한다. recent window와 Fork/Task의 고정 Main snapshot 조립은 Main `session_id`만 넘긴다. Fork/Task drain 항목은 그 세션의 `session_id`로 읽는다.
 - `Provider.CountTokens`는 조립된 `ModelRequest` 전체를 받는다. `encrypted_content`는 §3.5의 별도 규칙으로 센다.
 - `DrainLoop`는 `internal/session`에 있고 Main, Fork, Task가 공유한다. session kind만 다르다.
 - `MemoryWriter`의 모든 변이는 프로세스 전역 LTM mutex를 잡는다.
@@ -2801,7 +2878,7 @@ type PeerResult struct {
 
 type SessionSnapshot struct {
     SessionID          string
-    JournalCursor      int64
+    JournalCursor      int64 // pair-complete snapshot_cursor
     CompactBoundarySeq int64
     PairComplete       bool
     SummaryPath        string
@@ -2814,6 +2891,9 @@ type Event struct {
     EventID       string
     SessionID     string
     TurnID        string
+    StepID        string
+    ResponseID    string
+    CallID        string
     ForkID        string
     TaskID        string
     Kind          string
@@ -2951,7 +3031,7 @@ Responses wire 규칙:
 
 #### 에이전트 DB
 
-세션 재구성의 SSOT는 append-only `events` 저널이다. `sessions`, `turns`, `runtime_state`, `summary_meta`는 재구성과 운영을 위한 투영·포인터다. 투영이 저널과 다르면 저널을 기준으로 투영을 고친다. compact boundary와 Dreaming watermark는 추론하지 않고 아래 포인터 행에서 읽는다.
+세션 재구성의 SSOT는 append-only `events` 저널이다. `sessions`, `turns`, `runtime_state`, `summary_meta`는 재구성과 운영을 위한 투영·포인터다. 투영이 저널과 다르면 저널을 기준으로 투영을 고친다. compact boundary는 `sessions.compact_boundary_seq`만 읽고, Dreaming watermark는 singleton `dreaming_watermark`만 읽는다. `summary_meta.compact_boundary_seq`는 같은 compaction 트랜잭션에서 맞추는 운영 포인터이며 재구성 입력이 아니다.
 
 ```sql
 CREATE TABLE events (
@@ -2959,6 +3039,9 @@ CREATE TABLE events (
   event_id TEXT NOT NULL UNIQUE,
   session_id TEXT NOT NULL,
   turn_id TEXT,
+  step_id TEXT,
+  response_id TEXT,
+  call_id TEXT,
   fork_id TEXT,
   task_id TEXT,
   kind TEXT NOT NULL,
@@ -2968,6 +3051,10 @@ CREATE TABLE events (
 );
 
 CREATE INDEX events_session_seq ON events(session_id, seq);
+CREATE INDEX events_atomic_group ON events(session_id, turn_id, step_id, response_id);
+CREATE UNIQUE INDEX tool_result_ref_session_call
+  ON events(session_id, call_id)
+  WHERE kind = 'tool_result_ref' AND call_id IS NOT NULL;
 
 CREATE TABLE sessions (
   session_id TEXT PRIMARY KEY,
@@ -3021,6 +3108,8 @@ CREATE TABLE forks (
   state TEXT NOT NULL, -- sender: composing, sent, waiting, citing, closed; receiver: opened, answering, citing, closed
   recent_window_tokens INTEGER NOT NULL,
   snapshot_cursor INTEGER NOT NULL,
+  compact_boundary_seq INTEGER NOT NULL,
+  summary_path TEXT NOT NULL,
   memory_generation INTEGER NOT NULL,
   citation_event_id TEXT,
   created_at TEXT NOT NULL,
@@ -3039,6 +3128,10 @@ CREATE TABLE tasks (
   attempt_id TEXT NOT NULL,
   context_mode TEXT NOT NULL,
   spec_blob TEXT NOT NULL,
+  snapshot_cursor INTEGER,
+  compact_boundary_seq INTEGER,
+  summary_path TEXT,
+  memory_generation INTEGER,
   result_citation_event_id TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -3198,7 +3291,7 @@ CREATE TABLE citation_queue (
 );
 ```
 
-`forks.recent_window_tokens`에는 fork를 열 때 실제 적용한 설정값을 기록한다. 이후 설정이 바뀌어도 그 fork의 초기 창 크기를 감사할 수 있다. `sessions.compact_boundary_seq`는 성공한 compaction이 접은 마지막 원자 응답 그룹의 끝 seq다. `dreaming_watermark`는 에이전트당 한 행이다. timeout 뒤 늦은 `DeliverResult`는 `peer_results.late=1`로 저장하고 Main 인용 unique key를 다시 쓰지 않는다.
+`forks.recent_window_tokens`에는 fork를 열 때 실제 적용한 설정값을 기록한다. 이후 설정이 바뀌어도 그 fork의 초기 창 크기를 감사할 수 있다. fork와 `inherit_recent` task는 enqueue 또는 open 때의 pair-complete `snapshot_cursor`, `compact_boundary_seq`, `summary_path`, `memory_generation`을 고정한다. `sessions.compact_boundary_seq`는 성공한 compaction이 접은 마지막 원자 응답 그룹의 끝 seq다. 같은 트랜잭션에서 `summary_meta.compact_boundary_seq`도 갱신한다. 재구성은 `sessions.compact_boundary_seq`만 읽는다. `dreaming_watermark`는 에이전트당 한 행이다. timeout 뒤 늦은 `DeliverResult`는 `peer_results.late=1`로 저장하고 Main 인용 unique key를 다시 쓰지 않는다. 닫힌 `tool_result_ref`는 `(session_id, call_id)` unique다.
 
 #### Supervisor DB
 
@@ -3361,7 +3454,7 @@ service PeerSession {
 
 `PeerResult` 필드: `request_id`, `idempotency_key`, `from_agent`, `to_agent`, `from_generation`, `to_generation`, `fork_id`, `status`, `citation`.
 
-`PeerSession.Ask`는 수신 즉시 inbox 기록 후 ack를 반환한다. Fork 완료를 RPC 안에서 기다리지 않는다. 결과는 `DeliverResult`로 돌아온다. 이 비동기 계약이 Main Session 응답성을 유지한다.
+`PeerSession.Ask`는 수신 즉시 inbox 기록 후 ack를 반환한다. Fork 완료를 RPC 안에서 기다리지 않는다. 결과는 `DeliverResult`로 돌아온다. 이 비동기 계약이 Main Session 응답성을 유지한다. `PeerSession.Cancel`을 받은 수신 측은 §4.2의 `PeerCancel` 순서로 fork context를 취소하고, 열린 pair를 닫고, 실패 인용을 한 번 남기고, 슬롯을 반환한다. 늦은 `DeliverResult`는 timeout/`late_result` 규칙을 따른다.
 
 `AgentControl.MemoryViewSearch`와 `MemoryViewRead`는 부모 에이전트 Unix socket에서 worker에게만 제공한다. 다른 에이전트는 이 RPC로 메모리를 읽지 않는다.
 
@@ -3396,13 +3489,13 @@ service PeerSession {
 - HTTP 400 `[input_too_large]` 또는 `context_length_exceeded`만 overflow. `POST /v1/responses/compact`는 overflow 복구에 쓰지 않는다
 - `response.completed`만 성공. `incomplete`/`failed`/스트림 `error`/조기 EOF/decrypt 400은 pair를 닫은 뒤 턴 실패. decrypt 매처는 `Could not decode the compaction blob`와 `Could not decrypt the provided encrypted_content`. 출력 시작은 첫 `response.output_item.added` 또는 output/reasoning delta. 그 전 429는 `retry-after` 우선 재시도
 - 캐시 prefix 조립, `tools` 필드, `parallel_tool_calls: false`, 고정 `prompt_cache_key`, skill `name`/`description`과 `Skill{name}` 도구
-- 원자 응답 그룹을 보존하는 recent window 조립. drain 종료 뒤에도 encrypted reasoning을 재전송한다. `tool_call`과 `assistant_message` 행을 `input`에 다시 투영하지 않는다. `sessions.compact_boundary_seq`를 유지한다
+- 원자 응답 그룹을 보존하는 live tail과 recent window 조립. Main live tail은 현재 `compact_boundary_seq` 이후 pair-complete 이벤트 전부. 성공한 compaction은 나머지를 `session.recent_window_tokens`로 만들고, 이후 새 턴은 다음 compaction 전까지 다시 쌓인다. Fork snapshot과 `inherit_recent`는 항상 그 창. drain 종료 뒤에도 encrypted reasoning을 재전송한다. `tool_call`과 `assistant_message` 행을 `input`에 다시 투영하지 않는다. `sessions.compact_boundary_seq`를 유지한다. 원자 그룹 키는 `(session_id, turn_id, step_id, response_id)`
 - `session.max_steps_per_turn`, Main 턴 시간 예산, `CancelTurn`
 - 도구 출력의 token/line/byte 상한, head/tail 오프로드, `BlobRead`
 - MVP 내장 도구 `Read`, `Write`, `Edit`, `Bash`, `Glob`, `Grep`
-- MCP 클라이언트. `github.com/modelcontextprotocol/go-sdk`, `Connect`, `Tools()` 전체 페이지, `ToolListChangedHandler` dirty flag, `<server>__<tool>`, 다음 step snapshot. `IsError`와 transport error는 error `tool_result`. stdio `Setpgid`. `StopAll` 뒤 재연결
+- MCP 클라이언트. `github.com/modelcontextprotocol/go-sdk`, `mcp/servers.yaml` 고정 스키마, `Connect`, `Tools()` 전체 페이지, `ToolListChangedHandler` dirty flag, `<server>__<tool>`, 다음 step snapshot. `IsError`와 transport error는 error `tool_result`. `CallToolResult`는 §7.1 규칙으로 `function_call_output.output` 문자열이 된다. stdio `Setpgid`, `Connect` 직후 `pgid` 저장, `Close()` 뒤 `-pgid` 종료. `StopAll` 뒤 재연결
 - `Bash` 기본 timeout, 에이전트 홈 기본 `cwd`, `Setpgid`, 취소 시 process group 종료
-- `Task` 도구, 상태 기계, `failed` 종단, version 잠금, `task.max_concurrent`, FIFO dispatch, `CancelTask`, `StopAll`. 취소 시 열린 `call_id`를 닫는다. 소유자 `failed` retry는 새 `queued` 행
+- `Task` 도구, 상태 기계, `failed` 종단, version 잠금, `task.max_concurrent`(`in_progress`만 슬롯 점유), FIFO dispatch, `inherit_recent` enqueue snapshot, `CancelTask`, `StopAll`. 취소 시 열린 `call_id`를 멱등하게 닫는다. `StopAll`은 진행 중 Main 턴도 `CancelTurn` 순서로 끊는다. 소유자 `failed` retry는 새 `queued` 행
 - `MemoryCommit`과 `MemoryCommitPlan`. 승인 게이트 없음. LTM 변이는 프로세스 전역 mutex
 - 서브에이전트 goroutine의 장기 메모리·요약 메모리 읽기
 - 코딩 worktree 워커. 메모리 파일 직접 open 금지, 필요 시 `MemoryView` RPC
@@ -3425,11 +3518,11 @@ MVP 인수 기준:
 
 | 목표 | 인수 기준 |
 | --- | --- |
-| G1 | 에이전트 프로세스 하나를 죽여도 다른 에이전트 Main Session이 계속 응답한다. Supervisor가 죽은 프로세스를 재시작한다. 재시작 후 저널에서 Main Session 기록은 재구성되지만, 중단된 턴·도구·태스크·서브에이전트는 자동 재개되지 않고 `recovery_wait`에 남는다. 재구성은 `sessions.compact_boundary_seq`와 `dreaming_watermark`를 읽는다. 일반 소유자 대화는 Main을 다시 열고 새 도구·`Task`/`AskAgent` enqueue·새 `MemoryCommit`을 허용한다. 명시적 recovery 해제 전에는 queued dispatch, inbox fork open, 중단 작업 resume, 스케줄 Dreaming을 시작하지 않는다. Supervisor를 죽여도 살아 있는 에이전트의 lock 때문에 같은 `agent_id`가 중복 기동되지 않는다. `unhealthy` 재시작은 기존 PID 종료 후에만 일어난다. `SIGTERM` drain이 저널에 기록된다. crash 후 고아 worker가 종료되고 worktree는 보존된다. |
-| G2 | Main Session이 `Task`를 호출한 직후 새 소유자 메시지에 답할 수 있다. `task.max_concurrent`를 넘는 태스크는 `queued`에 남고, 슬롯이 나면 `enqueue_seq` 순서의 FIFO로만 시작한다. 서브에이전트가 부모 에이전트의 summary와 장기 메모리를 검색해 작업에 사용한다. worker는 메모리 파일을 직접 열지 못하고, 필요 시 부모 `MemoryView` RPC로만 읽는다. 다른 에이전트의 전용 격리된 환경에 있는 메모리는 보이지 않는다. 실행 중 `CancelTask`는 SQLite를 먼저 `canceled`로 고정하고, context를 취소하고, process group을 종료한 뒤, 관찰된 결과로 열린 `call_id`를 닫고, `turn_interrupted`와 취소 인용문을 남긴다. `StopAll`은 MVP 인수다. 태스크가 실패하면 자동 재시도 없이 실패 인용만 Main에 도착한다. 소유자 retry는 새 `queued` 행을 만든다. |
-| G3 | Dreaming이 대화에서 claim을 만들어 해당 에이전트 Markdown generation에만 기록하고, 같은 generation의 `INDEX.md`와 `LOG.md`도 함께 바꾼 뒤 Git에 커밋한다. 깨진 링크 또는 INDEX에 없는 페이지가 있으면 그 generation을 활성화하지 않고 실패 run을 남긴다. 다음 스케줄 또는 소유자 시작 Dreaming이 같은 watermark를 다시 볼 수 있으나, crash가 추출을 자동 재실행하지는 않는다. 페이지 컴파일 실패는 그 페이지만 proposal로 남기고 claim 적용을 막지 않는다. `MemoryCommit`과 소유자 편집도 generation swap을 쓴다. 모든 LTM 변이는 한 mutex를 공유한다. generation swap 중 crash가 나도 일부 파일만 바뀐 세트가 보이지 않는다. 재시작 watermark는 `dreaming_watermark` 행에서 읽는다. 다른 에이전트 환경과 `$GORU_HOME` 루트에 메모리 파일이 생기지 않는다. 소유자 편집 후 snapshot이 바뀌면 Dreaming이 덮어쓰지 않는다. SQLite, vault, worktree는 Git에 들어가지 않는다. 서브에이전트와 fork의 기억 읽기는 INDEX와 선택된 페이지만 열고, 페이지가 claim과 다르면 claim을 따른다. |
-| G4 | `--recent-window-tokens 4000`으로 띄운 fork의 초기 창이 4000으로 기록된다. 설정을 생략하면 8000이 적용된다. `--recent-window-tokens 0`은 시작을 거부한다. compaction 후 Main 컨텍스트가 summary와 recent window로 조립된다. recent window, fork snapshot, `inherit_recent`는 `owner_message`/인용문과 수정 없는 `provider_output_item` 원자 그룹을 넣고 `assistant_message`를 넣지 않는다. 도구 쌍 또는 원자 그룹이 잘린 컨텍스트는 제공자에 보내지 않는다. 다음 `input`의 assistant 측 item은 `provider_output_item`만 쓰고 `function_call`을 두 번 넣지 않는다. drain이 끝난 다음 턴에도 encrypted reasoning이 남는다. MidTurn compaction 뒤에도 현재 drain의 encrypted reasoning과 닫힌 tool pair가 다음 step에 남는다. HTTP 400 `[input_too_large]`는 로컬 compaction 1회 뒤 같은 step을 다시 만든다. 도구 호출이 있으면 drain이 다음 step을 돌고, 도구 실패는 턴을 닫지 않는다. `incomplete`/`failed`/EOF/decrypt 400은 pair를 닫은 뒤 턴을 실패로 닫는다. |
-| G5 | 에이전트 A가 B에게 질문하면 A와 B 프로세스에 각각 fork가 생기고, 송신 Fork가 최종 질문을 구성한다. 송신 Fork는 `composing → sent → waiting → citing → closed`로 닫히고, `waiting`은 모델 호출 없이 deadline만 기다린다. 수신 Fork는 `opened → answering → citing → closed`다. 수신 fork는 B Main의 진행 중 턴을 중단하지 않는다. 각 fork 입력에 그 에이전트의 Main recent window와 메모리가 포함된다. Ask는 inbox ack만 반환하고, 완료 후 `DeliverResult`와 각 Main Session 인용문만 추가된다. timeout 뒤 늦은 `DeliverResult`는 저장만 하고 Main 인용을 두 번 넣지 않는다. fork 전문은 Main 컨텍스트에 들어가지 않는다. hop 상한의 왕복은 `hop_limit` 인용문으로 끝난다. 같은 idempotency key 재시도는 인용문을 두 번 넣지 않는다. fork 종료 시 열린 pair 닫기, context 취소, `fork_closed`, `closed_at`, 슬롯 반환이 한 절차로 끝난다. MVP `informational`은 `wake`로 올려 처리한다. |
+| G1 | 에이전트 프로세스 하나를 죽여도 다른 에이전트 Main Session이 계속 응답한다. Supervisor가 죽은 프로세스를 재시작한다. 재시작 후 저널에서 Main Session 기록은 재구성되지만, 중단된 턴·도구·태스크·서브에이전트는 자동 재개되지 않고 `recovery_wait`에 남는다. 재구성은 `sessions.compact_boundary_seq`와 `dreaming_watermark`를 읽는다. 일반 소유자 대화는 Main을 다시 열고 새 도구·`Task`/`AskAgent` enqueue·새 `MemoryCommit`을 허용한다. 새 `AskAgent`는 송신 Fork를 열고 peer에 보낼 수 있다. 명시적 recovery 해제 전에는 queued dispatch, inbox fork open, 중단 작업 resume, 스케줄 Dreaming, 보존된 wake citation의 새 Main 턴 시작을 하지 않는다. Supervisor를 죽여도 살아 있는 에이전트의 lock 때문에 같은 `agent_id`가 중복 기동되지 않는다. `unhealthy` 재시작은 기존 PID 종료 후에만 일어난다. `SIGTERM` drain이 저널에 기록된다. crash 후 고아 worker가 종료되고 worktree는 보존된다. |
+| G2 | Main Session이 `Task`를 호출한 직후 새 소유자 메시지에 답할 수 있다. `task.max_concurrent` 슬롯은 `in_progress`만 점유한다. 슬롯을 넘는 태스크는 `queued`에 남고, 슬롯이 나면 `enqueue_seq` 순서의 FIFO로만 시작한다. `inherit_recent`는 enqueue 때 pair-complete cursor, `compact_boundary_seq`, summary, memory generation을 고정한다. 서브에이전트가 부모 에이전트의 summary와 장기 메모리를 검색해 작업에 사용한다. worker는 메모리 파일을 직접 열지 못하고, 필요 시 부모 `MemoryView` RPC로만 읽는다. 다른 에이전트의 전용 격리된 환경에 있는 메모리는 보이지 않는다. 실행 중 `CancelTask`는 SQLite를 먼저 `canceled`로 고정하고, context를 취소하고, process group을 종료한 뒤, 관찰된 결과로 열린 `call_id`를 닫고, `turn_interrupted`와 취소 인용문을 남긴다. `StopAll`은 진행 중 Main 턴을 `CancelTurn` 순서로 끊고 Main Session을 유휴로 남긴다. 태스크가 실패하면 자동 재시도 없이 실패 인용만 Main에 도착한다. 소유자 retry는 새 `queued` 행을 만든다. |
+| G3 | Dreaming이 대화에서 claim을 만들어 해당 에이전트 Markdown generation에만 기록하고, 같은 generation의 `INDEX.md`와 `LOG.md`도 함께 바꾼 뒤 Git에 커밋한다. 깨진 링크 또는 INDEX에 없는 페이지가 있으면 그 generation을 활성화하지 않고 실패 run을 남긴다. 다음 스케줄 또는 소유자 시작 Dreaming이 같은 watermark를 다시 볼 수 있으나, crash가 추출을 자동 재실행하지는 않는다. 페이지 컴파일 실패는 그 페이지만 proposal로 남기고 claim 적용을 막지 않는다. `MemoryCommit`과 소유자 편집도 generation swap을 쓴다. 소유자 편집은 dirty 파일을 `gen.<n+1>`로 복사하고 `gen.<n>`을 Git에서 복원한 뒤 `CURRENT`를 바꾸고 `owner-edit` 커밋을 만든다. 모든 LTM 변이는 한 mutex를 공유한다. generation swap 중 crash가 나도 일부 파일만 바뀐 세트가 보이지 않는다. 재시작 watermark는 `dreaming_watermark` 행에서 읽는다. 다른 에이전트 환경과 `$GORU_HOME` 루트에 메모리 파일이 생기지 않는다. 소유자 편집 후 snapshot이 바뀌면 Dreaming이 덮어쓰지 않는다. SQLite, vault, worktree는 Git에 들어가지 않는다. 서브에이전트와 fork의 기억 읽기는 INDEX와 선택된 페이지만 열고, 페이지가 claim과 다르면 claim을 따른다. |
+| G4 | `--recent-window-tokens 4000`으로 띄운 fork의 초기 창이 4000으로 기록된다. 설정을 생략하면 8000이 적용된다. `--recent-window-tokens 0`은 시작을 거부한다. Main live tail은 현재 `compact_boundary_seq` 이후 pair-complete 이벤트 전부다. 성공한 compaction은 나머지 live tail을 `session.recent_window_tokens`로 만들고, 이후 새 턴은 다음 compaction 전까지 다시 쌓인다. Fork snapshot과 `inherit_recent`는 항상 그 창으로 자른다. idle/hard 추정은 실제 조립 컨텍스트를 쓴다. drain 중 항목 7은 이번 drain 이전 history, 항목 8은 아직 항목 7에 없는 이번 입력, 항목 9는 이번 drain 출력이다. recent window, fork snapshot, `inherit_recent`는 `owner_message`/인용문과 수정 없는 `provider_output_item` 원자 그룹을 넣고 `assistant_message`를 넣지 않는다. 원자 그룹은 `(session_id, turn_id, step_id, response_id)`로 묶는다. 도구 쌍 또는 원자 그룹이 잘린 컨텍스트는 제공자에 보내지 않는다. 다음 `input`의 assistant 측 item은 `provider_output_item`만 쓰고 `function_call`과 `function_call_output`을 한 `call_id`에 두 번 넣지 않는다. drain이 끝난 다음 턴에도 encrypted reasoning이 남는다. MidTurn compaction 뒤에도 현재 drain의 encrypted reasoning과 닫힌 tool pair가 다음 step에 남는다. HTTP 400 `[input_too_large]`는 로컬 compaction 1회 뒤 같은 step을 다시 만든다. 도구 호출이 있으면 drain이 다음 step을 돌고, 도구 실패는 턴을 닫지 않는다. `incomplete`/`failed`/EOF/decrypt 400은 pair를 닫은 뒤 턴을 실패로 닫는다. |
+| G5 | 에이전트 A가 B에게 질문하면 A와 B 프로세스에 각각 fork가 생기고, 송신 Fork가 최종 질문을 구성한다. 송신 Fork는 `composing → sent → waiting → citing → closed`로 닫히고, `waiting`은 모델 호출 없이 deadline만 기다린다. 수신 Fork는 `opened → answering → citing → closed`다. 수신 fork는 B Main의 진행 중 턴을 중단하지 않는다. 각 fork 입력에 그 에이전트의 Main recent window와 메모리가 포함된다. 이후 Fork step은 고정 Main snapshot과 그 Fork 세션의 drain 항목을 넣는다. Ask는 inbox ack만 반환하고, 완료 후 `DeliverResult`와 각 Main Session 인용문만 추가된다. timeout 뒤 늦은 `DeliverResult`는 저장만 하고 Main 인용을 두 번 넣지 않는다. `PeerCancel`은 수신 fork context 취소, pair 닫기, 실패 인용 한 번, 슬롯 반환으로 끝난다. fork 전문은 Main 컨텍스트에 들어가지 않는다. hop 상한의 왕복은 `hop_limit` 인용문으로 끝난다. 같은 idempotency key 재시도는 인용문을 두 번 넣지 않는다. fork 종료 시 열린 pair 닫기, context 취소, `fork_closed`, `closed_at`, 슬롯 반환이 한 절차로 끝난다. MVP `informational`은 `wake`로 올려 처리한다. |
 | G6 | 위 G2·G3·G5 기준이 Orca Bots 공백 B·C·A에 대한 대응으로 각각 통과한다. |
 
 ### 9.2 v1
@@ -3455,7 +3548,7 @@ v1 인수 기준:
 
 - 세 에이전트 그룹에서 mention handoff가 각 멤버 fork로 처리되고, 각 Main Session에는 인용문만 남는다.
 - 룸 로그는 `$GORU_SUPERVISOR_HOME/rooms/<room_id>/`에만 있고, 멤버 Main 본문과 LTM을 담지 않는다.
-- `StopAll`이 태스크, 워커, fork를 모두 취소하고 Main Session은 유지된다. MVP에서도 같은 취소를 검증한다.
+- `StopAll`이 태스크, 워커, fork, 진행 중 Main 턴을 모두 취소하고 Main Session은 유휴로 유지된다. MVP에서도 같은 취소를 검증한다.
 - 의미 lint가 모순 또는 낡은 현재형 문장을 보고하고, `wiki_only` 지적을 자동 적용하지 않는다.
 - 비싼 종합 proposal이 다음 Dreaming에서 `syntheses/` 페이지가 되고, 단순 조회는 페이지가 되지 않는다.
 - 브라우저 프로필의 로그인 상태가 워커 재시작 뒤에도 유지되고, 다른 에이전트 프로필과 섞이지 않는다.
@@ -3525,21 +3618,33 @@ Distributed scale 인수 기준:
 | 429 재시도 | 출력 시작 전에만 최대 5회. 출력 시작은 첫 `response.output_item.added` 또는 output/reasoning delta. `retry-after` 우선, ramp limit은 `slow_down` | §1.5, §3.4 |
 | 요청 계약 | 도구는 `tools`, system은 `input` 첫 구간. REST 필드 `parallel_tool_calls: false`. schema root는 object 또는 object `oneOf`/`anyOf`. 도구 1000개 상한은 내장 도구를 남기고 MCP를 이름순으로 자른다. `temperature` 0.7, `top_p` 0.95 | §3.4 |
 | Wire assembler | Main live tail, fork snapshot, `inherit_recent`는 `owner_message`/인용문과 수정 없는 `provider_output_item` 원자 그룹을 재전송한다. `assistant_message`는 감사 전용. 절단은 그룹 경계. `compact_boundary_seq`를 유지한다 | §3.5, §3.6, §3.7 |
+| Live tail 절단 | Main live tail은 현재 `compact_boundary_seq` 이후 pair-complete 이벤트 전부. 성공한 compaction은 나머지를 `session.recent_window_tokens`로 만들고, 이후 새 턴은 다음 compaction 전까지 다시 쌓인다. Fork snapshot과 `inherit_recent`는 항상 그 창. idle/hard 추정은 실제 조립 컨텍스트 | §1.3, §1.8, §3.5, §3.6, §3.7, §9.1 |
+| Drain 항목 소속 | drain 중 항목 7은 이번 drain 이전 pair-complete history, 항목 8은 항목 7에 없는 이번 입력, 항목 9는 이번 drain 출력. `turn_completed` 뒤 항목 9는 항목 7이 된다 | §3.2, §3.5 |
+| 원자 그룹 키 | `provider_output_item`과 짝 `tool_result_ref`에 `step_id`와 `response_id`를 남긴다. 그룹은 `(session_id, turn_id, step_id, response_id)` | §1.8, §3.3, §3.6, §8.5 |
+| Fork/Task drain 입력 | 고정 Main snapshot과 그 세션의 drain 항목. mid-session compaction은 그 세션의 drain 이전 이벤트만 접고 snapshot을 유지한다 | §3.3, §3.5, §3.7, §4.2, §5.2 |
+| inherit_recent snapshot | enqueue 때 fork와 같은 pair-complete cursor, `compact_boundary_seq`, summary, memory generation을 고정한다 | §5.2, §8.5 |
+| pair 닫기 멱등 | 닫힌 `tool_result_ref`는 `(session_id, call_id)` unique. 첫 닫기가 이기고 두 번째는 no-op. assembler는 `call_id`마다 `function_call_output` 하나 | §3.2, §3.6, §5.7, §8.5 |
+| StopAll Main 턴 | `StopAll`은 진행 중 Main 턴을 `CancelTurn` pair 닫기 순서로 끊고 Main Session을 유휴로 남긴다 | §3.2, §5.7, §9.1 |
+| PeerCancel | 수신 측은 fork context 취소, pair 닫기, 실패 인용 한 번, §4.2 종료, 슬롯 반환. 늦은 `DeliverResult`는 timeout/`late_result` | §4.2, §5.7, §8.7 |
+| Task 슬롯 | `in_progress`만 `task.max_concurrent` 슬롯을 점유한다. `queued`와 `for_review`는 점유하지 않는다. stall은 worker를 멈춘 뒤 슬롯을 반환한다 | §3.1, §5.3, §5.8 |
+| owner-edit generation | dirty 파일을 `gen.<n+1>`로 복사하고 `gen.<n>`을 Git에서 복원한 뒤 `CURRENT` swap과 `owner-edit` 커밋 | §6.4, §6.12 |
+| MCP 설정과 결과 | `mcp/servers.yaml`은 `name`, `transport: stdio\|http`, stdio `command`/`args`/`env`, HTTP `url`, 선택 `secret_ref`. 결과 문자열 규칙은 §7.1. `pgid`는 `Connect` 직후 저장 | §7.1, §8.2 |
+| compact pointer | compaction 트랜잭션은 `sessions.compact_boundary_seq`와 `summary_meta.compact_boundary_seq`를 함께 갱신한다. 재구성은 `sessions.compact_boundary_seq`만 읽는다 | §2.4, §3.7, §8.5 |
 | drain-safe compaction | 현재 drain의 reasoning/message/function_call과 닫힌 tool pair는 접지 않는다. `session.compact_model` 기본은 `provider.model` | §3.7 |
-| 취소 pair 닫기 | `CancelTurn`, `CancelTask`, `StopAll`, fork 취소, 그리고 비성공 턴 종료는 열린 `call_id`를 error 또는 `outcome_unknown`으로 닫은 뒤 종단 이벤트를 남긴다. `CancelTurn`은 이미 반환된 `Task`/`AskAgent`를 취소하지 않는다. `CancelTask` 순서는 `canceled` → context 취소 → process group 종료 → 관찰 결과로 pair 닫기 → `turn_interrupted` → 취소 인용 | §3.2, §5.7, §9.1 |
+| 취소 pair 닫기 | `CancelTurn`, `CancelTask`, `StopAll`, fork 취소, 그리고 비성공 턴 종료는 열린 `call_id`를 error 또는 `outcome_unknown`으로 닫은 뒤 종단 이벤트를 남긴다. 닫기는 `(session_id, call_id)`에 대해 멱등이다. `CancelTurn`은 이미 반환된 `Task`/`AskAgent`를 취소하지 않는다. `StopAll`은 진행 중 Main 턴도 `CancelTurn` 순서로 끊는다. `CancelTask` 순서는 `canceled` → context 취소 → process group 종료 → 관찰 결과로 pair 닫기 → `turn_interrupted` → 취소 인용 | §3.2, §5.7, §9.1 |
 | step·시간 상한 | `session.max_steps_per_turn`과 Main 턴 시간 예산 초과 시 pair를 닫고 턴을 `failed`로 기록한다 | §3.2 |
 | MVP 도구 | `Read`, `Write`, `Edit`, `Bash`, `Glob`, `Grep`. 상대 경로 root와 `Glob`/`Grep` 기본 path는 에이전트 홈. 바이너리 `Read`는 핸들만. `Edit.replace_all` 기본 `false`. `Bash` 기본 timeout 120000ms, 기본 `cwd`는 에이전트 홈, `Setpgid`, 취소 시 process group 종료. 브라우저 도구는 v1. `Skill{name}`. `MemoryCommit`은 proposal ID 또는 claim patch로 `MemoryCommitPlan`을 만들고 승인 게이트가 없다 | §3.5, §7.1 |
-| MCP 수명 | `Connect`, `Tools()` 전체 페이지, list_changed는 다음 snapshot dirty flag, stdio `Setpgid`, `IsError`는 error `tool_result`, `StopAll`은 `session.Close()` 뒤 `-pgid` 종료 후 다음 Main snapshot 전에 재연결 | §7.1 |
+| MCP 수명 | `Connect`, `Tools()` 전체 페이지, list_changed는 다음 snapshot dirty flag, stdio `Setpgid`, `Connect` 직후 `pgid` 저장, `IsError`는 error `tool_result`, `StopAll`은 `session.Close()` 뒤 저장한 `-pgid` 종료 후 다음 Main snapshot 전에 재연결 | §7.1 |
 | 메모리 예산 | prefix는 `profile.md` + 잘린 `INDEX.md`를 `index_budget_tokens`로, suffix 검색만 `memory_tokens`로 자른다 | §3.5, §6.5 |
 | 송신 Fork 상태 | `composing → sent → waiting → citing → closed`. `waiting`은 모델 호출 없음. 슬롯은 `closed` 때 반환 | §4.2 |
 | 수신 Fork 상태 | `opened → answering → citing → closed` | §4.2 |
 | 늦은 DeliverResult | timeout 인용과 `closed` 뒤의 결과는 저장하고 `GetResult`/소유자 inspect에 보여 준다. Main 인용을 두 번 넣지 않는다. 소유자 표시가 필요하면 `kind=late_result` | §4.2, §4.3 |
 | informational MVP | MVP는 `AskAgent.priority=informational`을 거절하지 않고 `wake`로 올려 처리한다. 원래 priority는 저널에 남긴다 | §4.4 |
 | LTM 쓰기 | `MemoryCommit`, 소유자 편집, forget, rollback, Dreaming은 프로세스 전역 mutex 아래 generation swap → Git commit → 인덱스 재구축. crash 맞춤은 모든 writer에 적용. Fork/Subagent는 `MemoryPropose`만 | §6.2, §6.10, §6.11, §6.12 |
-| Durable pointer | `sessions.compact_boundary_seq`와 singleton `dreaming_watermark`. 재시작은 이 행을 읽고 추론하지 않는다 | §2.4, §3.7, §6.6, §8.5 |
+| Durable pointer | `sessions.compact_boundary_seq`와 singleton `dreaming_watermark`. 재시작은 이 행을 읽고 추론하지 않는다. `summary_meta.compact_boundary_seq`는 같은 compaction 트랜잭션에서 맞추되 재구성 입력이 아니다 | §2.4, §3.7, §6.6, §8.5 |
 | failed retry | 런타임은 `failed`를 자동 retry하지 않는다. 소유자 retry는 새 `queued` 행과 새 `enqueue_seq`를 만든다 | §5.3 |
 | 페이지 실패 분리 | claim 원장·INDEX·LOG는 페이지와 분리 적용. 실패 페이지는 proposal. 구조 lint 실패 generation은 비활성, watermark 유지 | §6.6 |
-| recovery_wait 해제 | 명시적 recovery 명령 또는 해제를 명시한 소유자 메시지만 해제한다. 해제 전 일반 Main 대화, 새 도구, `Task`/`AskAgent` enqueue, 새 `MemoryCommit`은 허용한다. dispatch, inbox fork open, 중단 resume, 스케줄 Dreaming은 막는다 | §2.4 |
+| recovery_wait 해제 | 명시적 recovery 명령 또는 해제를 명시한 소유자 메시지만 해제한다. 해제 전 일반 Main 대화, 새 도구, `Task`/`AskAgent` enqueue, 새 `MemoryCommit`은 허용한다. 새 `AskAgent`는 송신 Fork를 열고 peer에 보낼 수 있다. dispatch, inbox fork open, 중단 resume, 스케줄 Dreaming, 보존된 wake citation의 새 Main 턴 시작은 막는다 | §2.4 |
 | LLM Wiki 접목 | 저널은 raw source, claim 원장은 사실 권위, Dreaming이 INDEX/LOG와 MVP 페이지를 컴파일한다. 질의의 암묵 쓰기는 proposal만. Main `MemoryCommit`만 명시 예외 | §6.2–§6.10 |
 
 ### 10.2 남은 조정 질문
@@ -3609,8 +3714,9 @@ Distributed scale 인수 기준:
 - 추적 파일에 원문 비밀 또는 OAuth token이 있으면 시작과 커밋을 거부한다.
 - SQLite가 WAL로 열리지 않으면 거부한다.
 - 시작 복구가 끝나면 중단 작업을 실행하지 않고 `recovery_wait`로 들어간다. 일반 소유자 대화만으로 `recovery_wait`를 해제하지 않는다.
-- 빈 DB의 첫 시작만 `sessions.compact_boundary_seq=0`과 `dreaming_watermark.seq=0` 행을 만든다. 이후 재시작은 그 행만 읽고, 마지막 `compaction_completed`나 `dreaming_runs`로 값을 추론하지 않는다.
+- 빈 DB의 첫 시작만 `sessions.compact_boundary_seq=0`과 `dreaming_watermark.seq=0` 행을 만든다. 이후 재시작은 `sessions.compact_boundary_seq`와 `dreaming_watermark`만 읽고, `summary_meta`, 마지막 `compaction_completed`, `dreaming_runs`로 값을 추론하지 않는다.
 - `tools.bash_default_timeout_ms`가 `0` 이하면 시작을 거부한다.
+- `mcp/servers.yaml`에 알 수 없는 `transport` 또는 중복 `name`이 있으면 시작을 거부한다. stdio는 `command`, HTTP는 `url`이 없으면 시작을 거부한다.
 
 ### 11.3 예시 에이전트 설정
 
