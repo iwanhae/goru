@@ -1500,7 +1500,7 @@ stateDiagram-v2
 
 ### 5.5 브라우저 워커
 
-`kind=browser` 태스크는 브라우저 워커를 사용한다. 자세한 모델은 §7에 있다. 태스크 관점의 계약만 적는다.
+브라우저 워커와 `kind=browser` 태스크는 v1이다. MVP는 브라우저 도구와 브라우저 워커를 넣지 않는다. 자세한 모델은 §7에 있다. 태스크 관점의 계약만 적는다.
 
 - 브라우저 워커는 에이전트 전용 프로필을 사용한다.
 - 로그인 세션은 태스크가 끝나도 프로필에 유지될 수 있다.
@@ -2084,7 +2084,7 @@ run_id: drm_01J
 watermark_before: 120
 watermark_after: 188
 generation: 4
-added: clm_decisions_a1b2, clm_systems_c3d4, clm_preferences_e5f6
+added: clm_decisions_a1b2c3d4e5f60718, clm_systems_b2c3d4e5f6071829, clm_preferences_c3d4e5f60718293a
 superseded: clm_decisions_1122334455667788
 pages: entities/goru.md, workstreams/stage1-design.md
 archived:
