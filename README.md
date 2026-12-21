@@ -12,7 +12,7 @@ GORU는 Go로 작성하는 자기 호스팅 분산 멀티에이전트 플랫폼�
 - **Main Session은 계속 대화하고, 무거운 작업은 `Task` 도구로 백그라운드 서브에이전트에 위임한다.** Main, Fork, Task는 같은 drain/step 루프를 쓴다. 도구 실패는 턴 실패가 아니라 tool result다. 서브에이전트는 같은 에이전트의 장기 메모리와 요약 메모리를 읽는다.
 - **세션 기록은 SQLite, 장기 메모리는 Markdown이다.** SQLite 저널이 raw source이고, claim 원장이 사실의 권위다. Dreaming이 대화를 claim과 `INDEX.md`/`LOG.md`, 필요한 컴파일 페이지로 통합한다. 각 에이전트 작업 디렉터리는 MCP 설정, skills, 장기 메모리를 함께 담는 전용 Git 저장소다. 공유 메모리 파일은 없다.
 - **에이전트 간 통신은 참여 에이전트의 Main Session fork로 수행한다.** 수신 fork는 상대 Main의 진행 중 턴을 중단하지 않는다. fork 컨텍스트는 compaction, 설정 가능한 recent window(기본 `8000` tokens), 장기 메모리 접근을 포함한다. 결과는 Main Session에 인용문으로 돌아온다.
-- **프로세스 재시작 뒤에는 중단된 작업을 자동으로 이어가지 않는다.** `recovery_wait`는 명시적 recovery 해제로만 풀린다. 일반 대화는 Main만 다시 연다. 대기 중인 백그라운드 태스크는 FIFO로만 시작한다. 태스크가 실패하면 자동 재시도 없이 Main에 실패만 알린다. `CancelTask`와 `StopAll`로 실행 중 작업을 취소할 수 있다. 취소는 열린 tool pair를 닫은 뒤 기록한다. 프로세스 간 통신은 gRPC다.
-- **MVP 모델 경로는 xAI Responses API다.** `POST /v1/responses`, `store: false`, encrypted reasoning을 저널 `provider_output_item`에 보존하고 다음 step에 수정 없이 다시 넣는다. skill은 목록만 컨텍스트에 두고 본문은 `Skill` 도구로 읽는다.
+- **프로세스 재시작 뒤에는 중단된 작업을 자동으로 이어가지 않는다.** `recovery_wait`는 명시적 recovery 해제로만 풀린다. 일반 대화는 Main을 다시 열고 새 도구와 `Task`/`AskAgent` enqueue를 허용하지만, queued dispatch와 중단 작업은 시작하지 않는다. 대기 중인 백그라운드 태스크는 FIFO로만 시작한다. 태스크가 실패하면 자동 재시도 없이 Main에 실패만 알린다. `CancelTask`와 `StopAll`로 실행 중 작업을 취소할 수 있다. 취소는 열린 tool pair를 닫은 뒤 기록한다. 프로세스 간 통신은 gRPC다.
+- **MVP 모델 경로는 xAI Responses API다.** `POST /v1/responses`, `store: false`, encrypted reasoning을 저널 `provider_output_item`에 보존한다. Main live tail, fork snapshot, Task `inherit_recent`는 같은 wire assembler로 이전 턴의 `provider_output_item` 원자 응답 그룹을 수정 없이 다시 넣는다. `assistant_message`는 감사 행이다. skill은 목록만 컨텍스트에 두고 본문은 `Skill` 도구로 읽는다.
 
 구현은 아직 시작하지 않았다. 아키텍처, 세션·메모리·협업 규칙, 패키지 레이아웃, 스키마, 로드맵은 설계 문서를 따른다.
