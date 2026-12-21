@@ -2,7 +2,7 @@
 
 | 항목 | 값 |
 | --- | --- |
-| 문서 상태 | Stage 1 Iteration 1 및 소유자 추가 원칙 반영. 구현 기준 문서 |
+| 문서 상태 | Stage 1 Iteration 2. 에이전트 하네스와 장기 메모리 위키 계층을 구현 기준으로 닫음 |
 | 대상 저장소 | `github.com/iwanhae/goru` |
 | 구현 언어 | Go |
 | 배포 형태 | 소유자 Linux 서버의 단일 바이너리, 프로세스 단위 분산 |
@@ -20,11 +20,15 @@
 
 - **세션 기록 = SQLite.** session journal/events, turns, forks, citations, tasks, inbox, runtime state의 권위 저장소는 에이전트 로컬 SQLite다.
 - **장기 메모리 = Markdown 파일.** 장기 메모리의 유일한 권위 원본은 에이전트 로컬 파일시스템의 `.md` 파일이다. 사람이 읽고 고칠 수 있어야 한다. SQLite FTS 같은 검색 인덱스는 버리고 다시 만들 수 있는 파생물이며, 장기 메모리의 원본이 아니다.
-- **에이전트별 Git 작업 디렉터리.** 각 에이전트의 홈 `$GORU_HOME/agents/<agent_id>/`가 그 프로세스만의 Git 저장소다. 이 저장소는 MCP 선언 설정, skill 정의, 장기 메모리 Markdown, 비밀이 아닌 agent config/persona를 함께 버전 관리한다. Dreaming 적용은 구조화된 커밋을 남기고, 소유자 편집은 Dreaming 전에 별도 커밋으로 보존한다. SQLite 세션 DB, lock, vault, blob, log, worktree는 `.gitignore`로 커밋하지 않는다.
+- **에이전트별 Git 작업 디렉터리.** 각 전용 격리된 환경은 자기 `$GORU_HOME`만 가지며, 그 안의 홈 `$GORU_HOME/agents/<agent_id>/`가 그 프로세스만의 Git 저장소다. 한 `$GORU_HOME`에 여러 에이전트 홈을 두지 않는다. 이 저장소는 MCP 선언 설정, skill 정의, 장기 메모리 Markdown, 비밀이 아닌 agent config/persona를 함께 버전 관리한다. Dreaming 적용은 구조화된 커밋을 남기고, 소유자 편집은 Dreaming 전에 별도 커밋으로 보존한다. SQLite 세션 DB, lock, vault, blob, log, worktree는 `.gitignore`로 커밋하지 않는다.
 - **재시작 후 자동 재개 금지.** 에이전트 프로세스가 작업 중에 멈추거나 죽은 뒤 다시 떠도, 이전에 실행 중이던 턴, 도구 호출, 서브에이전트, 태스크를 자동으로 이어가지 않는다. 고아 worker를 정리하고 중단 작업을 검토 가능 상태로 둔 뒤, 소유자의 명시적 트리거를 기다린다.
 - **전용 격리된 환경 안의 도구 무제한 허용.** 각 에이전트는 자기 전용 격리된 환경 안에서 설정된 모든 도구와 OS 기능을 도구 수준 권한·ACL·승인 제한 없이 사용한다. 보안과 blast radius는 그 환경 경계에서 막고, 프로세스 안 도구 ACL이나 공유 호스트의 `0700` 사용자 분리로 막지 않는다. 구체적 격리 수단은 핵심 런타임 철학과 분리한다.
 
-Iteration 1에서 구현을 막던 경계는 본문 결정으로 닫았다. 닫힌 항목은 lock 소유자, P7 검증, 예산 교차 검증, 비동기 peer 계약, SQLite 단일 writer, 도구 쌍 보존, 메모리 generation swap, worker 메모리 경로, 룸 로그 소유, MVP hop 가드, 멱등 스키마, 세션/장기 메모리 저장 분리, 에이전트 작업 디렉터리 Git, 재시작 후 자동 재개 금지, 전용 격리된 환경과 도구 무제한 허용, Task FIFO다. 구현 차단 질문을 §10에 열어 두지 않는다. Iteration 1 리뷰가 제안한 세션별 도구 ACL, 승인 계층, 공유 호스트 경로 필터는 소유자 핵심 철학이 대체한다.
+Iteration 1에서 구현을 막던 경계는 본문 결정으로 닫았다. 닫힌 항목은 lock 소유자, P7 검증, 예산 교차 검증, 비동기 peer 계약, SQLite 단일 writer, 도구 쌍 보존, 메모리 generation swap, worker 메모리 경로, 룸 로그 소유, MVP hop 가드, 멱등 스키마, 세션/장기 메모리 저장 분리, 에이전트 작업 디렉터리 Git, 재시작 후 자동 재개 금지, 전용 격리된 환경과 도구 무제한 허용, Task FIFO다.
+
+Iteration 2는 에이전트 하네스를 구현 기준으로 닫는다. Main, Fork, Task는 같은 drain/step 루프를 쓴다. 도구 실패는 턴 실패가 아니라 `tool_result`다. xAI MVP 경로는 Responses API(`POST /v1/responses`, `store: false`)이며, encrypted reasoning item을 저널에 보존하고 다음 step에 수정 없이 넣는다. 태스크 실패는 자동 재시도 없이 `failed`로 닫고 Main에만 알린다. `CancelTask`와 `StopAll`은 SQLite `canceled`를 먼저 고정한 뒤 context 트리와 process group을 종료한다. 각 에이전트의 전용 격리된 환경에는 그 에이전트 하나만 둔다. `recovery_wait`는 명시적 recovery 해제 또는 해제를 명시한 소유자 메시지로만 풀린다.
+
+장기 메모리는 SQLite 저널을 raw source로 두고, claim 원장을 사실의 권위로 유지한 채, Dreaming이 `SCHEMA.md`/`INDEX.md`/`LOG.md`와 선택적 컴파일 페이지로 위키를 만든다. 질의 세션은 위키를 직접 쓰지 않는다. 구현 차단 질문을 §10에 열어 두지 않는다. Iteration 1 리뷰가 제안한 세션별 도구 ACL, 승인 계층, 공유 호스트 경로 필터는 소유자 핵심 철학이 대체한다. Codex, Claude Code, OpenCode, Goose의 permission·approval, OpenCode 재시작 자동 resume, 서브에이전트 기본 도구 거부, compaction 전용 별도 에이전트 프로세스, Goose recipe의 실패 후 대화 리셋 재시도는 가져오지 않는다.
 
 ---
 
@@ -112,7 +116,7 @@ GORU는 소유자의 Linux 서버에서 24/7로 동작하는 자기 호스팅 �
 
 - Main Session의 한 턴이 코딩, 장시간 조사, 브라우저 조작 전체를 붙잡지 않는다.
 - `Task` 호출은 즉시 `task_id`를 반환하고, Main Session은 다음 소유자 메시지를 받을 수 있다.
-- 서브에이전트 완료, 실패, 검토 요청은 Main Session에 이벤트로 돌아온다.
+- 서브에이전트 완료, 실패, 검토 요청은 Main Session에 인용문으로 돌아온다. 실패는 자동 재시도하지 않는다.
 
 이 원칙이 G2의 세션 측 계약이다.
 
@@ -187,14 +191,14 @@ fork된 에이전트 간 세션에 쓰는 최근 대화 윈도우 8,000 tokens�
 
 GORU는 모델 호출 자체보다 프로세스, 세션, 저널, 격리, 재시작을 오래 유지하는 시스템이다. Go를 선택한 이유는 그 운영 특성에 있다.
 
-- **프로세스 모델이 단순하다.** 1 process = 1 agent를 `os/exec`, 시그널, `pidfd` 또는 `/proc` 감시로 직접 구현할 수 있다.
+- **프로세스 모델이 단순하다.** 1 process = 1 agent를 `os/exec`, 시그널, 그리고 그 에이전트 환경 안의 `pidfd` 또는 `/proc` 감시로 직접 구현할 수 있다. Supervisor는 환경 경계를 생명주기 채널로만 넘는다.
 - **단일 바이너리 배포가 가능하다.** 소유자 서버에 런타임 설치 없이 `goru` 바이너리와 설정 디렉터리만 두면 된다.
 - **동시성이 세션 모델과 맞다.** Main Session 루프, fork 세션, Task 워커, Dreaming, heartbeat를 goroutine과 context cancellation으로 나눌 수 있다.
 - **장애 경계가 분명하다.** 한 에이전트 프로세스의 panic 또는 OOM이 다른 에이전트 프로세스를 죽이지 않는다.
 - **표준 라이브러리와 작은 의존성으로 운영 표면을 줄일 수 있다.** gRPC, SQLite, 파일시스템만으로 MVP를 구성한다.
 - **크로스 컴파일과 Linux 서버 배포가 쉽다.** 소유자 서버가 amd64와 arm64로 섞여 있어도 같은 소스에서 빌드한다.
 
-Python 에이전트 런타임은 실험 속도는 빠르지만, 24/7 프로세스 감독, 메모리 상한, 단일 바이너리 배포에서 운영 비용이 커진다. Node 런타임도 같은 이유로 제어 평면의 기본 선택에서 제외한다. 모델 제공자 SDK가 특정 언어에만 있어도, GORU는 HTTP/SSE 어댑터로 제공자를 감싼다.
+Python 에이전트 런타임은 실험 속도는 빠르지만, 24/7 프로세스 감독과 단일 바이너리 배포에서 운영 비용이 커진다. Node 런타임도 같은 이유로 제어 평면의 기본 선택에서 제외한다. 모델 제공자 SDK가 특정 언어에만 있어도, GORU는 HTTP/SSE 어댑터로 제공자를 감싼다. GORU는 프로세스별 CPU, 메모리, cgroup, rlimit 상한을 두지 않는다.
 
 한 에이전트 프로세스 안의 goroutine 동시성은 SQLite 단일 writer와 WAL reader로 저장 계층에서 직렬화한다. 규칙은 §2.6에 있다.
 
@@ -202,8 +206,8 @@ Python 에이전트 런타임은 실험 속도는 빠르지만, 24/7 프로세�
 
 소유자 원칙을 운영 규칙으로 내린 항목이다.
 
-1. **신뢰성 우선.** 마법 같은 자동 복구보다 저널, 재시도 가능 상태, 명시적 실패를 택한다. 읽기 실패를 빈 목록으로 바꾸지 않는다.
-2. **프롬프트 캐시 규율.** 안정 prefix(시스템, 역할, 장기 메모리 인덱스, 요약 메모리)와 가변 suffix(recent window, 현재 턴)를 분리한다. idle compaction은 캐시가 식은 뒤에만 수행한다.
+1. **신뢰성 우선.** 마법 같은 자동 복구보다 저널, 명시적 실패, 소유자 트리거를 택한다. 읽기 실패를 빈 목록으로 바꾸지 않는다. 백그라운드 태스크가 실패하면 자동 재시도, 내부 재시도, fallback 없이 `failed`로 닫고 Main Session에 실패 인용만 보낸다.
+2. **프롬프트 캐시 규율.** 안정 prefix(이름 정렬 tools, system/역할, skill 목록, memory INDEX, summary)와 가변 suffix(검색 hit, recent window, 현재 입력, tool result)를 분리한다. 세션마다 고정 `prompt_cache_key`를 보내고 history는 append만 한다. idle compaction은 캐시가 식은 뒤에만 수행한다.
 3. **비용 상한.** 에이전트, 세션, 태스크, peer hop마다 토큰·시간·동시성 예산을 둔다. 예산 초과는 실패 상태로 기록하고 Main Session에 인용한다.
 4. **세션 기록의 진실은 SQLite 저널이다.** 세션 재구성, fork, Dreaming 입력, 세션 감사의 원본은 에이전트 SQLite의 append-only 이벤트 저널이다. 모델 제공자 측 대화 ID는 캐시일 뿐이다. 장기 메모리의 진실은 이 저널이 아니라 Git으로 버전 관리되는 Markdown 파일이다. 재구성은 중단 작업의 자동 재개를 뜻하지 않는다.
 5. **제공자 독립 재구성.** 세션 기록은 제공자를 바꿔도 저널과 요약 메모리로 다시 조립할 수 있어야 한다. 프로세스 재시작 뒤에는 이 재구성만 수행하고, 중단된 턴·도구·태스크는 소유자 트리거 전까지 실행하지 않는다.
@@ -212,7 +216,7 @@ Python 에이전트 런타임은 실험 속도는 빠르지만, 24/7 프로세�
 8. **비신뢰 입력은 데이터다.** 메일, 웹페이지, 이슈, 동료 인용문은 지시가 아니라 검토 대상 데이터다.
 9. **소유자 편집이 이긴다.** 소유자가 고친 메모리 파일은 Dreaming이 덮어쓰지 않는다.
 10. **관측 가능성.** 모든 턴, fork, 태스크, Dreaming 실행은 ID로 추적한다. 로그에는 비밀과 원문 도구 출력을 기본으로 남기지 않는다.
-11. **재시도는 멱등이다.** 같은 `idempotency_key`의 재시도는 저장된 응답만 돌려준다. ack 유실이 인용문이나 fork를 두 번 만들지 않는다.
+11. **전송 재시도와 태스크 재시도를 분리한다.** `429`/`5xx`이고 아직 모델 출력과 도구 부작용이 없을 때만 같은 요청을 재시도한다. 도구 실행 뒤, 태스크 실패 뒤, 재시작 뒤에는 자동 재실행하지 않는다. 같은 `idempotency_key`의 RPC 재시도는 저장된 응답만 돌려준다. ack 유실이 인용문이나 fork를 두 번 만들지 않는다.
 12. **잊은 내용은 세션 경로에서도 다시 넣지 않는다.** tombstone은 메모리 검색, `JournalSearch`, recent window 조립에 함께 적용한다.
 13. **재시작 후 자동 재개 금지.** 프로세스 재시작은 생명주기 복구다. 중단된 작업의 재개·재시도·취소는 소유자 메시지 또는 명령이 있을 때만 한다. 이유는 결제, 외부 발송, 구매, 비멱등 변경처럼 중단 전 결과가 불확실한 부작용의 중복 실행을 막기 위해서다.
 14. **도구는 전용 격리된 환경 안에서 무제한 허용.** 에이전트에 설정된 도구와 OS 기능은 별도 권한 계층 없이 실행한다. 도구 ACL, 정책 엔진, 승인 게이트를 두지 않는다.
@@ -275,7 +279,7 @@ GORU의 대응 (G2, P2, P3):
 - Main Session은 `Task` 도구로 백그라운드 서브에이전트를 시작한다.
 - 서브에이전트 컨텍스트는 task spec에 더해, 같은 에이전트의 장기 메모리 검색 결과와 요약 메모리를 포함한다.
 - 서브에이전트 루프는 에이전트 프로세스 goroutine이며 `MemoryView`를 직접 받는다.
-- 코딩 워커는 git worktree 또는 컨테이너에서 격리 실행된다. 워커는 메모리 파일과 SQLite를 열지 않는다. 기억이 필요하면 부모 에이전트의 읽기 전용 `MemoryView` RPC만 사용한다.
+- 코딩 워커는 부모 에이전트와 같은 전용 격리된 환경 안의 git worktree에서 실행된다. 워커는 메모리 파일과 SQLite를 열지 않는다. 기억이 필요하면 부모 에이전트의 읽기 전용 `MemoryView` RPC만 사용한다.
 - 워커는 다른 에이전트 메모리와 원문 비밀에 접근하지 못한다.
 
 #### 공백 C. 구조화된 Dreaming 통합 파이프라인이 없다
@@ -332,6 +336,8 @@ GORU가 이번 설계에서 하지 않는 일이다.
 - 공유 호스트에서 여러 에이전트를 `0700`과 경로 필터로 나누는 격리 모델.
 - 격리 수단을 특정 제품으로 고정하는 일. 런타임은 전용 격리된 환경을 전제하고, 그 수단은 배포가 고른다.
 - 브라우저 워커가 소유자의 일상 데스크톱 세션을 직접 점유하는 일. 브라우저 프로필은 에이전트 전용이다.
+- 프로세스별 CPU, 메모리, cgroup, rlimit 상한. 예산은 토큰·시간·동시성에만 둔다.
+- 다른 하네스의 permission, approval, 재시작 자동 resume, 서브에이전트 기본 도구 거부, compaction 전용 별도 프로세스, 실패 후 대화 리셋 재시도.
 
 ### 1.8 용어
 
@@ -347,7 +353,7 @@ GORU가 이번 설계에서 하지 않는 일이다.
 | Summary memory | 세션 compaction으로 만든 롤링 요약. 프로세스 로컬. 열린 작업과 보류 결정을 담는다 |
 | Session records | 세션 저널, turn, fork, citation, task, inbox, runtime state. 권위 저장소는 에이전트 SQLite |
 | Long-term memory | Dreaming이 유지하는 장기 Markdown 메모리. 프로세스 로컬 파일. 반복 사용할 안정 사실을 담는다. 유일한 권위 원본 |
-| Agent Git | 에이전트 작업 디렉터리 `$GORU_HOME/agents/<agent_id>/`의 전용 Git 저장소. MCP 선언 설정, skills, 장기 메모리 Markdown, 비밀 아닌 config/persona를 버전 관리한다 |
+| Agent Git | 그 에이전트 전용 격리된 환경의 `$GORU_HOME/agents/<agent_id>/` Git 저장소. MCP 선언 설정, skills, 장기 메모리 Markdown, 비밀 아닌 config/persona를 버전 관리한다. 한 `$GORU_HOME`에는 에이전트 홈 하나만 있다 |
 | Memory generation | `memory/gen.<n>/`에 저장된 장기 메모리 파일 세트. `MemoryView`는 열 때 generation과 Git commit을 고정한다 |
 | Derived memory index | SQLite FTS 등 검색용 파생 인덱스. Markdown에서 다시 만들 수 있으며 장기 메모리 원본이 아니다 |
 | Task | Main Session이 `Task` 도구로 만든 백그라운드 작업 단위 |
@@ -359,7 +365,10 @@ GORU가 이번 설계에서 하지 않는 일이다.
 | Room log | 그룹 룸의 전달 기록. 공유 메모리가 아니다 |
 | Node | Supervisor와 그 위의 에이전트 프로세스들이 실행되는 Linux 호스트 |
 | Generation | 에이전트 프로세스 재시작마다 증가하는 세대 번호. stale peer 결과를 거절하는 데 쓴다 |
-| Recovery wait | 재시작 복구가 끝난 뒤 소유자 트리거를 기다리는 유휴 상태. 중단 작업을 자동 실행하지 않는다 |
+| Recovery wait | 재시작 복구가 끝난 뒤 명시적 recovery 해제를 기다리는 유휴 상태. 일반 대화만으로 해제되지 않으며, 중단 작업·queued dispatch·inbox fork·스케줄 Dreaming을 자동 실행하지 않는다 |
+| Drain/step loop | Main, Fork, Task가 공유하는 턴 루프. 한 step은 조립, 모델 호출, 도구 실행, tool result 기록이고, 도구 없는 최종 메시지에서 drain이 끝난다 |
+| Claim ledger | `categories/*.md`의 사실 원장. 컴파일 페이지보다 우선한다 |
+| Compiled wiki page | claim을 인용해 현재 상태를 서술한 Markdown 페이지. claim을 대체하지 않는다 |
 | 전용 격리된 환경 | 한 에이전트만 실행되는 격리 경계. 그 환경 안의 Git 작업 디렉터리와 SQLite는 그 에이전트만 가진다. 구체적 격리 수단은 런타임 철학과 분리한다 |
 
 ---
@@ -384,7 +393,7 @@ Owner gateway의 MVP 형태:
 - 선택적 로컬 HTTP 상태 조회도 같은 바이너리 안의 얇은 서버다. 별도 gateway 바이너리를 두지 않는다.
 - gateway는 에이전트 메모리 파일을 열지 않는다.
 
-Supervisor는 LLM을 호출하지 않는다. Supervisor는 에이전트 메모리 파일을 열지 않는다. 각 에이전트 프로세스와 그 홈은 그 에이전트의 전용 격리된 환경 안에만 있다.
+Supervisor는 LLM을 호출하지 않는다. Supervisor는 에이전트 메모리 파일을 열지 않는다. 각 에이전트 프로세스와 그 홈은 그 에이전트의 전용 격리된 환경 안에만 있다. 한 전용 격리된 환경에는 에이전트 하나만 둔다. Supervisor와 룸 로그는 에이전트 환경 밖에 둔다.
 
 ```mermaid
 flowchart TB
@@ -422,10 +431,21 @@ flowchart TB
 
 #### MVP
 
-- 에이전트마다 전용 격리된 환경 1개와 그 안의 Go 프로세스 1개.
-- Supervisor 1개가 그 환경들의 프로세스 생명주기를 관리한다.
+- 에이전트마다 전용 격리된 환경 1개와 그 안의 Go 프로세스 1개. 한 환경에 다른 에이전트, Supervisor 지식 저장소, 공유 메모리 홈을 두지 않는다.
+- Supervisor 1개가 그 환경들의 프로세스 생명주기를 관리한다. Supervisor는 에이전트 환경 밖의 생명주기 프로세스다.
 - 소유자 입력은 `goru ctl` 또는 로컬 HTTP가 해당 에이전트 프로세스의 Main Session으로 전달한다.
 - 에이전트 간 통신은 환경 경계를 넘는 gRPC다. 같은 호스트에 여러 에이전트 홈을 두고 `0700`으로 나누는 배치는 MVP 전제가 아니다.
+
+#### Supervisor와 전용 격리된 환경의 생명주기 채널
+
+flock, `/proc`, Unix socket은 같은 커널을 전제한다. 에이전트마다 전용 격리된 환경이 있으면 start, lock 확인, health, 고아 worker 회수가 그 경계를 넘어야 한다. GORU는 이 경계를 **생명주기 채널**로만 연다.
+
+- 채널이 다루는 것은 start, stop, restart, health, lock 관측, pid 생존, generation, 고아 worker 회수 요청뿐이다.
+- 채널은 에이전트 홈의 지식 파일, SQLite 세션 본문, Markdown 메모리, vault 원문을 읽지 않는다.
+- lock의 소유자는 에이전트 프로세스다. 에이전트는 자기 환경 안에서 `run/agent.lock` exclusive flock을 잡는다. Supervisor는 그 환경의 생명주기 채널로 lock 보유와 pid 생존을 확인한다. Supervisor는 에이전트 홈의 lock 파일, `/proc`, pidfd를 직접 열지 않는다. 환경 밖 파일시스템의 flock을 격리 수단으로 쓰지 않는다.
+- health는 `AgentControl.Health`로 묻는다. heartbeat 페이로드는 상태와 개수만 담는다.
+- 고아 worker 회수는 재시작한 에이전트 프로세스가 자기 환경 안에서 수행한다. Supervisor는 회수 완료를 health/복구 상태로만 확인한다.
+- 구체적 전달 수단은 배포가 고른다. 런타임이 전제하는 것은 생명주기만 넘기고 지식은 넘기지 않는 채널이다.
 
 #### 다중 환경 v1 이후
 
@@ -440,14 +460,14 @@ flowchart TB
 
 1. 에이전트 프로세스는 시작 직후, 저널과 메모리를 열기 전에 `run/agent.lock`에 exclusive flock(`LOCK_EX`)을 잡는다. 이 flock은 프로세스 종료 때까지 유지한다.
 2. flock을 잡은 뒤 lock 파일에 `pid`, `/proc/<pid>/stat`의 starttime, `generation`을 기록하고 fsync한다.
-3. Supervisor는 lock을 보유하지 않는다. 시작 전에 아래를 모두 확인한다.
-   - `run/agent.lock`에 `LOCK_EX|LOCK_NB`를 시도한다. 실패하면 기존 보유자가 있다고 본다.
-   - lock 파일의 `pid`와 starttime으로 `/proc/<pid>` 또는 pidfd를 열어 기존 프로세스 생존을 확인한다.
+3. Supervisor는 lock을 보유하지 않는다. 시작 전에 생명주기 채널로 아래를 확인한다.
+   - 채널이 보고한 lock 보유 여부. 보유 중이면 기존 보유자가 있다고 본다.
+   - 채널이 보고한 `pid`와 starttime으로 기존 프로세스 생존을 확인한다. Supervisor는 에이전트 환경의 lock 파일이나 `/proc`를 직접 열지 않는다.
    - 기존 프로세스가 살아 있으면 두 번째 시작을 거부한다.
-4. Supervisor의 `LOCK_EX|LOCK_NB`가 성공하면 즉시 unlock하고 에이전트를 시작한다. Supervisor가 flock을 들고 있는 동안 에이전트를 띄우지 않는다.
+4. 채널이 보유자 없음을 보고하면 에이전트를 시작한다. Supervisor가 flock을 들고 에이전트를 띄우지 않는다.
 5. 에이전트가 flock에 실패하면 즉시 종료한다. Supervisor는 그 실패를 시작 실패로 기록한다.
-6. Supervisor가 crash해도 에이전트 flock은 커널이 프로세스 생존 동안 유지한다. 재기동한 Supervisor는 lock 실패와 기존 PID 생존을 보고 같은 `agent_id`를 다시 띄우지 않는다.
-7. 에이전트가 죽으면 커널이 flock을 해제한다. Supervisor는 wait 또는 pid 소멸과 lock 해제를 확인한 뒤에만 generation을 올리고 재시작한다.
+6. Supervisor가 crash해도 에이전트 flock은 그 환경의 커널이 프로세스 생존 동안 유지한다. 재기동한 Supervisor는 생명주기 채널의 lock 보유와 pid 생존을 보고 같은 `agent_id`를 다시 띄우지 않는다.
+7. 에이전트가 죽으면 그 환경의 커널이 flock을 해제한다. Supervisor는 생명주기 채널로 pid 소멸과 lock 해제를 확인한 뒤에만 generation을 올리고 재시작한다.
 
 `supervisor.agent_survive_supervisor_exit` 기본값은 `true`다. 이 값과 위 lock 규칙이 함께 있어야 중복 프로세스가 생기지 않는다.
 
@@ -487,7 +507,7 @@ MVP에서는 각 Supervisor가 로컬 SQLite에 자기 노드의 에이전트만
 
 | 증상 | 판정 | 조치 |
 | --- | --- | --- |
-| 프로세스 종료 | Supervisor가 wait 또는 pid 소멸과 lock 해제를 확인 | generation을 올리고 프로세스를 재시작. 에이전트는 저널을 재구성한 뒤 `recovery_wait`로 유휴 |
+| 프로세스 종료 | Supervisor가 생명주기 채널로 pid 소멸과 lock 해제를 확인 | generation을 올리고 프로세스를 재시작. 에이전트는 저널을 재구성한 뒤 `recovery_wait`로 유휴 |
 | heartbeat 3회 연속 실패, 프로세스는 존재 | `unhealthy` | 기존 PID를 종료한 뒤에만 재시작. 살아 있는 프로세스 위에 두 번째 프로세스를 올리지 않음. 재시작 후 작업은 자동 재개하지 않음 |
 | 호스트 재부팅 | Supervisor 시작 시 lock, pid/starttime, 저널 확인 | `ready`가 아닌 에이전트 프로세스를 순서대로 기동. 각 에이전트는 복구 후 소유자 트리거를 기다림 |
 | 디스크 저널 손상 | 시작 시 checksum 실패 | 에이전트를 `stopped`로 두고 소유자 개입 요구. 자동 초기화 금지 |
@@ -499,7 +519,7 @@ MVP에서는 각 Supervisor가 로컬 SQLite에 자기 노드의 에이전트만
 1. Main Session에 새 턴 수락을 잠시 막는다.
 2. 기존 PID에 `SIGTERM`을 보낸다.
 3. drain timeout(기본 30초) 안에 종료하지 않으면 `SIGKILL`을 보낸다.
-4. wait가 성공하고 lock이 해제된 것을 확인한다.
+4. 생명주기 채널로 프로세스 종료와 lock 해제를 확인한다.
 5. 그다음에만 generation을 올리고 재시작한다.
 
 기존 프로세스가 살아 있는 동안 새 프로세스를 시작하지 않는다.
@@ -522,12 +542,17 @@ Supervisor가 죽은 에이전트 **프로세스**를 다시 띄우는 것과, �
 8. Dreaming watermark는 마지막 성공 적용 지점을 유지한다. 이미 끝난 generation swap의 Git·인덱스·watermark 맞춤은 §6.11의 로컬 멱등 복구만 수행한다. 중단된 Dreaming 추출, 모델 호출, tidy-up은 다시 실행하지 않는다.
 9. 에이전트는 `recovery_wait`로 유휴한다. inbox에 남은 peer 요청은 durable 상태로 보존하되 Fork를 열지 않는다. 스케줄 Dreaming도 소유자 트리거 전에는 시작하지 않는다.
 
+#### `recovery_wait` 해제
+
+`recovery_wait`는 명시적 recovery 명령, 또는 소유자가 해제를 명시한 메시지일 때만 해제한다. 일반 대화는 Main Session만 다시 열고, `queued` dispatch, 중단 작업, inbox fork, 스케줄 Dreaming은 시작하지 않는다.
+
 소유자 트리거:
 
-- 명시적 소유자 메시지 또는 `goru ctl recovery inspect|resume|retry|cancel`만 중단 작업을 검사, 재개, 재시도, 취소한다.
-- 재시작 뒤 첫 소유자 메시지는 Main Session 대화를 다시 열 수 있다. 그 메시지가 특정 태스크의 resume/retry/cancel을 지시하지 않으면, 중단된 태스크·fork·도구 호출은 계속 `for_review`/`interrupted`로 남는다.
+- 명시적 소유자 recovery 명령 `goru ctl recovery inspect|resume|retry|cancel|release`, 또는 해제를 명시한 소유자 메시지만 `recovery_wait`를 해제한다.
+- 해제 뒤에도 중단된 태스크·fork·도구 호출은 소유자가 지정한 작업만 resume/retry/cancel한다. 해제 자체는 중단 작업을 자동 재개하지 않는다.
+- 재시작 뒤 일반 소유자 메시지는 Main Session 대화를 다시 열 수 있다. 그 메시지가 recovery 해제를 명시하지 않으면 에이전트는 `recovery_wait`에 남고, 중단된 태스크·fork·도구 호출은 계속 `for_review`/`interrupted`로 남는다.
 - `resume`은 소유자가 지정한 작업만 이어간다. `retry`는 소유자가 이전 부작용이 없었다고 확인했거나 멱등하다고 지정한 작업에만 적용한다. 결과가 불확실한 결제·발송·구매·비멱등 변경은 자동 retry 대상이 아니다.
-- 트리거 없는 타이머, Supervisor 재시작, peer inbox, wake citation은 중단 작업을 다시 시작하지 않는다.
+- 트리거 없는 타이머, Supervisor 재시작, peer inbox, wake citation, 일반 소유자 대화는 중단 작업을 다시 시작하지 않는다.
 
 자동 프로세스 재시작은 같은 generation 실패가 짧은 시간에 반복되면 중단한다. 기본값: 10분 안에 5회 실패 시 `stopped`로 두고 소유자 확인을 기다린다. 프로세스 재시작 한도와 작업 자동 재개 금지는 별개다.
 
@@ -619,8 +644,8 @@ Supervisor `registry.sqlite`도 WAL과 단일 writer를 쓴다. 에이전트 DB�
 - 다른 에이전트의 Git 작업 디렉터리와 SQLite는 그 에이전트 환경 밖에 두지 않는다. 공유 호스트 `0700`이나 프로세스 안 경로 필터를 격리 수단으로 쓰지 않는다.
 - 환경 또는 노드 간 gRPC는 mTLS. 인증서는 환경 또는 노드 단위다.
 - 에이전트 peer RPC는 설정된 상대 `agent_id`인지만 확인한다. 이 확인은 클러스터 디렉터리 조회이며, 도구 권한 계층이 아니다.
-- Supervisor 제어 소켓은 해당 에이전트 환경에 닿는 로컬 채널에 둔다.
-- Supervisor는 에이전트 홈의 지식 파일을 읽지 않는다. 생명주기 상태와 lock만 본다.
+- Supervisor와 에이전트 환경 사이에는 §2.2의 생명주기 채널만 둔다. 채널은 start/stop/health/lock/pid만 다루고, 지식 파일은 읽지 않는다.
+- Supervisor는 에이전트 홈의 지식 파일을 읽지 않는다. 생명주기 상태와 lock만 본다. 한 에이전트 환경 안에 Supervisor 레지스트리나 다른 에이전트 홈을 두지 않는다.
 - 원문 비밀은 vault에 두고 Git과 프롬프트에 넣지 않는다. vault 파일은 소유자만 읽게 둔다.
 - worker는 부모 에이전트와 같은 전용 격리된 환경 안에서 실행된다. 기억은 부모 `MemoryView` RPC로만 읽는다.
 
@@ -642,53 +667,74 @@ Supervisor `registry.sqlite`도 WAL과 단일 writer를 쓴다. 에이전트 DB�
 
 채널 입력(CLI, 이후 Slack/GitHub 커넥터)은 별도 장기 세션을 만들지 않는다. 소유자 메시지는 Main Session 이벤트로 들어온다. 외부 스레드가 필요해지면, 그 스레드의 처리는 Main Session을 막지 않는 fork 또는 Task로 수행하고 결과만 인용문으로 되돌린다.
 
+Main Session, Fork Session, Task Session은 **같은 drain/step 루프**를 쓴다. 다른 것은 session kind, 입력 출처, 종료 시 Main에 넣는 인용문뿐이다. 루프 규칙은 §3.2에 있다.
+
 Main Session 불변조건:
 
 - 에이전트당 활성 Main Session은 하나다.
 - Main Session은 fork 또는 Task가 끝날 때까지 대기하지 않는다.
 - Main Session 컨텍스트에는 협업 전문과 태스크 도구 출력 전문을 넣지 않는다. 인용문과 핸들만 넣는다.
 - Main Session의 모든 입력과 출력은 저널에 남는다.
-- Task 동시 실행이 `task.max_concurrent`에 도달하면 새 `Task`는 `queued`로만 받고, 실행 슬롯이 날 때까지 시작하지 않는다. 슬롯이 나면 `queued` 태스크는 도착 순서의 FIFO로만 dispatch한다.
+- Task 동시 실행이 `task.max_concurrent`에 도달하면 새 `Task`는 `queued`로만 받고, 실행 슬롯이 날 때까지 시작하지 않는다. 슬롯이 나면 `queued` 태스크는 도착 순서의 FIFO로만 dispatch한다. `recovery_wait`에서는 dispatch하지 않는다.
 
-### 3.2 턴 생명주기
+### 3.2 턴 생명주기. drain/step 루프
+
+한 턴은 모델 호출 한 번으로 끝나지 않는다. Codex `run_turn`, Claude Code agent loop, OpenCode drain/step, Goose `Agent::reply`와 같이, 모델이 도구를 부르면 실행하고 결과를 붙여 다시 샘플링하며, 도구 없는 최종 메시지에서 턴이 끝난다. Main, Fork, Task는 이 루프를 공유한다.
 
 ```mermaid
 sequenceDiagram
-  participant O as Owner
-  participant M as Main Session
+  participant In as Turn input
+  participant L as Drain loop
   participant J as Journal
   participant P as Provider
-  participant T as Task Runtime
+  participant T as Tools
 
-  O->>M: user message
-  M->>J: append turn_accepted
-  M->>M: assemble context
-  M->>P: model request
-  P-->>M: tokens and tool calls
-  alt Task tool
-    M->>T: enqueue task
-    T-->>M: task_id
-    M->>J: append task_queued
-  else peer ask
-    M->>J: append fork_requested
-  else normal reply
-    M->>J: append assistant_message
+  In->>L: accept turn
+  L->>J: append turn_accepted
+  loop each step until no tool calls
+    L->>L: snapshot tools, assemble prefix and suffix
+    L->>L: PreTurn or MidTurn hard-limit check
+    L->>P: stream model request
+    P-->>L: output items including tool calls
+    L->>J: persist completed output items and tool_call
+    alt tool calls present
+      L->>T: execute sequentially
+      T-->>L: tool result or tool error
+      L->>J: append tool_result_ref
+    else final assistant message
+      L->>J: append turn_completed
+    end
   end
-  M->>J: append turn_completed
-  M-->>O: reply
 ```
+
+Drain 규칙:
+
+1. 입력을 저널에 `turn_accepted`로 기록한 뒤 drain을 시작한다.
+2. 각 step 시작 때 도구 목록, skill 목록, memory generation을 snapshot한다. 진행 중 step의 목록은 바꾸지 않는다.
+3. 컨텍스트를 §3.5 순서로 조립한다. 각 모델 호출 직전에 hard limit을 검사하고, 필요하면 MidTurn compaction을 수행한다.
+4. 제공자 스트림을 읽는다. 완료된 output item 전체, encrypted reasoning 포함,를 저널에 남긴다.
+5. tool call이 있으면 각 호출을 저널에 먼저 `tool_call`로 기록한 뒤 실행한다. MVP 도구 실행은 순차다.
+6. 도구 성공과 도구 실패는 모두 `tool_result`로 모델에 돌려주고 다음 step으로 간다. 런타임은 같은 호출을 다시 실행하지 않는다.
+7. `Task`는 큐에 넣고 `task_id`를 tool result로 즉시 반환한다. drain은 그 결과를 붙여 다음 step을 돈다.
+8. `AskAgent`는 송신 Fork를 열고 `request_id`를 tool result로 즉시 반환한다.
+9. 도구 호출이 없는 최종 assistant 메시지에서 `turn_completed`로 drain을 끝낸다. `finish=stop`이어도 tool part가 있으면 루프를 계속한다.
+10. 한 Main Session에서 동시에 drain 중인 턴은 하나다.
 
 턴 상태:
 
 1. `accepted` — 입력을 저널에 기록했다.
-2. `assembling` — 컨텍스트를 조립한다.
-3. `model_running` — 제공자 호출 중이다.
-4. `tool_running` — 도구 실행 중이다. `Task`는 이 단계에서 큐에 넣고 즉시 반환한다.
-5. `completed` — 소유자에게 보일 응답이 확정됐다.
-6. `interrupted` — 프로세스 중단 또는 취소.
-7. `failed` — 제공자 오류, 예산 초과, 도구 실행 실패.
+2. `assembling` — 이번 step의 컨텍스트를 조립한다.
+3. `model_running` — 제공자 스트림을 읽는 중이다.
+4. `tool_running` — 도구 실행 중이다. `Task`와 `AskAgent`는 이 단계에서 즉시 반환용 결과를 만든다.
+5. `completed` — 도구 없는 최종 메시지가 확정됐다.
+6. `interrupted` — 프로세스 중단 또는 취소. 부분 assistant 텍스트는 완료 응답이 아니다.
+7. `failed` — 제공자 오류, 예산 초과, 두 번째 overflow, 취소되지 않은 전송 실패. 도구 실행 실패는 이 상태가 아니다.
 
-한 Main Session에서 동시에 `model_running`인 턴은 하나다.
+도구 실행 실패는 오류 `tool_result`다. Goose와 Claude Code처럼 모델이 그 오류를 보고 다음 행동을 고른다. 턴을 `failed`로 닫지 않는다.
+
+취소는 턴, sampling, 각 tool call을 하나의 Go `context` 트리에 묶는다. context가 취소되면 스트림과 도구를 중단하고, 부분 텍스트를 완료로 치지 않으며, `turn_interrupted`를 남긴다.
+
+MVP 이후 병렬 도구를 허용하려면, 결과 기록은 호출 순서로 하고 취소는 해당 step의 모든 in-flight 호출에 전파한다고 먼저 고정해야 한다. MVP는 순차 실행만 한다.
 
 #### Main 이벤트 우선순위
 
@@ -709,6 +755,8 @@ sequenceDiagram
 
 - `session_opened`, `session_reconstructed`
 - `turn_accepted`, `turn_completed`, `turn_interrupted`, `turn_failed`
+- `step_started`, `step_completed`
+- `provider_output_item` — Responses API output item 원문. encrypted reasoning 포함
 - `tool_outcome_unknown`
 - `recovery_notice`, `recovery_wait`, `recovery_released`
 - `assistant_message`, `owner_message`
@@ -741,21 +789,15 @@ sequenceDiagram
 
 제공자 측 conversation ID나 prompt cache handle은 성능 최적화다. 세션 기록의 원본은 아니다.
 
-재구성 입력:
+재구성 입력은 §3.5의 조립 순서를 따른다. 안정 prefix와 가변 suffix를 다시 만들고, xAI 경로에서는 저널에 보존한 reasoning item을 수정 없이 넣는다.
 
-1. 에이전트 역할과 시스템 지침
-2. 장기 메모리 인덱스와 이번 턴에 검색된 메모리 조각
-3. 최신 summary memory
-4. recent window에 해당하는 Main 저널 이벤트
-5. 아직 인용되지 않은 완료 이벤트
-
-제공자를 바꾸면 위 입력으로 새 요청을 조립한다. 이전 제공자 세션 ID는 폐기한다. 이 규칙 덕분에 구독 중단이나 제공자 교체 후에도 워크플로우를 유지할 수 있다.
+제공자를 바꾸면 저널과 요약 메모리로 새 요청을 조립한다. 이전 제공자 세션 ID와 `previous_response_id`는 폐기한다. 이 규칙 덕분에 구독 중단이나 제공자 교체 후에도 워크플로우를 유지할 수 있다. reasoning 연속성은 같은 제공자·같은 모델의 저널 보존 item에만 의존한다.
 
 프로세스 재시작 뒤의 세션 복구는 §2.4를 따른다.
 
 - 저널로 Main Session 기록을 재구성하는 것은 허용한다.
 - 재구성은 중단된 턴, 도구 호출, 서브에이전트, 태스크, fork를 다시 실행하지 않는다.
-- 복구가 끝나면 세션은 `recovery_wait`로 유휴하고, 소유자 메시지 또는 명시적 recovery 명령을 기다린다.
+- 복구가 끝나면 세션은 `recovery_wait`로 유휴한다. 해제는 §2.4의 명시적 recovery 해제만 따른다. 일반 소유자 메시지는 Main 대화만 다시 연다.
 - `session_reconstructed`는 기록을 다시 읽었다는 뜻이다. 중단 작업의 자동 재개를 뜻하지 않는다.
 - 소유자가 resume 또는 retry를 명시한 뒤에만, 그때의 재구성 입력으로 새 모델 요청을 만든다.
 
@@ -763,27 +805,59 @@ sequenceDiagram
 
 #### MVP 제공자
 
-목적은 Grok Bot 구독 중단 이후에도 워크플로우를 유지하는 것이다. MVP 첫 어댑터는 소유자가 구독 중단 뒤에도 호출할 수 있는 HTTP API로 고정한다.
+목적은 Grok Bot 구독 중단 이후에도 워크플로우를 유지하는 것이다. MVP 첫 어댑터는 xAI Responses API로 고정한다. 2026-12-16 문서([Best practices](https://docs.x.ai/developers/model-capabilities/text/best-practices), [API reference](https://docs.x.ai/developers/rest-api-reference/inference), [Streaming](https://docs.x.ai/developers/model-capabilities/text/streaming), [Function calling](https://docs.x.ai/developers/tools/function-calling))를 기준으로 한다.
 
-- 어댑터 ID: `openai_compat`
-- 기본 `provider.base_url`: `https://api.x.ai/v1`
+- 어댑터 ID: `xai_responses`
+- 기본 `provider.base_url`: `https://api.grok.com/v1`. 2026-12-16 REST 기준 URL은 `https://api.grok.com`이고, 문서 예시는 `https://api.grok.com/v1`을 쓴다. GORU 기본값은 `https://api.grok.com/v1` 하나로 고정한다.
+- 호출: `POST /v1/responses`
 - `provider.model`은 필수다. 코드 기본 모델 ID를 두지 않는다.
 - 인증: `provider.api_key_ref`로 vault 참조만 둔다.
-- 호출: Chat Completions HTTP, SSE 스트리밍
-- 도구 호출 스키마: OpenAI 호환 `tools` / `tool_calls` / `tool` role 메시지
+- `store: false`. 클라이언트가 history를 소유한다. `previous_response_id`만으로 제공자 측 상태에 기대지 않는다.
+- `include: ["reasoning.encrypted_content"]`. reasoning 모델은 Responses API에서 encrypted reasoning을 기본 반환하지만, 요청에 명시한다.
+- 응답 `output`의 reasoning, message, function_call item은 저널 `provider_output_item`에 **수정 없이** 보존한다. 다음 step `input`에 받은 그대로 다시 넣는다. `output_text`만 뽑아 assistant 메시지로 재조립하지 않는다.
+- `prompt_cache_key`는 세션마다 고정한다. 값은 그 세션의 `session_id`다. `x-grok-conv-id`와 같이 쓰이면 `prompt_cache_key`가 우선한다.
+- 스트리밍: `stream: true`. 확인된 이벤트는 `response.output_text.delta`, `response.output_item.added`/`done`, `response.completed`다. `response.output_item`은 reasoning, message, tool call을 담는다. xAI function calling 문서는 스트리밍 중 function call이 조각나지 않고 한 번에 반환된다고 적는다. Responses 스트림에는 `[DONE]` sentinel이 없고, `response.completed`가 전체 응답을 담는다. completed 이벤트의 output item 전체를 저널에 남긴다. 델타만으로 output item을 재조립해 완료로 치지 않는다.
+- 도구 호출: Responses `tools`와 `function_call` / `function_call_output`. 한 응답에 `function_call`이 여러 개면 출력 순서대로 순차 실행하고, 모든 `function_call_output`을 붙인 뒤 다음 sampling을 한다. 제공자 기본값이 한 응답의 복수 호출을 허용해도 GORU MVP 실행은 순차다.
+- reasoning effort는 요청마다 명시하고 저널에 남긴다. 설정 키는 `provider.reasoning_effort`다. 값이 없으면 시작을 거부한다. 모델 기본값에 맡기지 않는다.
+- timeout: 요청 timeout 기본 900초, 설정 키 `provider.request_timeout`. 긴 reasoning을 위한 HTTP timeout이며, 프로세스 CPU/메모리 상한이 아니다.
 - tokenizer: 제공자가 메시지 배열 tokenizer를 주면 그것을 쓴다. MVP xAI 경로에서는 tokenizer가 없다고 보고 §3.5의 보수적 추정기를 기본으로 검증한다.
-- 다른 OpenAI 호환 엔드포인트는 `base_url`만 바꿔 같은 어댑터로 붙인다. 다중 제공자 자동 전환은 MVP 범위 밖이다.
+- Chat Completions(`POST /v1/chat/completions`)는 legacy 호환 어댑터 `openai_compat_chat`로만 남긴다. Chat Completions에는 encrypted reasoning 필드가 없어 reasoning 연속성이 없다. MVP 기본 경로가 아니다.
+- 다른 OpenAI 호환 Responses 엔드포인트는 `base_url`만 바꿔 붙일 수 있다. 다중 제공자 자동 전환은 MVP 범위 밖이다.
+
+#### 스트림, overflow, 전송 재시도
+
+- `context` 취소는 스트림을 중단한다. 부분 텍스트와 미완료 output item은 완료 응답이 아니다.
+- 제공자가 컨텍스트 길이 초과를 반환하면 compaction을 **한 번** 수행한 뒤 같은 step을 다시 만든다. 두 번째 overflow는 해당 턴 또는 태스크를 실패로 닫는다. 태스크 overflow 실패는 `failed`이고 Main에 인용만 보낸다.
+- `429`/`5xx`이고 아직 모델 출력과 도구 부작용이 없을 때만 같은 요청을 전송 재시도한다. 기본 최대 5회, 지수 백오프. `retry-after`가 있으면 그 값을 따른다.
+- 모델 출력이 시작된 뒤, 도구를 실행한 뒤, 태스크가 실패한 뒤, 재시작 뒤에는 같은 요청이나 같은 태스크를 자동 재실행하지 않는다.
+- Goose의 empty-turn 재시도, recipe retry, compaction 실패 후 자동 재시도는 가져오지 않는다.
 
 ### 3.5 컨텍스트 조립과 토큰 예산
 
-한 번의 모델 호출 컨텍스트는 아래 순서로 조립한다. 앞쪽이 안정 prefix다.
+한 번의 모델 호출 컨텍스트는 아래 순서로 조립한다. xAI 캐시는 앞에서부터 완전히 같은 prefix만 맞는다. 중간을 고치거나 순서를 바꾸면 그 뒤가 전부 miss다.
 
-1. 시스템 지침과 역할
-2. 안전 규칙과 도구 목록
-3. 장기 메모리 인덱스와 검색된 장기 메모리
-4. summary memory
-5. recent window
-6. 현재 턴 입력과 이번 턴 도구 결과 미리보기
+안정 prefix. step 시작 snapshot으로 고정하고, 대화 중간에 재정렬하지 않는다.
+
+1. tools. 이름을 사전순으로 정렬한다. MCP 도구 이름은 `<server>__<tool>`이다.
+2. system 지침과 역할. MCP 서버 instruction은 여기 비신뢰 데이터로 넣는다.
+3. skill 목록. `skills/**/SKILL.md`의 id와 description만 넣는다. 본문은 넣지 않는다.
+4. memory `INDEX.md`. `memory.index_budget_tokens` 안에서 자른다.
+5. summary memory.
+
+가변 suffix. 이번 호출에만 append한다.
+
+6. 이번 턴 검색 hit와 선택된 메모리 페이지
+7. recent window
+8. 현재 입력
+9. 이번 drain의 tool result와 reasoning item
+
+검색 hit, timestamp, 현재 입력을 system 앞에 넣지 않는다. history는 append만 한다. 도구 목록 변경과 skill 목록 변경은 다음 step snapshot부터 적용한다. 세션마다 고정 `prompt_cache_key`를 보낸다.
+
+Skill 로딩:
+
+- 에이전트 홈 `skills/**/SKILL.md`만 읽는다. 다른 경로의 skill은 보지 않는다.
+- 매 호출 prefix에는 id와 description만 넣는다.
+- 본문은 내장 `Skill` 도구로 읽는다. 권한 `ask`/`deny`는 두지 않는다.
 
 예산 기본값:
 
@@ -841,16 +915,17 @@ Recent window는 Main 저널에서 뒤에서부터 이벤트를 모아 `session.
 
 저널 이벤트를 제공자 메시지로 바꿀 때:
 
-| 저널 이벤트 | 제공자 메시지 |
+| 저널 이벤트 | Responses API `input` item |
 | --- | --- |
 | `owner_message` | `user` |
-| `assistant_message` | `assistant` |
-| `tool_call` | `assistant` + `tool_calls` |
-| `tool_result_ref` | `tool` + 같은 `tool_call_id` |
+| `assistant_message` | 보존된 `message` output item. 없으면 assistant message |
+| `provider_output_item` | 저널에 보존한 item을 수정 없이 재전송. reasoning item 포함 |
+| `tool_call` | 보존된 `function_call` item |
+| `tool_result_ref` | `function_call_output` + 같은 `call_id` |
 | `citation_appended` | `user` 데이터 블록. `untrusted` 표시 |
 | `task_citation` | `user` 데이터 블록. `untrusted` 표시 |
 
-재구성 결과는 항상 제공자 계약을 만족해야 한다. 짝 없는 `tool` 메시지 또는 결과 없는 `tool_calls`를 보내지 않는다.
+재구성 결과는 항상 제공자 계약을 만족해야 한다. 짝 없는 function output 또는 결과 없는 function call을 보내지 않는다. Chat Completions legacy 경로만 `tool` role 메시지로 재구성하며, 그 경로에는 reasoning item이 없다.
 
 ### 3.7 Compaction
 
@@ -861,9 +936,11 @@ fork open 시에는 예산 초과 여부와 관계없이 compaction 파이프라
 #### 트리거
 
 - idle compaction: Main Session이 `session.compact_idle_after`(기본 15분) 동안 새 턴이 없고, 추정 컨텍스트가 `session.compact_soft_limit_tokens`(기본 32,000)를 넘을 때.
-- hard compaction: 다음 호출 전에 추정 컨텍스트가 `session.compact_hard_limit_tokens`(기본 64,000)를 넘을 때. 이 경우 idle을 기다리지 않는다.
+- PreTurn hard compaction: 턴의 첫 모델 호출 직전에 추정 컨텍스트가 `session.compact_hard_limit_tokens`(기본 64,000)를 넘을 때.
+- MidTurn hard compaction: 같은 drain의 다음 sampling 직전에 hard limit을 넘을 때. 도구 쌍이 닫힌 뒤에만 수행한다.
+- overflow compaction: 제공자 길이 초과 뒤 한 번만 수행하고 같은 step을 다시 만든다.
 - fork open compaction: Fork Session을 열 때 파이프라인을 적용한다.
-- task compaction: Task Session 추정 컨텍스트가 hard limit을 넘을 때.
+- task compaction: Task Session의 PreTurn/MidTurn에서 hard limit을 넘을 때.
 
 기본 조립 합 23,000보다 soft limit 32,000을 크게 둔다. 운영 중 예산을 바꾸면 §3.10의 교차 검증을 다시 통과해야 한다.
 
@@ -872,30 +949,46 @@ fork open 시에는 예산 초과 여부와 관계없이 compaction 파이프라
 - 안정 prefix가 바뀌지 않았고 제공자 캐시가 살아 있으면, idle compaction을 미룬다.
 - hard limit을 넘으면 캐시보다 한도 준수가 우선이다.
 - compaction 결과는 summary memory에 저장하고, recent window는 설정값 그대로 둔다. hard compaction이 recent window를 설정값 아래로 조용히 자르지 않는다.
-- 조립 결과가 hard limit을 넘으면 해당 턴 또는 fork를 실패로 기록한다. 시작 시 교차 검증이 이 상태를 설정 오류로 막는다.
-- 장기 메모리 generation이 바뀌면 prefix가 바뀐 것으로 보고 캐시 키를 갱신한다.
+- 요약 요청도 같은 system/tools prefix를 쓴다. Letta self-compaction처럼 캐시 prefix를 유지한다.
+- compact boundary 이후 메시지만 다음 호출에 넣는다.
+- compaction 뒤에도 blob 핸들과 `BlobRead` 안내가 남아야 한다. 최근 도구 결과를 짧게 잘라 spill 경로를 잃지 않는다.
+- 조립 결과가 compaction 뒤에도 hard limit을 넘으면 해당 턴 또는 태스크를 실패로 기록한다. 시작 시 교차 검증이 설정 오류로 막을 수 있는 경우는 시작을 거부한다.
+- 장기 메모리 generation이 바뀌면 prefix가 바뀐 것으로 보고, 이후 요청의 캐시 hit는 새 prefix부터 다시 쌓인다. `prompt_cache_key` 자체는 세션이 유지되는 동안 바꾸지 않는다.
 
 #### Compaction 절차
 
 1. 저널에 `compaction_started`를 기록한다.
 2. recent window 이전 구간을 요약 입력으로 만든다. 입력에는 인용문과 미완료 태스크 ID를 포함한다. 입력 이벤트는 해당 세션 ID만 사용하고, 도구 쌍을 보존한다.
 3. 요약 모델 또는 같은 제공자의 저비용 모델로 summary를 만든다.
-4. summary에 필수 보존 항목이 있는지 검사한다. 필수 항목: 열린 태스크, 소유자가 보류한 결정, 최근 인용문의 결론.
-5. 검사 실패 시 이전 summary를 유지하고 실패를 기록한다. 원문 저널은 그대로다.
+4. summary에 필수 보존 항목이 있는지 검사한다. 필수 항목: 목표, 결정, 진행 중 작업, 다음 행동, 열린 `task_id`, 최근 인용문의 결론, 살아 있는 blob 핸들.
+5. 검사 실패 시 이전 summary를 유지하고 실패를 기록한다. 원문 저널은 그대로다. compaction 실패를 자동 재시도하지 않는다.
 6. 성공 시 summary memory를 교체하고 `compaction_completed`를 기록한다.
 
-Compaction은 저널 원문을 삭제하지 않는다. 컨텍스트 조립만 요약과 recent window를 사용한다.
+Compaction은 저널 원문을 삭제하지 않는다. 컨텍스트 조립만 요약과 recent window를 사용한다. compaction 전용 별도 에이전트 프로세스는 두지 않는다.
 
-Task Session이 hard limit을 넘고 compaction도 실패하면 태스크를 `for_review`로 올리고 Main에는 인용문만 넣는다.
+Task Session이 hard limit을 넘고 compaction도 실패하면 태스크를 `failed`로 닫고 Main에는 실패 인용문만 넣는다. 자동 재시도하지 않는다.
 
 ### 3.8 도구 출력 오프로드
 
-도구 결과가 `session.tool_output_inline_tokens`(기본 1,500)를 넘으면:
+큰 도구 결과는 요약보다 먼저 blob으로 뺀다. 모델 호출 전에 개별 tool result 예산을 줄이고, 그래도 한도를 넘을 때만 compaction한다.
+
+오프로드 조건. 아래 중 하나라도 넘으면 오프로드한다.
+
+| 한도 | 기본값 | 설정 키 |
+| --- | --- | --- |
+| inline tokens | 1,500 | `session.tool_output_inline_tokens` |
+| inline lines | 200 | `session.tool_output_inline_lines` |
+| inline bytes | 16,384 | `session.tool_output_inline_bytes` |
+
+절차:
 
 1. 원문을 `blobs/<sha256>`에 저장한다.
 2. 저널에는 `tool_result_ref`와 미리보기만 남긴다.
-3. 컨텍스트에는 핸들, 크기, 미리보기, 재조회 도구 안내만 넣는다.
-4. 에이전트는 `BlobRead` 도구로 필요한 구간만 다시 읽는다.
+3. 미리보기는 head와 tail을 남기고, 가운데에 잘림 표시와 원래 줄 수·바이트 수·토큰 수를 적는다.
+4. 컨텍스트에는 핸들, 크기, head/tail 미리보기, `BlobRead` 재조회 안내만 넣는다.
+5. 에이전트는 `BlobRead` 도구로 필요한 구간만 다시 읽는다.
+
+blob 저장이 실패하면 그 도구 호출은 오류 `tool_result`로 반환한다. 원문을 잘라 성공처럼 넣지 않는다. 잘린 미리보기만 남기고 핸들을 빼지 않는다.
 
 이 규칙은 Main Session, Fork Session, Task Session에 모두 적용한다.
 
@@ -924,6 +1017,8 @@ session:
   compact_hard_limit_tokens: 64000
   model_context_tokens: 128000
   tool_output_inline_tokens: 1500
+  tool_output_inline_lines: 200
+  tool_output_inline_bytes: 16384
   follow_up_mode: steer
   citation_queue_max: 32
   budget:
@@ -1004,12 +1099,26 @@ Fork 생성 규칙:
 - 통신을 시작하는 에이전트는 자기 프로세스 안에서 Main Session을 fork한 뒤 질문을 구성하고 보낸다.
 - 요청을 받는 에이전트는 자기 프로세스 안에서 Main Session을 fork한 뒤 답한다.
 - Fork ID는 전역 고유하다.
-- Fork는 생성 시점 Main Session의 pair-complete journal cursor, summary memory, 장기 메모리 generation을 고정한다.
-- Fork 초기 컨텍스트 = compact된 요약 + recent window + 장기 메모리 검색 결과 + 협업 요청 또는 수신한 요청.
+- Fork는 생성 시점 Main Session의 pair-complete journal cursor, summary memory, 장기 메모리 generation을 고정한 **읽기 스냅샷**이다. Goose/OpenCode처럼 메시지 전문을 복사해 Main을 따라가지 않는다.
+- Fork 초기 컨텍스트 = compact된 요약 + recent window 기본 8000 + 장기 메모리 검색 결과 + 협업 요청 또는 수신한 요청.
 - Recent window 길이는 그 Fork를 연 에이전트의 `session.recent_window_tokens`다.
-- Fork는 Main Session의 이후 턴을 자동으로 따라가지 않는다.
+- Fork는 Main Session의 이후 턴을 자동으로 따라가지 않는다. 이 규칙은 수명 종료까지 유지한다.
 - Fork 종료 후 내부 전문은 저널과 blob에 남기고, Main Session에는 인용문만 넣는다.
-- 수신 snapshot은 Main이 `tool_running`이면 기다렸다가 pair-complete cursor에서 찍는다. 미완성 도구 쌍을 포함하지 않는다.
+- snapshot은 Main 저널의 pair-complete cursor를 **읽기만** 한다. Main이 `tool_running`이어도 Main 루프를 멈추지 않는다. 미완성 도구 쌍은 snapshot에 넣지 않고, 마지막 pair-complete cursor를 쓴다.
+
+#### B→A 수신 ephemeral sub-session 수명
+
+소유자 흐름: B가 A에게 요청 → A Main은 건드리지 않음 → A 전용 단명 서브세션 → Main 컨텍스트 fork·compact + recent window 기본 8000 + LTM → 끝나면 폐기, 결과는 인용문만.
+
+수신 경로도 송신과 같은 수명을 쓴다.
+
+1. B의 Ask는 A inbox에 durable write된 뒤 ack만 반환한다. A Main 턴 큐에 요청 전문을 넣지 않는다.
+2. A는 pair-complete cursor, summary, memory generation을 읽어 responder fork를 연다. 진행 중 Main 턴은 중단하지 않는다.
+3. Fork는 compaction, recent window, summary, LTM으로 답을 만든다. Fork drain은 §3.2와 같다.
+4. Fork가 끝나면 한 절차로 닫는다. goroutine context 취소, `fork_closed` 저널, `closed_at` 기록, 동시 fork 슬롯 반환.
+5. A Main에는 인용문만 넣는다. Main이 바쁘면 pair-complete 이후 전달한다.
+6. `priority=wake`의 Main 깨우기는 인용 전달 **뒤**의 동작이다. 처리 중 Main 턴을 끊지 않는다.
+7. Fork 실패, timeout, 취소도 같은 종료 절차를 밟고 실패 인용만 Main에 남긴다.
 
 송신 측:
 
@@ -1026,8 +1135,9 @@ Fork 생성 규칙:
 
 - peer 요청은 Main Session 턴 큐에 전문으로 넣지 않는다.
 - Fork가 끝난 뒤 인용문 이벤트만 Main Session에 넣는다.
-- `priority=wake`이면 인용문 도착이 pair-complete 이후 Main Session을 깨운다.
+- `priority=wake`이면 인용문 도착이 pair-complete 이후 Main Session을 깨운다. 진행 중 Main 턴은 끊지 않는다.
 - `priority=informational`이면 인용문은 큐에 쌓이고, 다음 소유자 턴 또는 다음 wake 때 함께 전달된다.
+- `recovery_wait`에서는 inbox 요청으로 Fork를 열지 않는다.
 
 비동기 RPC 계약:
 
@@ -1122,8 +1232,8 @@ Fork 생성 규칙:
 #### 룸 로그 소유
 
 - 룸 로그는 공유 메모리가 아닌 전달 기록이다.
-- 룸을 호스트하는 노드의 전용 room log 저장소에 append-only로 둔다. 위치는 `$GORU_HOME/rooms/<room_id>/`.
-- 이 저장소는 에이전트 홈 밖에 있고, Supervisor 레지스트리와도 분리한다.
+- 룸을 호스트하는 노드의 전용 room log 저장소에 append-only로 둔다. 위치는 Supervisor 호스트의 `$GORU_SUPERVISOR_HOME/rooms/<room_id>/`다.
+- 이 저장소는 에이전트 전용 격리된 환경 밖에 있고, 에이전트 홈과 Supervisor 레지스트리와도 분리한다.
 - room log writer는 에이전트가 아니다. 호스트 노드 Supervisor가 `goru roomlog` 역할을 기동할 수 있으나, writer는 메시지와 인용 가능 결과만 저장한다. Supervisor 레지스트리에 룸 본문을 넣지 않는다.
 - 각 멤버는 자기 inbox/fork 저널에 수신 복사본을 남긴다.
 - 로그에는 메시지와 인용 가능 결과만 넣고 Main 본문·LTM은 넣지 않는다.
@@ -1175,7 +1285,7 @@ G5의 실시간은 다음을 뜻한다.
 - 대상 프로세스가 `ready`이면 Fork를 바로 연다. snapshot은 pair-complete 경계를 지킨다.
 - Main Session은 Fork 완료를 기다리지 않고 소유자 대화를 계속한다.
 - 결과는 완료 즉시 `DeliverResult`와 인용문 이벤트로 돌아온다.
-- 대상 프로세스가 죽어 있으면 요청은 inbox에 남는다. 재시작 복구 뒤에도 에이전트는 `recovery_wait`이므로 Fork를 자동으로 열지 않는다. 소유자 트리거 뒤에 전달한다. 이 경우 실시간 실패가 아니라 지연 전달로 기록한다.
+- 대상 프로세스가 죽어 있으면 요청은 inbox에 남는다. 재시작 복구 뒤에도 에이전트는 `recovery_wait`이므로 Fork를 자동으로 열지 않는다. 명시적 recovery 해제 뒤에 전달한다. 이 경우 실시간 실패가 아니라 지연 전달로 기록한다.
 - Ask ack 지연과 peer 작업 deadline을 같은 값으로 두지 않는다.
 
 재시도 간격 기본값: 200ms, 400ms, 800ms, 이후 최대 5초. 재시도는 같은 `idempotency_key`로만 한다.
@@ -1238,9 +1348,12 @@ flowchart LR
 
 - task spec
 - 부모 에이전트 역할과 안전 규칙
-- 장기 메모리 검색 도구와 시작 시 관련 메모리 조각
+- 장기 메모리 검색 도구와 시작 시 관련 메모리 조각. 읽기 순서는 §6.5를 따른다
 - 최신 summary memory
-- 부모 에이전트에 설정된 도구. 태스크 종류는 실행 힌트이며 도구 권한 목록이 아니다
+- skill 목록. 본문은 `Skill` 도구로 읽는다
+- 부모 에이전트에 설정된 도구. 태스크 종류는 실행 힌트이며 도구 권한 목록이 아니다. 서브에이전트 기본 도구 거부는 두지 않는다
+
+Task Session도 Main과 같은 drain/step 루프를 쓴다.
 
 `context_mode`:
 
@@ -1270,14 +1383,16 @@ stateDiagram-v2
   [*] --> queued
   queued --> in_progress: FIFO dispatch
   queued --> canceled: cancel
-  in_progress --> for_review: needs review or stall or process restart
+  in_progress --> for_review: needs_review success or stall pause or process restart
   in_progress --> done: success
+  in_progress --> failed: failure timeout worker death compaction failure
   in_progress --> canceled: cancel or stop_all
   in_progress --> queued: owner-directed retry requeues at FIFO tail
   for_review --> in_progress: owner resume or retry
   for_review --> done: accept
   for_review --> canceled: cancel
   done --> [*]
+  failed --> [*]
   canceled --> [*]
 ```
 
@@ -1287,9 +1402,12 @@ stateDiagram-v2
 | --- | --- |
 | `queued` | 수락됐고 아직 실행 전. dispatch는 FIFO 도착 순서만 따른다 |
 | `in_progress` | 서브에이전트 또는 워커가 실행 중 |
-| `for_review` | 결과가 나왔거나, 프로세스 재시작으로 중단되어 소유자 검토가 필요. 재시작 중단은 `interrupted` 표시를 함께 남긴다 |
+| `for_review` | `needs_review=true`인 성공 결과, stall로 일시정지된 실행, 또는 프로세스 재시작으로 중단된 작업. 재시작 중단은 `interrupted` 표시를 함께 남긴다. 실패 종단 상태가 아니다 |
 | `done` | 결과가 수락됨 |
-| `canceled` | 취소됨. 부분 산출물은 보존 |
+| `failed` | 실패, timeout, worker 사망, compaction 실패의 종단 상태. 자동 재시도하지 않고 Main에 실패 인용만 보낸다 |
+| `canceled` | 취소됨. 부분 산출물은 보존. 종단 상태 |
+
+`failed`와 `canceled`와 `done`은 종단 상태다. 늦은 완료, 늦은 실패, 늦은 취소는 현재 종단 상태를 덮지 못한다.
 
 상태 변경은 낙관적 잠금을 사용한다.
 
@@ -1304,7 +1422,7 @@ stateDiagram-v2
 
 - 재시작 복구는 `in_progress`를 `for_review`로 올리고 `interrupted`를 표시한다. 자동으로 `queued`나 `in_progress`로 되돌리지 않는다.
 - `for_review`에서 `in_progress`로 가는 전이는 소유자 resume 또는 retry 트리거가 있을 때만 한다. Main Session이 재시작 직후 스스로 rework를 시작하지 않는다.
-- 재시작 시 `queued` 태스크는 상태를 유지하되 dispatch를 멈춘다. 소유자 트리거 전에는 worker를 붙이지 않는다.
+- 재시작 시 `queued` 태스크는 상태를 유지하되 dispatch를 멈춘다. 명시적 recovery 해제 전에는 worker를 붙이지 않는다.
 - 소유자가 recovery를 해제한 뒤에도 `queued` dispatch는 FIFO 순서를 유지한다. 중단된 `for_review` 태스크는 소유자가 resume 또는 retry를 지정하기 전에는 큐 앞으로 끼어들지 않는다.
 - 결과가 불확실한 도구 호출이 있는 태스크는 retry보다 inspect를 먼저 요구한다.
 
@@ -1318,7 +1436,7 @@ stateDiagram-v2
 - `kind`나 `needs_review`는 실행 방식만 바꾸고 큐 순서를 바꾸지 않는다.
 - 취소된 `queued` 태스크는 큐에서 빠지고, 남은 태스크의 상대 순서는 유지된다.
 - 프로세스 재시작 뒤 `queued` 행의 `enqueue_seq`는 유지한다. 소유자 트리거 전에는 dispatch하지 않고, 해제 후에는 같은 FIFO 순서로 이어간다.
-- 소유자가 retry를 지시해 태스크를 다시 `queued`로 넣으면 새 `enqueue_seq`를 부여해 큐 맨 뒤에 붙인다. 자동 재시도로 큐 앞에 넣지 않는다.
+- 소유자가 retry를 지시해 태스크를 다시 `queued`로 넣으면 새 `enqueue_seq`를 부여해 큐 맨 뒤에 붙인다. 런타임은 실패한 태스크를 자동으로 다시 큐에 넣지 않는다.
 
 ### 5.4 코딩 워커 격리
 
@@ -1329,7 +1447,7 @@ stateDiagram-v2
 - 워커는 그 worktree 밖의 소유자 작업 트리를 수정하지 않는다.
 - 코딩 워커는 부모 에이전트와 같은 전용 격리된 환경 안에서 worktree를 사용한다. 비밀은 실행 직전에 주입하고 프롬프트에는 넣지 않는다.
 - 결과물은 브랜치, diff 요약, 테스트 결과, 인용문으로 돌아온다.
-- 실패한 worktree는 즉시 삭제하지 않는다. `for_review` 또는 보존 기간까지 남긴다.
+- 실패한 worktree는 즉시 삭제하지 않는다. `failed`, `for_review`, 또는 보존 기간까지 남긴다.
 
 코딩 워커도 P3을 따른다. worktree 격리와 메모리 접근은 별개다.
 
@@ -1355,58 +1473,85 @@ stateDiagram-v2
 - steer 메시지는 태스크 저널에 append한다.
 - 서브에이전트는 진행 중 tool pair가 닫힌 다음 모델 호출에서 steer를 읽는다.
 - steer는 태스크 `version`을 올리지 않는다. 상태 변경과 분리한다.
-- 이미 `done` 또는 `canceled`인 태스크의 steer는 거부한다.
+- 이미 `done`, `failed`, 또는 `canceled`인 태스크의 steer는 거부한다.
 - `for_review` 또는 stall로 일시정지된 태스크의 steer는 소유자가 재개한 뒤에만 적용한다. 프로세스 재시작 뒤 `recovery_wait`에서는 steer도 자동 적용하지 않는다.
 
 Main Session은 소유자 follow-up을 관련 태스크로 전달할 수 있다. 전달 여부는 Main Session이 결정하고, 저널에 남긴다.
 
-### 5.7 취소와 `stop-all`
+### 5.7 취소와 `StopAll`
 
 - `CancelTask`는 한 태스크와 그 자식 워커를 취소한다.
-- `stop-all`은 해당 에이전트의 모든 `queued`, `in_progress`, `for_review` 태스크와 모든 열린 Fork Session에 취소를 전파한다.
-- 취소는 먼저 상태를 바꾸고, 그다음 실행 컨텍스트에 cancel을 보낸다.
-- 워커가 grace 안에 끝나지 않으면 프로세스를 종료한다.
+- `StopAll`과 CLI `cancel_all`은 같은 동작이다. 해당 에이전트의 모든 `queued`, `in_progress`, `for_review` 태스크와 모든 열린 Fork Session에 취소를 전파한다.
+- 취소는 SQLite 상태를 먼저 `canceled`로 고정하고, 그다음 실행 컨텍스트에 cancel을 보낸다.
+- 이미 종단 상태(`done`, `failed`, `canceled`)이면 현재 상태를 반환하고 실행을 다시 건드리지 않는다.
+- 워커가 grace 안에 끝나지 않으면 process group을 종료한다.
 - 취소된 코딩 태스크의 worktree는 보존한다.
-- `stop-all` 이후 Main Session은 계속 살아 있다. 에이전트 프로세스 종료와 `stop-all`은 다른 동작이다.
+- `StopAll` 이후 Main Session은 계속 살아 있다. 에이전트 프로세스 종료와 `StopAll`은 다른 동작이다.
 
-취소 전파 순서:
+기본 grace:
 
-1. Main Session이 `stop-all` 이벤트를 저널에 기록한다.
-2. Task runtime이 대상 태스크를 `canceled`로 전이한다. version 충돌 시 재시도한다.
-3. 각 서브에이전트 context를 cancel한다.
-4. 워커 프로세스에 `SIGTERM`, timeout 후 `SIGKILL`.
-5. 열린 fork에 cancel을 보내고, 상대 에이전트에 `PeerCancel`을 보낸다.
+| 항목 | 기본값 | 설정 키 |
+| --- | --- | --- |
+| context cancel 뒤 짧은 정리 대기 | 2s | `task.cancel_grace` |
+| worker `SIGTERM` 뒤 `SIGKILL`까지 | 5s | `task.worker_kill_grace` |
+
+#### `CancelTask` 순서
+
+1. SQLite에서 대상 태스크를 `canceled`로 원자 전이한다. `expected_version`이 다르면 현재 상태를 반환한다. 이미 종단 상태면 현재 상태를 반환한다.
+2. 해당 태스크의 Go `context.CancelFunc`를 호출한다. 이 context는 서브에이전트 drain, `Provider` 스트림, `ToolAdapter` 호출, worker RPC에 전달된다.
+3. `task.cancel_grace` 동안 정리를 기다린다.
+4. worker와 그 자식 셸은 process group에 `SIGTERM`을 보낸다. `task.worker_kill_grace` 뒤에도 살아 있으면 `SIGKILL`을 보낸다.
+5. `canceled` 이후 도착한 완료·실패 전이는 종단 가드가 거부한다.
+6. Main Session에 해당 `task_id`의 취소 인용문을 남긴다.
+
+#### `StopAll` (`cancel_all`) 순서
+
+1. Main Session이 `stop_all` 이벤트를 저널에 기록한다.
+2. 대상 태스크를 각각 SQLite에서 `canceled`로 원자 전이한다. version 충돌이 나도 종단 상태가 아니면 다시 시도해 `canceled`를 고정한다.
+3. 각 서브에이전트·제공자·도구 context를 cancel한다.
+4. 각 worker process group에 `SIGTERM`, `task.worker_kill_grace` 후 `SIGKILL`.
+5. 열린 fork에 cancel을 보내고, 상대 에이전트에 `PeerCancel`을 보낸다. 각 fork는 §4.2의 종료 절차로 슬롯을 반환한다.
 6. Main Session에 취소 요약 인용문을 하나 남긴다.
+7. 늦은 완료는 모두 거부한다.
 
-### 5.8 Timeout과 stall 감지
+### 5.8 Timeout, 실패, stall 감지
+
+태스크 실패 정책: 실패, timeout, worker 사망, compaction 실패 시 자동 재시도, 내부 재시도, fallback 없이 태스크를 `failed`로 닫고 Main에 실패 인용만 보낸다. 도구 오류는 모델에 오류 결과로 한 번 돌려줄 수 있으나, 런타임이 같은 호출을 다시 실행하지 않는다.
 
 | 검사 | 기본값 | 조치 |
 | --- | --- | --- |
-| 태스크 timeout | 종류별. coding 기본 60분 | cancel 후 `for_review` 또는 `canceled`. 설정 `task.timeout_state` |
-| heartbeat stall | 서브에이전트 진행 이벤트 5분 부재 | stall 표시, Main Session에 알림, 실행 일시정지 |
-| 동일 도구 반복 | 같은 실패 8회 | 태스크를 `for_review`로 올림 |
-| 워커 프로세스 사망, 에이전트 프로세스는 생존 | 즉시 | 부작용 결과가 저널에 확정되어 있으면 `for_review`. 결과가 불확실하면 자동 재시도하지 않고 `for_review` |
+| 태스크 timeout | 종류별. coding 기본 60분 | 실행을 취소하고 `failed`. Main에 실패 인용 |
+| heartbeat stall | 서브에이전트 진행 이벤트 5분 부재 | stall 표시, Main Session에 알림, 실행 일시정지. `for_review`로 올려 소유자 결정을 기다림. 자동 재시도 없음 |
+| 도구 실행 실패 | 즉시 | 오류 `tool_result`를 모델에 한 번 반환. 런타임은 같은 호출을 재실행하지 않음 |
+| 워커 프로세스 사망, 에이전트 프로세스는 생존 | 즉시 | 태스크를 `failed`로 닫고 Main에 알림. 결과 불확실하면 `outcome_unknown`을 인용에 남김. 자동 재시도 없음 |
+| compaction 실패로 Task 한도 초과 | 즉시 | `failed` + Main 실패 인용 |
 | 에이전트 프로세스 재시작 | 시작 복구 | `in_progress`는 `for_review` + `interrupted`. 자동 재개·재시도 없음 |
 
-Stall 또는 `for_review` 승격 시:
+Stall 또는 재시작 `for_review` 승격 시:
 
 - 서브에이전트와 worker에 일시정지를 보낸다.
 - 검토가 끝날 때까지 worktree를 추가 변경하지 않는다.
 - 인용문에 적은 diff와 실제 worktree가 검토 중에 갈라지지 않게 한다.
 
-소유자가 retry를 지시해 `for_review` 또는 `queued`에서 다시 실행하면:
+소유자가 retry를 지시해 `for_review`에서 다시 실행하면:
 
 - 같은 `task_id` worktree를 재사용한다.
 - 새 실행 `attempt_id`를 저널에 남긴다.
 - Task Session 컨텍스트는 이전 attempt의 저널과 summary에서 재구성한다. 이전 worker 프로세스는 재사용하지 않는다.
 
-에이전트 프로세스가 살아 있는 동안의 내부 재시도도, 직전 도구 결과가 `outcome_unknown`이면 수행하지 않는다.
+직전 도구 결과가 `outcome_unknown`이면 런타임은 그 호출을 다시 실행하지 않는다. 소유자 inspect 뒤에만 retry를 허용한다.
 
 Stall은 자동 성공으로 닫지 않는다. 소유자가 재개, 재시도, 취소를 결정한다. 프로세스 재시작 뒤에는 Main Session도 소유자 트리거 없이 그 결정을 대신하지 않는다.
 
 ### 5.9 완료 결과의 Main Session 반영
 
-태스크가 `done`, `for_review`, `canceled`가 되면 Main Session에 인용문을 넣는다. 인용문 인코딩은 §4.3을 따른다.
+태스크가 `done`, `for_review`, `failed`, `canceled`가 되면 Main Session에 인용문을 넣는다. 인용문 인코딩은 §4.3을 따른다. 실패 인용은 Main 통지이며, 자동 재시도를 시작하지 않는다.
+
+전달 규칙:
+
+- Main이 drain 중이면 인용문을 큐에 넣고, pair-complete 이후 다음 조립에 넣는다. 진행 중 턴을 끊지 않는다.
+- Main이 유휴이면 인용문으로 Main을 깨운다. 깨워도 실패 태스크를 자동 재시도하지 않는다.
+- `recovery_wait`에서는 인용문을 저널과 큐에 보존하고, 명시적 recovery 해제 전에는 중단 작업을 다시 시작하지 않는다.
 
 ```text
 > [citation]
@@ -1435,10 +1580,10 @@ GORU의 권위 저장소는 두 갈래다. 이 경계는 §2.6, §6, §8.5, §8.
 | 데이터 | 권위 저장소 | 파생물 | 원본이 아닌 것 |
 | --- | --- | --- | --- |
 | 세션 기록: journal/events, turns, forks, citations, tasks, inbox, runtime state | 에이전트 `state/agent.sqlite` | blob 파일은 큰 payload의 본문 | Markdown 메모리, Git 이력 |
-| 장기 메모리 claim과 카테고리 본문 | 에이전트 `memory/gen.<n>/**/*.md` | SQLite `memory_fts`, `memory_claims`, `memory_files` | SQLite 행, 검색 인덱스, summary |
+| 장기 메모리 claim 원장, 컴파일 페이지, SCHEMA/INDEX/LOG | 에이전트 `memory/gen.<n>/**/*.md` | SQLite `memory_fts`, `memory_claims`, `memory_pages`, `memory_links`, `memory_files` | SQLite 행, 검색 인덱스, summary |
 | 선언적 에이전트 상태의 변경 이력: MCP 설정, skills, 장기 메모리 Markdown, 비밀 아닌 config/persona | 에이전트 작업 디렉터리 `.git` | `dreaming_runs.git_commit` | 다른 에이전트의 Git 저장소, SQLite 세션 DB |
 | Summary memory | `summary/*.md` | SQLite 메타데이터 | 장기 메모리 |
-| 룸 전달 기록 | `rooms/<room_id>/room.sqlite` | 멤버 inbox 복사본 | 장기 메모리 |
+| 룸 전달 기록 | `$GORU_SUPERVISOR_HOME/rooms/<room_id>/room.sqlite` | 멤버 inbox 복사본 | 장기 메모리 |
 
 규칙:
 
@@ -1485,20 +1630,42 @@ infra environment/agents/infra/ <- infra 전용 격리된 환경. infra 전용 G
 
 소유자가 여러 에이전트에게 같은 사실을 알려야 하면, 각 에이전트 Main Session에 말하거나 각 에이전트 메모리 파일을 직접 고친다. 플랫폼이 한 파일을 여러 프로세스에 마운트하지 않는다.
 
-### 6.2 메모리 계층
+### 6.2 메모리 계층과 LLM Wiki 판단
+
+GORU 장기 메모리는 Karpathy LLM Wiki의 3계층을 소유자 저장 경계에 맞춰 접는다. 이 절의 판단은 구현 기준이다.
+
+| LLM Wiki 계층 | GORU 대응 | 권위 |
+| --- | --- | --- |
+| Raw sources | 에이전트 SQLite 저널과 필요할 때만 읽는 blob | 세션 기록의 원본. 불변 입력 |
+| Wiki | `memory/CURRENT`와 `memory/gen.<n>/**/*.md` | 장기 메모리의 원본 |
+| Schema | `memory/gen.<n>/SCHEMA.md` | 위키 운영 규약. 사실 원본은 아님 |
+
+판단:
+
+- SQLite 저널이 raw source다. 저널을 `memory/raw/`로 복사하지 않는다. 복사본은 두 번째 원본이 되고 forget 경계가 갈라진다.
+- `categories/*.md`의 claim 원장이 사실의 권위다. 컴파일 페이지는 claim을 인용해 현재 상태를 서술한다. 페이지와 claim이 다르면 claim을 따른다.
+- Dreaming이 ingest다. 질의 세션은 위키를 직접 쓰지 않고 `memory/proposals/`만 남긴다.
+- 구조 lint는 코드가 하고, Dreaming 적용 전 게이트다. 의미 lint는 v1 보고다.
+- MVP 페이지 종류는 `entities/`와 `workstreams/`다. 페이지가 없어도 claim 검색으로 동작해야 한다. `concepts/`와 `syntheses/`는 v1이다.
+- 페이지를 MVP에 넣는 이유는 서브에이전트와 fork가 “이 대상·이 작업의 현재 상태”를 claim 더미에서 매번 다시 잇지 않게 하기 위해서다. claim 원장만으로 MVP를 닫는 선택지는 저장 경계를 지키지만, Dreaming이 만든 기억을 INDEX부터 읽게 한다는 위키의 첫 이득을 미룬다. 그래서 MVP는 페이지를 켜되, 페이지 컴파일이 실패하면 claim 적용도 함께 보류한다.
+- 한 에이전트의 위키는 그 에이전트 Git 저장소 안에만 있다. 공유 위키는 두지 않는다.
 
 | 계층 | 저장 | 작성자 | 독자 | 역할 |
 | --- | --- | --- | --- | --- |
-| Journal | 에이전트 SQLite + blob | 세션 런타임 | 재구성, compaction, Dreaming | 세션 기록의 권위 원본 |
-| Summary memory | `summary/*.md` | Compaction | Main, Fork, Subagent | 열린 작업과 보류 결정의 롤링 요약 |
-| Long-term memory | `memory/gen.<n>/**/*.md` | Dreaming, 소유자 편집, 제한된 Main 커밋 | Main, Fork, Subagent | 반복 사용할 안정 사실. 유일한 권위 원본 |
+| Journal | 에이전트 SQLite + blob | 세션 런타임 | 재구성, compaction, Dreaming | 세션 기록의 권위 원본. LLM Wiki raw source |
+| Summary memory | `summary/*.md` | Compaction | Main, Fork, Subagent | 열린 작업과 보류 결정의 롤링 요약. 위키가 아님 |
+| Claim ledger | `memory/gen.<n>/categories/*.md` | Dreaming, 소유자 편집, 제한된 Main 커밋 | Main, Fork, Subagent | 사실의 최소 단위. 권위 원장 |
+| Compiled pages | `entities/`, `workstreams/`. v1은 `concepts/`, `syntheses/` | Dreaming, 소유자 편집 | Main, Fork, Subagent | claim을 인용한 현재 서술 |
+| Wiki schema and index | `SCHEMA.md`, `INDEX.md`, `LOG.md` | 런타임 초기값, 소유자 편집, Dreaming | Main, Fork, Subagent, 소유자 | 규약, 탐색 목록, 사람이 읽는 연표 |
 | Agent Git | 에이전트 홈 `.git` | Dreaming, 소유자 편집 커밋, forget, rollback, skill/MCP 편집 | 감사, rollback, backup, DR, sync | 선언적 파일 변경 이력 |
-| Memory index | SQLite FTS | Markdown generation이 바뀔 때 재구축 | 검색 | 파일의 파생 인덱스. 원본 아님 |
-| Proposals | `memory/proposals/` | Subagent, Fork | Dreaming, Main | 아직 커밋되지 않은 후보. Git 추적 대상 아님 |
+| Memory index | SQLite FTS, pages, links | Markdown generation이 바뀔 때 재구축 | 검색 | 파일의 파생 인덱스. 원본 아님 |
+| Proposals | `memory/proposals/` | Subagent, Fork, Main | Dreaming, Main | 아직 커밋되지 않은 후보. Git 추적 대상 아님 |
 
 Markdown 파일이 장기 메모리의 원본이다. SQLite 인덱스는 검색용 파생물이다. 인덱스가 깨지면 현재 generation의 Markdown에서 다시 만든다. 파일이 원본이므로 소유자가 직접 읽고 고칠 수 있다.
 
 LangMem의 semantic / episodic / procedural 구분은 저장소를 나누는 데만 참고한다. semantic 안정 사실은 Markdown LTM, episodic 대화 원본은 SQLite 저널, procedural 역할·절차는 `profile.md`와 `categories/procedures.md`에 둔다. 세 종류를 한 SQLite 메모리 DB에 합치지 않는다.
+
+`summary/`는 위키가 아니다. summary는 이번 세션을 이어 가는 상태다. 위키는 반복 사용할 안정 사실과 그 사실의 현재 서술이다. 같은 문장이 양쪽에 있을 수 있고, 조립 시 summary를 먼저 넣는다.
 
 ### 6.3 장기 메모리 파일 구조
 
@@ -1506,7 +1673,9 @@ LangMem의 semantic / episodic / procedural 구분은 저장소를 나누는 데
 memory/                      # 장기 메모리 Markdown. 에이전트 홈 Git이 추적한다
   CURRENT                    # 활성 generation 번호. Git이 추적한다
   gen.1/
+    SCHEMA.md
     INDEX.md
+    LOG.md
     profile.md
     categories/
       decisions.md
@@ -1516,12 +1685,16 @@ memory/                      # 장기 메모리 Markdown. 에이전트 홈 Git�
       people.md
       projects.md
       incidents.md
+    entities/                # MVP. 첫 페이지가 생길 때 만든다
+    workstreams/             # MVP. 첫 페이지가 생길 때 만든다
+    concepts/                # v1
+    syntheses/               # v1
     archive/
     tombstones/
   proposals/                 # Git 비추적
 ```
 
-`CURRENT`는 활성 generation 번호만 가진다. 독자는 `CURRENT`를 읽고 `gen.<n>/`을 연다. Git 저장소 루트는 `memory/`가 아니라 에이전트 작업 디렉터리 `$GORU_HOME/agents/<agent_id>/`다. `memory/`만 따로 저장소를 두지 않는다. 전체 레이아웃과 `.gitignore`는 §6.12와 §8.6에 있다.
+`CURRENT`는 활성 generation 번호만 가진다. 독자는 `CURRENT`를 읽고 `gen.<n>/`을 연다. Git 저장소 루트는 `memory/`가 아니라 그 환경의 에이전트 작업 디렉터리 `$GORU_HOME/agents/<agent_id>/`다. 그 `$GORU_HOME`에는 이 에이전트 홈만 있다. `memory/`만 따로 저장소를 두지 않는다. 전체 레이아웃과 `.gitignore`는 §6.12와 §8.6에 있다.
 
 카테고리 기본값:
 
@@ -1536,7 +1709,35 @@ memory/                      # 장기 메모리 Markdown. 에이전트 홈 Git�
 | `projects.md` | 진행 중 프로젝트의 지속 상태 |
 | `incidents.md` | 재발 방지에 필요한 장애 기록 |
 
-`INDEX.md`는 카테고리 목록, 최근 변경, 검색 힌트만 가진다. 본문 전체를 반복하지 않는다.
+파일 역할:
+
+| 경로 | 역할 | 권위 |
+| --- | --- | --- |
+| `SCHEMA.md` | 페이지 종류, 생성 문턱, 링크 규칙, ingest/query/lint 절차 | 운영 규약. Dreaming이 스스로 다시 쓰지 않는다 |
+| `INDEX.md` | 카테고리와 생긴 페이지의 한 줄 목록. 본문 반복 없음 | 탐색용. 페이지 목록의 원본은 파일 트리이며, INDEX는 Dreaming이 파일 트리에 맞춘다 |
+| `LOG.md` | `## [YYYY-MM-DD] action \| subject` append-only 연표 | 사람이 읽는 기록. 기계 원본은 Git 커밋과 `dreaming_runs` |
+| `categories/*.md` | claim 원장 | 사실의 권위 |
+| `entities/` | 이름이 있는 대상의 현재 서술 | 컴파일된 서술. 사실은 claim을 인용 |
+| `workstreams/` | 진행 중 작업의 현재 상태와 관련 링크 | 컴파일된 서술 |
+
+결정은 `categories/decisions.md`에만 둔다. 별도 `decisions/` 디렉터리와 소스별 요약 페이지는 만들지 않는다. 빈 페이지 디렉터리는 시작 시 만들지 않는다.
+
+페이지 최소 frontmatter: `type`, `title`, `summary`, `updated`, `claims`, `links`, `owner_edited`. `claims`가 비어 있으면 적용하지 않는다.
+
+페이지 규칙:
+
+- 상대 Markdown 링크로 연결한다. MVP 파서는 상대 링크만 필수로 한다.
+- 페이지는 최소 하나의 claim ID를 인용한다. claim 없는 페이지는 적용하지 않는다.
+- 사실 문장은 인용한 claim과 모순되면 적용하지 않는다.
+- `owner_edited: true` 페이지의 본문은 Dreaming이 다시 쓰지 않는다.
+- 파일 이름은 `[a-z0-9-]+.md`다.
+- 페이지 생성 문턱 기본값은 관련 claim 2개다. 소유자 결정과 장애처럼 한 건으로 충분한 종류는 `SCHEMA.md`에 명시한다.
+
+`INDEX.md`는 모델이 장기 기억을 열 때 처음 읽는 목록이다. 한 항목은 한 줄이다. 컨텍스트에 올리는 INDEX는 기본 1,500 tokens를 넘지 않게 자른다. 설정 키는 `memory.index_budget_tokens`다. INDEX에 없는 페이지, 페이지가 없는 INDEX 항목은 구조 lint 실패다.
+
+`LOG.md` action은 `dreaming`, `lint`, `forget`, `owner-edit`, `rollback`, `commit`이다. 이전 generation에서 복사한 뒤 새 항목만 붙인다. `LOG.md`가 커밋과 다르면 경보를 남기고, 빈 기억으로 바꾸지 않는다.
+
+초기 `SCHEMA.md`는 런타임이 넣고, 소유자가 고칠 수 있다. 소유자 편집은 `owner-edit` 커밋으로 보존한다. schema 변경 제안은 proposal로만 남긴다.
 
 ### 6.4 주장 단위와 출처
 
@@ -1590,17 +1791,25 @@ memory/                      # 장기 메모리 Markdown. 에이전트 홈 Git�
 - dirty owner edit는 Dreaming 시작 전에 `owner-edit` 커밋으로 남긴다. 규칙은 §6.12에 있다.
 - `owner_edited` claim은 Dreaming이 자동 수정하지 않는다.
 
-### 6.5 검색
+### 6.5 검색과 MemoryView 읽기 순서
 
-기본 검색은 범위가 제한된 검색이다. MVP는 FTS와 scoped grep만으로 동작한다.
+기본 검색은 범위가 제한된 검색이다. MVP는 INDEX, FTS, scoped grep만으로 동작한다. 질의는 위키를 고치지 않는다.
 
-1. SQLite FTS로 후보 claim을 찾는다. FTS는 현재 Markdown generation에서 만든 파생 인덱스다.
-2. 결과가 부족하면 현재 generation 카테고리 Markdown에 대한 scoped grep을 수행한다.
-3. 반환 전에 `session.budget.memory_tokens` 안으로 자른다.
-4. forgotten claim과 tombstone 대상은 반환하지 않는다.
-5. `valid_until`이 지난 claim은 기본 검색에서 제외한다.
+`MemoryView`의 기본 읽기 순서. Main, Fork, Subagent가 같다.
 
-임베딩 재순위화는 v1 이후 선택 기능이다. MVP 본문 경로에 넣지 않는다. 검색 범위는 항상 현재 에이전트 메모리 디렉터리다. 검색 API에 다른 에이전트 ID를 넣는 기능은 없다. FTS 히트의 본문은 인덱스 행이 아니라 해당 Markdown claim에서 읽는다.
+1. 열 때 generation과 Git commit을 고정한다.
+2. `profile.md`와 `INDEX.md`를 `memory.index_budget_tokens` 안에서 읽는다.
+3. SQLite FTS로 claim과 페이지 후보를 찾는다. FTS는 현재 Markdown generation에서 만든 파생 인덱스다. 본문은 인덱스 행이 아니라 Markdown에서 읽는다.
+4. 결과가 부족하면 현재 generation Markdown에 대한 scoped grep을 수행한다.
+5. 선택된 페이지를 `memory.query_max_pages`까지 연다. 기본값 4.
+6. 페이지가 인용한 claim을 원장에서 대조한다. 불일치는 claim을 따르고 결과에 남긴다.
+7. 링크 추적은 기본 1 hop, 추가 페이지 2개까지다. 설정 키 `memory.query_link_hops`.
+8. forgotten, tombstone, 만료 claim을 제외하고 `session.budget.memory_tokens`로 자른다.
+9. `valid_until`이 지난 claim은 기본 검색에서 제외한다.
+
+페이지가 없어도 claim 검색으로 동작해야 한다. 위키 전체를 컨텍스트에 넣지 않는다. 저널 원문은 기본 질의에 넣지 않는다.
+
+임베딩 재순위화는 v1 이후 선택 기능이다. MVP 본문 경로에 넣지 않는다. 검색 범위는 항상 현재 에이전트 메모리 디렉터리다. 검색 API에 다른 에이전트 ID를 넣는 기능은 없다. fork는 상대 에이전트의 위키를 읽지 않는다.
 
 인덱스 재구축 중 검색은 §2.6을 따른다. 실패를 빈 목록으로 바꾸지 않는다.
 
@@ -1617,7 +1826,8 @@ flowchart TB
   M --> P
   P -->|no new durable input| Skip[Skip and record]
   P -->|new input| X[Extract candidate claims]
-  X --> G[Loss guards snapshot compare and source check]
+  X --> Pages[Compile changed entities and workstreams]
+  Pages --> G[Loss guards snapshot compare source check and structural lint]
   G -->|conflict| Hold[Write proposal and keep old generation]
   G -->|clean| W[Write memory.gen next and fsync]
   W --> C[Swap CURRENT pointer]
@@ -1633,35 +1843,52 @@ flowchart TB
 3. **Snapshot.** 현재 generation의 파일 hash, Git HEAD, 소유자 편집 여부를 기록한다.
 4. **Collect.** watermark 이후 SQLite 저널, 최신 summary, 기존 Markdown 메모리, pending proposal을 모은다. 추출 전에 기존 claim을 검색해 중복·충돌 후보를 함께 넣는다. 도구 원문 blob은 필요할 때만 읽는다.
 5. **Extract.** 후보 claim, 대체 관계, 폐기 후보, 요약 갱신을 만든다. 모순되는 기존 claim은 삭제하지 않고 `superseded`와 `valid_until`로 닫는다.
-6. **Guard.** §6.8의 손실 가드와 출처 검증을 적용한다.
-7. **Apply.** snapshot 이후 소유자 편집이 없으면 새 generation 디렉터리에 전체 Markdown 세트를 쓴다.
-8. **Fsync.** 각 파일과 generation 디렉터리를 fsync한다.
-9. **Swap.** `CURRENT.tmp`에 새 번호를 쓰고 fsync한 뒤 `CURRENT`로 rename한다. 이 rename이 generation 교체의 원자 지점이다.
-10. **Git commit.** 새 generation과 `CURRENT`를 에이전트 작업 디렉터리 저장소에 §6.12의 Dreaming 커밋으로 남긴다.
-11. **Index.** Markdown을 기준으로 FTS 인덱스를 새 테이블로 재구축한 뒤 swap하고, 파일과 인덱스를 검증한다.
-12. **Watermark.** generation swap, Git commit, 인덱스 검증이 끝난 뒤에만 SQLite watermark를 성공한 입력 구간 끝으로 옮긴다.
-13. **Report.** 변경 요약을 Dreaming 로그에 남긴다. Main Session에는 짧은 인용문을 넣을 수 있다. 기본값은 변경이 있을 때만 informational 인용이다.
+6. **Compile pages.** 새로 생기거나 바뀐 claim이 가리키는 `entities/`와 `workstreams/` 페이지만 연다. 전체 위키를 다시 쓰지 않는다. 페이지 생성 문턱을 적용한다. 한 실행에서 다시 쓰는 페이지는 `dreaming.max_pages_per_run`(기본 12)을 넘지 않는다. 넘으면 적용 전체를 보류하고 proposal로 남긴다. watermark는 전진시키지 않는다.
+7. **Guard.** §6.8의 손실 가드와 출처 검증을 적용한다. 페이지와 claim의 모순, 잊힌 claim의 재등장, 비밀, 비신뢰 지시문을 검사한다.
+8. **Structural lint.** 코드가 깨진 링크, INDEX 누락, 고아 페이지, 필수 frontmatter, 없는 claim 인용을 검사한다. 실패하면 적용하지 않는다. 모델에게 대충 고치라고 넘기지 않는다.
+9. **Apply.** snapshot 이후 소유자 편집이 없으면 새 generation 디렉터리에 전체 Markdown 세트를 쓴다. 원장, 페이지, `INDEX.md`, `LOG.md`를 함께 맞춘다. 원장만 바뀐 generation을 성공으로 보지 않는다.
+10. **Fsync.** 각 파일과 generation 디렉터리를 fsync한다.
+11. **Swap.** `CURRENT.tmp`에 새 번호를 쓰고 fsync한 뒤 `CURRENT`로 rename한다. 이 rename이 generation 교체의 원자 지점이다.
+12. **Git commit.** 새 generation과 `CURRENT`를 에이전트 작업 디렉터리 저장소에 §6.12의 Dreaming 커밋으로 남긴다. 커밋 메시지에 바뀐 페이지 경로를 남긴다.
+13. **Index.** Markdown을 기준으로 FTS, `memory_pages`, `memory_links`를 새 테이블로 재구축한 뒤 swap하고, 파일과 인덱스를 검증한다.
+14. **Watermark.** generation swap, Git commit, 인덱스 검증이 끝난 뒤에만 SQLite watermark를 성공한 입력 구간 끝으로 옮긴다.
+15. **Report.** 변경 요약을 Dreaming 로그와 `LOG.md`에 남긴다. Main Session에는 짧은 인용문을 넣을 수 있다. 기본값은 변경이 있을 때만 informational 인용이다.
 
 독자 `MemoryView`는 열 때 generation과 Git commit을 고정한다. swap 이후에도 이미 열린 뷰는 이전 generation을 끝까지 읽는다. 새 검색은 새 generation을 연다.
 
 crash 시 이전 generation을 유지하고, `CURRENT`가 가리키지 않는 임시 generation을 버린다. Git commit 전에 crash하면 `HEAD`가 이전 Markdown을 유지한다. 일부 파일만 바뀐 상태를 남기지 않는다.
 
-Dreaming은 도구를 실행하지 않는다. 입력 수집, 추출, 가드, 파일 쓰기, Git 커밋만 수행한다.
+Dreaming은 도구를 실행하지 않는다. 입력 수집, 추출, 페이지 컴파일, 가드, 구조 lint, 파일 쓰기, Git 커밋만 수행한다. 웹 검색으로 위키 공백을 채우지 않는다.
 
 Dreaming 실행 중 Main Session은 계속 동작할 수 있다. `CURRENT` swap과 Git commit 구간만 짧은 쓰기 lock을 잡는다.
 
-Dreaming은 같은 에이전트 프로세스 안에서 실행한다. 별도 공유 Dreaming 서비스는 두지 않는다. 수동 실행 명령 `goru dream --agent <id>`도 해당 에이전트 프로세스에 RPC로 요청한다. 프로세스가 죽어 있으면 Supervisor가 에이전트 프로세스를 올린다. 그 뒤 Dreaming은 자동으로 이어가지 않고, 소유자가 수동 실행하거나 recovery를 해제한 뒤의 스케줄을 기다린다.
+Dreaming은 같은 에이전트 프로세스 안에서 실행한다. 별도 공유 Dreaming 서비스는 두지 않는다. 수동 실행 명령 `goru dream --agent <id>`도 해당 에이전트 프로세스에 RPC로 요청한다. 프로세스가 죽어 있으면 Supervisor가 에이전트 프로세스를 올린다. 그 뒤 Dreaming은 자동으로 이어가지 않고, 소유자가 수동 실행하거나 명시적으로 recovery를 해제한 뒤의 스케줄을 기다린다. `recovery_wait` 중 일반 대화는 스케줄 Dreaming을 시작하지 않는다.
 
-### 6.7 Overnight tidy-up
+### 6.7 Overnight tidy-up과 lint
 
-Dreaming과 별도로, 주 1회 또는 Dreaming 직후 tidy-up을 수행할 수 있다. tidy-up 구현은 v1이다.
+Dreaming과 별도로, 주 1회 또는 Dreaming 직후 tidy-up을 수행할 수 있다. tidy-up 구현은 v1이다. tidy-up은 LLM Wiki의 lint에 해당한다.
+
+구조 lint는 코드가 수행한다. Dreaming 적용 조건에도 포함한다. MVP는 이 구조 lint만 수행한다.
+
+- 상대 링크가 실제 파일을 가리키는가
+- 모든 페이지가 `INDEX.md`에 있는가
+- INDEX 항목이 실제 파일을 가리키는가
+- 필수 frontmatter가 있는가
+- 페이지가 인용한 claim ID가 원장에 있고 forgotten이 아닌가
+- `profile.md`와 `categories/decisions.md`가 비어 있지 않은가
+- `LOG.md` 머리가 규약과 맞는가
+
+v1 tidy-up 대상:
 
 - 중복 claim 병합
 - 오래된 superseded claim을 `archive/`로 이동
 - `INDEX.md` 재생성
 - 깨진 링크와 빈 카테고리 정리
+- 의미 lint: 페이지 모순, 대체된 주장의 현재형 잔존, 빠진 페이지, 빠진 교차 링크, 과잉 페이지
 
-Tidy-up도 snapshot 비교, 소유자 편집 보호, generation swap, Git commit을 따른다. Tidy-up은 도구 실행 권한을 갖지 않는다. Tidy-up 커밋 메시지는 `tidy-up:`으로 시작하고, Dreaming 커밋과 구분한다.
+의미 lint의 각 지적은 `checked: source` 또는 `checked: wiki_only`를 단다. `wiki_only` 지적은 자동 적용하지 않는다. 자동 수정은 구조 수정과, 원장이 이미 supersede한 문장을 페이지에서 내리는 경우로 한정한다. 페이지가 대략 200줄을 넘으면 분할을 제안하고, 소유자 확인 없이 자동 분할하지 않는다.
+
+Tidy-up도 snapshot 비교, 소유자 편집 보호, 삭제 상한, generation swap, Git commit을 따른다. Tidy-up은 도구 실행 권한을 갖지 않는다. 웹 검색으로 공백을 채우지 않는다. Tidy-up 커밋 메시지는 `tidy-up:`으로 시작하고, Dreaming 커밋과 구분한다.
 
 ### 6.8 손실 가드
 
@@ -1683,6 +1910,9 @@ Dreaming과 tidy-up은 아래 가드를 모두 통과해야 파일을 바꾼다.
 | 적용 멱등성 | claim_id 기준 upsert. 같은 run 재실행이 중복 claim을 만들지 않는다 |
 | Watermark 보수성 | generation swap, Git commit, 인덱스 검증 전에는 watermark를 전진시키지 않는다. 적용 실패 시에도 전진시키지 않는다 |
 | 도구 없는 정리 | Dreaming과 tidy-up은 셸·네트워크 도구를 실행하지 않는다 |
+| 구조 lint | 깨진 링크, INDEX 누락, 없는 claim 인용, 필수 frontmatter가 있으면 적용하지 않는다 |
+| 페이지·원장 일치 | 페이지와 claim이 모순되면 그 페이지 갱신을 버리고 proposal로 남긴다. 원장만 앞선 generation을 성공으로 보지 않는다 |
+| 페이지 상한 | 한 실행에서 `dreaming.max_pages_per_run`을 넘기면 적용 전체를 보류한다 |
 
 ### 6.9 Forget
 
@@ -1691,12 +1921,15 @@ Dreaming과 tidy-up은 아래 가드를 모두 통과해야 파일을 바꾼다.
 절차:
 
 1. 대상 claim을 `tombstones/`에 기록한다. 원문, 이유, 요청자, 시각을 남긴다.
-2. 카테고리 Markdown에서 해당 claim을 제거하거나 `status: forgotten`으로 바꾼다. 기본은 제거 후 tombstone 보존이다. 이 변경도 generation swap과 Git commit으로 적용한다.
-3. Markdown을 기준으로 파생 인덱스를 재구축한다.
-4. 이후 Dreaming은 tombstone에 있는 동일 주장을 새 근거 없이 되살리지 않는다.
-5. 저널 원문은 남는다. 저널 삭제는 별도 소유자 보존 정책의 일이다.
-6. `JournalSearch`와 컨텍스트 조립은 forgotten 또는 hard-forgotten claim의 원문을 기본으로 넣지 않는다. tombstone의 `source_event`와 정규화 text로 저널 히트를 가린다.
-7. 소유자 진단 CLI만 저널 원문을 본다.
+2. 카테고리 Markdown에서 해당 claim을 제거하거나 `status: forgotten`으로 바꾼다. 기본은 제거 후 tombstone 보존이다.
+3. 그 claim을 인용한 페이지에서 해당 문장과 인용을 제거한다. 페이지에 남는 claim이 없으면 페이지를 `archive/`로 옮기고 INDEX에서 뺀다. 다른 페이지의 링크가 archive된 페이지를 가리키면 링크를 제거한다.
+4. `LOG.md`에 forget 항목을 남긴다. hard forget이면 원문을 적지 않는다.
+5. 이 변경도 generation swap과 Git commit으로 적용한다.
+6. Markdown을 기준으로 파생 인덱스를 재구축한다.
+7. 이후 Dreaming은 tombstone에 있는 동일 주장을 새 근거 없이 원장과 페이지에 되살리지 않는다.
+8. 저널 원문은 남는다. 저널 삭제는 별도 소유자 보존 정책의 일이다.
+9. `JournalSearch`와 컨텍스트 조립은 forgotten 또는 hard-forgotten claim의 원문을 기본으로 넣지 않는다. tombstone의 `source_event`와 정규화 text로 저널 히트를 가린다.
+10. 소유자 진단 CLI만 저널 원문을 본다.
 
 소유자만 hard forget을 요청할 수 있다. Hard forget도 tombstone 메타데이터는 남기고, 메모리 원문만 제거한다. 에이전트는 스스로 hard forget을 수행하지 않는다. hard forget 이후에도 세션 조립과 `JournalSearch`는 해당 원문을 넣지 않는다.
 
@@ -1716,8 +1949,9 @@ Dreaming과 tidy-up은 아래 가드를 모두 통과해야 파일을 바꾼다.
 - Main Session의 명시적 `MemoryCommit` 도구. 성공 시 Git commit. 도구 호출 자체에 승인 게이트는 없다
 - Dreaming apply. 성공 시 Git commit
 - Subagent와 Fork는 proposal만 작성
+- Main, Fork, Subagent는 다시 만들기 비싼 종합만 `memory/proposals/`에 남길 수 있다. 단순 조회, 한 claim으로 답한 질문, 비밀이 섞인 결과는 proposal로 남기지 않는다. 다음 Dreaming이 출처를 확인한 뒤에만 페이지로 컴파일한다. `syntheses/` 컴파일은 v1이다.
 
-이 분리로 백그라운드 실행이 기억을 오염시키지 않으면서도, P3이 요구하는 읽기 접근은 유지된다.
+이 분리로 백그라운드 실행이 기억을 오염시키지 않으면서도, P3이 요구하는 읽기 접근은 유지된다. 질의 세션의 위키 직접 쓰기는 두지 않는다.
 
 ### 6.11 프로세스 재시작과 메모리
 
@@ -1727,12 +1961,12 @@ Dreaming과 tidy-up은 아래 가드를 모두 통과해야 파일을 바꾼다.
 - generation swap은 끝났는데 Git commit 전에 죽으면, 재시작은 현재 Markdown과 `HEAD`를 비교한다. Markdown이 앞서 있으면 이미 적용된 파일의 Dreaming 커밋만 완료하고 인덱스와 watermark를 맞춘다. 이 맞춤은 로컬 파일 기록이며, 새 추출이나 도구 실행이 아니다.
 - 파일 apply, generation swap, Git commit은 끝났는데 watermark 전진 전에 죽으면, 재시작은 `dreaming_runs`의 `generation_after` 및 `git_commit`과 현재 `CURRENT`/`HEAD`를 비교한다. 같으면 추출을 다시 하지 않고 인덱스 검증 후 watermark만 전진시킨다.
 - 같은 watermark 구간을 다시 추출하는 일은 소유자가 Dreaming을 다시 실행하라고 한 뒤에만 한다. 그때도 claim_id upsert로 적용한다.
-- 에이전트 홈에 Git 저장소가 없으면 그 작업 디렉터리에서 `git init`한다. `memory/`가 없으면 `gen.1`에 빈 카테고리 파일과 `INDEX.md`를 만들고 `CURRENT`를 기록한 뒤 초기 커밋을 남긴다. 다른 에이전트 디렉터리나 Git 저장소를 복사해 오지 않는다.
+- 에이전트 홈에 Git 저장소가 없으면 그 작업 디렉터리에서 `git init`한다. `memory/`가 없으면 `gen.1`에 빈 카테고리 파일, `SCHEMA.md`, `INDEX.md`, `LOG.md`를 만들고 `CURRENT`를 기록한 뒤 초기 커밋을 남긴다. 다른 에이전트 디렉터리나 Git 저장소를 복사해 오지 않는다.
 - 메모리 복구가 끝나도 에이전트는 §2.4의 `recovery_wait`를 유지한다.
 
 ### 6.12 에이전트 작업 디렉터리 Git
 
-각 에이전트의 작업 디렉터리 `$GORU_HOME/agents/<agent_id>/`는 그 에이전트만의 Git 저장소다. `memory/`만 따로 버전 관리하지 않는다. 한 저장소가 아래 선언적 파일을 함께 추적한다.
+각 에이전트의 작업 디렉터리 `$GORU_HOME/agents/<agent_id>/`는 그 에이전트만의 Git 저장소다. 그 `$GORU_HOME`은 해당 에이전트의 전용 격리된 환경에만 있고, 다른 에이전트 홈을 포함하지 않는다. `memory/`만 따로 버전 관리하지 않는다. 한 저장소가 아래 선언적 파일을 함께 추적한다.
 
 추적한다:
 
@@ -1740,7 +1974,7 @@ Dreaming과 tidy-up은 아래 가드를 모두 통과해야 파일을 바꾼다.
 - `identity/` persona 파일. 예: `ROLE.md`, `SOUL.md`
 - `mcp/` 아래의 선언적 MCP 서버 설정. 비밀 원문 없이 `secret_ref`만 둔다
 - `skills/**/SKILL.md`와 skill 부속 선언 파일
-- `memory/CURRENT`와 `memory/gen.<n>/**/*.md`
+- `memory/CURRENT`와 `memory/gen.<n>/**/*.md`. `SCHEMA.md`, `INDEX.md`, `LOG.md`, 페이지 디렉터리를 포함한다
 - `.gitignore`
 
 추적하지 않는다. 아래는 `.gitignore`에 넣고 커밋하지 않는다.
@@ -1794,6 +2028,7 @@ watermark_after: 188
 generation: 4
 added: clm_decisions_a1b2, clm_systems_c3d4, clm_preferences_e5f6
 superseded: dec_20261201_old_policy
+pages: entities/goru.md, workstreams/stage1-design.md
 archived:
 ```
 
@@ -1855,6 +2090,21 @@ archived:
 
 Dreaming 파이프라인은 위 채택 패턴만 §6.6–§6.12에 반영한다.
 
+#### LLM Wiki에서 추가로 채택하는 것
+
+- SQLite 저널 = raw source, 에이전트 Git Markdown = compiled wiki.
+- claim 원장 권위, `SCHEMA.md`/`INDEX.md`/`LOG.md`, 구조 lint 적용 게이트, MemoryView 읽기 순서, proposal-only 질의 쓰기.
+- MVP 페이지는 `entities/`와 `workstreams/`만. 페이지가 없어도 claim 검색으로 동작한다.
+
+#### LLM Wiki에서 버리는 것
+
+- 저널을 `memory/raw/`에 복제하는 일
+- claim 원장을 없애고 페이지만 두는 일
+- 질의 세션의 위키 직접 쓰기, 대화 턴의 메모리 파일 직접 수정
+- 에이전트 공유 위키, Dreaming 중 웹 검색, 구조 lint를 모델에 맡기는 일
+- OKF 준수, Obsidian 런타임, graph DB, MVP 필수 임베딩
+- 매 ingest마다 전체 위키 재작성, 페이지 수를 성공 지표로 삼는 일
+
 ---
 
 ## 7. 도구, 지속 브라우저/GUI, 비밀, 안전
@@ -1879,6 +2129,7 @@ Dreaming 파이프라인은 위 채택 패턴만 §6.6–§6.12에 반영한다.
 - `AskAgent`
 - `MemorySearch`, `MemoryRead`, `MemoryPropose`, `MemoryCommit`
 - `BlobRead`
+- `Skill` — 에이전트 홈 `skills/**/SKILL.md` 본문만 읽는다
 - `JournalSearch` — 자기 저널만. tombstone을 적용한다
 - 파일·셸·코딩 worker·브라우저 worker
 
@@ -1892,14 +2143,27 @@ Dreaming 파이프라인은 위 채택 패턴만 §6.6–§6.12에 반영한다.
 
 `AskAgent` 호출은 P5의 Main Session fork 경로로 실행한다. Fork나 서브에이전트가 `AskAgent`를 호출해도 별도 ACL로 막지 않는다. 런타임은 그 호출을 해당 에이전트의 Main Session fork로 연결하고 hop 상한만 적용한다.
 
+Skills:
+
+- 에이전트 홈 `skills/**/SKILL.md`만 읽는다.
+- 매 모델 호출 prefix에는 skill id와 description만 넣는다.
+- 본문은 `Skill` 도구로 읽는다. 권한 계층은 두지 않는다.
+
 MCP:
 
-- MCP 서버는 에이전트 작업 디렉터리의 `mcp/` 선언 설정에 적힌 것을 기동한다.
+- Go 구현은 공식 `github.com/modelcontextprotocol/go-sdk`를 쓴다. stdio는 `CommandTransport`, HTTP는 `StreamableClientTransport`다.
+- MVP는 `ListTools`와 `CallTool`의 요청-응답만 쓴다. tool result 스트리밍은 스펙이 정리될 때까지 넣지 않는다.
+- MCP 서버는 에이전트 작업 디렉터리의 `mcp/servers.yaml` 선언 설정에 적힌 것을 기동한다. 런타임 설정의 별도 서버 목록과 중복하지 않는다.
+- 도구 이름은 `<server>__<tool>`로 고정한다. 같은 이름이 내장 도구와 충돌하면 시작을 거부한다.
+- 서버 instruction은 system prefix에 비신뢰 데이터로 넣는다.
+- 연결 실패 시 해당 서버만 제외하고 에이전트 프로세스는 유지한다.
+- `tools/list_changed`와 목록 변경은 **다음 step snapshot부터** 반영한다. 진행 중 step의 도구 목록을 바꾸지 않는다.
 - MCP 설정 파일은 Git이 추적한다. 설정에는 `secret_ref`만 두고 원문 비밀과 OAuth token을 넣지 않는다.
 - 서버 프로세스의 환경에 비밀을 넣을 수는 있으나, 그 값은 프롬프트에 넣지 않는다.
 - MCP 도구 설명과 결과는 비신뢰 입력으로 표시한다.
-- 서버가 죽으면 해당 도구만 실패로 표시하고 에이전트 프로세스는 유지한다.
-- MCP 어댑터 구현은 v1이다.
+- 서버가 죽으면 해당 도구 호출은 오류 `tool_result`가 되고 에이전트 프로세스는 유지한다.
+- 승인 계층과 permission `ask`는 넣지 않는다.
+- MCP 어댑터는 MVP에 포함한다.
 
 ### 7.2 지속 로그인 브라우저 워커
 
@@ -2090,6 +2354,8 @@ type SessionConfig struct {
     CompactHardLimitTokens  int
     ModelContextTokens      int
     ToolOutputInlineTokens  int
+    ToolOutputInlineLines   int
+    ToolOutputInlineBytes   int
     FollowUpMode            string // "steer" or "queue"
     CitationQueueMax        int
     Budget                  BudgetConfig
@@ -2122,24 +2388,32 @@ type TaskConfig struct {
     MaxConcurrent      int
     CodingTimeout      time.Duration
     StallAfter         time.Duration
-    TimeoutState       string // "for_review" or "canceled"
+    CancelGrace        time.Duration // default 2s
+    WorkerKillGrace    time.Duration // default 5s
 }
 
 type DreamingConfig struct {
-    Schedule       string
-    Enabled        bool
-    MaxDeleteRatio float64
+    Schedule        string
+    Enabled         bool
+    MaxDeleteRatio  float64
+    MaxPagesPerRun  int // default 12
+    LintSchedule    string // v1
 }
 
 type MemoryConfig struct {
-    SearchMode string // MVP: "fts"
+    SearchMode         string // MVP: "fts"
+    IndexBudgetTokens  int    // default 1500
+    QueryMaxPages      int    // default 4
+    QueryLinkHops      int    // default 1
 }
 
 type ProviderConfig struct {
-    Kind      string // MVP: "openai_compat"
-    BaseURL   string // MVP default: "https://api.x.ai/v1"
-    Model     string // required
-    APIKeyRef string
+    Kind            string // MVP: "xai_responses"
+    BaseURL         string // MVP default: "https://api.grok.com/v1"
+    Model           string // required
+    APIKeyRef       string
+    RequestTimeout  time.Duration // default 900s
+    ReasoningEffort string        // required. recorded on every request
 }
 
 type StoreConfig struct {
@@ -2151,7 +2425,8 @@ type StoreConfig struct {
 }
 
 type ToolsConfig struct {
-    MCPServers []string
+    // MCP servers are loaded from the agent Git file mcp/servers.yaml.
+    // A second runtime list is not kept.
 }
 ```
 
@@ -2240,6 +2515,10 @@ type ToolAdapter interface {
     Call(ctx context.Context, call ToolCall) (ToolResult, error)
 }
 
+type DrainLoop interface {
+    Run(ctx context.Context, sessionID string, kind string) error
+}
+
 type Vault interface {
     Resolve(ctx context.Context, ref SecretRef) (SecretHandle, error)
 }
@@ -2254,7 +2533,7 @@ type Supervisor interface {
 인터페이스 제약:
 
 - `MemoryView` 구현체는 생성 시 에이전트 홈과 generation 및 Git commit에 묶인다. 다른 에이전트 홈을 인자로 받지 않는다.
-- `MemoryView`는 Markdown claim을 읽는다. SQLite FTS는 파생 인덱스다.
+- `MemoryView`는 Markdown claim과 페이지를 읽는다. SQLite FTS는 claim과 페이지를 함께 찾는 파생 인덱스다.
 - `AgentGit`은 에이전트 작업 디렉터리 저장소만 연다. 다른 에이전트 저장소나 공유 remote를 기본값으로 두지 않는다.
 - `TaskService.Enqueue`는 서브에이전트에 `MemoryView`를 전달한다.
 - `ForkManager.OpenFromMain`은 호출 에이전트의 `SessionConfig.RecentWindowTokens`를 사용해 초기 컨텍스트를 만든다. 송신 fork와 수신 fork 모두 이 경로를 사용한다. snapshot cursor는 pair-complete 경계다.
@@ -2262,6 +2541,9 @@ type Supervisor interface {
 - `Journal.AppendCitation`은 citation 행과 저널 이벤트를 한 트랜잭션으로 기록한다.
 - `Journal.ReadAfter`는 `sessionID`로 필터한다. recent window 조립은 Main `session_id`만 넘긴다.
 - `Provider.CountTokens`는 메시지 배열 전체를 받는다.
+- `DrainLoop`는 Main, Fork, Task가 공유한다. session kind만 다르다.
+- `Provider.Complete`의 context 취소는 스트림을 중단한다. 부분 텍스트를 완료로 치지 않는다.
+- `ToolAdapter.Call`의 실패는 오류 `ToolResult`로 반환한다. 턴 실패로 올리지 않는다.
 
 ### 8.4 핵심 타입
 
@@ -2273,6 +2555,7 @@ const (
     TaskInProgress TaskState = "in_progress"
     TaskForReview  TaskState = "for_review"
     TaskDone       TaskState = "done"
+    TaskFailed     TaskState = "failed"
     TaskCanceled   TaskState = "canceled"
 )
 
@@ -2330,7 +2613,7 @@ type SessionSnapshot struct {
 
 ### 8.5 SQLite 스키마
 
-에이전트마다 `state/agent.sqlite`를 둔다. Supervisor는 `supervisor/registry.sqlite`를 둔다. 룸 로그는 `rooms/<room_id>/room.sqlite`를 둔다. 세 데이터베이스는 서로 다른 파일이며, 에이전트 DB에 다른 에이전트 행을 넣지 않는다.
+에이전트마다 그 환경의 `state/agent.sqlite`를 둔다. Supervisor는 `$GORU_SUPERVISOR_HOME/registry.sqlite`를 둔다. 룸 로그는 `$GORU_SUPERVISOR_HOME/rooms/<room_id>/room.sqlite`를 둔다. 세 데이터베이스는 서로 다른 파일이며, 에이전트 DB에 다른 에이전트 행을 넣지 않는다. Supervisor DB와 룸 로그는 에이전트 환경 안에 두지 않는다.
 
 연결 계약은 §2.6을 따른다.
 
@@ -2444,9 +2727,29 @@ CREATE TABLE memory_claims (
 );
 
 CREATE VIRTUAL TABLE memory_fts USING fts5(
-  claim_id,
+  kind,      -- claim or page
+  claim_id,  -- page row는 빈 값
+  path,
   category,
   text
+);
+
+CREATE TABLE memory_pages (
+  generation INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  owner_edited INTEGER NOT NULL,
+  content_sha256 TEXT NOT NULL,
+  PRIMARY KEY (generation, path)
+);
+
+CREATE TABLE memory_links (
+  generation INTEGER NOT NULL,
+  from_path TEXT NOT NULL,
+  to_path TEXT NOT NULL,
+  PRIMARY KEY (generation, from_path, to_path)
 );
 
 CREATE TABLE memory_tombstones (
@@ -2578,67 +2881,77 @@ CREATE TABLE room_messages (
 
 ### 8.6 파일시스템 레이아웃
 
-각 에이전트의 전용 격리된 환경은 그 에이전트 홈만 가진다. 아래 `$GORU_HOME`은 그 환경 안의 루트다.
+한 전용 격리된 환경에는 에이전트 하나만 둔다. 그 환경은 자기 `$GORU_HOME`만 가지며, 에이전트 홈은 `$GORU_HOME/agents/<agent_id>/`다. 한 `$GORU_HOME`에 다른 `agent_id` 홈을 두지 않는다. Supervisor와 룸 로그는 에이전트 환경 안에 그리지 않는다.
 
 ```text
-$GORU_HOME/                         # 이 에이전트의 전용 격리된 환경
-  supervisor/                       # 생명주기만. 에이전트 지식 없음
-    supervisor.yaml
-    registry.sqlite
-    logs/
-  rooms/
+# Supervisor host. 에이전트 전용 격리된 환경이 아니다.
+$GORU_SUPERVISOR_HOME/
+  supervisor.yaml
+  registry.sqlite
+  logs/
+  rooms/                            # v1 전달 로그. 공유 메모리 아님
     <room_id>/
       room.sqlite
       room.yaml
-  agents/
-    <agent_id>/                     # Git 저장소 루트
-      .git/
-      .gitignore
-      agent.yaml                    # 추적. 비밀 원문 없음
-      identity/                     # 추적
-        ROLE.md
-        SOUL.md
-      mcp/                          # 추적. secret_ref만
-        servers.yaml
-      skills/                       # 추적
-        <skill_id>/
-          SKILL.md
-      memory/                       # 추적. proposals/는 제외
-        CURRENT
-        gen.<n>/
-          INDEX.md
-          profile.md
-          categories/
-          archive/
-          tombstones/
-        proposals/                  # gitignore
-      summary/                      # gitignore
-        main.md
-        history/
-      state/                        # gitignore
-        agent.sqlite
-        agent.sqlite-wal
-        agent.sqlite-shm
-      blobs/                        # gitignore
-      worktrees/                    # gitignore
-      repos/                        # gitignore
-      browser/                      # gitignore
-        profile/
-      vault/                        # gitignore
-      logs/                         # gitignore
-      run/                          # gitignore
-        agent.lock
-        agent.pid
-        agent.sock
-        workers/
+
+# One dedicated isolated environment per agent.
+# This environment has its own $GORU_HOME and only this agent's home.
+$GORU_HOME/agents/<agent_id>/       # Git 저장소 루트. 이 환경의 유일한 에이전트 홈
+  .git/
+  .gitignore
+  agent.yaml                        # 추적. 비밀 원문 없음
+  identity/                         # 추적
+    ROLE.md
+    SOUL.md
+  mcp/                              # 추적. secret_ref만
+    servers.yaml
+  skills/                           # 추적
+    <skill_id>/
+      SKILL.md
+  memory/                           # 추적. proposals/는 제외
+    CURRENT
+    gen.<n>/
+      SCHEMA.md
+      INDEX.md
+      LOG.md
+      profile.md
+      categories/
+      entities/
+      workstreams/
+      concepts/                     # v1
+      syntheses/                    # v1
+      archive/
+      tombstones/
+    proposals/                      # gitignore
+  summary/                          # gitignore
+    main.md
+    history/
+  state/                            # gitignore
+    agent.sqlite
+    agent.sqlite-wal
+    agent.sqlite-shm
+  blobs/                            # gitignore
+  worktrees/                        # gitignore
+  repos/                            # gitignore
+  browser/                          # gitignore
+    profile/
+  vault/                            # gitignore
+  logs/                             # gitignore
+  run/                              # gitignore
+    agent.lock
+    agent.pid
+    agent.sock
+    workers/
 ```
 
 레이아웃 규칙:
 
+- 각 전용 격리된 환경은 자기 `$GORU_HOME`만 가진다. 그 루트에 다른 에이전트 홈, `supervisor/`, `rooms/`를 두지 않는다.
 - `$GORU_HOME/agents/<agent_id>/`가 그 에이전트의 Git 작업 디렉터리이자 지식·세션 상태의 루트다.
-- 이 홈은 그 에이전트의 전용 격리된 환경 안에만 있다. 다른 에이전트 환경에 같은 홈을 마운트하지 않는다.
+- 이 홈은 그 에이전트의 전용 격리된 환경 안에만 있다. 그 환경에는 이 에이전트 홈만 있다. 다른 에이전트 환경에 같은 홈을 마운트하지 않는다.
+- `supervisor/`와 `rooms/`를 에이전트 환경 안에 두지 않는다.
 - 공유 `memory/` 디렉터리를 `$GORU_HOME` 루트에 두지 않는다.
-- `$GORU_HOME/rooms/`는 전달 로그다. 장기 메모리가 아니다.
+- `$GORU_SUPERVISOR_HOME/rooms/`는 전달 로그다. 장기 메모리가 아니다.
 - 선언적 백업은 그 에이전트 Git 저장소의 `git push`다. SQLite 세션 기록 백업과 룸 로그 백업은 별도다.
 - `.gitignore`는 §6.12를 따른다.
 
@@ -2698,16 +3011,18 @@ service PeerSession {
 
 - 단일 바이너리 `goru`와 subcommand
 - Supervisor의 start/stop/health/restart/graceful shutdown
-- 에이전트 보유 `run/agent.lock` flock과 Supervisor의 lock/pid 확인
+- 에이전트 보유 `run/agent.lock` flock과, 생명주기 채널을 통한 Supervisor의 lock/pid 확인
 - `unhealthy` 재시작 시 기존 프로세스 종료 후 generation 증가
 - 에이전트별 홈 디렉터리와 SQLite WAL, 단일 writer
-- Main Session, 저널, `openai_compat` 제공자 어댑터 1개. 기본 base URL `https://api.x.ai/v1`
+- Main Session, 저널, 공유 drain/step 루프, `xai_responses` 제공자 어댑터 1개. 기본 base URL `https://api.grok.com/v1`. `POST /v1/responses`, `store: false`, encrypted reasoning 저널 보존
 - `session.recent_window_tokens` 설정. 기본값 8000. 플래그·환경 변수·YAML. `0`은 시작 거부
 - 시작 시 예산·hard limit·`model_context_tokens` 교차 검증
-- idle/hard compaction과 summary memory
+- PreTurn/MidTurn hard-limit 검사, overflow 1회 compaction, summary memory
+- 캐시 prefix 조립, 고정 `prompt_cache_key`, skill 목록과 `Skill` 도구
 - 도구 쌍을 보존하는 recent window 조립
-- 도구 출력 오프로드와 `BlobRead`
-- `Task` 도구, 상태 기계, version 잠금, `task.max_concurrent`, FIFO dispatch, `stop-all`
+- 도구 출력의 token/line/byte 상한, head/tail 오프로드, `BlobRead`
+- MCP 클라이언트. `github.com/modelcontextprotocol/go-sdk`, `<server>__<tool>`, 다음 step snapshot
+- `Task` 도구, 상태 기계, `failed` 종단, version 잠금, `task.max_concurrent`, FIFO dispatch, `CancelTask`, `StopAll`
 - 서브에이전트 goroutine의 장기 메모리·요약 메모리 읽기
 - 코딩 worktree 워커. 메모리 파일 직접 open 금지, 필요 시 `MemoryView` RPC
 - 에이전트 crash 후 고아 worker 회수. 중단 작업은 `for_review`/`interrupted`로 두고 소유자 트리거를 기다림
@@ -2716,8 +3031,8 @@ service PeerSession {
 - 1:1 `AskAgent`, 송신·수신 양측 Main Session fork, 비동기 Ask/ack/`DeliverResult`, 인용문 반환
 - MVP hop, peer deadline, 동시 fork, wake burst 가드
 - 멱등 키와 generation fencing
-- 프로세스별 Markdown 메모리, generation swap, FTS 검색
-- Dreaming 수동 실행과 기본 스케줄, claim 출처 검증, watermark 보수성
+- 프로세스별 Markdown 메모리, generation swap, FTS 검색, `SCHEMA.md`/`INDEX.md`/`LOG.md`, 구조 lint
+- Dreaming 수동 실행과 기본 스케줄, claim 출처 검증, watermark 보수성, MVP `entities/`·`workstreams/` 컴파일
 - forget과 tombstone의 검색·저널 조립 적용
 - vault 참조와 로그 redaction
 - 공유 메모리 경로가 존재하지 않음을 시작 시 검사
@@ -2728,11 +3043,11 @@ MVP 인수 기준:
 
 | 목표 | 인수 기준 |
 | --- | --- |
-| G1 | 에이전트 프로세스 하나를 죽여도 다른 에이전트 Main Session이 계속 응답한다. Supervisor가 죽은 프로세스를 재시작한다. 재시작 후 저널에서 Main Session 기록은 재구성되지만, 중단된 턴·도구·태스크·서브에이전트는 자동 재개되지 않고 소유자 트리거를 기다린다. Supervisor를 죽여도 살아 있는 에이전트의 lock 때문에 같은 `agent_id`가 중복 기동되지 않는다. `unhealthy` 재시작은 기존 PID 종료 후에만 일어난다. `SIGTERM` drain이 저널에 기록된다. crash 후 고아 worker가 종료되고 worktree는 보존된다. |
-| G2 | Main Session이 `Task`를 호출한 직후 새 소유자 메시지에 답할 수 있다. `task.max_concurrent`를 넘는 태스크는 `queued`에 남고, 슬롯이 나면 `enqueue_seq` 순서의 FIFO로만 시작한다. 서브에이전트가 부모 에이전트의 summary와 장기 메모리를 검색해 작업에 사용한다. worker는 메모리 파일을 직접 열지 못하고, 필요 시 부모 `MemoryView` RPC로만 읽는다. 다른 에이전트의 전용 격리된 환경에 있는 메모리는 보이지 않는다. |
-| G3 | Dreaming이 대화에서 claim을 만들어 해당 에이전트 Markdown generation에만 기록하고, 그 에이전트 작업 디렉터리 Git에 커밋한다. generation swap 중 crash가 나도 일부 파일만 바뀐 세트가 보이지 않는다. 다른 에이전트 환경과 `$GORU_HOME` 루트에 메모리 파일이 생기지 않는다. 소유자 편집 후 snapshot이 바뀌면 Dreaming이 덮어쓰지 않는다. SQLite, vault, worktree는 Git에 들어가지 않는다. |
-| G4 | `--recent-window-tokens 4000`으로 띄운 fork의 초기 창이 4000으로 기록된다. 설정을 생략하면 8000이 적용된다. `--recent-window-tokens 0`은 시작을 거부한다. compaction 후 Main 컨텍스트가 summary와 recent window로 조립된다. 도구 쌍이 잘린 컨텍스트는 제공자에 보내지 않는다. |
-| G5 | 에이전트 A가 B에게 질문하면 A와 B 프로세스에 각각 fork가 생기고, 송신 Fork가 최종 질문을 구성한다. 각 fork 입력에 그 에이전트의 Main recent window와 메모리가 포함된다. Ask는 inbox ack만 반환하고, 완료 후 `DeliverResult`와 각 Main Session 인용문만 추가된다. fork 전문은 Main 컨텍스트에 들어가지 않는다. hop 상한의 왕복은 `hop_limit` 인용문으로 끝난다. 같은 idempotency key 재시도는 인용문을 두 번 넣지 않는다. |
+| G1 | 에이전트 프로세스 하나를 죽여도 다른 에이전트 Main Session이 계속 응답한다. Supervisor가 죽은 프로세스를 재시작한다. 재시작 후 저널에서 Main Session 기록은 재구성되지만, 중단된 턴·도구·태스크·서브에이전트는 자동 재개되지 않고 `recovery_wait`에 남는다. 일반 소유자 대화는 Main만 다시 열고, 명시적 recovery 해제 전에는 queued dispatch와 중단 작업을 시작하지 않는다. Supervisor를 죽여도 살아 있는 에이전트의 lock 때문에 같은 `agent_id`가 중복 기동되지 않는다. `unhealthy` 재시작은 기존 PID 종료 후에만 일어난다. `SIGTERM` drain이 저널에 기록된다. crash 후 고아 worker가 종료되고 worktree는 보존된다. |
+| G2 | Main Session이 `Task`를 호출한 직후 새 소유자 메시지에 답할 수 있다. `task.max_concurrent`를 넘는 태스크는 `queued`에 남고, 슬롯이 나면 `enqueue_seq` 순서의 FIFO로만 시작한다. 서브에이전트가 부모 에이전트의 summary와 장기 메모리를 검색해 작업에 사용한다. worker는 메모리 파일을 직접 열지 못하고, 필요 시 부모 `MemoryView` RPC로만 읽는다. 다른 에이전트의 전용 격리된 환경에 있는 메모리는 보이지 않는다. 실행 중 `CancelTask`는 SQLite를 먼저 `canceled`로 고정하고 worker를 종료한다. `StopAll`은 MVP 인수다. 태스크가 실패하면 자동 재시도 없이 실패 인용만 Main에 도착한다. |
+| G3 | Dreaming이 대화에서 claim을 만들어 해당 에이전트 Markdown generation에만 기록하고, 같은 generation의 `INDEX.md`와 `LOG.md`도 함께 바꾼 뒤 Git에 커밋한다. 깨진 링크 또는 INDEX에 없는 페이지가 있으면 그 generation을 활성화하지 않는다. generation swap 중 crash가 나도 일부 파일만 바뀐 세트가 보이지 않는다. 다른 에이전트 환경과 `$GORU_HOME` 루트에 메모리 파일이 생기지 않는다. 소유자 편집 후 snapshot이 바뀌면 Dreaming이 덮어쓰지 않는다. SQLite, vault, worktree는 Git에 들어가지 않는다. 서브에이전트와 fork의 기억 읽기는 INDEX와 선택된 페이지만 열고, 페이지가 claim과 다르면 claim을 따른다. |
+| G4 | `--recent-window-tokens 4000`으로 띄운 fork의 초기 창이 4000으로 기록된다. 설정을 생략하면 8000이 적용된다. `--recent-window-tokens 0`은 시작을 거부한다. compaction 후 Main 컨텍스트가 summary와 recent window로 조립된다. 도구 쌍이 잘린 컨텍스트는 제공자에 보내지 않는다. 도구 호출이 있으면 drain이 다음 step을 돌고, 도구 실패는 턴을 닫지 않는다. |
+| G5 | 에이전트 A가 B에게 질문하면 A와 B 프로세스에 각각 fork가 생기고, 송신 Fork가 최종 질문을 구성한다. 수신 fork는 B Main의 진행 중 턴을 중단하지 않는다. 각 fork 입력에 그 에이전트의 Main recent window와 메모리가 포함된다. Ask는 inbox ack만 반환하고, 완료 후 `DeliverResult`와 각 Main Session 인용문만 추가된다. fork 전문은 Main 컨텍스트에 들어가지 않는다. hop 상한의 왕복은 `hop_limit` 인용문으로 끝난다. 같은 idempotency key 재시도는 인용문을 두 번 넣지 않는다. fork 종료 시 context 취소, `fork_closed`, `closed_at`, 슬롯 반환이 한 절차로 끝난다. |
 | G6 | 위 G2·G3·G5 기준이 Orca Bots 공백 B·C·A에 대한 대응으로 각각 통과한다. |
 
 ### 9.2 v1
@@ -2745,10 +3060,10 @@ MVP 인수 기준:
 - informational inbox와 wake 우선순위의 완성
 - hop·burst·토큰 예산을 그룹 mention에 확장
 - 브라우저 워커와 에이전트 전용 지속 프로필
-- MCP 어댑터
+- MCP tool result 스트리밍. MVP는 요청-응답만 쓴다
 - 에이전트 Git `push` 백업과 `clone` 복구. 복구 후 vault를 다시 넣고 새 SQLite로 기동
 - stall 감지와 `for_review` 승격의 운영 다듬기. 일시정지 의미는 MVP 상태 기계에 이미 있다
-- Dreaming tidy-up
+- Dreaming tidy-up과 의미 lint. `concepts/`, `syntheses/`, `LOG.md` 회전, INDEX 소목록 분할
 - 다중 노드 Supervisor 조회와 mTLS peer RPC
 - 에이전트 Git sync. 다른 환경에서 이어 받을 때는 기존 프로세스를 중지한 뒤 pull하고, 재시작 후 소유자 트리거를 기다린다
 - 소유자용 상태 HTTP 또는 CLI 대시보드
@@ -2757,8 +3072,10 @@ MVP 인수 기준:
 v1 인수 기준:
 
 - 세 에이전트 그룹에서 mention handoff가 각 멤버 fork로 처리되고, 각 Main Session에는 인용문만 남는다.
-- 룸 로그는 `$GORU_HOME/rooms/<room_id>/`에만 있고, 멤버 Main 본문과 LTM을 담지 않는다.
-- `stop-all`이 태스크, 워커, fork를 모두 취소하고 Main Session은 유지된다.
+- 룸 로그는 `$GORU_SUPERVISOR_HOME/rooms/<room_id>/`에만 있고, 멤버 Main 본문과 LTM을 담지 않는다.
+- `StopAll`이 태스크, 워커, fork를 모두 취소하고 Main Session은 유지된다. MVP에서도 같은 취소를 검증한다.
+- 의미 lint가 모순 또는 낡은 현재형 문장을 보고하고, `wiki_only` 지적을 자동 적용하지 않는다.
+- 비싼 종합 proposal이 다음 Dreaming에서 `syntheses/` 페이지가 되고, 단순 조회는 페이지가 되지 않는다.
 - 브라우저 프로필의 로그인 상태가 워커 재시작 뒤에도 유지되고, 다른 에이전트 프로필과 섞이지 않는다.
 - 에이전트에 설정된 도구는 승인 게이트 없이 실행된다. 원문 비밀은 Git과 프롬프트에 없다.
 - `git push` 한 번으로 선언적 identity, MCP 설정, skills, 장기 메모리가 백업되고, `git clone`과 vault 재공급 뒤 새 SQLite로 기동한다.
@@ -2774,7 +3091,7 @@ v1 인수 기준:
 - 에이전트 재배치 절차. 홈 디렉터리 단위 이동
 - Supervisor 재시작과 에이전트 생존의 다중 노드 운영
 - 선택적 NATS wake fan-out. 저널은 계속 프로세스 로컬
-- 제공자 다중 어댑터와 세션 재개
+- 제공자 다중 어댑터. 재시작 뒤 기록 재구성만 하고 중단 작업은 소유자 트리거를 기다린다
 - 전용 격리된 환경의 배포 수단 확장. 런타임 철학은 수단을 고정하지 않는다
 - 보존 정책, 디스크 압박 대응의 운영 한도 조정, 메트릭
 - 장애 주입 테스트: 프로세스 kill, 디스크 full, peer timeout, Dreaming 중 종료
@@ -2802,13 +3119,13 @@ Distributed scale 인수 기준:
 
 | ID | 결정 | 본문 |
 | --- | --- | --- |
-| Q7 | lock 소유자는 에이전트 프로세스다. Supervisor는 flock을 보유하지 않는다. `agent_survive_supervisor_exit=true`여도 중복 기동은 lock과 pid/starttime 확인으로 막는다 | §2.2, §2.4, §2.5 |
+| Q7 | lock 소유자는 에이전트 프로세스다. Supervisor는 flock을 보유하지 않고, 생명주기 채널로 lock과 pid/starttime을 확인한다. 에이전트 홈 파일을 직접 열지 않는다. `agent_survive_supervisor_exit=true`여도 중복 기동은 이 확인으로 막는다 | §2.2, §2.4, §2.5 |
 | Q10 | forget 이후 `JournalSearch`와 recent window 조립은 잊은 원문을 넣지 않는다. 소유자 진단 CLI만 저널 원문을 본다 | §3.4, §6.9, §7.1 |
-| Q11 | 룸 로그는 호스트 노드의 `$GORU_HOME/rooms/<room_id>/` 전달 기록이다. 공유 메모리가 아니다. 멤버는 자기 저널에 수신 복사본을 남긴다 | §4.5, §8.6 |
+| Q11 | 룸 로그는 호스트 노드의 `$GORU_SUPERVISOR_HOME/rooms/<room_id>/` 전달 기록이다. 에이전트 환경 안에 두지 않는다. 공유 메모리가 아니다. 멤버는 자기 저널에 수신 복사본을 남긴다 | §4.5, §8.6 |
 | Q12 | tokenizer가 없으면 UTF-8 바이트당 최소 1 token의 과소평가 금지 추정기를 쓰고, 한도에서 10% 여유를 뺀다. 추정 실패 시 호출하지 않는다 | §3.5 |
 | Q13 | 소유자 편집은 파일 hash 변경과 소유자 쓰기 경로로 감지하고 `owner_edited`를 올린다. 파서 실패 파일은 검색에서 제외하고 Dreaming이 덮어쓰지 않는다 | §6.4 |
 | Q14 | 서브에이전트는 에이전트 프로세스 goroutine이며 `MemoryView`를 직접 받는다. `goru worker`는 메모리 파일과 SQLite를 열지 않고, 필요 시 읽기 전용 `MemoryView` RPC만 쓴다 | §5.2, §5.4, §7.6 |
-| Q15 | MVP 제공자는 `openai_compat` 어댑터다. 기본 base URL은 `https://api.x.ai/v1`이고, `provider.model`은 필수다. tokenizer가 없으면 보수적 추정기를 쓴다 | §3.4 |
+| Q15 | MVP 제공자는 `xai_responses` 어댑터다. 기본 base URL은 `https://api.grok.com/v1`이고, `POST /v1/responses`, `store: false`, encrypted reasoning 보존을 쓴다. `provider.model`은 필수다. tokenizer가 없으면 보수적 추정기를 쓴다 | §3.4 |
 | Q5 | summary는 열린 작업과 보류 결정, LTM은 반복 사용할 안정 사실이다. 중복은 허용하고 조립 시 summary를 우선한다 | §3.9, §6.2 |
 | P7 검증 | 키 없음만 `8000`. `0`과 범위 밖 값은 시작 실패. 교차 검증 실패도 시작 실패 | §1.3, §3.10, §8.2, §11.2 |
 | Peer 계약 | Ask는 inbox ack. 결과는 `DeliverResult`. 인용문은 로컬 트랜잭션 | §4.2, §8.7 |
@@ -2818,6 +3135,11 @@ Distributed scale 인수 기준:
 | 격리와 도구 | 이 AI 에이전트는 자기만의 전용 격리된 환경에서 실행되는 것을 전제한다. 그 환경 안에서는 도구를 무제한 허용하고, 도구 ACL·승인 계층·공유 호스트 `0700` 격리를 두지 않는다 | §1.3, §2.2, §2.7, §7.1, §7.6 |
 | 벤치마크 | Markdown 원본, claim 출처, supersede, 야간 정리, 손실 가드, 시간 유효성만 채택. 공유 메모리와 외부 DB 원본은 채택하지 않음 | §6.13 |
 | Task FIFO | `queued` 태스크는 `enqueue_seq` 도착 순서의 FIFO로만 dispatch한다. 우선순위 큐와 가중치 스케줄러는 두지 않는다 | §5.1, §5.3, §8.5 |
+| 태스크 실패 | 실패·timeout·worker 사망·compaction 실패는 `failed` 종단이다. 자동 재시도 없이 Main에 실패 인용만 보낸다. `for_review`는 `needs_review` 성공, stall 일시정지, 재시작 `interrupted`에만 쓴다 | §1.5, §5.3, §5.8, §5.9, §9.1 |
+| Drain/step | Main, Fork, Task는 같은 drain/step 루프를 쓴다. 도구 실패는 `tool_result`다 | §3.1, §3.2 |
+| Responses API | xAI MVP 경로는 `POST /v1/responses`, `store: false`, encrypted reasoning 저널 보존과 수정 없는 재전송이다 | §3.4 |
+| recovery_wait 해제 | 명시적 recovery 명령 또는 해제를 명시한 소유자 메시지만 해제한다. 일반 대화는 Main만 다시 연다 | §2.4 |
+| LLM Wiki 접목 | 저널은 raw source, claim 원장은 사실 권위, Dreaming이 INDEX/LOG와 MVP 페이지를 컴파일한다. 질의 쓰기는 proposal만 | §6.2–§6.10 |
 
 ### 10.2 남은 조정 질문
 
@@ -2830,6 +3152,10 @@ Distributed scale 인수 기준:
 5. **인용문 길이 800 tokens.** 코딩 검토와 QA 보고가 부족하면 `collab.citation_max_tokens`와 artifact 상한만 조정한다.
 6. **SQLite only 전략의 한계.** 에이전트 수와 노드 수가 늘어도 디렉터리는 Supervisor 조회로 유지한다. Postgres를 디렉터리에만 도입할지는 다중 Supervisor HA가 필요해질 때 다시 본다.
 7. **브라우저 로그인 헬퍼.** 비밀을 모델에 보여 주지 않고 상태 코드와 스크린샷 핸들로 진단한다. 상태 코드 목록은 v1에서 늘릴 수 있다.
+8. **`memory.query_max_pages` 기본값 4.** 코딩 태스크가 부족하면 이 값만 올린다. 위키 전체를 여는 방식으로 바꾸지 않는다.
+9. **`dreaming.max_pages_per_run` 기본값 12.** 실제 Dreaming 비용을 측정한 뒤 조정한다. 상한 초과 시 부분 적용으로 바꾸지 않는다.
+10. **INDEX 예산 1,500 tokens.** `session.budget.memory_tokens` 4,000과의 비율만 조정한다.
+11. **의미 lint 주기.** v1에서 주 1회를 기본으로 두고, 비용이 크면 주기만 늘린다. 구조 lint를 의미 lint로 대체하지 않는다.
 
 ---
 
@@ -2849,6 +3175,9 @@ Distributed scale 인수 기준:
 | G4 / P7 compaction과 설정 가능한 recent window | §3.5–§3.10, §8.2, §9.1 |
 | G5 / P5 양측 Main Session fork, recent window, 인용문 | §4, §8.7, §9.1 |
 | G6 Orca Bots 공백 개선 | §1.6, §4.1, §5.2, §6.6 |
+| Drain/step 하네스와 Responses API | §3.2, §3.4, §3.5, §7.1 |
+| 태스크 실패 통지와 CancelTask/StopAll | §5.3, §5.7, §5.8, §5.9, §9.1 |
+| LLM Wiki 접목과 claim 원장 권위 | §6.2–§6.10, §6.13 |
 
 ### 11.2 시작 시 불변조건 검사
 
@@ -2862,11 +3191,14 @@ Distributed scale 인수 기준:
 - 같은 `agent_id`의 lock이 이미 살아 있거나, lock 파일의 pid/starttime이 살아 있는 프로세스를 가리키면 두 번째 프로세스를 거부한다.
 - 에이전트 프로세스가 시작 직후 flock을 잡지 못하면 종료한다.
 - 에이전트 홈이 그 에이전트의 전용 격리된 환경 밖에 있거나, 다른 에이전트 홈이 같은 환경에 마운트되어 있으면 거부한다.
-- 에이전트 Git 저장소 루트가 `agents/<agent_id>/`가 아니면 거부한다.
+- 에이전트 환경 안에 `supervisor/` 또는 `rooms/`가 있으면 거부한다.
+- 에이전트 Git 저장소 루트가 그 환경 `$GORU_HOME`의 `agents/<agent_id>/`가 아니면 거부한다.
+- 같은 `$GORU_HOME`에 다른 `agent_id` 홈이 있으면 거부한다.
+- `provider.reasoning_effort`가 없으면 시작을 거부한다.
 - `.gitignore`가 `state/`, `run/`, `vault/`, `worktrees/`, `logs/`를 빼먹으면 거부한다.
 - 추적 파일에 원문 비밀 또는 OAuth token이 있으면 시작과 커밋을 거부한다.
 - SQLite가 WAL로 열리지 않으면 거부한다.
-- 시작 복구가 끝나면 중단 작업을 실행하지 않고 `recovery_wait`로 들어간다.
+- 시작 복구가 끝나면 중단 작업을 실행하지 않고 `recovery_wait`로 들어간다. 일반 소유자 대화만으로 `recovery_wait`를 해제하지 않는다.
 
 ### 11.3 예시 에이전트 설정
 
@@ -2878,10 +3210,12 @@ agent:
   timezone: Asia/Seoul
 
 provider:
-  kind: openai_compat
-  base_url: https://api.x.ai/v1
+  kind: xai_responses
+  base_url: https://api.grok.com/v1
   model: REQUIRED_MODEL_ID
   api_key_ref: secret:xai_api_key
+  request_timeout: 900s
+  reasoning_effort: high
 
 session:
   recent_window_tokens: 8000
@@ -2890,6 +3224,8 @@ session:
   compact_hard_limit_tokens: 64000
   model_context_tokens: 128000
   tool_output_inline_tokens: 1500
+  tool_output_inline_lines: 200
+  tool_output_inline_bytes: 16384
   follow_up_mode: steer
   citation_queue_max: 32
   budget:
@@ -2917,15 +3253,20 @@ task:
   max_concurrent: 2
   coding_timeout: 60m
   stall_after: 5m
-  timeout_state: for_review
+  cancel_grace: 2s
+  worker_kill_grace: 5s
 
 memory:
   search_mode: fts
+  index_budget_tokens: 1500
+  query_max_pages: 4
+  query_link_hops: 1
 
 dreaming:
   enabled: true
   schedule: "30 3 * * *"
   max_delete_ratio: 0.10
+  max_pages_per_run: 12
 
 store:
   busy_timeout_ms: 5000
