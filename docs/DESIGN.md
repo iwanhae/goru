@@ -833,7 +833,7 @@ MVP 이후 병렬 도구를 허용하려면, 결과 기록은 호출 순서로 �
 
 제공자 측 conversation ID나 prompt cache handle은 성능 최적화다. 세션 기록의 원본은 아니다.
 
-재구성 입력은 §3.5의 조립 순서를 따른다. 안정 prefix와 가변 suffix를 다시 만들고, xAI 경로에서는 §3.6의 통합 wire assembler가 compact boundary 이후 history와 이번 drain의 `provider_output_item`을 원자 응답 그룹 단위로 수정 없이 넣는다. `tool_call`과 `assistant_message` 행을 `input`에 다시 투영하지 않는다.
+재구성 입력은 §3.5의 조립 순서를 따른다. 안정 prefix와 가변 suffix를 다시 만들고, xAI 경로에서는 §3.6의 통합 wire assembler가 history와 이번 drain의 `provider_output_item`을 원자 응답 그룹 단위로 수정 없이 넣는다. Main history는 현재 `sessions.compact_boundary_seq` 이후 pair-complete 이벤트 전부다. 성공한 compaction 직후에만 그 나머지가 `session.recent_window_tokens`이고, 이후 새 턴은 다음 compaction 전까지 다시 쌓인다. Fork와 `inherit_recent` Task는 고정 Main snapshot을 항상 그 창으로 자른 뒤 그 세션의 drain 항목을 붙인다. `tool_call`과 `assistant_message` 행을 `input`에 다시 투영하지 않는다.
 
 제공자를 바꾸면 저널과 요약 메모리로 새 요청을 조립한다. 이전 제공자 세션 ID와 `previous_response_id`는 폐기한다. 이 규칙 덕분에 구독 중단이나 제공자 교체 후에도 워크플로우를 유지할 수 있다. reasoning 연속성은 같은 제공자·같은 모델의 저널 보존 item에만 의존한다.
 
@@ -1038,7 +1038,7 @@ fork open 시에는 예산 초과 여부와 관계없이 compaction 파이프라
 
 #### Drain 중 compaction
 
-한 drain이 끝날 때까지 그 drain의 `provider_output_item`과 닫힌 tool pair는 compaction 입력에서 제외하고, 다음 step에 원문 그대로 재전송한다. 대상은 encrypted `reasoning`, `message`, `function_call`, 같은 `call_id`의 `function_call_output`이다. MidTurn과 overflow compaction은 그 drain 시작 이전 history만 summary로 접는다. 접는 단위는 원자 응답 그룹이다. 성공한 compaction 뒤 나머지 live tail은 `session.recent_window_tokens`다. `store: false`에서 이번 루프의 reasoning을 빼면 다음 step이 `function_call_output`만 보내게 되므로, compact boundary가 현재 drain 안으로 들어오지 않게 한다. drain이 `turn_completed`로 끝나면 그 drain item은 더 이상 “이번 drain”이 아니고, 항목 7 live history로 §3.6 assembler가 재전송한다.
+한 drain이 끝날 때까지 그 drain의 `provider_output_item`과 닫힌 tool pair는 compaction 입력에서 제외하고, 다음 step에 원문 그대로 재전송한다. 대상은 encrypted `reasoning`, `message`, `function_call`, 같은 `call_id`의 `function_call_output`이다. MidTurn과 overflow compaction은 그 drain 시작 이전 history만 summary로 접는다. 접는 단위는 원자 응답 그룹이다. 성공한 Main compaction 직후 나머지 live tail은 `session.recent_window_tokens`다. 그 뒤 같은 drain의 현재 출력은 항목 9로 붙인다. `turn_completed` 뒤 새 턴은 새 boundary 뒤에 쌓이고, 다음 compaction 전까지 조립 때 그 창으로 다시 자르지 않는다. `store: false`에서 이번 루프의 reasoning을 빼면 다음 step이 `function_call_output`만 보내게 되므로, compact boundary가 현재 drain 안으로 들어오지 않게 한다. drain이 `turn_completed`로 끝나면 그 drain item은 더 이상 “이번 drain”이 아니고, 항목 7 live history로 §3.6 assembler가 재전송한다.
 
 Fork/Task의 mid-session compaction은 그 세션의 drain 시작 이전 이벤트만 접는다. 고정 Main snapshot(`snapshot_cursor`, `compact_boundary_seq`, summary, memory generation)은 유지한다. snapshot 자체를 요약하는 경우는 fork open compaction뿐이다. Main 전용 필터로 Fork/Task drain 항목을 빼지 않는다.
 
