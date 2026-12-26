@@ -5,12 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+func writeBody(t *testing.T, w io.Writer, text string) {
+	t.Helper()
+	if _, err := io.WriteString(w, text); err != nil {
+		t.Errorf("write mock response: %v", err)
+	}
+}
 
 func TestOpenAIProviderSSEStream(t *testing.T) {
 	var sawStreamTrue bool
@@ -42,10 +50,10 @@ func TestOpenAIProviderSSEStream(t *testing.T) {
 			`{"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":34,"total_tokens":154}}`,
 		}
 		for _, c := range chunks {
-			fmt.Fprintf(w, "data: %s\n\n", c)
+			writeBody(t, w, "data: "+c+"\n\n")
 			flusher.Flush()
 		}
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		writeBody(t, w, "data: [DONE]\n\n")
 		flusher.Flush()
 	}))
 	defer ts.Close()
@@ -91,9 +99,9 @@ func TestOpenAIProviderSSEStream(t *testing.T) {
 func TestOpenAIProviderReasoningField(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning\":\"thinking...\"}}]}\n\n")
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n")
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		writeBody(t, w, "data: {\"choices\":[{\"delta\":{\"reasoning\":\"thinking...\"}}]}\n\n")
+		writeBody(t, w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n")
+		writeBody(t, w, "data: [DONE]\n\n")
 	}))
 	defer ts.Close()
 
@@ -117,7 +125,7 @@ func TestOpenAIProviderReasoningField(t *testing.T) {
 func TestOpenAIProviderJSONFallback(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fallback ok","reasoning_content":"why"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`)
+		writeBody(t, w, `{"choices":[{"message":{"role":"assistant","content":"fallback ok","reasoning_content":"why"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`)
 	}))
 	defer ts.Close()
 
@@ -144,7 +152,7 @@ func TestOpenAIProviderStreamCancel(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher := w.(http.Flusher)
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"part1\"}}]}\n\n")
+		writeBody(t, w, "data: {\"choices\":[{\"delta\":{\"content\":\"part1\"}}]}\n\n")
 		flusher.Flush()
 		select {
 		case <-r.Context().Done():
@@ -170,7 +178,7 @@ func TestOpenAIProviderHeaderTimeout(t *testing.T) {
 		select {
 		case <-time.After(250 * time.Millisecond):
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"late"}}]}`)
+			writeBody(t, w, `{"choices":[{"message":{"role":"assistant","content":"late"}}]}`)
 		case <-r.Context().Done():
 		}
 	}))
@@ -190,7 +198,7 @@ func TestOpenAIProviderChunkIdleTimeout(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher := w.(http.Flusher)
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n")
+		writeBody(t, w, "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n")
 		flusher.Flush()
 		select {
 		case <-time.After(500 * time.Millisecond):
@@ -218,10 +226,10 @@ func TestOpenAIProviderChunkIdleTimeoutResetsOnActivity(t *testing.T) {
 			if i > 0 {
 				time.Sleep(30 * time.Millisecond)
 			}
-			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", part)
+			writeBody(t, w, fmt.Sprintf("data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", part))
 			flusher.Flush()
 		}
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		writeBody(t, w, "data: [DONE]\n\n")
 		flusher.Flush()
 	}))
 	defer ts.Close()
@@ -245,7 +253,7 @@ func TestOpenAIProviderListModels(t *testing.T) {
 		gotPath = r.URL.Path
 		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"object":"list","data":[{"id":"gemma4:cloud"},{"id":"deepseek-v4.1-flash:cloud"},{"id":"gemma4:cloud"},{"id":""}]}`)
+		writeBody(t, w, `{"object":"list","data":[{"id":"gemma4:cloud"},{"id":"deepseek-v4.1-flash:cloud"},{"id":"gemma4:cloud"},{"id":""}]}`)
 	}))
 	defer ts.Close()
 

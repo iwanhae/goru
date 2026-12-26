@@ -177,12 +177,8 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 		payload.Tools = make([]openAITool, 0, len(req.Tools))
 		for _, t := range req.Tools {
 			payload.Tools = append(payload.Tools, openAITool{
-				Type: "function",
-				Function: openAIToolFunction{
-					Name:        t.Name,
-					Description: t.Description,
-					Parameters:  t.Parameters,
-				},
+				Type:     "function",
+				Function: openAIToolFunction(t),
 			})
 		}
 	}

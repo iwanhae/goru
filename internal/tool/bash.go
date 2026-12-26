@@ -248,11 +248,12 @@ func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	}
 	hasTimeout := true
 	if args.Timeout != nil {
-		if *args.Timeout <= 0 {
+		switch {
+		case *args.Timeout <= 0:
 			hasTimeout = false
-		} else if *args.Timeout > maxTimeoutSec {
+		case *args.Timeout > maxTimeoutSec:
 			timeoutSec = maxTimeoutSec
-		} else {
+		default:
 			timeoutSec = *args.Timeout
 		}
 	}
@@ -264,7 +265,8 @@ func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		defer cancel()
 	}
 
-	cmd := exec.Command("sh", "-c", args.Command)
+	cmd := exec.CommandContext(cmdCtx, "sh", "-c", args.Command)
+	cmd.Cancel = func() error { return os.ErrProcessDone }
 	if t.workdir != "" {
 		cmd.Dir = t.workdir
 	}

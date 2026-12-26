@@ -124,7 +124,7 @@ func TestBuildSystemPromptDiscoveryGitBoundaryAndPrecedence(t *testing.T) {
 	if globalIdx == -1 || repoIdx == -1 || pkgIdx == -1 || subIdx == -1 {
 		t.Fatalf("missing expected instruction rules in:\n%s", got)
 	}
-	if !(globalIdx < repoIdx && repoIdx < pkgIdx && pkgIdx < subIdx) {
+	if globalIdx >= repoIdx || repoIdx >= pkgIdx || pkgIdx >= subIdx {
 		t.Fatalf("expected order global < repo < pkg < sub, got indices %d, %d, %d, %d", globalIdx, repoIdx, pkgIdx, subIdx)
 	}
 }
