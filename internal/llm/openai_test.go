@@ -14,6 +14,7 @@ import (
 
 func TestOpenAIProviderSSEStream(t *testing.T) {
 	var sawStreamTrue bool
+	var sawIncludeUsage bool
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -21,6 +22,11 @@ func TestOpenAIProviderSSEStream(t *testing.T) {
 		}
 		if s, ok := req["stream"].(bool); ok && s {
 			sawStreamTrue = true
+		}
+		if so, ok := req["stream_options"].(map[string]any); ok {
+			if inc, ok := so["include_usage"].(bool); ok && inc {
+				sawIncludeUsage = true
+			}
 		}
 
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -33,6 +39,7 @@ func TestOpenAIProviderSSEStream(t *testing.T) {
 			`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_abc","type":"function","function":{"name":"bash","arguments":"{\"com"}}]}}]}`,
 			`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"mand\":\"ls\"}"}}]}}]}`,
 			`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_def","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.go\"}"}}]}}]}`,
+			`{"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":34,"total_tokens":154}}`,
 		}
 		for _, c := range chunks {
 			fmt.Fprintf(w, "data: %s\n\n", c)
@@ -57,6 +64,12 @@ func TestOpenAIProviderSSEStream(t *testing.T) {
 	}
 	if !sawStreamTrue {
 		t.Fatalf("expected request body to include stream=true")
+	}
+	if !sawIncludeUsage {
+		t.Fatalf("expected request body to include stream_options.include_usage=true")
+	}
+	if resp.Usage.PromptTokens != 120 || resp.Usage.CompletionTokens != 34 || resp.Usage.TotalTokens != 154 {
+		t.Fatalf("unexpected usage: %+v", resp.Usage)
 	}
 	if gotReasoning.String() != "Let me check." || resp.Message.Reasoning != "Let me check." {
 		t.Fatalf("reasoning mismatch: delta=%q msg=%q", gotReasoning.String(), resp.Message.Reasoning)
@@ -104,7 +117,7 @@ func TestOpenAIProviderReasoningField(t *testing.T) {
 func TestOpenAIProviderJSONFallback(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fallback ok","reasoning_content":"why"}}]}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fallback ok","reasoning_content":"why"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`)
 	}))
 	defer ts.Close()
 
@@ -118,6 +131,9 @@ func TestOpenAIProviderJSONFallback(t *testing.T) {
 	}
 	if resp.Message.Content != "fallback ok" || resp.Message.Reasoning != "why" {
 		t.Fatalf("unexpected message: %+v", resp.Message)
+	}
+	if resp.Usage.TotalTokens != 15 || resp.Usage.PromptTokens != 10 || resp.Usage.CompletionTokens != 5 {
+		t.Fatalf("unexpected JSON usage: %+v", resp.Usage)
 	}
 	if len(deltas) != 1 || deltas[0].Content != "fallback ok" || deltas[0].Reasoning != "why" {
 		t.Fatalf("unexpected deltas: %+v", deltas)
@@ -247,5 +263,28 @@ func TestOpenAIProviderListModels(t *testing.T) {
 	want := "deepseek-v4.1-flash:cloud,gemma4:cloud"
 	if got := strings.Join(models, ","); got != want {
 		t.Fatalf("models = %q, want %q", got, want)
+	}
+}
+
+func TestIsContextOverflowError(t *testing.T) {
+	cases := []struct {
+		err  string
+		want bool
+	}{
+		{"openai provider: HTTP 400: This model's maximum context length is 8192 tokens", true},
+		{"openai provider: HTTP 400: context_length_exceeded", true},
+		{"openai provider: HTTP 400: prompt is too long: 150000 tokens > 128000", true},
+		{"openai provider: HTTP 413: request too large", true},
+		{"openai provider: HTTP 429: rate limit exceeded", false},
+		{"openai provider: HTTP 429: too many requests", false},
+		{"openai provider: HTTP 500: internal server error", false},
+	}
+	for _, tc := range cases {
+		if got := IsContextOverflowError(errors.New(tc.err)); got != tc.want {
+			t.Errorf("IsContextOverflowError(%q) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+	if IsContextOverflowError(nil) {
+		t.Errorf("expected false for nil error")
 	}
 }

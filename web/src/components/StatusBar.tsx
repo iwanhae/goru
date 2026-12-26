@@ -17,9 +17,11 @@ export function StatusBar({ status }: StatusBarProps) {
   const elapsed = ((now - status.startedAt) / 1000).toFixed(1);
   const stepLabel = status.maxSteps > 0 ? `Step ${status.step}/${status.maxSteps}` : `Step ${status.step}`;
   const phaseLabel =
-    status.phase === 'tool' && status.toolName
-      ? `Running ${status.toolName}...`
-      : 'Calling model...';
+    status.phase === 'compact'
+      ? 'Compacting context...'
+      : status.phase === 'tool' && status.toolName
+        ? `Running ${status.toolName}...`
+        : 'Calling model...';
 
   return (
     <div className="status-bar" role="status" aria-live="polite">

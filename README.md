@@ -2,9 +2,9 @@
 
 A lightweight local AI agent harness written solely with the Go standard library.
 
-- Multi-provider interface (`internal/llm.Provider`) with a built-in OpenAI-compatible implementation (`/chat/completions` and `/models` auto-discovery)
-- Auto-executing ReAct agent loop (`internal/agent`) with no approval prompts
-- Persistent state management under `$HOME/.goru` (auto-created and hot-reloaded `config.json`, append-only per-session JSONL storage, `bash` spill log cleanup)
+- Multi-provider interface (`internal/llm.Provider`) with a built-in OpenAI-compatible implementation (`/chat/completions`, token usage tracking, and `/models` auto-discovery)
+- Auto-executing ReAct agent loop (`internal/agent`) with no approval prompts, structured system prompt assembly (`AGENTS.md` / `CLAUDE.md` / `SYSTEM.md` / `APPEND_SYSTEM.md`), and non-destructive context compaction (auto, overflow recovery, and manual `/compact`)
+- Persistent state management under `$HOME/.goru` (auto-created and hot-reloaded `config.json`, append-only per-session JSONL storage with compaction checkpoints, `bash` spill log cleanup)
 - Single-binary web server built on `net/http` + `go:embed` with a Vite/React SSE streaming UI (`internal/server`, `web/`)
 
 ## Built-in Tools
@@ -44,12 +44,24 @@ Open `http://localhost:8080` in your browser.
 ```text
 $HOME/.goru/                     # Overridable via GORU_HOME (0700)
 ├── config.json                  # Auto-created on first run (0600), hot-reloaded on change
+├── AGENTS.md                    # Optional global instructions injected into system prompt
+├── SYSTEM.md                    # Optional base system prompt override
+├── APPEND_SYSTEM.md             # Optional addendum appended to the system prompt
 ├── sessions/
-│   └── <session-id>.jsonl       # Append-only per-session JSONL (metadata + message history)
+│   └── <session-id>.jsonl       # Append-only per-session JSONL (meta, messages, compactions)
 └── tmp/
     └── bash/
         └── goru-bash-*.log      # Large bash output spill files (pruned on startup)
 ```
+
+## System Prompt & Instruction Discovery
+
+Each turn builds a KV-cache-friendly system prompt (static to dynamic, omitting current date/time):
+
+1. Base override (`agent.system_prompt` in `config.json`, then `$HOME/.goru/SYSTEM.md`), or the built-in default prompt with active `<tools>` and dynamic `<guidelines>`.
+2. Optional `<addendum>` combining `$HOME/.goru/APPEND_SYSTEM.md` and `agent.append_system_prompt`.
+3. `<project_context>` discovering `$HOME/.goru/AGENTS.md` followed by ancestor `AGENTS.md` / `CLAUDE.md` files (first match per directory, root-most to `workdir`, deduplicated by canonical path, capped at 256 KiB per file). The upward walk stops at the enclosing `.git` root (or `$HOME` when outside a git repo).
+4. `<environment>` containing `Working directory`, `Platform`, `Git repository`, and `Model`.
 
 ## `config.json` Configuration
 
@@ -63,7 +75,12 @@ On first run, `config.json` is generated with the following defaults:
   },
   "agent": {
     "default_model": "",
-    "max_steps": 0
+    "max_steps": 0,
+    "compaction": {
+      "enabled": true,
+      "reserve_tokens": 16384,
+      "keep_recent_tokens": 20000
+    }
   },
   "providers": {
     "ollama": {
@@ -106,8 +123,8 @@ On first run, `config.json` is generated with the following defaults:
     }
   },
   "models": {
-    "fast": { "provider": "ollama", "model": "gemma4:cloud", "name": "Gemma 4" },
-    "smart": { "provider": "openai", "model": "gpt-4o-mini", "name": "GPT-4o mini" }
+    "fast": { "provider": "ollama", "model": "gemma4:cloud", "name": "Gemma 4", "context_window": 131072 },
+    "smart": { "provider": "openai", "model": "gpt-4o-mini", "name": "GPT-4o mini", "context_window": 128000 }
   },
   "tools": {
     "bash": {
@@ -121,16 +138,20 @@ On first run, `config.json` is generated with the following defaults:
 
 - `api_key` supports literal strings or `"$ENV_VAR"` / `"${ENV_VAR}"` environment variable references and is never exposed in API responses.
 - Providers with `auto_discover: true` query OpenAI-standard `GET {base_url}/models` and merge discovered models under `<provider>/<model_id>` keys.
+- Models without an explicit `context_window` default to `128000` tokens with a warning badge in the web UI; users can set `context_window` directly from the header context meter popover.
+- `agent.compaction.model` optionally overrides the model used for summarization (defaults to the active session model).
 - Edits to `config.json` are hot-reloaded without restarting the server (only `server.addr` requires a restart). If parsing or validation fails, a warning is logged and the previous valid configuration is retained.
 
 ## HTTP / SSE Endpoints
 
 - `GET /` — Embedded web UI
-- `GET /api/config` (`?refresh=1`) — Data directory, working directory, active tools, and model list (including auto-discovery)
+- `GET /api/config` (`?refresh=1`) — Data directory, working directory, active tools, and model list (including auto-discovery and `context_window`)
+- `PATCH /api/config/models` — Persist `context_window` for a model in `config.json`
 - `GET /api/sessions` — List saved sessions (`updated_at` descending)
 - `POST /api/sessions` — Create a new session (optional `{"model": "..."}`)
-- `GET /api/sessions/{id}` — Retrieve session metadata and message history
+- `GET /api/sessions/{id}` — Retrieve session metadata, message history, compaction checkpoints, and active `context_window`
 - `PATCH /api/sessions/{id}` — Update session `title` or `model`
 - `DELETE /api/sessions/{id}` — Cancel and delete a session from disk
-- `POST /api/sessions/{id}/chat` — SSE (`text/event-stream`) chat streaming
+- `POST /api/sessions/{id}/chat` — SSE (`text/event-stream`) chat streaming (emits `usage`, `compaction_start`, and `compaction_end` events)
+- `POST /api/sessions/{id}/compact` — Manually compact a session (optional `{"instructions": "..."}`)
 - `POST /api/sessions/{id}/cancel` — Cancel the running agent loop and child commands

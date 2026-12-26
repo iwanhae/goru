@@ -3,6 +3,8 @@ export interface ModelOption {
   name: string;
   provider: string;
   model: string;
+  context_window?: number;
+  context_window_default?: boolean;
   discovered?: boolean;
 }
 
@@ -33,6 +35,24 @@ export interface StoredToolCall {
   arguments: string;
 }
 
+export interface Usage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+}
+
+export interface CompactionEntry {
+  id: string;
+  trigger: 'auto' | 'manual' | 'overflow' | string;
+  first_kept_index: number;
+  at_message_index: number;
+  tokens_before: number;
+  summary: string;
+  read_files?: string[];
+  modified_files?: string[];
+  ts?: string;
+}
+
 export interface StoredMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content?: string;
@@ -42,6 +62,7 @@ export interface StoredMessage {
   tool_name?: string;
   is_error?: boolean;
   duration_ms?: number;
+  usage?: Usage;
   ts?: string;
 }
 
@@ -50,9 +71,12 @@ export interface SessionDetail {
   title: string;
   workdir?: string;
   model?: string;
+  context_window?: number;
+  context_window_default?: boolean;
   created_at: string;
   updated_at: string;
   messages: StoredMessage[];
+  compactions?: CompactionEntry[];
 }
 
 export interface AgentEvent {
@@ -63,6 +87,9 @@ export interface AgentEvent {
     | 'tool_call'
     | 'tool_output_delta'
     | 'tool_result'
+    | 'usage'
+    | 'compaction_start'
+    | 'compaction_end'
     | 'done'
     | 'error';
   step?: number;
@@ -74,6 +101,12 @@ export interface AgentEvent {
   output?: string;
   is_error?: boolean;
   duration_ms?: number;
+  usage?: Usage;
+  context_tokens?: number;
+  context_window?: number;
+  context_window_default?: boolean;
+  trigger?: string;
+  compaction?: CompactionEntry;
   error?: string;
 }
 
@@ -111,6 +144,16 @@ export interface ToolItem {
   startedAt: number;
 }
 
+export interface CompactionItem {
+  id: string;
+  kind: 'compaction';
+  trigger: string;
+  tokensBefore: number;
+  summary: string;
+  readFiles?: string[];
+  modifiedFiles?: string[];
+}
+
 export interface ErrorItem {
   id: string;
   kind: 'error';
@@ -122,12 +165,13 @@ export type TimelineItem =
   | ThinkingItem
   | AssistantItem
   | ToolItem
+  | CompactionItem
   | ErrorItem;
 
 export interface RunStatus {
   step: number;
   maxSteps: number;
-  phase: 'model' | 'tool';
+  phase: 'model' | 'tool' | 'compact';
   toolName?: string;
   startedAt: number;
 }

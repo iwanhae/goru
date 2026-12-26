@@ -434,3 +434,151 @@ func TestServerModelSwitchAndHotReload(t *testing.T) {
 		t.Fatalf("expected hot-reloaded discovered model two/auto-b in %+v", cfgResp2.Models)
 	}
 }
+
+func TestServerCompactAndUpdateModelContextWindow(t *testing.T) {
+	var seenMessages []string
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if len(req.Messages) > 0 && strings.Contains(req.Messages[0].Content, "context compaction assistant") {
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"## Goal\\nKeep this summary\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			return
+		}
+		var joined []string
+		for _, m := range req.Messages {
+			joined = append(joined, m.Role+":"+m.Content)
+		}
+		seenMessages = append(seenMessages, strings.Join(joined, "|"))
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"reply\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":10,\"total_tokens\":60}}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer mockLLM.Close()
+
+	home := t.TempDir()
+	st, err := store.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON := `{
+  "version": 1,
+  "server": {"addr": ":8080"},
+  "agent": {"default_model": "local", "max_steps": 5},
+  "providers": {"p": {"type": "openai", "base_url": "` + mockLLM.URL + `/v1"}},
+  "models": {"local": {"provider": "p", "model": "m1"}}
+}`
+	if err := os.WriteFile(st.ConfigPath(), []byte(cfgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := st.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := store.NewConfigManager(st.ConfigPath(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := tool.NewRegistry()
+	ag := agent.New(agent.Config{Registry: reg, Workdir: t.TempDir()})
+	srv := New(Config{
+		Agent:         ag,
+		Registry:      reg,
+		Store:         st,
+		ConfigManager: mgr,
+		HomeDir:       home,
+		Workdir:       t.TempDir(),
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// PATCH /api/config/models sets context_window explicitly.
+	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/config/models", bytes.NewBufferString(`{"model":"local","context_window":64000}`))
+	patchReq.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(patchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var patchResp struct {
+		ContextWindow        int  `json:"context_window"`
+		ContextWindowDefault bool `json:"context_window_default"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&patchResp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || patchResp.ContextWindow != 64000 || patchResp.ContextWindowDefault {
+		t.Fatalf("unexpected PATCH /api/config/models response: status=%d body=%+v", resp.StatusCode, patchResp)
+	}
+
+	// Create session and send two chat turns.
+	resp, _ = http.Post(ts.URL+"/api/sessions", "application/json", nil)
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&created)
+	resp.Body.Close()
+
+	for _, msg := range []string{"turn one", "turn two"} {
+		resp, err = http.Post(ts.URL+"/api/sessions/"+created.ID+"/chat", "application/json", bytes.NewBufferString(`{"message":"`+msg+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+		}
+		resp.Body.Close()
+	}
+
+	// Manual compact.
+	resp, err = http.Post(ts.URL+"/api/sessions/"+created.ID+"/compact", "application/json", bytes.NewBufferString(`{"instructions":"focus on goal"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST compact status = %d", resp.StatusCode)
+	}
+	var cmp store.CompactionEntry
+	if err := json.NewDecoder(resp.Body).Decode(&cmp); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if cmp.Trigger != "manual" || !strings.Contains(cmp.Summary, "Keep this summary") {
+		t.Fatalf("unexpected compaction entry: %+v", cmp)
+	}
+
+	// GET session includes compactions and explicit context_window.
+	resp, err = http.Get(ts.URL + "/api/sessions/" + created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detail struct {
+		ContextWindow        int                     `json:"context_window"`
+		ContextWindowDefault bool                    `json:"context_window_default"`
+		Compactions          []store.CompactionEntry `json:"compactions"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&detail)
+	resp.Body.Close()
+	if detail.ContextWindow != 64000 || detail.ContextWindowDefault || len(detail.Compactions) != 1 {
+		t.Fatalf("unexpected session detail: %+v", detail)
+	}
+
+	// Subsequent chat sends the compaction summary instead of raw turn one.
+	resp, err = http.Post(ts.URL+"/api/sessions/"+created.ID+"/chat", "application/json", bytes.NewBufferString(`{"message":"turn three"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+	}
+	resp.Body.Close()
+	lastReq := seenMessages[len(seenMessages)-1]
+	if !strings.Contains(lastReq, "Keep this summary") {
+		t.Fatalf("expected compacted summary in next request, got: %s", lastReq)
+	}
+}

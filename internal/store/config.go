@@ -13,11 +13,14 @@ import (
 )
 
 const (
-	defaultServerAddr         = ":8080"
-	defaultBashTimeoutSec     = 120
-	defaultBashMaxTimeoutSec  = 600
-	defaultSpillRetentionDays = 7
-	defaultOllamaBaseURL      = "http://localhost:11434/v1"
+	defaultServerAddr               = ":8080"
+	defaultBashTimeoutSec           = 120
+	defaultBashMaxTimeoutSec        = 600
+	defaultSpillRetentionDays       = 7
+	defaultOllamaBaseURL            = "http://localhost:11434/v1"
+	DefaultContextWindow            = 128000
+	DefaultCompactionReserveTokens  = 16384
+	DefaultCompactionKeepRecentToks = 20000
 )
 
 // Config represents the persistent config.json structure.
@@ -35,12 +38,29 @@ type ServerConfig struct {
 	Addr string `json:"addr"`
 }
 
+// CompactionConfig configures automatic and manual context compaction.
+type CompactionConfig struct {
+	Enabled          *bool  `json:"enabled,omitempty"`
+	ReserveTokens    int    `json:"reserve_tokens,omitempty"`
+	KeepRecentTokens int    `json:"keep_recent_tokens,omitempty"`
+	Model            string `json:"model,omitempty"`
+}
+
+// IsEnabled reports whether auto-compaction is enabled (defaults to true).
+func (c CompactionConfig) IsEnabled() bool {
+	if c.Enabled == nil {
+		return true
+	}
+	return *c.Enabled
+}
+
 // AgentConfig configures default agent behavior.
 type AgentConfig struct {
-	DefaultModel       string `json:"default_model"`
-	MaxSteps           int    `json:"max_steps"`
-	SystemPrompt       string `json:"system_prompt,omitempty"`
-	AppendSystemPrompt string `json:"append_system_prompt,omitempty"`
+	DefaultModel       string           `json:"default_model"`
+	MaxSteps           int              `json:"max_steps"`
+	SystemPrompt       string           `json:"system_prompt,omitempty"`
+	AppendSystemPrompt string           `json:"append_system_prompt,omitempty"`
+	Compaction         CompactionConfig `json:"compaction,omitempty"`
 }
 
 // ProviderConfig configures an LLM provider endpoint.
@@ -55,9 +75,10 @@ type ProviderConfig struct {
 
 // ModelConfig defines a named model alias bound to a provider.
 type ModelConfig struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-	Name     string `json:"name,omitempty"`
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	Name          string `json:"name,omitempty"`
+	ContextWindow int    `json:"context_window,omitempty"`
 }
 
 // ToolsConfig configures built-in tools.
@@ -74,6 +95,7 @@ type BashToolConfig struct {
 
 // DefaultConfig returns the initial config.json written on first startup.
 func DefaultConfig() Config {
+	enabled := true
 	return Config{
 		Version: 1,
 		Server: ServerConfig{
@@ -82,6 +104,11 @@ func DefaultConfig() Config {
 		Agent: AgentConfig{
 			DefaultModel: "",
 			MaxSteps:     0,
+			Compaction: CompactionConfig{
+				Enabled:          &enabled,
+				ReserveTokens:    DefaultCompactionReserveTokens,
+				KeepRecentTokens: DefaultCompactionKeepRecentToks,
+			},
 		},
 		Providers: map[string]ProviderConfig{
 			"ollama": {
@@ -112,6 +139,22 @@ func NormalizeAndValidate(cfg *Config) error {
 	}
 	if cfg.Agent.MaxSteps < 0 {
 		return fmt.Errorf("agent.max_steps must be >= 0")
+	}
+	if cfg.Agent.Compaction.Enabled == nil {
+		enabled := true
+		cfg.Agent.Compaction.Enabled = &enabled
+	}
+	if cfg.Agent.Compaction.ReserveTokens < 0 {
+		return fmt.Errorf("agent.compaction.reserve_tokens must be >= 0")
+	}
+	if cfg.Agent.Compaction.ReserveTokens == 0 {
+		cfg.Agent.Compaction.ReserveTokens = DefaultCompactionReserveTokens
+	}
+	if cfg.Agent.Compaction.KeepRecentTokens < 0 {
+		return fmt.Errorf("agent.compaction.keep_recent_tokens must be >= 0")
+	}
+	if cfg.Agent.Compaction.KeepRecentTokens == 0 {
+		cfg.Agent.Compaction.KeepRecentTokens = DefaultCompactionKeepRecentToks
 	}
 	if cfg.Tools.Bash.DefaultTimeoutSec <= 0 {
 		cfg.Tools.Bash.DefaultTimeoutSec = defaultBashTimeoutSec
@@ -158,19 +201,36 @@ func NormalizeAndValidate(cfg *Config) error {
 		if m.Model == "" {
 			return fmt.Errorf("model %q is missing model id", alias)
 		}
+		if m.ContextWindow < 0 {
+			return fmt.Errorf("model %q context_window must be >= 0", alias)
+		}
 		cfg.Models[alias] = m
+	}
+
+	validateModelRef := func(field, ref string) error {
+		if _, ok := cfg.Models[ref]; ok {
+			return nil
+		}
+		prov, modelID, hasSlash := strings.Cut(ref, "/")
+		if !hasSlash || modelID == "" {
+			return fmt.Errorf("%s %q is not defined in models and is not in <provider>/<model> format", field, ref)
+		}
+		if _, ok := cfg.Providers[prov]; !ok {
+			return fmt.Errorf("%s %q references unknown provider %q", field, ref, prov)
+		}
+		return nil
 	}
 
 	if dm := strings.TrimSpace(cfg.Agent.DefaultModel); dm != "" {
 		cfg.Agent.DefaultModel = dm
-		if _, ok := cfg.Models[dm]; !ok {
-			prov, modelID, hasSlash := strings.Cut(dm, "/")
-			if !hasSlash || modelID == "" {
-				return fmt.Errorf("agent.default_model %q is not defined in models and is not in <provider>/<model> format", dm)
-			}
-			if _, ok := cfg.Providers[prov]; !ok {
-				return fmt.Errorf("agent.default_model %q references unknown provider %q", dm, prov)
-			}
+		if err := validateModelRef("agent.default_model", dm); err != nil {
+			return err
+		}
+	}
+	if cm := strings.TrimSpace(cfg.Agent.Compaction.Model); cm != "" {
+		cfg.Agent.Compaction.Model = cm
+		if err := validateModelRef("agent.compaction.model", cm); err != nil {
+			return err
 		}
 	}
 
@@ -383,8 +443,63 @@ func (m *ConfigManager) CurrentWithGeneration() (Config, uint64) {
 	return cfg, gen
 }
 
+// UpdateModelContextWindow sets context_window for modelKey in config.json and persists it atomically.
+// If modelKey is in <provider>/<model> form for a known provider and not yet defined in models,
+// an explicit model entry is created.
+func (m *ConfigManager) UpdateModelContextWindow(modelKey string, contextWindow int) (Config, error) {
+	key := strings.TrimSpace(modelKey)
+	if key == "" {
+		return Config{}, fmt.Errorf("model is required")
+	}
+	if contextWindow < 0 {
+		return Config{}, fmt.Errorf("context_window must be >= 0")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cfg := cloneConfig(m.cfg)
+	if cfg.Models == nil {
+		cfg.Models = map[string]ModelConfig{}
+	}
+
+	if mc, ok := cfg.Models[key]; ok {
+		mc.ContextWindow = contextWindow
+		cfg.Models[key] = mc
+	} else if prov, modelID, hasSlash := strings.Cut(key, "/"); hasSlash && modelID != "" {
+		if _, exists := cfg.Providers[prov]; !exists {
+			return Config{}, fmt.Errorf("unknown provider %q in model %q", prov, key)
+		}
+		cfg.Models[key] = ModelConfig{
+			Provider:      prov,
+			Model:         modelID,
+			ContextWindow: contextWindow,
+		}
+	} else {
+		return Config{}, fmt.Errorf("unknown model %q", key)
+	}
+
+	if err := NormalizeAndValidate(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := writeConfigAtomic(m.path, cfg); err != nil {
+		return Config{}, err
+	}
+	if info, err := os.Stat(m.path); err == nil {
+		m.modTime = info.ModTime()
+		m.size = info.Size()
+	}
+	m.cfg = cfg
+	m.gen++
+	return cloneConfig(m.cfg), nil
+}
+
 func cloneConfig(in Config) Config {
 	out := in
+	if in.Agent.Compaction.Enabled != nil {
+		v := *in.Agent.Compaction.Enabled
+		out.Agent.Compaction.Enabled = &v
+	}
 	if in.Providers != nil {
 		out.Providers = make(map[string]ProviderConfig, len(in.Providers))
 		for k, v := range in.Providers {

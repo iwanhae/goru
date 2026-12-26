@@ -6,9 +6,18 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { ArrowDown, ChevronsDownUp, ChevronsUpDown, PanelLeft, RefreshCw } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Minimize2,
+  PanelLeft,
+  RefreshCw,
+} from 'lucide-react';
 import {
   cancelSession,
+  compactSession,
   createSession,
   deleteSession,
   fetchConfig,
@@ -16,13 +25,19 @@ import {
   listSessions,
   patchSession,
   streamChat,
+  updateModelContextWindow,
 } from './api';
+import { CompactionCard } from './components/CompactionCard';
 import { MarkdownView } from './components/MarkdownView';
 import { SessionSidebar } from './components/SessionSidebar';
 import { StatusBar } from './components/StatusBar';
 import { ThinkingCard } from './components/ThinkingCard';
 import { ToolCard } from './components/ToolCard';
-import { messagesToTimeline } from './sessionRestore';
+import {
+  compactionEntryToItem,
+  extractLatestUsageTokens,
+  messagesToTimeline,
+} from './sessionRestore';
 import type {
   AgentEvent,
   Config,
@@ -34,6 +49,20 @@ import type {
 const STICKY_THRESHOLD_PX = 48;
 const MAX_LIVE_TOOL_OUTPUT = 50 * 1024;
 const LAST_SESSION_KEY = 'goru.lastSessionId';
+const DEFAULT_CONTEXT_WINDOW = 128000;
+const CONTEXT_PRESETS = [32000, 64000, 128000, 200000, 1000000];
+
+function formatTokensCompact(n: number): string {
+  if (n >= 1_000_000) {
+    const val = n / 1_000_000;
+    return `${Number.isInteger(val) ? val : val.toFixed(1)}M`;
+  }
+  if (n >= 1000) {
+    const val = n / 1000;
+    return `${Number.isInteger(val) ? val : val.toFixed(1)}k`;
+  }
+  return String(n);
+}
 
 let nextItemSeq = 1;
 function makeId(prefix: string): string {
@@ -76,6 +105,12 @@ export default function App() {
   const [runStatus, setRunStatus] = useState<RunStatus | null>(null);
   const [globalExpand, setGlobalExpand] = useState({ version: 0, open: false });
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const [contextTokens, setContextTokens] = useState<number>(0);
+  const [contextWindow, setContextWindow] = useState<number>(DEFAULT_CONTEXT_WINDOW);
+  const [contextWindowDefault, setContextWindowDefault] = useState<boolean>(true);
+  const [ctxPopoverOpen, setCtxPopoverOpen] = useState<boolean>(false);
+  const [ctxInput, setCtxInput] = useState<string>(String(DEFAULT_CONTEXT_WINDOW));
+  const [savingCtxWindow, setSavingCtxWindow] = useState<boolean>(false);
 
   const chatRef = useRef<HTMLElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -146,7 +181,18 @@ export default function App() {
       setSessionId(detail.id);
       setSessionModel(detail.model || '');
       persistActiveSessionId(detail.id);
-      setItems(messagesToTimeline(detail.messages || []));
+      const msgs = detail.messages || [];
+      setItems(messagesToTimeline(msgs, detail.compactions || []));
+      setContextTokens(extractLatestUsageTokens(msgs));
+      if (typeof detail.context_window === 'number' && detail.context_window > 0) {
+        setContextWindow(detail.context_window);
+        setCtxInput(String(detail.context_window));
+        setContextWindowDefault(Boolean(detail.context_window_default));
+      } else {
+        setContextWindow(DEFAULT_CONTEXT_WINDOW);
+        setCtxInput(String(DEFAULT_CONTEXT_WINDOW));
+        setContextWindowDefault(true);
+      }
       resetViewRefs();
       textareaRef.current?.focus();
     },
@@ -157,14 +203,21 @@ export default function App() {
     async (preferredModel?: string) => {
       const created = await createSession(preferredModel);
       setSessionId(created.id);
-      setSessionModel(created.model || preferredModel || '');
+      const nextModel = created.model || preferredModel || '';
+      setSessionModel(nextModel);
       persistActiveSessionId(created.id);
       setItems([]);
+      setContextTokens(0);
+      const opt = config?.models?.find((m) => m.id === nextModel);
+      const win = opt?.context_window || DEFAULT_CONTEXT_WINDOW;
+      setContextWindow(win);
+      setCtxInput(String(win));
+      setContextWindowDefault(opt ? Boolean(opt.context_window_default) : true);
       resetViewRefs();
       await refreshSessions();
       textareaRef.current?.focus();
     },
-    [refreshSessions, resetViewRefs],
+    [config?.models, refreshSessions, resetViewRefs],
   );
 
   const handleDeleteSession = useCallback(
@@ -198,6 +251,11 @@ export default function App() {
   const handleModelChange = useCallback(
     async (nextModel: string) => {
       setSessionModel(nextModel);
+      const opt = config?.models?.find((m) => m.id === nextModel);
+      const win = opt?.context_window || DEFAULT_CONTEXT_WINDOW;
+      setContextWindow(win);
+      setCtxInput(String(win));
+      setContextWindowDefault(opt ? Boolean(opt.context_window_default) : true);
       const sid = sessionIdRef.current;
       if (!sid) return;
       try {
@@ -208,7 +266,7 @@ export default function App() {
         setItems((prev) => [...prev, { id: makeId('err'), kind: 'error', text: message }]);
       }
     },
-    [refreshSessions],
+    [config?.models, refreshSessions],
   );
 
   useEffect(() => {
@@ -442,6 +500,40 @@ export default function App() {
           );
           break;
         }
+        case 'usage': {
+          if (typeof ev.context_tokens === 'number' && ev.context_tokens > 0) {
+            setContextTokens(ev.context_tokens);
+          } else if (ev.usage) {
+            const total =
+              ev.usage.total_tokens ||
+              (ev.usage.prompt_tokens || 0) + (ev.usage.completion_tokens || 0);
+            if (total > 0) setContextTokens(total);
+          }
+          if (typeof ev.context_window === 'number' && ev.context_window > 0) {
+            setContextWindow(ev.context_window);
+            setContextWindowDefault(Boolean(ev.context_window_default));
+          }
+          break;
+        }
+        case 'compaction_start': {
+          finalizeActiveStreamBlocks(now);
+          setRunStatus((prev) => ({
+            step: prev?.step ?? 1,
+            maxSteps: prev?.maxSteps ?? config?.max_steps ?? 0,
+            phase: 'compact',
+            startedAt: prev?.startedAt ?? now,
+          }));
+          break;
+        }
+        case 'compaction_end': {
+          if (ev.compaction) {
+            setItems((prev) => [...prev, compactionEntryToItem(ev.compaction!)]);
+          }
+          setRunStatus((prev) =>
+            prev ? { ...prev, phase: 'model', toolName: undefined } : prev,
+          );
+          break;
+        }
         case 'error': {
           finalizeActiveStreamBlocks(now);
           setItems((prev) => [
@@ -459,7 +551,63 @@ export default function App() {
     [config?.max_steps, finalizeActiveStreamBlocks],
   );
 
+  const handleCompact = useCallback(
+    async (instructions?: string) => {
+      const sid = sessionIdRef.current;
+      if (!sid || streamingRef.current) return;
+      setStreaming(true);
+      setRunStatus({
+        step: 1,
+        maxSteps: 0,
+        phase: 'compact',
+        startedAt: Date.now(),
+      });
+      try {
+        const entry = await compactSession(sid, instructions);
+        setItems((prev) => [...prev, compactionEntryToItem(entry)]);
+        await refreshSessions();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setItems((prev) => [...prev, { id: makeId('err'), kind: 'error', text: message }]);
+      } finally {
+        setStreaming(false);
+        setRunStatus(null);
+        window.setTimeout(() => textareaRef.current?.focus(), 0);
+      }
+    },
+    [refreshSessions],
+  );
+
+  const handleSaveContextWindow = useCallback(
+    async (value: number) => {
+      const modelKey = sessionModel || config?.default_model || config?.model || '';
+      if (!modelKey || !Number.isFinite(value) || value <= 0) return;
+      setSavingCtxWindow(true);
+      try {
+        const updated = await updateModelContextWindow(modelKey, Math.round(value));
+        setContextWindow(updated.context_window);
+        setCtxInput(String(updated.context_window));
+        setContextWindowDefault(updated.context_window_default);
+        const refreshed = await fetchConfig();
+        setConfig(refreshed);
+        setCtxPopoverOpen(false);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setItems((prev) => [...prev, { id: makeId('err'), kind: 'error', text: message }]);
+      } finally {
+        setSavingCtxWindow(false);
+      }
+    },
+    [config?.default_model, config?.model, sessionModel],
+  );
+
   const sendMessage = async (text: string) => {
+    if (text === '/compact' || text.startsWith('/compact ')) {
+      const instructions = text.slice('/compact'.length).trim();
+      await handleCompact(instructions || undefined);
+      return;
+    }
+
     let sid = sessionIdRef.current;
     if (!sid) {
       const created = await createSession(sessionModel || undefined);
@@ -570,6 +718,86 @@ export default function App() {
                     <RefreshCw size={13} className={refreshingModels ? 'spin' : undefined} />
                   </button>
                 </div>
+                <div className="ctx-meter-wrap">
+                  <button
+                    type="button"
+                    className={`ctx-meter-btn${contextWindowDefault ? ' is-default' : ''}`}
+                    onClick={() => {
+                      setCtxInput(String(contextWindow));
+                      setCtxPopoverOpen((prev) => !prev);
+                    }}
+                    title={
+                      contextWindowDefault
+                        ? `Using default 128k context window. Explicit configuration is recommended — click to set context_window.`
+                        : `Context window: ${contextWindow.toLocaleString()} tokens — click to edit.`
+                    }
+                  >
+                    {contextWindowDefault && <AlertTriangle size={12} className="ctx-warn-icon" />}
+                    <span>
+                      {formatTokensCompact(contextTokens)} / {formatTokensCompact(contextWindow)}
+                    </span>
+                    {contextWindow > 0 && contextTokens > 0 && (
+                      <span className="ctx-pct">
+                        ({Math.min(999, Math.round((contextTokens / contextWindow) * 100))}%)
+                      </span>
+                    )}
+                  </button>
+                  {ctxPopoverOpen && (
+                    <div className="ctx-popover">
+                      <div className="ctx-popover-title">Context Window</div>
+                      {contextWindowDefault && (
+                        <div className="ctx-popover-warn">
+                          Default 128k is active. Setting an explicit value for this model is recommended for accurate auto-compaction.
+                        </div>
+                      )}
+                      <div className="ctx-presets">
+                        {CONTEXT_PRESETS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            className="ctx-preset-btn"
+                            disabled={savingCtxWindow}
+                            onClick={() => {
+                              setCtxInput(String(preset));
+                              void handleSaveContextWindow(preset);
+                            }}
+                          >
+                            {formatTokensCompact(preset)}
+                          </button>
+                        ))}
+                      </div>
+                      <form
+                        className="ctx-custom-form"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const n = Number(ctxInput);
+                          if (Number.isFinite(n) && n > 0) {
+                            void handleSaveContextWindow(n);
+                          }
+                        }}
+                      >
+                        <input
+                          type="number"
+                          min={1024}
+                          step={1024}
+                          value={ctxInput}
+                          onChange={(e) => setCtxInput(e.target.value)}
+                          placeholder="e.g. 65536"
+                        />
+                        <button type="submit" className="primary" disabled={savingCtxWindow}>
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCtxPopoverOpen(false)}
+                          disabled={savingCtxWindow}
+                        >
+                          Close
+                        </button>
+                      </form>
+                    </div>
+                  )}
+                </div>
                 {config.workdir && <span className="badge">{config.workdir}</span>}
                 {(config.tools || []).map((t) => (
                   <span key={t} className="badge tool">
@@ -583,6 +811,16 @@ export default function App() {
           </div>
         </div>
         <div className="actions">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => void handleCompact()}
+            disabled={streaming || !sessionId || items.length === 0}
+            title="Compact conversation context (/compact)"
+          >
+            <Minimize2 size={14} />
+            <span>Compact</span>
+          </button>
           <button
             type="button"
             className="icon-btn"
@@ -645,6 +883,8 @@ export default function App() {
                       );
                     case 'tool':
                       return <ToolCard key={item.id} item={item} globalExpand={globalExpand} />;
+                    case 'compaction':
+                      return <CompactionCard key={item.id} item={item} />;
                     case 'error':
                       return (
                         <div key={item.id} className="msg error">

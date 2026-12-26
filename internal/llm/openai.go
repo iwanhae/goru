@@ -71,11 +71,16 @@ func NewOpenAIProvider(cfg OpenAIConfig) *OpenAIProvider {
 	}
 }
 
+type openAIStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
 type openAIChatRequest struct {
-	Model    string          `json:"model"`
-	Messages []openAIMessage `json:"messages"`
-	Tools    []openAITool    `json:"tools,omitempty"`
-	Stream   bool            `json:"stream,omitempty"`
+	Model         string               `json:"model"`
+	Messages      []openAIMessage      `json:"messages"`
+	Tools         []openAITool         `json:"tools,omitempty"`
+	Stream        bool                 `json:"stream,omitempty"`
+	StreamOptions *openAIStreamOptions `json:"stream_options,omitempty"`
 }
 
 type openAIMessage struct {
@@ -118,6 +123,7 @@ type openAIChatResponse struct {
 			ToolCalls        []openAIToolCall `json:"tool_calls"`
 		} `json:"message"`
 	} `json:"choices"`
+	Usage *Usage `json:"usage,omitempty"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
@@ -140,6 +146,7 @@ type openAIStreamChunk struct {
 			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
+	Usage *Usage `json:"usage,omitempty"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
@@ -191,9 +198,10 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 	}
 
 	payload := openAIChatRequest{
-		Model:    req.Model,
-		Messages: msgs,
-		Stream:   true,
+		Model:         req.Model,
+		Messages:      msgs,
+		Stream:        true,
+		StreamOptions: &openAIStreamOptions{IncludeUsage: true},
 	}
 	if len(req.Tools) > 0 {
 		payload.Tools = make([]openAITool, 0, len(req.Tools))
@@ -305,7 +313,11 @@ func (p *OpenAIProvider) decodeJSONResponse(r io.Reader, onDelta func(StreamDelt
 		}
 	}
 
-	return ChatResponse{Message: out}, nil
+	var usage Usage
+	if parsed.Usage != nil {
+		usage = *parsed.Usage
+	}
+	return ChatResponse{Message: out, Usage: usage}, nil
 }
 
 type idleTimeoutReader struct {
@@ -398,6 +410,7 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 
 	var contentBuilder strings.Builder
 	var reasoningBuilder strings.Builder
+	var usage Usage
 	toolCalls := make(map[int]*toolCallAcc)
 
 	for scanner.Scan() {
@@ -424,6 +437,9 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 		}
 		if chunk.Error != nil && chunk.Error.Message != "" {
 			return ChatResponse{}, fmt.Errorf("openai provider: API error: %s", chunk.Error.Message)
+		}
+		if chunk.Usage != nil {
+			usage = *chunk.Usage
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -511,7 +527,49 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 		}
 	}
 
-	return ChatResponse{Message: out}, nil
+	return ChatResponse{Message: out, Usage: usage}, nil
+}
+
+var nonOverflowPatterns = []string{
+	"rate limit",
+	"rate_limit",
+	"too many requests",
+	"http 429",
+	"quota exceeded",
+}
+
+var overflowPatterns = []string{
+	"context length",
+	"maximum context",
+	"context_length_exceeded",
+	"too many tokens",
+	"prompt is too long",
+	"exceeds the context",
+	"input is too long",
+	"max_tokens_exceeded",
+	"http 413",
+	"request too large",
+	"context window",
+	"token limit",
+}
+
+// IsContextOverflowError reports whether err looks like a provider context-length overflow error.
+func IsContextOverflowError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, pat := range nonOverflowPatterns {
+		if strings.Contains(msg, pat) {
+			return false
+		}
+	}
+	for _, pat := range overflowPatterns {
+		if strings.Contains(msg, pat) {
+			return true
+		}
+	}
+	return false
 }
 
 type openAIModelsResponse struct {

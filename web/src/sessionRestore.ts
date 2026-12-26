@@ -1,15 +1,61 @@
-import type { StoredMessage, TimelineItem, ToolItem } from './types';
+import type { CompactionEntry, StoredMessage, TimelineItem, ToolItem } from './types';
 
 let restoreSeq = 1;
 function makeRestoreId(prefix: string): string {
   return `${prefix}-r-${restoreSeq++}`;
 }
 
-export function messagesToTimeline(messages: StoredMessage[]): TimelineItem[] {
+export function compactionEntryToItem(entry: CompactionEntry): TimelineItem {
+  return {
+    id: makeRestoreId(`cmp-${entry.id || 'x'}`),
+    kind: 'compaction',
+    trigger: entry.trigger || 'manual',
+    tokensBefore: entry.tokens_before || 0,
+    summary: entry.summary || '',
+    readFiles: entry.read_files,
+    modifiedFiles: entry.modified_files,
+  };
+}
+
+export function extractLatestUsageTokens(messages: StoredMessage[]): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const u = messages[i].usage;
+    if (!u) continue;
+    const total = u.total_tokens || (u.prompt_tokens || 0) + (u.completion_tokens || 0);
+    if (total > 0) return total;
+  }
+  return 0;
+}
+
+export function messagesToTimeline(
+  messages: StoredMessage[],
+  compactions: CompactionEntry[] = [],
+): TimelineItem[] {
   const items: TimelineItem[] = [];
   const toolByCallId = new Map<string, ToolItem>();
 
-  for (const msg of messages) {
+  const cmpByIndex = new Map<number, CompactionEntry[]>();
+  for (const cmp of compactions) {
+    const idx = Math.max(0, Math.min(messages.length, cmp.at_message_index ?? messages.length));
+    const list = cmpByIndex.get(idx);
+    if (list) {
+      list.push(cmp);
+    } else {
+      cmpByIndex.set(idx, [cmp]);
+    }
+  }
+
+  const pushCompactionsAt = (idx: number) => {
+    const list = cmpByIndex.get(idx);
+    if (!list) return;
+    for (const cmp of list) {
+      items.push(compactionEntryToItem(cmp));
+    }
+  };
+
+  for (let i = 0; i < messages.length; i++) {
+    pushCompactionsAt(i);
+    const msg = messages[i];
     const ts = msg.ts ? Date.parse(msg.ts) : Date.now();
     const startedAt = Number.isFinite(ts) ? ts : Date.now();
 
@@ -84,5 +130,6 @@ export function messagesToTimeline(messages: StoredMessage[]): TimelineItem[] {
     }
   }
 
+  pushCompactionsAt(messages.length);
   return items;
 }

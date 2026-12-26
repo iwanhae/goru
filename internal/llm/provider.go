@@ -49,9 +49,25 @@ type ChatRequest struct {
 	Tools    []ToolSpec
 }
 
+// Usage captures token usage reported by an LLM provider.
+type Usage struct {
+	PromptTokens     int `json:"prompt_tokens,omitempty"`
+	CompletionTokens int `json:"completion_tokens,omitempty"`
+	TotalTokens      int `json:"total_tokens,omitempty"`
+}
+
+// EffectiveTotal returns TotalTokens when positive, otherwise PromptTokens + CompletionTokens.
+func (u Usage) EffectiveTotal() int {
+	if u.TotalTokens > 0 {
+		return u.TotalTokens
+	}
+	return u.PromptTokens + u.CompletionTokens
+}
+
 // ChatResponse is a provider-agnostic chat completion response.
 type ChatResponse struct {
 	Message Message
+	Usage   Usage
 }
 
 // Provider defines the interface implemented by LLM backends.

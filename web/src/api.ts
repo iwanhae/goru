@@ -1,4 +1,4 @@
-import type { AgentEvent, Config, SessionDetail, SessionSummary } from './types';
+import type { AgentEvent, CompactionEntry, Config, SessionDetail, SessionSummary } from './types';
 
 export async function fetchConfig(refresh = false): Promise<Config> {
   const url = refresh ? '/api/config?refresh=1' : '/api/config';
@@ -67,6 +67,38 @@ export async function cancelSession(sessionId: string): Promise<void> {
   await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, {
     method: 'POST',
   });
+}
+
+export async function compactSession(
+  sessionId: string,
+  instructions?: string,
+): Promise<CompactionEntry> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/compact`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(instructions ? { instructions } : {}),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`HTTP ${res.status}: ${text || 'failed to compact session'}`);
+  }
+  return res.json();
+}
+
+export async function updateModelContextWindow(
+  model: string,
+  contextWindow: number,
+): Promise<{ model: string; context_window: number; context_window_default: boolean }> {
+  const res = await fetch('/api/config/models', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, context_window: contextWindow }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`HTTP ${res.status}: ${text || 'failed to update model config'}`);
+  }
+  return res.json();
 }
 
 export async function streamChat(

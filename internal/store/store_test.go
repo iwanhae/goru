@@ -292,3 +292,107 @@ func TestPruneBashSpills(t *testing.T) {
 		t.Fatalf("expected non-spill file retained: %v", err)
 	}
 }
+
+func TestSessionCompactionRoundTripAndBuildActiveHistory(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().UTC().Add(-5 * time.Minute)
+	if err := st.CreateSession(SessionMeta{ID: "cccc3333", Title: "compact me", CreatedAt: t0, UpdatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	entries := []MessageEntry{
+		{Message: llm.Message{Role: llm.RoleUser, Content: "u1"}, Timestamp: t0.Add(time.Second)},
+		{Message: llm.Message{Role: llm.RoleAssistant, Content: "a1"}, Usage: &llm.Usage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120}, Timestamp: t0.Add(2 * time.Second)},
+		{Message: llm.Message{Role: llm.RoleUser, Content: "u2"}, Timestamp: t0.Add(3 * time.Second)},
+		{Message: llm.Message{Role: llm.RoleAssistant, Content: "a2"}, Timestamp: t0.Add(4 * time.Second)},
+	}
+	if err := st.AppendMessages("cccc3333", entries...); err != nil {
+		t.Fatal(err)
+	}
+	cmp := CompactionEntry{
+		ID:             "cmp_12345678",
+		Trigger:        "manual",
+		FirstKeptIndex: 2,
+		AtMessageIndex: 4,
+		TokensBefore:   120,
+		Summary:        "## Goal\nTest compaction",
+		ReadFiles:      []string{"a.go"},
+		ModifiedFiles:  []string{"b.go"},
+		Timestamp:      t0.Add(5 * time.Second),
+	}
+	if err := st.AppendCompaction("cccc3333", cmp); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := st.LoadSession("cccc3333")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.MessageCount != 4 {
+		t.Fatalf("message_count = %d, want 4", loaded.Meta.MessageCount)
+	}
+	if loaded.Messages[1].Usage == nil || loaded.Messages[1].Usage.TotalTokens != 120 {
+		t.Fatalf("expected usage persisted on message[1], got %+v", loaded.Messages[1].Usage)
+	}
+	if len(loaded.Compactions) != 1 || loaded.Compactions[0].ID != cmp.ID || loaded.Compactions[0].FirstKeptIndex != 2 {
+		t.Fatalf("unexpected compactions: %+v", loaded.Compactions)
+	}
+
+	active, latest, offset := BuildActiveHistory(loaded.Messages, loaded.Compactions)
+	if latest == nil || offset != 2 {
+		t.Fatalf("expected latest compaction and offset=2, got latest=%v offset=%d", latest, offset)
+	}
+	if len(active) != 3 {
+		t.Fatalf("expected 3 active messages (checkpoint + u2 + a2), got %d", len(active))
+	}
+	if !strings.Contains(active[0].Content, "## Goal\nTest compaction") {
+		t.Fatalf("unexpected checkpoint content: %q", active[0].Content)
+	}
+	if active[1].Content != "u2" || active[2].Content != "a2" {
+		t.Fatalf("unexpected kept messages: %+v", active[1:])
+	}
+}
+
+func TestConfigManagerUpdateModelContextWindow(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := st.EnsureConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewConfigManager(st.ConfigPath(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Discovered model form creates an explicit entry in config.json.
+	updated, err := mgr.UpdateModelContextWindow("ollama/qwen3:32b", 65536)
+	if err != nil {
+		t.Fatalf("UpdateModelContextWindow: %v", err)
+	}
+	mc, ok := updated.Models["ollama/qwen3:32b"]
+	if !ok || mc.ContextWindow != 65536 || mc.Provider != "ollama" || mc.Model != "qwen3:32b" {
+		t.Fatalf("unexpected updated model config: %+v", mc)
+	}
+
+	// Reload from disk to confirm persistence.
+	reloaded, err := st.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Models["ollama/qwen3:32b"].ContextWindow != 65536 {
+		t.Fatalf("expected persisted context_window=65536, got %+v", reloaded.Models)
+	}
+
+	// Invalid inputs rejected.
+	if _, err := mgr.UpdateModelContextWindow("unknown", 32000); err == nil {
+		t.Fatalf("expected error for unknown model")
+	}
+	if _, err := mgr.UpdateModelContextWindow("ollama/qwen3:32b", -1); err == nil {
+		t.Fatalf("expected error for negative context_window")
+	}
+}
