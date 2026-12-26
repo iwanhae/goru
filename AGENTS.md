@@ -20,7 +20,7 @@ Guidelines and principles for working in this repository. For project overview, 
 
 - Go packages form a unidirectional DAG: `main.go` → `internal/server` → `internal/runtime` → `{internal/agent, internal/store, internal/llm, internal/tool}` → `internal/llm`. Never import upward or sideways: `internal/server` is HTTP transport only, `internal/runtime` owns orchestration, model resolution, and session state, and `internal/agent` never touches persistence (it reports messages and compactions through callbacks).
 - `internal/{agent,store,tool,runtime}` never import `net/http`; `internal/llm` uses it only as an HTTP client (no handlers, muxes, or servers). Any new `internal/<package>` must be registered in `tools/gorulint/rules_arch.go`.
-- Persistence is disk-first: write through `internal/store` before updating in-memory session state, and surface write failures as errors instead of logging them.
+- Persistence is disk-first: write through `internal/store` before updating in-memory session state, and surface write failures as errors instead of logging them. Session JSONL is append-only: a torn trailing record is dropped when the next record is appended, and loading stops at the first line that still cannot be parsed (logged, later records ignored).
 - `web/src` layers point downward: `state` ← `api/client.ts` ← `hooks` ← `App.tsx`, and `state` ← `components` ← `App.tsx` (hooks and components are siblings; components import only `state` and other components). Only `api/client.ts` calls `fetch`, and only `state/storage.ts` touches `localStorage`, `sessionStorage`, `location`, or `history` — the single exception is the pre-paint theme script in `web/index.html`, which reads the `goru.theme` key directly and must stay in sync with `THEME_KEY`.
 - Latest-value refs may be assigned during render (`ref.current = value` right after `useState`/`useMemo`); the app uses no concurrent features, so no render is ever discarded. Keep pure timeline logic in `state/` reducers instead of updater functions passed to `setState`.
 
@@ -40,7 +40,11 @@ Guidelines and principles for working in this repository. For project overview, 
 - Production file size caps: Go ≤ 600 lines, TS/TSX ≤ 400 lines, CSS ≤ 400 lines (test files are exempt).
 - React components take at most 12 props; group related props into domain objects.
 - Declare colors only in `web/src/styles/tokens.css` and reference them with `var(--token)`; named colors such as `white` are raw colors too.
-- Keep `internal/server/web/dist` in sync with `web/` (`make dist-check` fails when the embedded bundle is stale).
+- No `log.Fatal*` or `os.Exit` outside `main.go`, no `func init()`, and no `require` directive in `go.mod`.
+- No `useCallback` identifier in a `useEffect`/`useLayoutEffect` dependency array; hook rules and exhaustive dependencies are enforced by `eslint-plugin-react-hooks`.
+- `web/src/state/` imports only `node:` builtins and its own files; a new `web/src/<dir>` must be registered in `ALLOWED_LAYER_IMPORTS` in `web/eslint.config.js`, just like a new `internal/<package>` in gorulint.
+- CSS class selectors are kebab-case; a trailing `_suffix` is reserved for highlight.js scopes.
+- Keep `internal/server/web/dist` in sync with `web/` (`make dist-check` fails when the embedded bundle is stale); the Content-Security-Policy is derived from the inline bootstrap script in `web/index.html`, so keep that script the only inline `<script>`.
 - Every custom lint message states the violation and the concrete fix; keep new rules equally actionable.
 
 ## Commands
@@ -53,4 +57,4 @@ Prefer the `make` targets below over invoking `go` or `npm` commands directly.
 - `make lint` — Check formatting and module tidiness, then run `go vet`, `golangci-lint`, `gorulint`, and the web `tsc`/`eslint`/`stylelint` checks. Requires `golangci-lint` v2 on `PATH`.
 - `make dist-check` — Build `web/` and fail if `internal/server/web/dist` changed (run it before committing changes under `web/`).
 - `make dev-web` — Start the Vite dev server with HMR.
-- `go test -tags=e2e ./e2e/...` — Run the opaque-box end-to-end suite against the compiled binary (needs `rg`, `gofmt`, `golangci-lint`, a free port 8080, and `web/node_modules`).
+- `go test -tags=e2e ./e2e/...` — Run the opaque-box end-to-end suite against the compiled binary (needs `rg`, `gofmt`, `golangci-lint`, and `web/node_modules`; the first-run default-address test is skipped when port 8080 is busy).

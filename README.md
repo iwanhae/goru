@@ -26,20 +26,20 @@ web/src/
   state/                 # Pure TypeScript: types, timeline reducer (node --test), storage access
   hooks/                 # useTheme, useWorkspace, useChatStream
   components/            # React components (at most 12 props each)
-  styles/                # Design tokens plus per-surface CSS modules
+  styles/                # Design tokens plus one stylesheet per UI surface
 ```
 
-Dependencies point strictly downward: `server -> runtime -> agent/store/llm/tool -> llm` on the backend and `state <- api <- hooks <- components <- App` on the frontend. `tools/gorulint` fails `make lint` on any violation; see `AGENTS.md` for the full guardrail list.
+Dependencies point strictly downward: `server -> runtime -> agent/store/llm/tool -> llm` on the backend and `state <- api/client.ts <- hooks <- App.tsx` plus `state <- components <- App.tsx` on the frontend (hooks and components are siblings). `tools/gorulint` fails `make lint` on any violation; see `AGENTS.md` for the full guardrail list.
 
 ## Built-in Tools
 
 - `read` — Read text files (with line numbers and `offset`/`limit` pagination) and list directory contents
 - `write` — Create or overwrite files (creating parent directories automatically)
 - `edit` — Exact string replacement (unique single match by default, with `replace_all` support)
-- `bash` — Execute commands via `sh -c` (process group isolation, tree termination on timeout/cancel, real-time output streaming, tail truncation, spill logs in `$HOME/.goru/tmp/bash`)
-- `rg` — Automatically exposed if `rg` (ripgrep) is present on `PATH` at server startup
+- `bash` — Execute commands via `sh -c` (process group isolation, process-tree termination on timeout/cancel, real-time output streaming, tail truncation, spill logs in `$HOME/.goru/tmp/bash`). If background children keep the output pipes open after the command exits, goru waits two seconds, returns the output with a note, and leaves those processes running; they are only killed on a timeout or cancel
+- `rg` — Automatically exposed if `rg` (ripgrep) is present on `PATH` at server startup; returns at most `limit` lines (default 100, max 1000) and stops capturing after 8 MiB or 30 seconds
 
-All tools enforce a `2000 lines / 50KB` output cap and impose no path access restrictions.
+All tools enforce a `2000 lines / 50 KiB` output cap, `read` and `edit` refuse files above 32 MiB (and anything that is not a regular file), and none of them restricts which paths may be touched. The `bash` tool inherits the server's environment, including every `$ENV_VAR` referenced from `config.json`.
 
 ## Build and Run
 
@@ -51,9 +51,9 @@ make build
 ./goru
 ```
 
-The current working directory (`cwd`) is used as `workdir`, and all persistent state is stored under `$HOME/.goru` (overridable via the `GORU_HOME` environment variable). There are no CLI flags; all configuration lives in `$HOME/.goru/config.json`.
+The current working directory (`cwd`) is used as `workdir`, and all persistent state is stored under `$HOME/.goru` (overridable via the `GORU_HOME` environment variable). There are no CLI flags (arguments are ignored); all configuration lives in `$HOME/.goru/config.json`. Building needs Go 1.26 or newer.
 
-goru has no authentication and runs shell commands through the agent, so by default it listens on loopback only (`127.0.0.1:8080`). To reach it from another device set `server.addr` to a specific interface (for example `192.168.1.10:8080`) or `"0.0.0.0:8080"`, and only on a network you trust; goru logs a startup warning for every non-loopback address.
+goru has no authentication and runs shell commands through the agent, so by default it listens on loopback only (`127.0.0.1:8080`). To reach it from another device set `server.addr` to a specific interface (for example `192.168.1.10:8080`) or `"0.0.0.0:8080"`, and only on a network you trust; goru logs a startup warning whenever `server.addr` is not loopback.
 
 ### Frontend Dev Mode (HMR)
 
@@ -63,7 +63,7 @@ With the backend running on `:8080` (`go run .`), start the dev server in a sepa
 cd web && npm run dev
 ```
 
-Open `http://localhost:8080` in your browser.
+Open the URL Vite prints (by default `http://localhost:5173`); opening `http://localhost:8080` instead serves the embedded production bundle without HMR.
 
 ### Quality Checks
 
@@ -74,7 +74,7 @@ make dist-check                  # fail when internal/server/web/dist is stale r
 go test -tags=e2e ./e2e/...      # end-to-end suite against the compiled binary
 ```
 
-`make lint` requires `golangci-lint` v2 on `PATH` (`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`); the end-to-end suite additionally needs `rg`, `gofmt`, and `web/node_modules`. The web toolchain needs Node.js 22.18 or newer because unit tests and TypeScript stripping run directly on Node.
+`make lint` requires `golangci-lint` v2 on `PATH` (`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`); the end-to-end suite additionally needs `rg`, `gofmt`, `golangci-lint`, and `web/node_modules`, and skips the first-run default-address test when port 8080 is busy. The web toolchain needs Node.js 22.18 or newer because unit tests and TypeScript stripping run directly on Node.
 
 ## `$HOME/.goru` Directory Layout
 
@@ -88,8 +88,10 @@ $HOME/.goru/                     # Overridable via GORU_HOME (0700)
 │   └── <session-id>.jsonl       # Append-only per-session JSONL (meta, messages, compactions)
 └── tmp/
     └── bash/
-        └── goru-bash-*.log      # Large bash output spill files (pruned on startup)
+        └── goru-bash-*.log      # Large bash output spill files (pruned after tools.bash.spill_retention_days)
 ```
+
+Session files are written one record per line. A record cut short by a crash is dropped when the next record is appended, and loading stops at the first line that still cannot be parsed (a warning is logged; later records are ignored). The web UI stores the last session id, theme, and sidebar width under the `goru.lastSessionId`, `goru.theme`, and `goru.sidebarWidth` localStorage keys and mirrors the active session in the `#session=<id>` URL fragment.
 
 ## System Prompt & Instruction Discovery
 
@@ -97,7 +99,7 @@ Each turn builds a KV-cache-friendly system prompt (static to dynamic, omitting 
 
 1. Base override (`agent.system_prompt` in `config.json`, then `$HOME/.goru/SYSTEM.md`), or the built-in default prompt with active `<tools>` and dynamic `<guidelines>`.
 2. Optional `<addendum>` combining `$HOME/.goru/APPEND_SYSTEM.md` and `agent.append_system_prompt`.
-3. `<project_context>` discovering `$HOME/.goru/AGENTS.md` followed by ancestor `AGENTS.md` / `CLAUDE.md` files (first match per directory, root-most to `workdir`, deduplicated by canonical path, capped at 256 KiB per file). The upward walk stops at the enclosing `.git` root (or `$HOME` when outside a git repo).
+3. `<project_context>` discovering `$HOME/.goru/AGENTS.md` followed by ancestor `AGENTS.md` / `CLAUDE.md` files (first match per directory, root-most to `workdir`, deduplicated by canonical path). Files over 256 KiB or empty are skipped, and the same bound applies to `SYSTEM.md` and `APPEND_SYSTEM.md`. The upward walk stops at the enclosing `.git` root, or at `$HOME` when the workdir is inside it; otherwise only the workdir directory is searched.
 4. `<environment>` containing `Working directory`, `Platform`, `Git repository`, and `Model`.
 
 ## `config.json` Configuration
@@ -173,28 +175,34 @@ On first run, `config.json` is generated with the following defaults:
 }
 ```
 
-- `api_key` supports literal strings or `"$ENV_VAR"` / `"${ENV_VAR}"` environment variable references and is never exposed in API responses.
+- `api_key` supports literal strings or `"$ENV_VAR"` / `"${ENV_VAR}"` environment variable references; a variable that is not set resolves to an empty key. goru never emits the key itself in API responses or logs, but model output, tool output, and the agent's environment are returned and stored verbatim, so a provider that echoes the key back, or a `bash` call such as `env`, exposes it in the session transcript.
 - Providers with `auto_discover: true` query OpenAI-standard `GET {base_url}/models` and merge discovered models under `<provider>/<model_id>` keys. Discovery results are cached for 30 seconds (`GET /api/config?refresh=1` bypasses the cache); when a provider's `/models` call fails, its models are simply omitted, the failure is logged, and `GET /api/config` reports it under `discovery_errors` so the model picker can show the reason.
-- Models without an explicit `context_window` default to `128000` tokens with a warning badge in the web UI; users can set `context_window` directly from the header context meter popover.
-- `agent.compaction.model` optionally overrides the model used for summarization (defaults to the active session model). An invalid value fails the request with `400` instead of silently falling back, and a failed summarization call fails the turn with an `error` event instead of continuing with an oversized context.
-- `provider.base_url` credentials belong in `api_key`; any `user:password@`, query string, or fragment in `base_url` is used when calling the provider but stripped from `GET /api/config` output.
+- Models without an explicit `context_window` default to `128000` tokens; the context meter in the composer toolbar shows a warning triangle while the default is active and lets users set `context_window` directly.
+- `agent.max_steps` caps the steps per turn (`0` = unlimited). On the last allowed step tools are disabled and the model is asked to summarize, so the stream still ends with `done`.
+- `agent.compaction.reserve_tokens` is the headroom kept free: auto compaction runs before a step once the estimated context exceeds `context_window - reserve_tokens`. `agent.compaction.keep_recent_tokens` is the minimum tail kept verbatim, and `agent.compaction.enabled` (`true` by default) turns auto compaction off entirely.
+- `tools.bash.default_timeout_sec` / `max_timeout_sec` bound the `timeout` argument of the `bash` tool, and `tools.bash.spill_retention_days` is how long large-output spill logs are kept.
+- `provider.header_timeout_sec` and `provider.chunk_idle_timeout_sec` (both default to 300 seconds) bound how long goru waits for the provider's response headers and for the next streaming chunk. Model discovery calls time out after 3 seconds and are retried on the next request.
+- `agent.compaction.model` optionally overrides the model used for summarization (defaults to the active session model). An invalid value makes `config.json` invalid, so goru refuses to start (or keeps the previous config on hot reload) instead of silently falling back; a failed summarization call fails the turn with an `error` event instead of continuing with an oversized context.
+- `provider.base_url` must be a bare `http` or `https` URL without `user:password@`, query string, or fragment; such values are rejected with an explicit config error because `/chat/completions` and `/models` are appended to the path. Credentials belong in `api_key`. goru logs a warning when an `api_key` is sent over plain `http` to a non-loopback host.
 - Edits to `config.json` are hot-reloaded without restarting the server (only `server.addr` requires a restart). If parsing or validation fails, a warning is logged and the previous valid configuration is retained.
 
 ## HTTP / SSE Endpoints
 
-All endpoints are JSON (`Content-Type: application/json` is required whenever a request has a body; other media types get `415`, bodies over 1 MiB get `413`, and trailing data after the JSON value gets `400`). Errors are `text/plain` with a human-readable reason. For `/api/*` requests the `Host` header must be loopback (or the configured listen address) and, when a browser sends `Origin`, it must match `Host`; anything else is rejected with `403` to block DNS rebinding and cross-site requests.
+All endpoints are JSON. Request bodies are capped at 1 MiB (`413`), trailing data after the JSON value is rejected (`400`), and the `Content-Type` header is ignored. Errors are `text/plain` with a human-readable reason. goru performs no security-related validation at the HTTP level: it has no CORS, `Origin`, `Host`, or fetch-site checks and sends no security headers, so it must run on a trusted network.
 
 | Status | Meaning |
 |---|---|
-| `400` | Invalid input: unknown model, blank or whitespace-only message, malformed JSON, `context_window` missing or negative, title over 200 runes, nothing to compact, or the configured compaction model is invalid |
-| `403` | Untrusted `Host` or `Origin` |
-| `404` | Unknown session id or unknown API route |
+| `201` / `204` | Session created / session deleted |
+| `400` | Invalid input: unknown model, blank or whitespace-only message, malformed JSON, `context_window` missing or negative, title over 200 runes, or nothing to compact |
+| `404` | Unknown session id, unknown API route, or an unsupported method on an API route |
+| `405` | A method other than `GET`/`HEAD` on a static path |
 | `409` | A chat or manual compaction is already running on the session |
-| `413` / `415` | Request body too large / not `application/json` |
+| `413` | Request body too large |
+| `499` | The client cancelled the request before the response started |
 | `500` | Server-side failure, including a transcript or config write that could not be persisted |
 
-- `GET /` — Embedded web UI (unknown client routes fall back to the SPA shell; missing `/assets/*` files return `404`)
-- `GET /api/config` (`?refresh=1`) — Data directory, working directory, active tools, and model list (including auto-discovery and `context_window`); `discovery_errors` lists providers whose `/models` call failed
+- `GET /` — Embedded web UI (unknown paths fall back to the SPA shell; missing `/assets/*` files return `404`)
+- `GET /api/config` (`?refresh=1` or `?refresh=true` bypasses the discovery cache) — Data directory, working directory, active tools, and model list (including auto-discovery and `context_window`); `discovery_errors` lists providers whose `/models` call failed
 - `PATCH /api/config/models` — Persist `context_window` for a model in `config.json` (`{"model": "...", "context_window": 64000}`; `0` resets to the default)
 - `GET /api/sessions` — List saved sessions (`updated_at` descending)
 - `POST /api/sessions` — Create a new session (optional `{"model": "..."}`); returns the session detail, including `context_window` and `context_window_default`
@@ -202,8 +210,8 @@ All endpoints are JSON (`Content-Type: application/json` is required whenever a 
 - `PATCH /api/sessions/{id}` — Update session `title` or `model`
 - `DELETE /api/sessions/{id}` — Cancel and delete a session from disk (the session stays listed with `500` if the file cannot be removed)
 - `POST /api/sessions/{id}/chat` — SSE (`text/event-stream`) chat streaming; the user message is persisted before the stream opens, so persistence failures surface as a plain `500`
-- `POST /api/sessions/{id}/compact` — Manually compact a session (optional `{"instructions": "..."}`); a manual compaction keeps the last completed turn intact
-- `POST /api/sessions/{id}/cancel` — Cancel the running agent loop and child commands; `cancelled` is `false` when nothing was running
+- `POST /api/sessions/{id}/compact` — Manually compact a session (optional `{"instructions": "..."}`); a manual compaction never splits a turn: once the transcript exceeds `keep_recent_tokens` the most recent turn is kept verbatim, a shorter session is summarized in full
+- `POST /api/sessions/{id}/cancel` — Cancel the running agent loop and child commands; `cancelled` is `false` when nothing was running. A cancelled turn ends with a terminal `error` event whose text contains `context canceled`; the web UI treats that as a stop and shows no error
 
 ### SSE events
 
@@ -211,14 +219,20 @@ Each event is one `data: <JSON>\n\n` frame with a `type`:
 
 | Type | Payload | When |
 |---|---|---|
-| `step_start` | `step`, `max_steps` (`0` = unlimited) | Before every model call |
-| `compaction_start` / `compaction_end` | `trigger` (`auto`, `overflow`, `manual`); `compaction_end` carries the `compaction` entry | Context is summarized before a step or after a context-overflow error |
+| `step_start` | `step`, `max_steps` (omitted when unlimited) | Before every model call |
+| `compaction_start` / `compaction_end` | `trigger` (`auto` or `overflow`; `manual` only appears on the entry returned by `POST .../compact`); `compaction_end` carries the `compaction` entry, or nothing when auto compaction found no cut point and was skipped | Context is summarized before a step or after a context-overflow error |
 | `reasoning_delta` / `assistant_delta` | `text` | Streamed reasoning and answer chunks |
-| `tool_call` | `tool_call_id`, `tool_name`, `arguments` (JSON) | The model requested a tool |
-| `tool_output_delta` | `tool_call_id`, `output` | Live `bash` output (paused after 1 MiB per call) |
-| `tool_result` | `tool_call_id`, `output`, `is_error`, `duration_ms` | The tool finished |
+| `tool_call` | `tool_call_id`, `tool_name`, `arguments` (JSON text as a string) | The model requested a tool |
+| `tool_output_delta` | `tool_call_id`, `tool_name`, `output` | Live `bash` output (paused after 1 MiB per call) |
+| `tool_result` | `tool_call_id`, `tool_name`, `output`, `is_error`, `duration_ms` | The tool finished |
 | `usage` | `usage`, `context_tokens`, `context_window`, `context_window_default` | After each model call |
 | `done` | — | Terminal: the turn completed |
-| `error` | `error` | Terminal: the provider, a tool, persistence, or compaction failed, or the run was cancelled |
+| `error` | `error` | Terminal: the provider, compaction, or persistence failed, the same tool call was repeated 5 times in a row, or the run was cancelled |
 
-Every stream ends with exactly one terminal event (`done` or `error`); `compaction_start` is always followed by `compaction_end` or a terminal `error`.
+Optional fields (`is_error`, `duration_ms`, `usage`, `max_steps`, ...) are omitted when zero or false. Tool failures are not terminal: they arrive as `tool_result` with `is_error: true` and the loop continues. Every stream ends with exactly one terminal event (`done` or `error`), and every `compaction_start` is followed by `compaction_end` or a terminal `error`.
+
+### Using the web UI
+
+- Type a message and press Enter (Shift+Enter for a newline); Esc stops the running turn, Ctrl+O expands or collapses all tool cards, Ctrl+B toggles the session sidebar.
+- `/compact` or `/compact <instructions>` in the composer triggers a manual compaction, as does the "Compact context" button in the context meter.
+- A new session is titled from its first message (whitespace collapsed, at most 60 characters); rename or delete it from the sidebar.
