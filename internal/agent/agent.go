@@ -42,22 +42,26 @@ type Event struct {
 
 // Config configures an Agent.
 type Config struct {
-	Provider     llm.Provider
-	Registry     *tool.Registry
-	Model        string
-	Workdir      string
-	SystemPrompt string
-	MaxSteps     int
+	Provider           llm.Provider
+	Registry           *tool.Registry
+	Model              string
+	Workdir            string
+	HomeDir            string
+	SystemPrompt       string
+	AppendSystemPrompt string
+	MaxSteps           int
 }
 
 // Agent runs a ReAct tool-calling loop over a Provider and Tool Registry.
 type Agent struct {
-	provider     llm.Provider
-	registry     *tool.Registry
-	model        string
-	workdir      string
-	systemPrompt string
-	maxSteps     int
+	provider           llm.Provider
+	registry           *tool.Registry
+	model              string
+	workdir            string
+	homeDir            string
+	systemPrompt       string
+	appendSystemPrompt string
+	maxSteps           int
 }
 
 // New creates a new Agent instance.
@@ -70,31 +74,16 @@ func New(cfg Config) *Agent {
 	if reg == nil {
 		reg = tool.NewRegistry()
 	}
-	prompt := strings.TrimSpace(cfg.SystemPrompt)
-	if prompt == "" {
-		prompt = buildDefaultSystemPrompt(cfg.Workdir, reg.Names())
-	}
 	return &Agent{
-		provider:     cfg.Provider,
-		registry:     reg,
-		model:        cfg.Model,
-		workdir:      cfg.Workdir,
-		systemPrompt: prompt,
-		maxSteps:     maxSteps,
+		provider:           cfg.Provider,
+		registry:           reg,
+		model:              cfg.Model,
+		workdir:            cfg.Workdir,
+		homeDir:            cfg.HomeDir,
+		systemPrompt:       strings.TrimSpace(cfg.SystemPrompt),
+		appendSystemPrompt: strings.TrimSpace(cfg.AppendSystemPrompt),
+		maxSteps:           maxSteps,
 	}
-}
-
-func buildDefaultSystemPrompt(workdir string, tools []string) string {
-	var b strings.Builder
-	b.WriteString("You are goru, a concise local AI coding agent.\n")
-	if workdir != "" {
-		fmt.Fprintf(&b, "Working directory: %s\n", workdir)
-	}
-	if len(tools) > 0 {
-		fmt.Fprintf(&b, "Available tools: %s\n", strings.Join(tools, ", "))
-	}
-	b.WriteString("Use tools directly to inspect and modify files or run commands when needed. Be concise and accurate in your final answer.")
-	return b.String()
 }
 
 // MessageRecord captures a persisted conversation message and optional tool metadata.
@@ -107,11 +96,12 @@ type MessageRecord struct {
 
 // RunOptions allows per-turn overrides and incremental persistence callbacks.
 type RunOptions struct {
-	Provider       llm.Provider
-	Model          string
-	MaxSteps       *int
-	SystemPrompt   *string
-	OnStepMessages func([]MessageRecord)
+	Provider           llm.Provider
+	Model              string
+	MaxSteps           *int
+	SystemPrompt       *string
+	AppendSystemPrompt *string
+	OnStepMessages     func([]MessageRecord)
 }
 
 // Run executes the agent loop starting from history and emits events via onEvent.
@@ -143,14 +133,22 @@ func (a *Agent) RunWithOptions(ctx context.Context, history []llm.Message, opts 
 			maxSteps = 0
 		}
 	}
-	systemPrompt := a.systemPrompt
+	customPrompt := a.systemPrompt
 	if opts.SystemPrompt != nil {
-		p := strings.TrimSpace(*opts.SystemPrompt)
-		if p == "" {
-			p = buildDefaultSystemPrompt(a.workdir, a.registry.Names())
-		}
-		systemPrompt = p
+		customPrompt = strings.TrimSpace(*opts.SystemPrompt)
 	}
+	appendPrompt := a.appendSystemPrompt
+	if opts.AppendSystemPrompt != nil {
+		appendPrompt = strings.TrimSpace(*opts.AppendSystemPrompt)
+	}
+	systemPrompt := BuildSystemPrompt(PromptOptions{
+		Workdir:            a.workdir,
+		HomeDir:            a.homeDir,
+		Model:              model,
+		Tools:              a.registry.Names(),
+		CustomSystemPrompt: customPrompt,
+		AppendSystemPrompt: appendPrompt,
+	})
 
 	messages := make([]llm.Message, len(history))
 	copy(messages, history)

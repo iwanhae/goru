@@ -64,10 +64,12 @@ func main() {
 	}
 
 	ag := agent.New(agent.Config{
-		Registry:     registry,
-		Workdir:      absWorkdir,
-		MaxSteps:     cfg.Agent.MaxSteps,
-		SystemPrompt: cfg.Agent.SystemPrompt,
+		Registry:           registry,
+		Workdir:            absWorkdir,
+		HomeDir:            st.HomeDir(),
+		MaxSteps:           cfg.Agent.MaxSteps,
+		SystemPrompt:       cfg.Agent.SystemPrompt,
+		AppendSystemPrompt: cfg.Agent.AppendSystemPrompt,
 	})
 
 	handler := server.New(server.Config{

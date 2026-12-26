@@ -670,10 +670,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		maxSteps := cfg.Agent.MaxSteps
 		sysPrompt := cfg.Agent.SystemPrompt
+		appendPrompt := cfg.Agent.AppendSystemPrompt
 		runOpts.Provider = rm.Provider
 		runOpts.Model = rm.ModelID
 		runOpts.MaxSteps = &maxSteps
 		runOpts.SystemPrompt = &sysPrompt
+		runOpts.AppendSystemPrompt = &appendPrompt
 	}
 
 	runCtx, cancel := context.WithCancel(r.Context())

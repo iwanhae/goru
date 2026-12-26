@@ -37,9 +37,10 @@ type ServerConfig struct {
 
 // AgentConfig configures default agent behavior.
 type AgentConfig struct {
-	DefaultModel string `json:"default_model"`
-	MaxSteps     int    `json:"max_steps"`
-	SystemPrompt string `json:"system_prompt,omitempty"`
+	DefaultModel       string `json:"default_model"`
+	MaxSteps           int    `json:"max_steps"`
+	SystemPrompt       string `json:"system_prompt,omitempty"`
+	AppendSystemPrompt string `json:"append_system_prompt,omitempty"`
 }
 
 // ProviderConfig configures an LLM provider endpoint.
