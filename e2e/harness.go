@@ -29,7 +29,27 @@ var (
 	lintBinOnce sync.Once
 	lintBinPath string
 	lintBinErr  error
+
+	tempDirsMu sync.Mutex
+	tempDirs   []string
 )
+
+func trackTempDir(path string) {
+	tempDirsMu.Lock()
+	defer tempDirsMu.Unlock()
+	tempDirs = append(tempDirs, path)
+}
+
+func removeTrackedTempDirs() {
+	tempDirsMu.Lock()
+	defer tempDirsMu.Unlock()
+	for _, path := range tempDirs {
+		if err := os.RemoveAll(path); err != nil {
+			fmt.Fprintf(os.Stderr, "e2e: remove temp dir %s: %v\n", path, err)
+		}
+	}
+	tempDirs = nil
+}
 
 type lockedBuffer struct {
 	mu  sync.Mutex
@@ -82,6 +102,7 @@ func ensureGoruBinary(t *testing.T) string {
 			goruBinErr = fmt.Errorf("create temp bin dir: %w", err)
 			return
 		}
+		trackTempDir(tmpDir)
 		outPath := filepath.Join(tmpDir, "goru")
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -109,6 +130,7 @@ func ensureGorulintBinary(t *testing.T) string {
 			lintBinErr = fmt.Errorf("create temp lint bin dir: %w", err)
 			return
 		}
+		trackTempDir(tmpDir)
 		outPath := filepath.Join(tmpDir, "gorulint")
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()

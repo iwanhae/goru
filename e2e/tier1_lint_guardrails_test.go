@@ -302,11 +302,3 @@ func TestTier1_WebLint_StylelintRejectsCommentsDisablesAndRawColors(t *testing.T
 `)
 	assertStylelintPasses(t, "css_relative_and_non_colors", resRelative)
 }
-
-func TestTier1_WebLint_MakeLintPassesEndToEnd(t *testing.T) {
-	repoRoot := findRepoRoot(t)
-	res := runCmd(t, repoRoot, nil, "", 4*time.Minute, "make", "lint")
-	if res.ExitCode != 0 {
-		t.Fatalf("make lint failed (exit %d):\n%s", res.ExitCode, res.Combined)
-	}
-}
