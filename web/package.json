@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc -b && vite build",
     "dev": "vite",
-    "lint": "eslint src vite.config.ts",
+    "lint": "eslint src \"*.{js,mjs,ts}\"",
     "lint:css": "stylelint \"src/**/*.css\"",
     "preview": "vite preview",
     "test": "node --test --test-reporter=tap \"src/**/*.test.ts\"",

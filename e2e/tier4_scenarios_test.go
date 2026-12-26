@@ -531,7 +531,7 @@ func Run() { fail() }
 		refs = append(refs, fmt.Sprintf("p%d", i))
 	}
 	badTSX := fmt.Sprintf(
-		"// eslint-disable-next-line goru/no-direct-fetch\nimport { fetchConfig } from '../api/client';\ninterface P {\n%s\n}\nexport function Bad({ %s }: P) {\n  void fetchConfig;\n  void fetch('/api/config');\n  return <div>{[%s].join(',')}</div>;\n}\n",
+		"// eslint-disable-next-line no-restricted-globals\nimport { fetchConfig } from '../api/client';\ninterface P {\n%s\n}\nexport function Bad({ %s }: P) {\n  void fetchConfig;\n  void fetch('/api/config');\n  return <div>{[%s].join(',')}</div>;\n}\n",
 		strings.Join(iface, "\n"),
 		strings.Join(params, ", "),
 		strings.Join(refs, ", "),
@@ -544,7 +544,7 @@ func Run() { fail() }
 		esParsed,
 		"goru/no-comments",
 		"goru/layer-boundaries",
-		"goru/no-direct-fetch",
+		"no-restricted-globals",
 		"goru/max-component-props",
 	)
 

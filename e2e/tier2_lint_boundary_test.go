@@ -231,16 +231,17 @@ func TestTier2_WebLint_ESLintRejectsUnregisteredLayersAndStorageOrFetchEvasion(t
 	assertESLintHasRules(t, "unresolved_dynamic_import", resDynamic, parsedDynamic, "goru/layer-boundaries")
 
 	resHash, parsedHash := runESLintStdin(t, "src/App.tsx", "window.location.hash = '#session=abc';\nhistory.replaceState(null, '', '#session=def');\n")
-	assertESLintHasRules(t, "raw_location_outside_storage", resHash, parsedHash, "goru/no-raw-storage")
+	assertESLintReports(t, "raw_location_outside_storage", resHash, parsedHash, "no-restricted-properties", "'window.location' is restricted from being used. "+storageFixMessage)
+	assertESLintReports(t, "raw_history_outside_storage", resHash, parsedHash, "no-restricted-globals", "Unexpected use of 'history'. "+storageFixMessage)
 
 	resComputed, parsedComputed := runESLintStdin(t, "src/hooks/probe.ts", "export const load = () => globalThis['fetch']('/api/config');\n")
-	assertESLintHasRules(t, "computed_fetch", resComputed, parsedComputed, "goru/no-direct-fetch")
+	assertESLintReports(t, "computed_fetch", resComputed, parsedComputed, "no-restricted-properties", "'globalThis.fetch' is restricted from being used. "+fetchFixMessage)
 
 	resDestructured, parsedDestructured := runESLintStdin(t, "src/hooks/probe.ts", "const { fetch: load } = window;\nexport const run = () => load('/api/config');\n")
-	assertESLintHasRules(t, "destructured_fetch", resDestructured, parsedDestructured, "goru/no-direct-fetch")
+	assertESLintReports(t, "destructured_fetch", resDestructured, parsedDestructured, "no-restricted-properties", "'window.fetch' is restricted from being used. "+fetchFixMessage)
 
 	resStorageComputed, parsedStorageComputed := runESLintStdin(t, "src/hooks/probe.ts", "export const read = () => window['localStorage'].getItem('goru.theme');\n")
-	assertESLintHasRules(t, "computed_storage", resStorageComputed, parsedStorageComputed, "goru/no-raw-storage")
+	assertESLintReports(t, "computed_storage", resStorageComputed, parsedStorageComputed, "no-restricted-properties", "'window.localStorage' is restricted from being used. "+storageFixMessage)
 
 	resLocalProperty, parsedLocalProperty := runESLintStdin(t, "src/hooks/probe.ts", "interface Client {\n  fetch: () => Promise<void>;\n}\nexport const run = (client: Client) => client.fetch();\n")
 	assertESLintPasses(t, "local_fetch_property_is_not_the_global", resLocalProperty, parsedLocalProperty)
@@ -255,13 +256,13 @@ func TestTier2_WebLint_FetchAllowedInAPIStorageAllowedInStorageTS(t *testing.T) 
 	assertESLintPasses(t, "fetch_in_api_client", resFetchOK, parsedFetchOK)
 
 	resFetchBad, parsedFetchBad := runESLintStdin(t, "src/state/probe.ts", "export const load = () => globalThis.fetch('/api/config');\n")
-	assertESLintHasRules(t, "fetch_in_state", resFetchBad, parsedFetchBad, "goru/no-direct-fetch")
+	assertESLintReports(t, "fetch_in_state", resFetchBad, parsedFetchBad, "no-restricted-properties", "'globalThis.fetch' is restricted from being used. "+fetchFixMessage)
 
 	resStoreOK, parsedStoreOK := runESLintStdin(t, "src/state/storage.ts", "export const readKey = () => localStorage.getItem('goru.theme');\n")
 	assertESLintPasses(t, "storage_in_storage_ts", resStoreOK, parsedStoreOK)
 
 	resStoreBad, parsedStoreBad := runESLintStdin(t, "src/App.tsx", "export function App() {\n  return <div>{window.localStorage.getItem('goru.theme')}</div>;\n}\n")
-	assertESLintHasRules(t, "storage_in_app_tsx", resStoreBad, parsedStoreBad, "goru/no-raw-storage")
+	assertESLintReports(t, "storage_in_app_tsx", resStoreBad, parsedStoreBad, "no-restricted-properties", "'window.localStorage' is restricted from being used. "+storageFixMessage)
 }
 
 func TestTier2_WebLint_CSSExact400LinesPasses401LinesFails(t *testing.T) {

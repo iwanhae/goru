@@ -240,10 +240,10 @@ func TestTier1_WebLint_ESLintRejectsLayerFetchStorageAndProps(t *testing.T) {
 	assertESLintHasRules(t, "layer_comp_api", resCompAPI, parsedCompAPI, "goru/layer-boundaries")
 
 	resFetch, parsedFetch := runESLintStdin(t, "src/hooks/probe.ts", "export const load = () => fetch('/api/config');\n")
-	assertESLintHasRules(t, "no_direct_fetch", resFetch, parsedFetch, "goru/no-direct-fetch")
+	assertESLintReports(t, "no_direct_fetch", resFetch, parsedFetch, "no-restricted-globals", "Unexpected use of 'fetch'. "+fetchFixMessage)
 
 	resStorage, parsedStorage := runESLintStdin(t, "src/hooks/probe.ts", "export const readTheme = () => localStorage.getItem('goru.theme');\n")
-	assertESLintHasRules(t, "no_raw_storage", resStorage, parsedStorage, "goru/no-raw-storage")
+	assertESLintReports(t, "no_raw_storage", resStorage, parsedStorage, "no-restricted-globals", "Unexpected use of 'localStorage'. "+storageFixMessage)
 
 	var iface, params, refs []string
 	for i := 1; i <= 13; i++ {
@@ -272,9 +272,9 @@ func TestTier1_WebLint_ESLintRejectsCommentsAndDisableDirectives(t *testing.T) {
 	resBypass, parsedBypass := runESLintStdin(
 		t,
 		"src/hooks/probe.ts",
-		"// eslint-disable-next-line goru/no-direct-fetch\nexport const load = () => fetch('/api/config');\n",
+		"// eslint-disable-next-line no-restricted-globals\nexport const load = () => fetch('/api/config');\n",
 	)
-	assertESLintHasRules(t, "disable_bypass_blocked", resBypass, parsedBypass, "goru/no-comments", "goru/no-direct-fetch")
+	assertESLintHasRules(t, "disable_bypass_blocked", resBypass, parsedBypass, "goru/no-comments", "no-restricted-globals")
 }
 
 func TestTier1_WebLint_StylelintRejectsCommentsDisablesAndRawColors(t *testing.T) {

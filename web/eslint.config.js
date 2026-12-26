@@ -11,12 +11,113 @@ const ALLOWED_LAYER_IMPORTS = {
   hooks: ['state', 'api', 'hooks'],
   components: ['state', 'components'],
 };
-const GLOBAL_OBJECTS = new Set(['window', 'globalThis', 'self']);
 const WRAPPERS = new Set(['memo', 'forwardRef']);
+const FUNCTION_COMPONENT_TYPES = new Set([
+  'FC',
+  'VFC',
+  'FunctionComponent',
+  'VoidFunctionComponent',
+  'ComponentType',
+]);
+const CLASS_COMPONENT_BASES = new Set(['Component', 'PureComponent']);
+const EMPTY_PROPS = { type: 'TSTypeLiteral', members: [] };
 const MAX_COMPONENT_PROPS = 12;
 const MAX_FILE_LINES = 400;
 const LAYER_GUIDE =
   'state <- api/client.ts <- hooks <- App.tsx and state <- components <- App.tsx';
+const FETCH_FIX =
+  'Add a function in web/src/api/client.ts and call that instead so every request shares error handling.';
+const STORAGE_FIX =
+  'Add an accessor in web/src/state/storage.ts and call that instead so storage keys and URLs stay in one place.';
+const FETCH_BAN = {
+  names: ['fetch'],
+  holders: ['window', 'globalThis', 'self'],
+  message: FETCH_FIX,
+};
+const STORAGE_BAN = {
+  names: ['localStorage', 'sessionStorage', 'location', 'history'],
+  holders: ['window', 'globalThis', 'self', 'document'],
+  message: STORAGE_FIX,
+};
+const TEST_FILES = ['src/**/*.{test,spec}.{ts,tsx}', 'src/**/__tests__/**'];
+const CONCURRENT_SYNTAX = [
+  'CallExpression[callee.name=/^(startTransition|useTransition|useDeferredValue)$/]',
+  'CallExpression[callee.property.name=/^(startTransition|useTransition|useDeferredValue)$/]',
+  'JSXOpeningElement[name.name="Suspense"]',
+  'JSXOpeningElement[name.type="JSXMemberExpression"][name.property.name="Suspense"]',
+].join(', ');
+const CONCURRENT_FIX =
+  'Concurrent React features are banned here: latest-value refs are assigned during render, so a render that React discards would leave them stale. Keep updates synchronous (no startTransition, useTransition, useDeferredValue, or Suspense) and see ARCHITECTURE.md.';
+const NAMED_COLORS = new Set(
+  (
+    'aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown ' +
+    'burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue ' +
+    'darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange ' +
+    'darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise ' +
+    'darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia ' +
+    'gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ' +
+    'ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan ' +
+    'lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue ' +
+    'lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon ' +
+    'mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue ' +
+    'mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin ' +
+    'navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen ' +
+    'paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red ' +
+    'rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue ' +
+    'slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white ' +
+    'whitesmoke yellow yellowgreen'
+  ).split(' '),
+);
+const CUSTOM_IDENT_STYLE_KEYS = new Set([
+  'animation',
+  'animationname',
+  'font',
+  'fontfamily',
+  'counterincrement',
+  'gridrow',
+  'gridcolumn',
+  'gridarea',
+  'liststyle',
+  'liststyletype',
+]);
+const COLOR_ATTRIBUTES = new Set(['fill', 'stroke', 'color', 'stopcolor', 'floodcolor', 'lightingcolor']);
+const CSS_TRIVIA =
+  /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\)|"[^"]*"|'[^']*'|\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix)\(\s*from\b(?:[^()]*|\([^()]*\))*\)/gi;
+const HEX_COLOR = /#[\da-f]{3,8}\b/i;
+const COLOR_FUNCTION =
+  /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|light-dark)\((?:[^()]*|\([^()]*\))*\)/i;
+
+const rawColorIn = (value, allowNamed) => {
+  const css = value.replace(CSS_TRIVIA, '');
+  return (
+    css.match(HEX_COLOR)?.[0] ??
+    css.match(COLOR_FUNCTION)?.[0] ??
+    (allowNamed
+      ? css.split(/[^\w-]+/).find((word) => NAMED_COLORS.has(word.toLowerCase()))
+      : undefined) ??
+    null
+  );
+};
+
+const topLevelDeclarations = (sourceCode) =>
+  sourceCode.ast.body.map((statement) =>
+    statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement,
+  );
+
+const restrictAccess = (...bans) => ({
+  'no-restricted-globals': [
+    'error',
+    ...bans.flatMap((ban) => ban.names.map((name) => ({ name, message: ban.message }))),
+  ],
+  'no-restricted-properties': [
+    'error',
+    ...bans.flatMap((ban) =>
+      ban.holders.flatMap((object) =>
+        ban.names.map((property) => ({ object, property, message: ban.message })),
+      ),
+    ),
+  ],
+});
 
 function isHookCall(node, hookName) {
   if (!node || node.type !== 'CallExpression') return false;
@@ -55,110 +156,20 @@ function countPhysicalLines(text) {
   return text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 }
 
-const KEY_PARENT_TYPES = new Set([
-  'Property',
-  'MethodDefinition',
-  'PropertyDefinition',
-  'TSPropertySignature',
-  'TSMethodSignature',
-  'TSEnumMember',
-  'LabeledStmt',
-  'BreakStatement',
-  'ContinueStatement',
-  'ImportSpecifier',
-  'ImportDefaultSpecifier',
-  'ImportNamespaceSpecifier',
-  'ExportSpecifier',
-  'ExportDefaultSpecifier',
-]);
-
-function isBoundInScope(sourceCode, node) {
-  let scope = sourceCode.getScope(node);
-  while (scope) {
-    const variable = scope.set.get(node.name);
-    if (variable && variable.defs.length > 0) return true;
-    scope = scope.upper;
+const isStyleObject = (objectNode) => {
+  const { parent } = objectNode;
+  if (parent.type === 'JSXExpressionContainer') {
+    return parent.parent.type === 'JSXAttribute' && parent.parent.name.name === 'style';
   }
-  return false;
-}
-
-function isPropertyOfLocalObject(sourceCode, node) {
-  const { parent } = node;
-  if (parent.type !== 'MemberExpression' || parent.computed || parent.property !== node) {
-    return false;
-  }
-  if (parent.object.type === 'Identifier' && GLOBAL_OBJECTS.has(parent.object.name)) {
-    return false;
-  }
-  return parent.object.type === 'Identifier' && isBoundInScope(sourceCode, parent.object);
-}
-
-function isGlobalReference(sourceCode, node) {
-  const { parent } = node;
-  if (KEY_PARENT_TYPES.has(parent.type) || isPropertyOfLocalObject(sourceCode, node)) return false;
-  if (sourceCode.getDeclaredVariables(node).length > 0) return false;
-  return !isBoundInScope(sourceCode, node);
-}
-
-function createGlobalReferenceRule(names, exemptFile, fix) {
-  const nameSet = new Set(names);
-  return {
-    meta: {
-      type: 'problem',
-      docs: { description: `Restrict ${names.join('/')} access to ${exemptFile}.` },
-      schema: [],
-      messages: {
-        forbidden: `Unexpected {{name}} access outside ${exemptFile}. ${fix}`,
-      },
-    },
-    create(context) {
-      const { relFile } = locateSource(context.filename);
-      if (!relFile || isTestFile(relFile) || relFile === exemptFile) return {};
-      const { sourceCode } = context;
-      return {
-        Identifier(node) {
-          if (!nameSet.has(node.name) || !isGlobalReference(sourceCode, node)) return;
-          context.report({ node, messageId: 'forbidden', data: { name: node.name } });
-        },
-        MemberExpression(node) {
-          if (
-            node.computed &&
-            node.property.type === 'Literal' &&
-            nameSet.has(node.property.value) &&
-            node.object.type === 'Identifier' &&
-            GLOBAL_OBJECTS.has(node.object.name)
-          ) {
-            context.report({
-              node: node.property,
-              messageId: 'forbidden',
-              data: { name: node.property.value },
-            });
-          }
-        },
-        ObjectPattern(node) {
-          const declarator = node.parent;
-          if (
-            declarator.type !== 'VariableDeclarator' ||
-            !declarator.init ||
-            declarator.init.type !== 'Identifier' ||
-            !GLOBAL_OBJECTS.has(declarator.init.name)
-          ) {
-            return;
-          }
-          for (const property of node.properties) {
-            if (property.type === 'Property' && property.key.type === 'Identifier' && nameSet.has(property.key.name)) {
-              context.report({
-                node: property.key,
-                messageId: 'forbidden',
-                data: { name: property.key.name },
-              });
-            }
-          }
-        },
-      };
-    },
-  };
-}
+  return (
+    (parent.type === 'Property' &&
+      !parent.computed &&
+      (parent.key.name ?? parent.key.value) === 'style') ||
+    (parent.type === 'VariableDeclarator' &&
+      parent.id.type === 'Identifier' &&
+      parent.id.name === 'style')
+  );
+};
 
 const goruPlugin = {
   rules: {
@@ -293,16 +304,6 @@ const goruPlugin = {
         };
       },
     },
-    'no-direct-fetch': createGlobalReferenceRule(
-      ['fetch'],
-      'src/api/client.ts',
-      'Add a function in web/src/api/client.ts and call that instead so every request shares error handling.',
-    ),
-    'no-raw-storage': createGlobalReferenceRule(
-      ['localStorage', 'sessionStorage', 'location', 'history'],
-      'src/state/storage.ts',
-      'Add an accessor in web/src/state/storage.ts and call that instead so storage keys and URLs stay in one place.',
-    ),
     'max-component-props': {
       meta: {
         type: 'problem',
@@ -320,71 +321,95 @@ const goruPlugin = {
         if (!relFile || (!relFile.endsWith('.tsx') && !relFile.startsWith('src/components/'))) {
           return {};
         }
-        const { sourceCode } = context;
         const typeDeclarations = new Map();
-        for (const statement of sourceCode.ast.body) {
-          const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
-          if (declaration && (declaration.type === 'TSInterfaceDeclaration' || declaration.type === 'TSTypeAliasDeclaration')) {
+        for (const declaration of topLevelDeclarations(context.sourceCode)) {
+          if (
+            declaration &&
+            (declaration.type === 'TSInterfaceDeclaration' || declaration.type === 'TSTypeAliasDeclaration')
+          ) {
             typeDeclarations.set(declaration.id.name, declaration);
           }
         }
         const sizeOfTypeName = (name, seen) => {
           const declaration = typeDeclarations.get(name);
-          if (!declaration || seen.has(name)) return 0;
+          if (!declaration) return null;
+          if (seen.has(name)) return 0;
           seen.add(name);
-          if (declaration.type === 'TSInterfaceDeclaration') {
-            return (
-              declaration.body.body.length +
-              declaration.extends.reduce(
-                (total, heritage) =>
-                  total +
-                  (heritage.expression.type === 'Identifier'
-                    ? sizeOfTypeName(heritage.expression.name, seen)
-                    : 0),
-                0,
-              )
-            );
+          if (declaration.type !== 'TSInterfaceDeclaration') {
+            return sizeOfTypeNode(declaration.typeAnnotation, seen);
           }
-          return sizeOfTypeNode(declaration.typeAnnotation, seen);
+          const inherited = sizeOfParts(
+            declaration.extends.map((heritage) => heritage.expression),
+            seen,
+          );
+          return inherited === null ? null : inherited + declaration.body.body.length;
+        };
+        const sizeOfParts = (parts, seen) => {
+          const sizes = parts.map((part) =>
+            part.type === 'Identifier' ? sizeOfTypeName(part.name, seen) : sizeOfTypeNode(part, seen),
+          );
+          return sizes.includes(null) ? null : sizes.reduce((total, size) => total + size, 0);
         };
         const sizeOfTypeNode = (typeNode, seen) => {
-          if (!typeNode) return 0;
-          switch (typeNode.type) {
+          switch (typeNode?.type) {
             case 'TSTypeReference':
-              if (typeNode.typeName.type !== 'Identifier' || typeNode.typeArguments) return 0;
-              return sizeOfTypeName(typeNode.typeName.name, seen);
+              return typeNode.typeArguments ? null : sizeOfTypeName(typeNode.typeName.name, seen);
             case 'TSTypeLiteral':
               return typeNode.members.length;
             case 'TSIntersectionType':
-              return typeNode.types.reduce((total, part) => total + sizeOfTypeNode(part, seen), 0);
+              return sizeOfParts(typeNode.types, seen);
             default:
-              return 0;
+              return null;
           }
         };
-        const countProps = (fnNode, wrapperPropsType) => {
-          const param = fnNode.params[0];
-          if (!param) return 0;
-          const pattern = param.type === 'AssignmentPattern' ? param.left : param;
-          const annotation =
-            (param.typeAnnotation && param.typeAnnotation.typeAnnotation) || wrapperPropsType;
-          const destructured = pattern.type === 'ObjectPattern' ? pattern.properties.length : 1;
-          if (!annotation) return destructured;
-          const declared = sizeOfTypeNode(annotation, new Set());
-          return declared === 0 ? -1 : Math.max(declared, destructured);
+        const typeNameOf = (typeNode) =>
+          typeNode.typeName.type === 'TSQualifiedName' ? typeNode.typeName.right.name : typeNode.typeName.name;
+        const functionComponentProps = (typeNode) => {
+          if (typeNode?.type === 'TSIntersectionType') {
+            return typeNode.types.map(functionComponentProps).find(Boolean) ?? null;
+          }
+          return typeNode?.type === 'TSTypeReference' && FUNCTION_COMPONENT_TYPES.has(typeNameOf(typeNode))
+            ? typeNode.typeArguments?.params[0] ?? EMPTY_PROPS
+            : null;
         };
-        const check = (fnNode, name, wrapperPropsType) => {
-          const count = countProps(fnNode, wrapperPropsType);
-          if (count < 0) {
-            context.report({ node: fnNode, messageId: 'unresolvable', data: { name, max: MAX_COMPONENT_PROPS } });
+        const classComponentProps = (classNode) => {
+          const { superClass, superTypeArguments } = classNode;
+          const base = superClass?.type === 'Identifier' ? superClass.name : superClass?.property?.name;
+          return CLASS_COMPONENT_BASES.has(base)
+            ? superTypeArguments?.params[0] ?? EMPTY_PROPS
+            : null;
+        };
+        const countProps = (fnNode, contextType) => {
+          const param = fnNode.params[0];
+          if (!param) return contextType ? sizeOfTypeNode(contextType, new Set()) : 0;
+          const pattern = param.type === 'AssignmentPattern' ? param.left : param;
+          const destructured = pattern.type === 'ObjectPattern' ? pattern.properties.length : 1;
+          const annotation =
+            param.typeAnnotation?.typeAnnotation ?? pattern.typeAnnotation?.typeAnnotation ?? contextType;
+          if (!annotation) return pattern.type === 'ObjectPattern' ? destructured : null;
+          const declared = sizeOfTypeNode(annotation, new Set());
+          return declared === null ? null : Math.max(declared, destructured);
+        };
+        const report = (node, name, count) => {
+          if (count === null) {
+            context.report({ node, messageId: 'unresolvable', data: { name, max: MAX_COMPONENT_PROPS } });
           } else if (count > MAX_COMPONENT_PROPS) {
             context.report({
-              node: fnNode.id ?? fnNode,
+              node: node.id ?? node,
               messageId: 'tooMany',
               data: { name, count, max: MAX_COMPONENT_PROPS },
             });
           }
         };
-        const isComponent = (name) => /^[A-Z]/.test(name);
+        const isComponent = (name) => name === 'default export' || /^[A-Z]/.test(name);
+        const declaredName = (node) => {
+          const { parent } = node;
+          if (node.id) return node.id.name;
+          if (parent.type === 'ExportDefaultDeclaration') return 'default export';
+          return parent.type === 'VariableDeclarator' && parent.init === node && parent.id.type === 'Identifier'
+            ? parent.id.name
+            : null;
+        };
         const wrapperPropsType = (call) => {
           const args =
             (call.typeArguments && call.typeArguments.params) ||
@@ -419,20 +444,30 @@ const goruPlugin = {
         };
         return {
           FunctionDeclaration(node) {
-            if (node.id && isComponent(node.id.name)) check(node, node.id.name);
+            const name = declaredName(node);
+            if (name && isComponent(name)) report(node, name, countProps(node));
           },
           'ArrowFunctionExpression, FunctionExpression'(node) {
             const { parent } = node;
-            if (parent.type === 'VariableDeclarator' && parent.init === node && parent.id.type === 'Identifier') {
-              if (isComponent(parent.id.name)) check(node, parent.id.name);
-              return;
-            }
-            if (parent.type === 'CallExpression' && isWrapperCall(parent) && parent.arguments[0] === node) {
+            if (parent.type === 'ExportDefaultDeclaration') {
+              report(node, 'default export', countProps(node));
+            } else if (
+              parent.type === 'VariableDeclarator' &&
+              parent.init === node &&
+              parent.id.type === 'Identifier' &&
+              isComponent(parent.id.name)
+            ) {
+              const propsType = functionComponentProps(parent.id.typeAnnotation?.typeAnnotation);
+              report(node, parent.id.name, countProps(node, propsType));
+            } else if (parent.type === 'CallExpression' && isWrapperCall(parent) && parent.arguments[0] === node) {
               const name = componentNameFromWrapper(parent);
-              if (name && (name === 'default export' || isComponent(name))) {
-                check(node, name, wrapperPropsType(parent));
-              }
+              if (name && isComponent(name)) report(node, name, countProps(node, wrapperPropsType(parent)));
             }
+          },
+          'ClassDeclaration, ClassExpression'(node) {
+            const name = declaredName(node);
+            const propsType = name && isComponent(name) ? classComponentProps(node) : null;
+            if (propsType) report(node, name, sizeOfTypeNode(propsType, new Set()));
           },
         };
       },
@@ -440,11 +475,13 @@ const goruPlugin = {
     'no-comments': {
       meta: {
         type: 'problem',
-        docs: { description: 'Forbid comments in web/src so intent lives in names, structure, and commits.' },
+        docs: {
+          description: 'Forbid comments in web/ source and config files so intent lives in names, structure, and commits.',
+        },
         schema: [],
         messages: {
           forbidden:
-            'Comments are forbidden in web/src/**/*.{ts,tsx}; delete this comment and express intent through naming, structure, or the commit message. Lint violations must be fixed, not suppressed.',
+            'Comments are forbidden in web/ source and config files; delete this comment and express intent through naming, structure, or the commit message. Lint violations must be fixed, not suppressed.',
         },
       },
       create(context) {
@@ -480,6 +517,59 @@ const goruPlugin = {
         };
       },
     },
+    'no-raw-colors': {
+      meta: {
+        type: 'problem',
+        docs: { description: 'Confine raw colors to web/src/styles/tokens.css instead of TSX attributes and inline styles.' },
+        schema: [],
+        messages: {
+          forbidden:
+            "Raw color '{{value}}' in {{context}}. Use a class from web/src/styles backed by a var(--token) from web/src/styles/tokens.css so light and dark themes stay consistent.",
+        },
+      },
+      create(context) {
+        const stringConstants = new Map();
+        for (const declaration of topLevelDeclarations(context.sourceCode)) {
+          if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const') continue;
+          for (const { id, init } of declaration.declarations) {
+            if (id.type === 'Identifier' && init?.type === 'Literal' && typeof init.value === 'string') {
+              stringConstants.set(id.name, init.value);
+            }
+          }
+        }
+        const report = (node, value, where, allowNamed = true) => {
+          if (typeof value !== 'string') return;
+          const color = rawColorIn(value, allowNamed);
+          if (color) context.report({ node, messageId: 'forbidden', data: { value: color, context: where } });
+        };
+        const stringValue = (node) => {
+          if (node?.type === 'Literal' && typeof node.value === 'string') return node.value;
+          return node?.type === 'Identifier' ? stringConstants.get(node.name) : undefined;
+        };
+        return {
+          JSXAttribute(node) {
+            if (node.name.type !== 'JSXIdentifier') return;
+            const { name } = node.name;
+            const value = node.value?.type === 'JSXExpressionContainer' ? node.value.expression : node.value;
+            if (COLOR_ATTRIBUTES.has(name.toLowerCase().replace(/-/g, ''))) {
+              report(node, stringValue(value), `the ${name} attribute`);
+            } else if (name === 'style') {
+              report(node, stringValue(value), 'the style attribute');
+            }
+          },
+          Property(node) {
+            if (!isStyleObject(node.parent) || node.computed) return;
+            const key = String(node.key.type === 'Identifier' ? node.key.name : node.key.value);
+            report(
+              node,
+              stringValue(node.value),
+              `the style.${key} property`,
+              !CUSTOM_IDENT_STYLE_KEYS.has(key.toLowerCase()),
+            );
+          },
+        };
+      },
+    },
   },
 };
 
@@ -502,15 +592,32 @@ export default tseslint.config(
       'react-hooks/exhaustive-deps': 'error',
       'goru/no-callback-in-effect-deps': 'error',
       'goru/layer-boundaries': 'error',
-      'goru/no-direct-fetch': 'error',
-      'goru/no-raw-storage': 'error',
       'goru/max-component-props': 'error',
       'goru/no-comments': 'error',
       'goru/max-file-lines': 'error',
+      'goru/no-raw-colors': 'error',
+      'no-restricted-syntax': ['error', { selector: CONCURRENT_SYNTAX, message: CONCURRENT_FIX }],
+      ...restrictAccess(FETCH_BAN, STORAGE_BAN),
+    },
+  },
+  { files: ['src/api/client.ts'], rules: restrictAccess(STORAGE_BAN) },
+  { files: ['src/state/storage.ts'], rules: restrictAccess(FETCH_BAN) },
+  { files: TEST_FILES, rules: { 'no-restricted-globals': 'off', 'no-restricted-properties': 'off' } },
+  {
+    files: ['*.{js,mjs}'],
+    extends: [js.configs.recommended],
+    linterOptions: { noInlineConfig: true },
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: globals.node,
+    },
+    plugins: { goru: goruPlugin },
+    rules: {
+      'goru/no-comments': 'error',
     },
   },
   {
-    files: ['vite.config.ts'],
+    files: ['*.ts'],
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     linterOptions: { noInlineConfig: true },
     languageOptions: {
