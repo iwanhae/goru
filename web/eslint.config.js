@@ -11,9 +11,12 @@ const ALLOWED_LAYER_IMPORTS = {
   hooks: ['state', 'api', 'hooks'],
   components: ['state', 'components'],
 };
+const GLOBAL_OBJECTS = new Set(['window', 'globalThis', 'self']);
+const WRAPPERS = new Set(['memo', 'forwardRef']);
 const MAX_COMPONENT_PROPS = 12;
 const MAX_FILE_LINES = 400;
-const LAYER_GUIDE = 'state <- api <- hooks <- components <- App';
+const LAYER_GUIDE =
+  'state <- api/client.ts <- hooks <- App.tsx and state <- components <- App.tsx';
 
 function isHookCall(node, hookName) {
   if (!node || node.type !== 'CallExpression') return false;
@@ -32,8 +35,10 @@ function locateSource(filename) {
   const srcIndex = normalized.lastIndexOf('/src/');
   const relFile = srcIndex >= 0 ? normalized.slice(srcIndex + 1) : normalized;
   if (!relFile.startsWith('src/')) return { relFile: null, layer: null };
-  const segment = relFile.slice('src/'.length).split('/')[0];
-  return { relFile, layer: LAYERS.includes(segment) ? segment : 'root' };
+  const rest = relFile.slice('src/'.length);
+  if (!rest.includes('/')) return { relFile, layer: 'root' };
+  const segment = rest.split('/')[0];
+  return { relFile, layer: LAYERS.includes(segment) ? segment : 'unregistered' };
 }
 
 function resolveImportLayer(relFile, source) {
@@ -67,20 +72,36 @@ const KEY_PARENT_TYPES = new Set([
   'ExportDefaultSpecifier',
 ]);
 
-function isGlobalReference(sourceCode, node) {
-  const { parent } = node;
-  if (KEY_PARENT_TYPES.has(parent.type)) return false;
-  if (sourceCode.getDeclaredVariables(node).length > 0) return false;
+function isBoundInScope(sourceCode, node) {
   let scope = sourceCode.getScope(node);
   while (scope) {
     const variable = scope.set.get(node.name);
-    if (variable && variable.defs.length > 0) return false;
+    if (variable && variable.defs.length > 0) return true;
     scope = scope.upper;
   }
-  return true;
+  return false;
+}
+
+function isPropertyOfLocalObject(sourceCode, node) {
+  const { parent } = node;
+  if (parent.type !== 'MemberExpression' || parent.computed || parent.property !== node) {
+    return false;
+  }
+  if (parent.object.type === 'Identifier' && GLOBAL_OBJECTS.has(parent.object.name)) {
+    return false;
+  }
+  return parent.object.type === 'Identifier' && isBoundInScope(sourceCode, parent.object);
+}
+
+function isGlobalReference(sourceCode, node) {
+  const { parent } = node;
+  if (KEY_PARENT_TYPES.has(parent.type) || isPropertyOfLocalObject(sourceCode, node)) return false;
+  if (sourceCode.getDeclaredVariables(node).length > 0) return false;
+  return !isBoundInScope(sourceCode, node);
 }
 
 function createGlobalReferenceRule(names, exemptFile, fix) {
+  const nameSet = new Set(names);
   return {
     meta: {
       type: 'problem',
@@ -92,12 +113,47 @@ function createGlobalReferenceRule(names, exemptFile, fix) {
     },
     create(context) {
       const { relFile } = locateSource(context.filename);
-      if (!relFile || relFile === exemptFile) return {};
+      if (!relFile || isTestFile(relFile) || relFile === exemptFile) return {};
       const { sourceCode } = context;
       return {
         Identifier(node) {
-          if (!names.includes(node.name) || !isGlobalReference(sourceCode, node)) return;
+          if (!nameSet.has(node.name) || !isGlobalReference(sourceCode, node)) return;
           context.report({ node, messageId: 'forbidden', data: { name: node.name } });
+        },
+        MemberExpression(node) {
+          if (
+            node.computed &&
+            node.property.type === 'Literal' &&
+            nameSet.has(node.property.value) &&
+            node.object.type === 'Identifier' &&
+            GLOBAL_OBJECTS.has(node.object.name)
+          ) {
+            context.report({
+              node: node.property,
+              messageId: 'forbidden',
+              data: { name: node.property.value },
+            });
+          }
+        },
+        ObjectPattern(node) {
+          const declarator = node.parent;
+          if (
+            declarator.type !== 'VariableDeclarator' ||
+            !declarator.init ||
+            declarator.init.type !== 'Identifier' ||
+            !GLOBAL_OBJECTS.has(declarator.init.name)
+          ) {
+            return;
+          }
+          for (const property of node.properties) {
+            if (property.type === 'Property' && property.key.type === 'Identifier' && nameSet.has(property.key.name)) {
+              context.report({
+                node: property.key,
+                messageId: 'forbidden',
+                data: { name: property.key.name },
+              });
+            }
+          }
         },
       };
     },
@@ -111,41 +167,57 @@ const goruPlugin = {
         type: 'problem',
         docs: {
           description:
-            'Disallow useCallback identifiers in useEffect dependency arrays to prevent indirect refetch/render cycles.',
+            'Disallow useCallback identifiers in effect dependency arrays to prevent indirect refetch/render cycles.',
         },
         schema: [],
         messages: {
           forbidden:
-            "Avoid putting useCallback identifier '{{name}}' in useEffect dependency arrays; inline the logic in useEffect or read via a ref to prevent refetch/render cycles.",
+            "Avoid putting useCallback identifier '{{name}}' in effect dependency arrays; inline the logic in the effect or read via a ref to prevent refetch/render cycles.",
         },
       },
       create(context) {
         const callbackNames = new Set();
-        const effectCalls = [];
-
+        const aliases = [];
+        const arrayDeclarations = new Map();
+        const effectDeps = [];
         return {
           VariableDeclarator(node) {
-            if (node.id.type === 'Identifier' && isHookCall(node.init, 'useCallback')) {
+            if (node.id.type !== 'Identifier') return;
+            if (isHookCall(node.init, 'useCallback')) {
               callbackNames.add(node.id.name);
+            } else if (node.init && node.init.type === 'Identifier') {
+              aliases.push([node.id.name, node.init.name]);
+            } else if (node.init && node.init.type === 'ArrayExpression') {
+              arrayDeclarations.set(node.id.name, node.init);
             }
           },
           CallExpression(node) {
-            if (
-              isHookCall(node, 'useEffect') &&
-              node.arguments.length >= 2 &&
-              node.arguments[1].type === 'ArrayExpression'
-            ) {
-              effectCalls.push(node.arguments[1]);
+            const isEffect = isHookCall(node, 'useEffect') || isHookCall(node, 'useLayoutEffect');
+            if (!isEffect || node.arguments.length < 2) return;
+            const deps = node.arguments[1];
+            if (deps.type === 'ArrayExpression') effectDeps.push(deps);
+            else if (deps.type === 'Identifier' && arrayDeclarations.has(deps.name)) {
+              effectDeps.push(arrayDeclarations.get(deps.name));
             }
           },
           'Program:exit'() {
-            for (const deps of effectCalls) {
-              for (const el of deps.elements) {
-                if (el && el.type === 'Identifier' && callbackNames.has(el.name)) {
+            let resolved = true;
+            while (resolved) {
+              resolved = false;
+              for (const [alias, target] of aliases) {
+                if (!callbackNames.has(alias) && callbackNames.has(target)) {
+                  callbackNames.add(alias);
+                  resolved = true;
+                }
+              }
+            }
+            for (const deps of effectDeps) {
+              for (const element of deps.elements) {
+                if (element && element.type === 'Identifier' && callbackNames.has(element.name)) {
                   context.report({
-                    node: el,
+                    node: element,
                     messageId: 'forbidden',
-                    data: { name: el.name },
+                    data: { name: element.name },
                   });
                 }
               }
@@ -161,12 +233,23 @@ const goruPlugin = {
         schema: [],
         messages: {
           forbidden:
-            'src/{{relFile}} must not import {{source}} ({{target}}). Dependencies must point downward ({{guide}}); from src/{{layer}}/ import only from {{allowed}}.',
+            '{{relFile}} must not import {{source}} ({{target}}). Dependencies must point downward ({{guide}}); from src/{{layer}}/ import only from {{allowed}}.',
+          unregistered:
+            '{{relFile}} sits in a src/ directory that is not a registered layer ({{layers}}). Move the file into the matching layer, or register the directory in ALLOWED_LAYER_IMPORTS in web/eslint.config.js together with the layers it may import.',
+          unresolved:
+            '{{relFile}} uses a dynamic import whose specifier cannot be resolved statically. Import from a literal path so layer-boundaries can verify it ({{guide}}).',
         },
       },
       create(context) {
         const { relFile, layer } = locateSource(context.filename);
         if (!relFile || layer === 'root') return {};
+        if (layer === 'unregistered') {
+          return {
+            Program(node) {
+              context.report({ node, messageId: 'unregistered', data: { relFile, layers: LAYERS.join(', ') } });
+            },
+          };
+        }
         const allowed = ALLOWED_LAYER_IMPORTS[layer];
         const check = (sourceNode) => {
           const source = sourceNode.value;
@@ -197,7 +280,15 @@ const goruPlugin = {
           ExportNamedDeclaration: (node) => node.source && check(node.source),
           ExportAllDeclaration: (node) => check(node.source),
           ImportExpression: (node) => {
-            if (node.source.type === 'Literal') check(node.source);
+            if (node.source.type === 'Literal') {
+              check(node.source);
+              return;
+            }
+            context.report({
+              node,
+              messageId: 'unresolved',
+              data: { relFile, guide: LAYER_GUIDE },
+            });
           },
         };
       },
@@ -208,9 +299,9 @@ const goruPlugin = {
       'Add a function in web/src/api/client.ts and call that instead so every request shares error handling.',
     ),
     'no-raw-storage': createGlobalReferenceRule(
-      ['localStorage', 'sessionStorage'],
+      ['localStorage', 'sessionStorage', 'location', 'history'],
       'src/state/storage.ts',
-      'Add an accessor in web/src/state/storage.ts and call that instead so storage keys stay in one place.',
+      'Add an accessor in web/src/state/storage.ts and call that instead so storage keys and URLs stay in one place.',
     ),
     'max-component-props': {
       meta: {
@@ -220,26 +311,31 @@ const goruPlugin = {
         messages: {
           tooMany:
             "Component '{{name}}' takes {{count}} props (maximum {{max}}). Group related props into a domain object like ComposerProps in web/src/components/Composer.tsx ({ draft, model, context, tools }).",
+          unresolvable:
+            "Component '{{name}}' declares props through a type that cannot be counted here (imported, generic, or utility type). Declare the props interface directly in the component file so max-component-props can verify it stays at or below {{max}}.",
         },
       },
       create(context) {
         const { relFile } = locateSource(context.filename);
-        if (!relFile || (!relFile.endsWith('.tsx') && !relFile.startsWith('src/components/'))) return {};
+        if (!relFile || (!relFile.endsWith('.tsx') && !relFile.startsWith('src/components/'))) {
+          return {};
+        }
         const { sourceCode } = context;
-        const typeDecls = new Map();
-        for (const stmt of sourceCode.ast.body) {
-          if (stmt.type === 'TSInterfaceDeclaration' || stmt.type === 'TSTypeAliasDeclaration') {
-            typeDecls.set(stmt.id.name, stmt);
+        const typeDeclarations = new Map();
+        for (const statement of sourceCode.ast.body) {
+          const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+          if (declaration && (declaration.type === 'TSInterfaceDeclaration' || declaration.type === 'TSTypeAliasDeclaration')) {
+            typeDeclarations.set(declaration.id.name, declaration);
           }
         }
         const sizeOfTypeName = (name, seen) => {
-          const decl = typeDecls.get(name);
-          if (!decl || seen.has(name)) return 0;
+          const declaration = typeDeclarations.get(name);
+          if (!declaration || seen.has(name)) return 0;
           seen.add(name);
-          if (decl.type === 'TSInterfaceDeclaration') {
+          if (declaration.type === 'TSInterfaceDeclaration') {
             return (
-              decl.body.body.length +
-              decl.extends.reduce(
+              declaration.body.body.length +
+              declaration.extends.reduce(
                 (total, heritage) =>
                   total +
                   (heritage.expression.type === 'Identifier'
@@ -249,15 +345,14 @@ const goruPlugin = {
               )
             );
           }
-          return sizeOfTypeNode(decl.typeAnnotation, seen);
+          return sizeOfTypeNode(declaration.typeAnnotation, seen);
         };
         const sizeOfTypeNode = (typeNode, seen) => {
           if (!typeNode) return 0;
           switch (typeNode.type) {
             case 'TSTypeReference':
-              return typeNode.typeName.type === 'Identifier'
-                ? sizeOfTypeName(typeNode.typeName.name, seen)
-                : 0;
+              if (typeNode.typeName.type !== 'Identifier' || typeNode.typeArguments) return 0;
+              return sizeOfTypeName(typeNode.typeName.name, seen);
             case 'TSTypeLiteral':
               return typeNode.members.length;
             case 'TSIntersectionType':
@@ -266,37 +361,77 @@ const goruPlugin = {
               return 0;
           }
         };
-        const countProps = (fnNode) => {
+        const countProps = (fnNode, wrapperPropsType) => {
           const param = fnNode.params[0];
           if (!param) return 0;
           const pattern = param.type === 'AssignmentPattern' ? param.left : param;
-          const declared = sizeOfTypeNode(param.typeAnnotation, new Set());
+          const annotation =
+            (param.typeAnnotation && param.typeAnnotation.typeAnnotation) || wrapperPropsType;
           const destructured = pattern.type === 'ObjectPattern' ? pattern.properties.length : 1;
-          return Math.max(declared, destructured);
+          if (!annotation) return destructured;
+          const declared = sizeOfTypeNode(annotation, new Set());
+          return declared === 0 ? -1 : Math.max(declared, destructured);
         };
-        const check = (fnNode, name) => {
-          const count = countProps(fnNode);
-          if (count <= MAX_COMPONENT_PROPS) return;
-          context.report({
-            node: fnNode.id ?? fnNode,
-            messageId: 'tooMany',
-            data: { name, count, max: MAX_COMPONENT_PROPS },
-          });
+        const check = (fnNode, name, wrapperPropsType) => {
+          const count = countProps(fnNode, wrapperPropsType);
+          if (count < 0) {
+            context.report({ node: fnNode, messageId: 'unresolvable', data: { name, max: MAX_COMPONENT_PROPS } });
+          } else if (count > MAX_COMPONENT_PROPS) {
+            context.report({
+              node: fnNode.id ?? fnNode,
+              messageId: 'tooMany',
+              data: { name, count, max: MAX_COMPONENT_PROPS },
+            });
+          }
         };
         const isComponent = (name) => /^[A-Z]/.test(name);
+        const wrapperPropsType = (call) => {
+          const args =
+            (call.typeArguments && call.typeArguments.params) ||
+            (call.callee.type === 'TSInstantiationExpression' && call.callee.typeArguments.params) ||
+            [];
+          const callee = unwrapInstantiation(call.callee);
+          const wrapper =
+            callee.type === 'Identifier' ? callee.name : callee.property.name;
+          return wrapper === 'forwardRef' ? args[1] : args[0];
+        };
+        const unwrapInstantiation = (node) =>
+          node.type === 'TSInstantiationExpression' ? node.expression : node;
+        const isWrapperCall = (node) => {
+          if (node.type !== 'CallExpression') return false;
+          const callee = unwrapInstantiation(node.callee);
+          if (callee.type === 'Identifier') return WRAPPERS.has(callee.name);
+          return (
+            callee.type === 'MemberExpression' &&
+            !callee.computed &&
+            callee.object.type === 'Identifier' &&
+            callee.object.name === 'React' &&
+            callee.property.type === 'Identifier' &&
+            WRAPPERS.has(callee.property.name)
+          );
+        };
+        const componentNameFromWrapper = (call) => {
+          const holder = call.parent;
+          if (holder.type === 'VariableDeclarator' && holder.init === call && holder.id.type === 'Identifier') {
+            return holder.id.name;
+          }
+          return holder.type === 'ExportDefaultDeclaration' ? 'default export' : null;
+        };
         return {
           FunctionDeclaration(node) {
             if (node.id && isComponent(node.id.name)) check(node, node.id.name);
           },
           'ArrowFunctionExpression, FunctionExpression'(node) {
             const { parent } = node;
-            if (
-              parent.type === 'VariableDeclarator' &&
-              parent.init === node &&
-              parent.id.type === 'Identifier' &&
-              isComponent(parent.id.name)
-            ) {
-              check(node, parent.id.name);
+            if (parent.type === 'VariableDeclarator' && parent.init === node && parent.id.type === 'Identifier') {
+              if (isComponent(parent.id.name)) check(node, parent.id.name);
+              return;
+            }
+            if (parent.type === 'CallExpression' && isWrapperCall(parent) && parent.arguments[0] === node) {
+              const name = componentNameFromWrapper(parent);
+              if (name && (name === 'default export' || isComponent(name))) {
+                check(node, name, wrapperPropsType(parent));
+              }
             }
           },
         };
@@ -351,7 +486,7 @@ const goruPlugin = {
 export default tseslint.config(
   { ignores: ['dist/**', 'node_modules/**'] },
   {
-    files: ['src/**/*.{ts,tsx}'],
+    files: ['src/**/*.{js,jsx,mjs,cjs,ts,tsx}'],
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     linterOptions: { noInlineConfig: true },
     languageOptions: {
@@ -372,6 +507,19 @@ export default tseslint.config(
       'goru/max-component-props': 'error',
       'goru/no-comments': 'error',
       'goru/max-file-lines': 'error',
+    },
+  },
+  {
+    files: ['vite.config.ts'],
+    extends: [js.configs.recommended, ...tseslint.configs.recommended],
+    linterOptions: { noInlineConfig: true },
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: globals.node,
+    },
+    plugins: { goru: goruPlugin },
+    rules: {
+      'goru/no-comments': 'error',
     },
   },
 );

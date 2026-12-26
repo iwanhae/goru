@@ -39,10 +39,16 @@ func checkMaxFileLines(ctx fileContext) []Violation {
 	}
 }
 
+var allowedGoDirectives = map[string]bool{
+	"//go:build":    true,
+	"//go:debug":    true,
+	"//go:embed":    true,
+	"//go:generate": true,
+}
+
 func isGoDirective(text string) bool {
-	return len(text) > len("//go:") &&
-		strings.HasPrefix(text, "//go:") &&
-		text[5] >= 'a' && text[5] <= 'z'
+	verb := strings.SplitN(text, " ", 2)[0]
+	return allowedGoDirectives[verb]
 }
 
 func checkNoComments(ctx fileContext) []Violation {
@@ -54,8 +60,11 @@ func checkNoComments(ctx fileContext) []Violation {
 			}
 			pos := ctx.fset.Position(comment.Pos())
 			lower := strings.ToLower(comment.Text)
-			msg := "comments are forbidden in Go source files (only //go: compiler directives are allowed)"
+			msg := "comments are forbidden in Go source files (only //go:build, //go:debug, //go:embed, and //go:generate directives are allowed)"
 			fix := "Remove this comment and express intent via clear naming and structure"
+			if strings.HasPrefix(comment.Text, "//go:") {
+				msg = "unknown //go: directive; only //go:build, //go:debug, //go:embed, and //go:generate are compiler directives, everything else is a comment"
+			}
 			if strings.Contains(lower, "nolint") || strings.Contains(lower, "gorulint") {
 				msg = "inline lint suppression comment is forbidden"
 				fix = "Fix the underlying issue instead of suppressing the linter"

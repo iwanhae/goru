@@ -86,6 +86,18 @@ func TestLayerImports(t *testing.T) {
 		requireRules(t, vs, nil)
 	})
 
+	t.Run("unregistered internal layer is rejected", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod":                    "module goru\n\ngo 1.26\n",
+			"internal/config/loader.go": "package config\nimport _ \"goru/internal/server\"\n",
+			"internal/llm/l.go":         "package llm\nimport _ \"fmt\"\n",
+		})
+		requireRules(t, vs, []string{"arch/layer-imports"})
+		if !strings.Contains(vs[0].Message, "internal/config is not a registered layer") {
+			t.Fatalf("unexpected message: %s", vs[0].String())
+		}
+	})
+
 	t.Run("custom module valid edge", func(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
 			"go.mod":               "module example.com/app\n\ngo 1.26\n",
@@ -223,6 +235,7 @@ func TestNoHTTPInCore(t *testing.T) {
 			"internal/tool/t.go":       "package tool\nimport _ \"net/http\"\n",
 			"internal/runtime/r.go":    "package runtime\nimport (\n\t. \"net/http\"\n\t\"net/http/httptest\"\n)\nvar _ = MethodGet\nvar _ = httptest.NewRecorder\n",
 			"internal/agent/a_test.go": "package agent\nimport \"net/http\"\nvar _ = http.MethodGet\n",
+			"internal/tool/misc.go":    "package tool\nimport (\n\t_ \"net/http/httputil\"\n\t_ \"net/http/cgi\"\n)\n",
 		})
 		requireRules(t, vs, []string{
 			"arch/no-http-in-core",
@@ -231,7 +244,45 @@ func TestNoHTTPInCore(t *testing.T) {
 			"arch/no-http-in-core",
 			"arch/no-http-in-core",
 			"arch/no-http-in-core",
+			"arch/no-http-in-core",
+			"arch/no-http-in-core",
 		})
+	})
+
+	t.Run("llm prod bans the full server-side surface", func(t *testing.T) {
+		src := strings.Join([]string{
+			"package llm",
+			"import \"net/http\"",
+			"func f() {",
+			"\th := http.FileServer(http.Dir(\".\"))",
+			"\thttp.Handle(\"/\", h)",
+			"\thttp.HandleFunc(\"/\", func(http.ResponseWriter, *http.Request) {})",
+			"\thttp.Serve(nil, nil)",
+			"\thttp.ServeTLS(nil, nil, \"\", \"\")",
+			"\thttp.ServeFile(nil, nil, \"x\")",
+			"\thttp.ServeContent(nil, nil, \"x\", time.Time{}, nil)",
+			"\thttp.Redirect(nil, nil, \"/\", 0)",
+			"\thttp.TimeoutHandler(nil, 0, \"\")",
+			"\thttp.StripPrefix(\"/\", nil)",
+			"\thttp.MaxBytesHandler(nil, 0)",
+			"\thttp.SetCookie(nil, nil)",
+			"\thttp.Error(nil, \"x\", 0)",
+			"\thttp.NotFound(nil, nil)",
+			"\thttp.NotFoundHandler()",
+			"\tvar _ http.Handler",
+			"\tvar _ http.HandlerFunc",
+			"\tvar _ *http.ServeMux",
+			"\thttp.ListenAndServe(\"\", nil)",
+			"\thttp.ListenAndServeTLS(\"\", \"\", \"\", nil)",
+			"}",
+		}, "\n")
+		vs := lintFixture(t, map[string]string{
+			"go.mod":            "module goru\n\ngo 1.26\n",
+			"internal/llm/s.go": src,
+		})
+		if len(vs) != 21 {
+			t.Fatalf("got %d violations, want 21:\n%s", len(vs), formatViolations(vs))
+		}
 	})
 
 	t.Run("llm prod bans httptest and server symbols including alias and dot import", func(t *testing.T) {
@@ -270,13 +321,13 @@ func TestNoFatalOutsideMain(t *testing.T) {
 
 	t.Run("forbidden usage outside package main main.go", func(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
-			"go.mod":                    "module goru\n\ngo 1.26\n",
-			"internal/agent/a.go":       "package agent\nimport (\n\t\"log\"\n\t\"os\"\n)\nfunc f() {\n\tlog.Fatal(\"a\")\n\tlog.Fatalf(\"%s\", \"b\")\n\tlog.Fatalln(\"c\")\n\tos.Exit(1)\n\tfn := os.Exit\n\t_ = fn\n}\n",
-			"internal/server/s_test.go": "package server\nimport \"os\"\nfunc f() { os.Exit(1) }\n",
-			"helper.go":                 "package main\nimport \"os\"\nfunc h() { os.Exit(1) }\n",
-			"internal/foo/main.go":      "package foo\nimport \"log\"\nfunc f() { log.Fatalf(\"boom\") }\n",
-			"internal/store/alias.go":   "package store\nimport (\n\tl \"log\"\n\to \"os\"\n)\nfunc f() { l.Fatalf(\"x\"); o.Exit(2) }\n",
-			"internal/tool/dot.go":      "package tool\nimport (\n\t. \"log\"\n\t. \"os\"\n)\nfunc f() { Fatal(\"x\"); Exit(2) }\n",
+			"go.mod":                          "module goru\n\ngo 1.26\n",
+			"internal/agent/a.go":             "package agent\nimport (\n\t\"log\"\n\t\"os\"\n)\nfunc f() {\n\tlog.Fatal(\"a\")\n\tlog.Fatalf(\"%s\", \"b\")\n\tlog.Fatalln(\"c\")\n\tos.Exit(1)\n\tfn := os.Exit\n\t_ = fn\n}\n",
+			"internal/server/s_test.go":       "package server\nimport \"os\"\nfunc f() { os.Exit(1) }\n",
+			"helper.go":                       "package main\nimport \"os\"\nfunc h() { os.Exit(1) }\n",
+			"internal/runtime/nested/main.go": "package nested\nimport \"log\"\nfunc f() { log.Fatalf(\"boom\") }\n",
+			"internal/store/alias.go":         "package store\nimport (\n\tl \"log\"\n\to \"os\"\n)\nfunc f() { l.Fatalf(\"x\"); o.Exit(2) }\n",
+			"internal/tool/dot.go":            "package tool\nimport (\n\t. \"log\"\n\t. \"os\"\n)\nfunc f() { Fatal(\"x\"); Exit(2) }\n",
 		})
 		requireRules(t, vs, []string{
 			"arch/no-fatal-outside-main",
@@ -407,6 +458,7 @@ func TestNoAPIKeyJSONLeak(t *testing.T) {
 			"internal/llm/l.go":     "package llm\ntype Req struct { APIKey string `json:\"api_key\"` }\n",
 			"internal/server/s.go":  "package server\nimport \"strings\"\ntype DTO struct { APIKey string `json:\"-\"` }\nfunc f(m map[string]string, body string) bool { _ = m[\"api_key\"]; return strings.Contains(body, \"api_key\") }\n",
 			"internal/runtime/r.go": "package runtime\ntype DTO struct { APIKey string `json:\"-\"` }\n",
+			"internal/store/o.go":   "package store\ntype Wrapper struct { ProviderConfig; Config }\n",
 		})
 		requireRules(t, vs, nil)
 	})
@@ -441,6 +493,41 @@ func TestNoAPIKeyJSONLeak(t *testing.T) {
 		})
 		requireRules(t, vs, []string{
 			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+		})
+	})
+
+	t.Run("renamed, untagged, and carried secrets are rejected", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod": "module goru\n\ngo 1.26\n",
+			"internal/server/s.go": strings.Join([]string{
+				"package server",
+				"type Untagged struct { APIKey string }",
+				"type Renamed struct { Key string `json:\"key\"`; ApiKey string `json:\"apikey\"`; Token string `json:\"api-key\"` }",
+				"type Dash struct { K string `json:\"API-KEY\"` }",
+				"func f() {",
+				"\t_ = map[string]any{\"ApiKey\": \"x\"}",
+				"\t_ = map[string]any{\"api-key\": \"x\"}",
+				"\tconst fieldName = \"api_key\"",
+				"\t_ = map[string]any{fieldName: \"x\"}",
+				"}",
+			}, "\n"),
+			"internal/runtime/r.go": strings.Join([]string{
+				"package runtime",
+				"import \"goru/internal/store\"",
+				"type Snapshot struct { store.ProviderConfig }",
+				"type Holder struct { Cfg *store.Config; Providers map[string]store.ProviderConfig }",
+			}, "\n"),
+		})
+		requireRules(t, vs, []string{
 			"security/no-apikey-json-leak",
 			"security/no-apikey-json-leak",
 			"security/no-apikey-json-leak",
@@ -535,6 +622,8 @@ func TestNoComments(t *testing.T) {
 				"/*go:embed foo*/",
 				"//go:",
 				"//go: fake",
+				"//go:note this is prose",
+				"//go:why not",
 				"//nolint:errcheck",
 				"// nolint",
 				"//gorulint:ignore",
@@ -543,7 +632,7 @@ func TestNoComments(t *testing.T) {
 			"a_test.go":           "package a\n// test comment\n",
 			"tools/gorulint/x.go": "package main\n// tool comment\n",
 		})
-		want := make([]string, 13)
+		want := make([]string, 15)
 		for i := range want {
 			want[i] = "style/no-comments"
 		}

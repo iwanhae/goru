@@ -37,13 +37,34 @@ var coreHTTPLayers = map[string]bool{
 }
 
 var bannedLLMHTTPSymbols = map[string]bool{
+	"Error":             true,
+	"FileServer":        true,
+	"Handle":            true,
 	"Handler":           true,
 	"HandlerFunc":       true,
-	"ResponseWriter":    true,
-	"ServeMux":          true,
-	"NewServeMux":       true,
 	"ListenAndServe":    true,
 	"ListenAndServeTLS": true,
+	"MaxBytesHandler":   true,
+	"NewServeMux":       true,
+	"NotFound":          true,
+	"NotFoundHandler":   true,
+	"Dir":               true,
+	"Redirect":          true,
+	"ResponseWriter":    true,
+	"Serve":             true,
+	"Server":            true,
+	"ServeContent":      true,
+	"ServeFile":         true,
+	"ServeMux":          true,
+	"ServeTLS":          true,
+	"SetCookie":         true,
+	"StripPrefix":       true,
+	"TimeoutHandler":    true,
+}
+
+var secretBearingStoreTypes = map[string]bool{
+	"Config":         true,
+	"ProviderConfig": true,
 }
 
 var bannedLogFatal = map[string]bool{
@@ -166,7 +187,18 @@ func resolveLayer(absFile, baseRoot string, anchoredByGoMod bool) string {
 func checkLayerImports(ctx fileContext) []Violation {
 	allowed, known := allowedLayerImports[ctx.layer]
 	if !known {
-		return nil
+		if ctx.layer == "" {
+			return nil
+		}
+		pos := ctx.fset.Position(ctx.file.Pos())
+		return []Violation{{
+			File:    ctx.displayPath,
+			Line:    pos.Line,
+			Col:     pos.Column,
+			Rule:    "arch/layer-imports",
+			Message: fmt.Sprintf("internal/%s is not a registered layer of the dependency DAG", ctx.layer),
+			Fix:     "Register the package in allowedLayerImports of tools/gorulint/rules_arch.go together with the layers it may import, or move the code into an existing layer (server -> runtime -> {agent, store, llm, tool} -> llm)",
+		}}
 	}
 
 	internalPrefix := ctx.modulePath + "/internal/"
@@ -238,7 +270,8 @@ func checkNoHTTPInCore(ctx fileContext) []Violation {
 func checkNoHTTPInCoreLayer(ctx fileContext) []Violation {
 	var violations []Violation
 	for _, imp := range collectImports(ctx.file) {
-		if imp.path == "net/http" || (!ctx.isTest && imp.path == "net/http/httptest") {
+		allowedInTest := ctx.isTest && imp.path == "net/http/httptest"
+		if strings.HasPrefix(imp.path, "net/http") && !allowedInTest {
 			pos := ctx.fset.Position(imp.spec.Path.Pos())
 			violations = append(violations, Violation{
 				File:    ctx.displayPath,
@@ -405,6 +438,30 @@ func checkNoInitFunc(ctx fileContext) []Violation {
 	return violations
 }
 
+func normalizeAPIKeyName(name string) string {
+	return strings.ToLower(strings.NewReplacer("_", "", "-", "", " ", "").Replace(name))
+}
+
+func isAPIKeyName(name string) bool {
+	return normalizeAPIKeyName(name) == "apikey"
+}
+
+func referencesSecretBearingStoreType(expr ast.Expr) bool {
+	switch t := expr.(type) {
+	case *ast.SelectorExpr:
+		pkg, ok := t.X.(*ast.Ident)
+		return ok && pkg.Name == "store" && secretBearingStoreTypes[t.Sel.Name]
+	case *ast.StarExpr:
+		return referencesSecretBearingStoreType(t.X)
+	case *ast.ArrayType:
+		return referencesSecretBearingStoreType(t.Elt)
+	case *ast.MapType:
+		return referencesSecretBearingStoreType(t.Key) || referencesSecretBearingStoreType(t.Value)
+	default:
+		return false
+	}
+}
+
 func checkNoAPIKeyJSONLeak(ctx fileContext) []Violation {
 	if ctx.layer != "server" && ctx.layer != "runtime" {
 		return nil
@@ -418,26 +475,55 @@ func checkNoAPIKeyJSONLeak(ctx fileContext) []Violation {
 				return true
 			}
 			for _, field := range node.Fields.List {
-				if field.Tag == nil {
-					continue
-				}
-				rawTag, err := strconv.Unquote(field.Tag.Value)
-				if err != nil {
-					continue
-				}
-				jsonTag, ok := reflect.StructTag(rawTag).Lookup("json")
-				if !ok || jsonTag == "-" {
-					continue
-				}
-				jsonName := strings.Split(jsonTag, ",")[0]
-				if strings.EqualFold(jsonName, "api_key") {
-					pos := ctx.fset.Position(field.Tag.Pos())
+				if referencesSecretBearingStoreType(field.Type) {
+					pos := ctx.fset.Position(field.Pos())
 					violations = append(violations, Violation{
 						File:    ctx.displayPath,
 						Line:    pos.Line,
 						Col:     pos.Column,
 						Rule:    "security/no-apikey-json-leak",
-						Message: fmt.Sprintf("struct JSON tag %q in internal/%s exposes api_key", jsonTag, ctx.layer),
+						Message: fmt.Sprintf("field in internal/%s carries a store config type whose JSON includes api_key", ctx.layer),
+						Fix:     "Map store config onto an explicit runtime DTO that omits provider credentials instead of embedding or returning the store type",
+					})
+					continue
+				}
+				excluded := false
+				if field.Tag != nil {
+					rawTag, err := strconv.Unquote(field.Tag.Value)
+					if err != nil {
+						continue
+					}
+					jsonTag, ok := reflect.StructTag(rawTag).Lookup("json")
+					if ok && jsonTag == "-" {
+						excluded = true
+					}
+					if ok && !excluded && isAPIKeyName(strings.Split(jsonTag, ",")[0]) {
+						pos := ctx.fset.Position(field.Tag.Pos())
+						violations = append(violations, Violation{
+							File:    ctx.displayPath,
+							Line:    pos.Line,
+							Col:     pos.Column,
+							Rule:    "security/no-apikey-json-leak",
+							Message: fmt.Sprintf("struct JSON tag %q in internal/%s exposes api_key", jsonTag, ctx.layer),
+							Fix:     "Remove the API key field from HTTP/runtime DTOs or set json:\"-\"; persist api_key only in internal/store",
+						})
+						continue
+					}
+				}
+				if excluded {
+					continue
+				}
+				for _, name := range field.Names {
+					if !isAPIKeyName(name.Name) {
+						continue
+					}
+					pos := ctx.fset.Position(name.Pos())
+					violations = append(violations, Violation{
+						File:    ctx.displayPath,
+						Line:    pos.Line,
+						Col:     pos.Column,
+						Rule:    "security/no-apikey-json-leak",
+						Message: fmt.Sprintf("field %q in internal/%s serialises an API key under its own or a renamed JSON name", name.Name, ctx.layer),
 						Fix:     "Remove the API key field from HTTP/runtime DTOs or set json:\"-\"; persist api_key only in internal/store",
 					})
 				}
@@ -456,7 +542,7 @@ func checkNoAPIKeyJSONLeak(ctx fileContext) []Violation {
 				if err != nil {
 					continue
 				}
-				if strings.EqualFold(keyVal, "api_key") {
+				if isAPIKeyName(keyVal) {
 					pos := ctx.fset.Position(keyLit.Pos())
 					violations = append(violations, Violation{
 						File:    ctx.displayPath,

@@ -5,7 +5,15 @@ const noCommentsName = 'goru/no-comments';
 const noRawColorsName = 'goru/no-raw-colors';
 
 const MAX_LINES = 400;
-const RAW_COLOR_PATTERN = /#[\da-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color)\(/i;
+const RAW_COLOR_PATTERN = /#[\da-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|light-dark)\(/i;
+const RELATIVE_COLOR_PATTERN = /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix)\(\s*from\b(?:[^()]*|\([^()]*\))*\)/gi;
+const URL_PATTERN = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\)/gi;
+const STRING_PATTERN = /"[^"]*"|'[^']*'/g;
+
+const rawColorIn = (value) => {
+  const sanitized = value.replace(URL_PATTERN, 'url()').replace(STRING_PATTERN, '""');
+  return RAW_COLOR_PATTERN.test(sanitized.replace(RELATIVE_COLOR_PATTERN, ''));
+};
 
 const maxLinesMessages = stylelint.utils.ruleMessages(maxLinesName, {
   tooLong: (lines, max) =>
@@ -48,7 +56,7 @@ const noComments = () => (root, result) => {
 
 const noRawColors = () => (root, result) => {
   root.walkDecls((decl) => {
-    if (!RAW_COLOR_PATTERN.test(decl.value)) {
+    if (!rawColorIn(decl.value)) {
       return;
     }
     stylelint.utils.report({
@@ -72,6 +80,7 @@ export default {
     'goru/max-lines': true,
     'goru/no-comments': true,
     'goru/no-raw-colors': true,
+    'color-named': 'never',
     'selector-class-pattern': [
       '^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:_[a-z0-9]*)?$',
       {
@@ -85,6 +94,7 @@ export default {
       files: ['src/styles/tokens.css'],
       rules: {
         'goru/no-raw-colors': null,
+        'color-named': null,
       },
     },
   ],
