@@ -71,6 +71,15 @@ func (t *editTool) Execute(_ context.Context, raw json.RawMessage) Result {
 	if err != nil {
 		return Result{Output: fmt.Sprintf("stat %s: %v", resolved, err), IsError: true}
 	}
+	if !info.Mode().IsRegular() {
+		return Result{Output: fmt.Sprintf("%s is not a regular file; edit only rewrites regular files", resolved), IsError: true}
+	}
+	if info.Size() > maxReadFileBytes {
+		return Result{
+			Output:  fmt.Sprintf("%s is %d bytes, above the %d MiB limit of edit; use bash with sed or a script to change slices of it", resolved, info.Size(), maxReadFileBytes>>20),
+			IsError: true,
+		}
+	}
 	data, err := os.ReadFile(resolved)
 	if err != nil {
 		return Result{Output: fmt.Sprintf("read %s: %v", resolved, err), IsError: true}

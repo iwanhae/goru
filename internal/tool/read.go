@@ -80,6 +80,12 @@ func (t *readTool) Execute(_ context.Context, raw json.RawMessage) Result {
 	if info.IsDir() {
 		return readDirectory(resolved, offset, limit)
 	}
+	if !info.Mode().IsRegular() {
+		return Result{
+			Output:  fmt.Sprintf("%s is not a regular file; read only loads regular files, use bash for devices, pipes, or sockets", resolved),
+			IsError: true,
+		}
+	}
 	if info.Size() > maxReadFileBytes {
 		return Result{
 			Output:  fmt.Sprintf("%s is %d bytes, above the %d MiB limit of read; use bash with head, tail, or sed to inspect slices of it", resolved, info.Size(), maxReadFileBytes>>20),

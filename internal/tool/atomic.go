@@ -2,6 +2,9 @@ package tool
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -10,11 +13,33 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) (string, error)
 	target := path
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		target = resolved
+	} else if errors.Is(err, fs.ErrNotExist) {
+		if dir, dirErr := filepath.EvalSymlinks(filepath.Dir(path)); dirErr == nil {
+			target = filepath.Join(dir, filepath.Base(path))
+		}
 	}
-	if info, err := os.Stat(target); err == nil {
+
+	info, err := os.Stat(target)
+	switch {
+	case err == nil:
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("%s is not a regular file", target)
+		}
 		perm = info.Mode().Perm()
+	case errors.Is(err, fs.ErrNotExist):
+	default:
+		return "", err
 	}
-	tmpPath, tmp, err := createTempIn(filepath.Dir(target), filepath.Base(target), perm)
+
+	if info != nil {
+		probe, err := os.OpenFile(target, os.O_WRONLY, 0)
+		if err != nil {
+			return "", err
+		}
+		_ = probe.Close()
+	}
+
+	tmpPath, tmp, err := createTempIn(filepath.Dir(target), filepath.Base(target), perm, info != nil)
 	if err != nil {
 		return "", err
 	}
@@ -41,7 +66,11 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) (string, error)
 	return target, nil
 }
 
-func createTempIn(dir, base string, perm os.FileMode) (string, *os.File, error) {
+func createTempIn(dir, base string, perm os.FileMode, exactMode bool) (string, *os.File, error) {
+	createPerm := perm
+	if exactMode {
+		createPerm = 0o600
+	}
 	probe, err := os.CreateTemp(dir, "."+base+".*.tmp")
 	if err != nil {
 		return "", nil, err
@@ -49,9 +78,16 @@ func createTempIn(dir, base string, perm os.FileMode) (string, *os.File, error) 
 	tmpPath := probe.Name()
 	_ = probe.Close()
 	_ = os.Remove(tmpPath)
-	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, createPerm)
 	if err != nil {
 		return "", nil, err
+	}
+	if exactMode {
+		if err := tmp.Chmod(perm); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+			return "", nil, err
+		}
 	}
 	return tmpPath, tmp, nil
 }

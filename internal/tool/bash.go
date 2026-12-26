@@ -54,6 +54,13 @@ func NewBashToolWithOptions(opts BashOptions) Tool {
 }
 
 func (t *bashTool) Spec() llm.ToolSpec {
+	defaultTimeout, maxTimeout := defaultBashTimeoutSec, maxBashTimeoutSec
+	if t.defaultTimeoutSec != nil {
+		defaultTimeout = t.defaultTimeoutSec()
+	}
+	if t.maxTimeoutSec != nil {
+		maxTimeout = t.maxTimeoutSec()
+	}
 	return llm.ToolSpec{
 		Name:        "bash",
 		Description: "Execute a shell command in the working directory via 'sh -c'. Returns combined stdout and stderr (tail-truncated to 2000 lines / 50KB; full output is saved to a temp file when truncated).",
@@ -66,7 +73,7 @@ func (t *bashTool) Spec() llm.ToolSpec {
 				},
 				"timeout": map[string]any{
 					"type":        "integer",
-					"description": "Timeout in seconds (default: 120, max: 600, 0 for no timeout).",
+					"description": fmt.Sprintf("Timeout in seconds (default: %d, max: %d, 0 for no timeout).", defaultTimeout, maxTimeout),
 				},
 			},
 			"required": []string{"command"},
