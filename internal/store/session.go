@@ -197,37 +197,59 @@ func repairTornTail(f *os.File) error {
 	return nil
 }
 
-func (s *Store) UpdateSessionMeta(id string, meta SessionMeta) error {
+func metaRecord(id string, meta SessionMeta, now time.Time) (jsonlRecord, error) {
 	if meta.ID == "" {
 		meta.ID = id
 	}
 	if meta.ID != id {
-		return fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
+		return jsonlRecord{}, fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
 	}
-	return s.appendRecords(id, jsonlRecord{
+	return jsonlRecord{
 		Type: "meta",
 		Meta: &meta,
-		TS:   time.Now().UTC(),
-	})
+		TS:   now,
+	}, nil
+}
+
+func messageRecord(entry MessageEntry, now time.Time) jsonlRecord {
+	if entry.Timestamp.IsZero() {
+		entry.Timestamp = now
+	}
+	return jsonlRecord{
+		Type:    "message",
+		Message: &entry,
+		TS:      entry.Timestamp,
+	}
+}
+
+func (s *Store) UpdateSessionMeta(id string, meta SessionMeta) error {
+	rec, err := metaRecord(id, meta, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	return s.appendRecords(id, rec)
 }
 
 func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
-	if len(entries) == 0 {
-		return nil
-	}
 	now := time.Now().UTC()
 	records := make([]jsonlRecord, len(entries))
 	for i := range entries {
-		entry := entries[i]
-		if entry.Timestamp.IsZero() {
-			entry.Timestamp = now
-		}
-		records[i] = jsonlRecord{
-			Type:    "message",
-			Message: &entry,
-			TS:      entry.Timestamp,
-		}
+		records[i] = messageRecord(entries[i], now)
 	}
+	return s.appendRecords(id, records...)
+}
+
+func (s *Store) AppendTurn(id string, meta *SessionMeta, entry MessageEntry) error {
+	now := time.Now().UTC()
+	records := make([]jsonlRecord, 0, 2)
+	if meta != nil {
+		rec, err := metaRecord(id, *meta, now)
+		if err != nil {
+			return err
+		}
+		records = append(records, rec)
+	}
+	records = append(records, messageRecord(entry, now))
 	return s.appendRecords(id, records...)
 }
 

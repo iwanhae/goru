@@ -136,28 +136,25 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 }
 
 func (r *Runtime) DeleteSession(id string) error {
+	sess, err := r.lookup(id)
+	if err != nil {
+		return err
+	}
+	if err := r.store.DeleteSession(id); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("delete session file: %w", err)
+	}
+
 	r.mu.Lock()
-	sess, ok := r.sessions[id]
-	if ok {
+	if r.sessions[id] == sess {
 		delete(r.sessions, id)
 	}
 	r.mu.Unlock()
-	if !ok {
-		return sessionNotFound(id)
-	}
 
 	sess.mu.Lock()
 	cancel := sess.cancel
 	sess.mu.Unlock()
 	if cancel != nil {
 		cancel()
-	}
-
-	if err := r.store.DeleteSession(id); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		r.mu.Lock()
-		r.sessions[id] = sess
-		r.mu.Unlock()
-		return fmt.Errorf("delete session file: %w", err)
 	}
 	return nil
 }

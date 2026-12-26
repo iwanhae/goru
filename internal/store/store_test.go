@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -526,6 +527,66 @@ func TestAppendRecordsEdgeCases(t *testing.T) {
 	err = st.AppendMessages("eeee5555", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "missing"}})
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected os.ErrNotExist for missing session, got %v", err)
+	}
+}
+
+func transcriptLines(t *testing.T, path string) int {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return bytes.Count(raw, []byte{'\n'})
+}
+
+func TestAppendTurnWritesMetaAndMessageAsOneBatch(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(SessionMeta{ID: "aaaa1111"}); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(st.SessionsDir(), "aaaa1111.jsonl")
+	entry := MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}}
+
+	if err := st.AppendTurn("aaaa1111", &SessionMeta{Title: "derived", MessageCount: 1}, entry); err != nil {
+		t.Fatalf("AppendTurn with meta: %v", err)
+	}
+	if got := transcriptLines(t, p); got != 3 {
+		t.Fatalf("expected the create meta plus one batch of meta and message, got %d lines", got)
+	}
+
+	if err := st.AppendTurn("aaaa1111", nil, MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "second"}}); err != nil {
+		t.Fatalf("AppendTurn without meta: %v", err)
+	}
+	if got := transcriptLines(t, p); got != 4 {
+		t.Fatalf("expected a turn without meta to append exactly one record, got %d lines", got)
+	}
+
+	loaded, err := st.LoadSession("aaaa1111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.ID != "aaaa1111" || loaded.Meta.Title != "derived" || loaded.Meta.MessageCount != 2 || len(loaded.Messages) != 2 {
+		t.Fatalf("unexpected session after two turns: %+v", loaded)
+	}
+	if loaded.Messages[0].Content != "first" || loaded.Messages[0].Timestamp.IsZero() {
+		t.Fatalf("expected the turn message with a timestamp, got %+v", loaded.Messages[0])
+	}
+
+	if err := st.AppendTurn("bbbb2222", &SessionMeta{Title: "orphan"}, entry); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist for a missing session, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(st.SessionsDir(), "bbbb2222.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a turn must never create its transcript, got %v", err)
+	}
+
+	if err := st.AppendTurn("aaaa1111", &SessionMeta{ID: "bbbb2222", Title: "wrong id"}, entry); err == nil {
+		t.Fatal("expected id mismatch error")
+	}
+	if got := transcriptLines(t, p); got != 4 {
+		t.Fatalf("a rejected meta must keep the whole batch off disk, got %d lines", got)
 	}
 }
 

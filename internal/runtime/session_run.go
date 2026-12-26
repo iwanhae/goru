@@ -94,13 +94,6 @@ func (r *Runtime) openTurnLocked(id string, sess *session, message string, req *
 		Timestamp: now,
 	}
 
-	meta := sess.meta
-	if meta.Title == "" {
-		meta.Title = deriveSessionTitle(message)
-	}
-	meta.UpdatedAt = now
-	meta.MessageCount = len(sess.entries) + 1
-
 	pending := slices.Concat(sess.entries, []store.MessageEntry{userEntry})
 	raw, latest, offset := activeWindow(pending, sess.compactions)
 	req.History = raw
@@ -111,18 +104,20 @@ func (r *Runtime) openTurnLocked(id string, sess *session, message string, req *
 		return err
 	}
 
-	if meta.Title != sess.meta.Title {
-		if err := r.store.UpdateSessionMeta(id, meta); err != nil {
-			return fmt.Errorf("persist session title: %w", err)
-		}
-		sess.meta.Title = meta.Title
+	meta := sess.meta
+	meta.UpdatedAt = now
+	meta.MessageCount = len(pending)
+	var titled *store.SessionMeta
+	if sess.meta.Title == "" {
+		meta.Title = deriveSessionTitle(message)
+		titled = &meta
 	}
-	if err := r.store.AppendMessages(id, userEntry); err != nil {
-		return fmt.Errorf("persist user message: %w", err)
+
+	if err := r.store.AppendTurn(id, titled, userEntry); err != nil {
+		return fmt.Errorf("persist turn: %w", err)
 	}
 	sess.entries = pending
-	sess.meta.MessageCount = len(pending)
-	sess.meta.UpdatedAt = now
+	sess.meta = meta
 	return nil
 }
 
@@ -146,6 +141,7 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 	sessionModel := sess.meta.Model
 	raw, latest, offset := activeWindow(sess.entries, sess.compactions)
 	totalMessages := len(sess.entries)
+	tokens := tokensBefore(sess.entries, offset, latest)
 	sess.mu.Unlock()
 
 	cfg, gen := r.config.CurrentWithGeneration()
@@ -174,7 +170,7 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 		KeepRecentTokens:     cfg.Agent.Compaction.KeepRecentTokens,
 		Trigger:              "manual",
 		CustomInstructions:   strings.TrimSpace(instructions),
-		TokensBefore:         tokensBefore(sess.entries, offset, latest),
+		TokensBefore:         tokens,
 	})
 	if err != nil {
 		if errors.Is(err, ErrNothingToCompact) {

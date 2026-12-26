@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -215,11 +216,25 @@ func TestConcurrentChatAndCompactRejectedWhileRunning(t *testing.T) {
 func TestDeleteWhileRunningCancelsAndRemovesSession(t *testing.T) {
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	detail := h.createSession(t, "")
-	held, started := holdUntilCanceled(h, detail.ID, "delete while running")
+	transcript := h.sessionPath(detail.ID)
+	transcriptOnCancel := make(chan error, 1)
+	started := make(chan struct{})
+	var once sync.Once
+	h.providers["p"].setHandler(func(ctx context.Context, _ int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		once.Do(func() { close(started) })
+		<-ctx.Done()
+		_, err := os.Stat(transcript)
+		transcriptOnCancel <- err
+		return llm.ChatResponse{}, ctx.Err()
+	})
+	held := startChat(h, detail.ID, "delete while running")
 	awaitSignal(t, started)
 
 	if err := h.rt.DeleteSession(detail.ID); err != nil {
 		t.Fatalf("delete running session: %v", err)
+	}
+	if err := <-transcriptOnCancel; !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the transcript must be gone before the run is cancelled, got %v", err)
 	}
 	first := <-held
 	if !errors.Is(first.err, context.Canceled) {
@@ -299,6 +314,133 @@ func TestCompactEmptySessionReturnsNothingToCompact(t *testing.T) {
 	}
 	if h.providers["p"].requestCount() != 0 {
 		t.Fatal("compaction provider must not be called for an empty session")
+	}
+}
+
+const measuredUsage = 50
+
+func measuredTranscript() []store.MessageEntry {
+	now := time.Now().UTC()
+	return []store.MessageEntry{
+		{Message: llm.Message{Role: llm.RoleUser, Content: "turn one"}, Timestamp: now},
+		{Message: llm.Message{Role: llm.RoleAssistant, Content: "reply one"}, Usage: &llm.Usage{TotalTokens: measuredUsage}, Timestamp: now.Add(time.Second)},
+		{Message: llm.Message{Role: llm.RoleUser, Content: "turn two"}, Timestamp: now.Add(2 * time.Second)},
+	}
+}
+
+func lateStepRecords() []agent.MessageRecord {
+	return []agent.MessageRecord{{
+		Message:   llm.Message{Role: llm.RoleAssistant, Content: "reply two"},
+		Usage:     &llm.Usage{TotalTokens: 77},
+		Timestamp: time.Now().UTC(),
+	}}
+}
+
+func blockModelDiscovery(p *scriptedProvider) (<-chan struct{}, chan<- struct{}) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	p.setListHook(func(context.Context) ([]string, error) {
+		once.Do(func() { close(entered) })
+		<-release
+		return []string{"dynamic"}, nil
+	})
+	return entered, release
+}
+
+type compactionOutcome struct {
+	entry Compaction
+	err   error
+}
+
+func startCompact(h *harness, id string) <-chan compactionOutcome {
+	done := make(chan compactionOutcome, 1)
+	go func() {
+		entry, err := h.rt.CompactSession(context.Background(), id, "")
+		done <- compactionOutcome{entry: entry, err: err}
+	}()
+	return done
+}
+
+const discoveringSessionID = "0123456789abcdef"
+
+func discoveringCompactionHarness(t *testing.T) (*harness, *scriptedProvider) {
+	t.Helper()
+	p := &scriptedProvider{models: []string{"dynamic"}}
+	return discoveringHarness(t, p, discoveringSessionID, measuredTranscript()...), p
+}
+
+func sessionUnderCompaction(t *testing.T, h *harness) *session {
+	t.Helper()
+	sess, err := h.rt.lookup(discoveringSessionID)
+	if err != nil {
+		t.Fatalf("look up the session while it resolves its model: %v", err)
+	}
+	return sess
+}
+
+func TestCompactSessionReadsTheTranscriptOnlyUnderTheSessionLock(t *testing.T) {
+	h, p := discoveringCompactionHarness(t)
+	entered, release := blockModelDiscovery(p)
+	summarizing := make(chan struct{})
+	resume := make(chan struct{})
+	var once sync.Once
+	p.setHandler(func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if !isCompactionRequest(req) {
+			return llm.ChatResponse{}, errors.New("unexpected chat call")
+		}
+		once.Do(func() { close(summarizing) })
+		<-resume
+		return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "SUMMARY"}}, nil
+	})
+
+	done := startCompact(h, discoveringSessionID)
+	awaitSignal(t, entered)
+	sess := sessionUnderCompaction(t, h)
+	appended := make(chan error, 1)
+	go func() {
+		appended <- h.rt.appendStepMessages(discoveringSessionID, sess, lateStepRecords())
+	}()
+	close(release)
+	awaitSignal(t, summarizing)
+	if err := <-appended; err != nil {
+		t.Fatalf("append step messages during the compaction: %v", err)
+	}
+	close(resume)
+
+	outcome := <-done
+	if outcome.err != nil {
+		t.Fatalf("compact: %v", outcome.err)
+	}
+	stored, err := h.rt.GetSession(discoveringSessionID)
+	if err != nil || len(stored.Messages) != 4 || len(stored.Compactions) != 1 {
+		t.Fatalf("expected the compaction and the late step message in memory: %+v err=%v", stored, err)
+	}
+	persisted, err := h.st.LoadSession(discoveringSessionID)
+	if err != nil || len(persisted.Messages) != 4 || len(persisted.Compactions) != 1 {
+		t.Fatalf("expected the compaction and the late step message on disk: %+v err=%v", persisted, err)
+	}
+}
+
+func TestCompactSessionMeasuresTokensBeforeFromTheLockedSnapshot(t *testing.T) {
+	h, p := discoveringCompactionHarness(t)
+	p.setQueue()
+	entered, release := blockModelDiscovery(p)
+
+	done := startCompact(h, discoveringSessionID)
+	awaitSignal(t, entered)
+	sess := sessionUnderCompaction(t, h)
+	if err := h.rt.appendStepMessages(discoveringSessionID, sess, lateStepRecords()); err != nil {
+		t.Fatalf("append step messages while the compaction resolves its model: %v", err)
+	}
+	close(release)
+
+	outcome := <-done
+	if outcome.err != nil {
+		t.Fatalf("compact: %v", outcome.err)
+	}
+	if outcome.entry.TokensBefore != measuredUsage {
+		t.Fatalf("tokens_before must describe the transcript being compacted, got %d want %d", outcome.entry.TokensBefore, measuredUsage)
 	}
 }
 

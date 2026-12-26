@@ -46,7 +46,15 @@ func warnInsecureProvider(name, baseURL, apiKey string) {
 	if err != nil || u.Scheme != "http" || IsLoopbackHost(u.Hostname()) {
 		return
 	}
-	log.Printf("warning: provider %q sends its API key in cleartext to %s; use https or keep the endpoint on loopback", name, u.Host)
+	log.Printf("warning: provider %q sends its API key in cleartext to %s; use https or keep the endpoint on loopback", name, publicBaseURL(baseURL))
+}
+
+func publicBaseURL(baseURL string) string {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 func IsLoopbackHost(host string) bool {
@@ -127,7 +135,7 @@ func (c *ModelCatalog) discover(ctx context.Context, cfg store.Config, gen uint6
 	fetched, err := providers[provName].ListModels(dctx)
 	cancel()
 	if err != nil {
-		log.Printf("warning: model auto-discovery failed for provider %q (%s): %v", provName, cfg.Providers[provName].BaseURL, err)
+		log.Printf("warning: model auto-discovery failed for provider %q (%s): %v", provName, publicBaseURL(cfg.Providers[provName].BaseURL), err)
 		return nil, &DiscoveryError{Provider: provName, Error: err.Error()}
 	}
 	c.storeModels(gen, provName, fetched)
