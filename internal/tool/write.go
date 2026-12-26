@@ -58,8 +58,9 @@ func (t *writeTool) Execute(_ context.Context, raw json.RawMessage) Result {
 	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
 		return Result{Output: fmt.Sprintf("mkdir %s: %v", filepath.Dir(resolved), err), IsError: true}
 	}
-	if err := os.WriteFile(resolved, []byte(args.Content), 0o644); err != nil {
+	target, err := writeFileAtomic(resolved, []byte(args.Content), 0o644)
+	if err != nil {
 		return Result{Output: fmt.Sprintf("write %s: %v", resolved, err), IsError: true}
 	}
-	return Result{Output: fmt.Sprintf("Wrote %d bytes to %s", len(args.Content), resolved)}
+	return Result{Output: fmt.Sprintf("Wrote %d bytes to %s", len(args.Content), target)}
 }

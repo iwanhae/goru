@@ -1,7 +1,6 @@
 package tool
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,10 +13,13 @@ import (
 )
 
 const (
-	defaultRGLimit = 100
-	maxRGLimit     = 1000
-	maxRGLineBytes = 1000
-	rgTimeout      = 30 * time.Second
+	defaultRGLimit    = 100
+	maxRGLimit        = 1000
+	maxRGLineBytes    = 1000
+	rgTimeout         = 30 * time.Second
+	maxRGOutputBytes  = 8 << 20
+	maxRGStderrBytes  = 64 << 10
+	rgOutputLimitNote = "\n[rg output exceeded the 8 MiB capture limit and was stopped; narrow the search with a path or glob]"
 )
 
 type rgTool struct {
@@ -120,12 +122,13 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		cmd.Dir = t.workdir
 	}
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedBuffer{limit: maxRGOutputBytes, onLimit: cancel}
+	stderr := &limitedBuffer{limit: maxRGStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	err := cmd.Run()
-	if err != nil {
+	if err != nil && !stdout.exceeds {
 		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
 			return Result{Output: "rg timed out after 30s", IsError: true}
 		}
@@ -142,6 +145,9 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 
 	output := stdout.String()
 	if strings.TrimSpace(output) == "" {
+		if stdout.exceeds {
+			return Result{Output: "rg output exceeded the capture limit before producing a complete line" + rgOutputLimitNote}
+		}
 		return Result{Output: "No matches found"}
 	}
 
@@ -156,6 +162,9 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	out, truncated, shown, total := TruncateHead(output, limit, DefaultMaxBytes)
 	if truncated {
 		out += fmt.Sprintf("\n[Output truncated; showing first %d of %d lines.]", shown, total)
+	}
+	if stdout.exceeds {
+		out += rgOutputLimitNote
 	}
 	return Result{Output: out}
 }

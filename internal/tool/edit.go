@@ -97,8 +97,9 @@ func (t *editTool) Execute(_ context.Context, raw json.RawMessage) Result {
 		replaced = 1
 	}
 
-	if err := os.WriteFile(resolved, []byte(updated), info.Mode().Perm()); err != nil {
+	target, err := writeFileAtomic(resolved, []byte(updated), info.Mode().Perm())
+	if err != nil {
 		return Result{Output: fmt.Sprintf("write %s: %v", resolved, err), IsError: true}
 	}
-	return Result{Output: fmt.Sprintf("Edited %s (%d replacement(s))", resolved, replaced)}
+	return Result{Output: fmt.Sprintf("Edited %s (%d replacement(s))", target, replaced)}
 }

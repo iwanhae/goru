@@ -12,6 +12,8 @@ import (
 	"goru/internal/llm"
 )
 
+const maxReadFileBytes = 32 << 20
+
 type readTool struct {
 	workdir string
 }
@@ -29,7 +31,7 @@ func (t *readTool) Spec() llm.ToolSpec {
 			"properties": map[string]any{
 				"path": map[string]any{
 					"type":        "string",
-					"description": "Path to the file or directory (relative to workdir or absolute; ~ is supported).",
+					"description": "Path to the file or directory (relative to workdir or absolute; ~ is supported). Files larger than 32 MiB are rejected; use bash for those.",
 				},
 				"offset": map[string]any{
 					"type":        "integer",
@@ -77,6 +79,12 @@ func (t *readTool) Execute(_ context.Context, raw json.RawMessage) Result {
 
 	if info.IsDir() {
 		return readDirectory(resolved, offset, limit)
+	}
+	if info.Size() > maxReadFileBytes {
+		return Result{
+			Output:  fmt.Sprintf("%s is %d bytes, above the %d MiB limit of read; use bash with head, tail, or sed to inspect slices of it", resolved, info.Size(), maxReadFileBytes>>20),
+			IsError: true,
+		}
 	}
 	return readFile(resolved, offset, limit)
 }

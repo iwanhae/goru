@@ -334,3 +334,121 @@ func TestBashSpillToCustomDir(t *testing.T) {
 		t.Fatalf("expected spill file to exist: %v", err)
 	}
 }
+
+func TestBashReturnsWhenBackgroundChildKeepsThePipeOpen(t *testing.T) {
+	bt := NewBashTool(t.TempDir())
+	start := time.Now()
+	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"sleep 3 & echo started"}`))
+	if elapsed := time.Since(start); elapsed > 2900*time.Millisecond {
+		t.Fatalf("a background child must not block the tool: %v", elapsed)
+	}
+	if res.IsError || !strings.Contains(res.Output, "started") || !strings.Contains(res.Output, "Background processes still hold the output pipe") {
+		t.Fatalf("unexpected result for a background child: %+v", res)
+	}
+}
+
+func TestBashReturnsWhenChildEscapesTheProcessGroup(t *testing.T) {
+	bt := NewBashTool(t.TempDir())
+	start := time.Now()
+	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"setsid sh -c 'sleep 8' & echo spawned","timeout":1}`))
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("a child that escapes the process group must not block the tool: %v", elapsed)
+	}
+	const pipeNote = "Background processes still hold the output pipe"
+	ended := strings.Contains(res.Output, "timed out after 1s") || strings.Contains(res.Output, pipeNote)
+	if !strings.Contains(res.Output, "spawned") || !ended {
+		t.Fatalf("expected the command output plus an explicit ending note, got %+v", res)
+	}
+}
+
+func TestReadToolRejectsOversizedFiles(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big.log")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxReadFileBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	res := NewReadTool(dir).Execute(context.Background(), json.RawMessage(`{"path":"big.log"}`))
+	if !res.IsError || !strings.Contains(res.Output, "32 MiB limit of read") {
+		t.Fatalf("expected oversized file to be rejected without loading it, got %+v", res)
+	}
+}
+
+func TestRGToolStopsWhenOutputExceedsTheCaptureLimit(t *testing.T) {
+	rgPath, err := exec.LookPath("rg")
+	if err != nil {
+		t.Skip("rg not installed on PATH")
+	}
+	dir := t.TempDir()
+	line := strings.Repeat("needle", 128) + "\n"
+	chunk := strings.Repeat(line, 1024)
+	if err := os.WriteFile(filepath.Join(dir, "haystack.txt"), []byte(strings.Repeat(chunk, 12)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	res := NewRGTool(dir, rgPath).Execute(context.Background(), json.RawMessage(`{"pattern":"needle"}`))
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Fatalf("expected the capture limit to stop rg early, took %v", elapsed)
+	}
+	if res.IsError || !strings.Contains(res.Output, "8 MiB capture limit") || !strings.Contains(res.Output, "Output truncated") {
+		t.Fatalf("expected truncated output with the capture note, got isError=%v output=%.200s", res.IsError, res.Output)
+	}
+}
+
+func TestWriteAndEditKeepFileModeAndSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	private := filepath.Join(dir, "private.txt")
+	if err := os.WriteFile(private, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tools := NewRegistry(NewWriteTool(dir), NewEditTool(dir))
+	if res := tools.Execute(context.Background(), "write", json.RawMessage(`{"path":"private.txt","content":"new"}`)); res.IsError {
+		t.Fatalf("write: %+v", res)
+	}
+	if info, err := os.Stat(private); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected existing mode to be preserved, got %v err=%v", info.Mode().Perm(), err)
+	}
+	if res := tools.Execute(context.Background(), "edit", json.RawMessage(`{"path":"private.txt","old_text":"new","new_text":"edited"}`)); res.IsError {
+		t.Fatalf("edit: %+v", res)
+	}
+	if info, err := os.Stat(private); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected edit to keep the mode, got %v err=%v", info.Mode().Perm(), err)
+	}
+
+	if res := tools.Execute(context.Background(), "write", json.RawMessage(`{"path":"fresh.txt","content":"fresh"}`)); res.IsError {
+		t.Fatalf("write fresh: %+v", res)
+	}
+	reference := filepath.Join(dir, "reference.txt")
+	if err := os.WriteFile(reference, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fresh, _ := os.Stat(filepath.Join(dir, "fresh.txt"))
+	ref, _ := os.Stat(reference)
+	if fresh.Mode().Perm() != ref.Mode().Perm() {
+		t.Fatalf("expected a fresh file to honour the umask like os.WriteFile, got %o vs %o", fresh.Mode().Perm(), ref.Mode().Perm())
+	}
+
+	real := filepath.Join(dir, "real.txt")
+	if err := os.WriteFile(real, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if res := tools.Execute(context.Background(), "write", json.RawMessage(`{"path":"link.txt","content":"through link"}`)); res.IsError {
+		t.Fatalf("write through symlink: %+v", res)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected the symlink to stay a symlink, got %v err=%v", info.Mode(), err)
+	}
+	if data, err := os.ReadFile(real); err != nil || string(data) != "through link" {
+		t.Fatalf("expected the symlink target to be updated, got %q err=%v", data, err)
+	}
+}

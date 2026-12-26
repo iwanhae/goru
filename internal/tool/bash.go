@@ -267,6 +267,7 @@ func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 
 	cmd := exec.CommandContext(cmdCtx, "sh", "-c", args.Command)
 	cmd.Cancel = func() error { return os.ErrProcessDone }
+	cmd.WaitDelay = bashKillGrace
 	if t.workdir != "" {
 		cmd.Dir = t.workdir
 	}
@@ -347,6 +348,11 @@ loop:
 			out += "\n[Command cancelled]"
 		}
 		return Result{Output: out, IsError: true}
+	}
+
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		out += "\n[Background processes still hold the output pipe; output capture stopped]"
+		return Result{Output: out}
 	}
 
 	if waitErr != nil {
