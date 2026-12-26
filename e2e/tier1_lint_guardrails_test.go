@@ -130,6 +130,24 @@ func TestTier1_GoLint_NoAPIKeyJSONLeakRejectsServerAndRuntime(t *testing.T) {
 				"internal/runtime/dto.go": "package runtime\n\nimport \"goru/internal/store\"\n\ntype Snapshot struct {\n\tstore.ProviderConfig\n}\n",
 			},
 		},
+		{
+			name: "runtime_aliased_store_config",
+			files: map[string]string{
+				"internal/runtime/dto.go": "package runtime\n\nimport st \"goru/internal/store\"\n\ntype Snapshot struct {\n\tCfg *st.Config\n}\n",
+			},
+		},
+		{
+			name: "runtime_dot_imported_store_config",
+			files: map[string]string{
+				"internal/runtime/dto.go": "package runtime\n\nimport . \"goru/internal/store\"\n\ntype Snapshot struct {\n\tProviderConfig\n}\n",
+			},
+		},
+		{
+			name: "runtime_dot_imported_pointer_store_config",
+			files: map[string]string{
+				"internal/runtime/dto.go": "package runtime\n\nimport . \"goru/internal/store\"\n\ntype Snapshot struct {\n\tCfg *Config\n}\n",
+			},
+		},
 	}
 
 	for _, tc := range cases {

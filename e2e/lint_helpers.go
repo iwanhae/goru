@@ -76,17 +76,28 @@ func writeFixtureFiles(t *testing.T, baseDir string, files map[string]string) {
 	}
 }
 
+const defaultArchitectureDoc = "# Architecture\n\nLayers: server -> runtime -> {agent, store, llm, tool} -> llm.\n"
+
+func runGorulintIn(t *testing.T, dir string) CmdResult {
+	t.Helper()
+	return runCmd(t, dir, nil, "", 30*time.Second, ensureGorulintBinary(t), "./...")
+}
+
 func runGorulintFixture(t *testing.T, files map[string]string) CmdResult {
 	t.Helper()
-	binPath := ensureGorulintBinary(t)
 	fixtureDir := t.TempDir()
 	if _, hasMod := files["go.mod"]; !hasMod {
 		if err := os.WriteFile(filepath.Join(fixtureDir, "go.mod"), []byte("module goru\n\ngo 1.26\n"), 0o600); err != nil {
 			t.Fatalf("write default fixture go.mod: %v", err)
 		}
 	}
+	if _, hasDoc := files["ARCHITECTURE.md"]; !hasDoc {
+		if err := os.WriteFile(filepath.Join(fixtureDir, "ARCHITECTURE.md"), []byte(defaultArchitectureDoc), 0o600); err != nil {
+			t.Fatalf("write default fixture ARCHITECTURE.md: %v", err)
+		}
+	}
 	writeFixtureFiles(t, fixtureDir, files)
-	return runCmd(t, fixtureDir, nil, "", 30*time.Second, binPath, "./...")
+	return runGorulintIn(t, fixtureDir)
 }
 
 func assertGorulintRejects(t *testing.T, name string, res CmdResult, expectedRule string) {

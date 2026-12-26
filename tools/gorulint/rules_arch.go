@@ -34,31 +34,52 @@ var coreHTTPLayers = map[string]bool{
 	"runtime": true,
 }
 
-var bannedLLMHTTPSymbols = map[string]bool{
-	"Error":             true,
-	"FileServer":        true,
-	"Handle":            true,
-	"Handler":           true,
-	"HandlerFunc":       true,
-	"ListenAndServe":    true,
-	"ListenAndServeTLS": true,
-	"MaxBytesHandler":   true,
-	"NewServeMux":       true,
-	"NotFound":          true,
-	"NotFoundHandler":   true,
-	"Dir":               true,
-	"Redirect":          true,
-	"ResponseWriter":    true,
-	"Serve":             true,
-	"Server":            true,
-	"ServeContent":      true,
-	"ServeFile":         true,
-	"ServeMux":          true,
-	"ServeTLS":          true,
-	"SetCookie":         true,
-	"StripPrefix":       true,
-	"TimeoutHandler":    true,
+var allowedLLMHTTPSymbols = map[string]bool{
+	"CanonicalHeaderKey":         true,
+	"Client":                     true,
+	"Cookie":                     true,
+	"CookieJar":                  true,
+	"DefaultClient":              true,
+	"DefaultMaxIdleConnsPerHost": true,
+	"DefaultTransport":           true,
+	"DetectContentType":          true,
+	"ErrBodyReadAfterClose":      true,
+	"ErrLineTooLong":             true,
+	"ErrNoCookie":                true,
+	"ErrNoLocation":              true,
+	"ErrNotSupported":            true,
+	"ErrSchemeMismatch":          true,
+	"ErrUseLastResponse":         true,
+	"Get":                        true,
+	"Head":                       true,
+	"Header":                     true,
+	"HTTP2Config":                true,
+	"NewFileTransport":           true,
+	"NewRequest":                 true,
+	"NewRequestWithContext":      true,
+	"NoBody":                     true,
+	"ParseCookie":                true,
+	"ParseHTTPVersion":           true,
+	"ParseSetCookie":             true,
+	"ParseTime":                  true,
+	"Post":                       true,
+	"PostForm":                   true,
+	"ProtocolError":              true,
+	"Protocols":                  true,
+	"ProxyFromEnvironment":       true,
+	"ProxyURL":                   true,
+	"ReadResponse":               true,
+	"Request":                    true,
+	"Response":                   true,
+	"RoundTripper":               true,
+	"SameSite":                   true,
+	"StatusText":                 true,
+	"TimeFormat":                 true,
+	"TrailerPrefix":              true,
+	"Transport":                  true,
 }
+
+var allowedLLMHTTPSymbolPrefixes = []string{"Method", "Status"}
 
 var secretBearingStoreTypes = map[string]bool{
 	"Config":         true,
@@ -93,6 +114,26 @@ func collectImports(file *ast.File) []importBinding {
 		bindings = append(bindings, binding)
 	}
 	return bindings
+}
+
+type importScope struct {
+	names map[string]bool
+	dot   bool
+}
+
+func importScopeFor(file *ast.File, impPath string) importScope {
+	scope := importScope{names: make(map[string]bool)}
+	for _, imp := range collectImports(file) {
+		if imp.path != impPath || imp.isBlank {
+			continue
+		}
+		if imp.localName == "." {
+			scope.dot = true
+			continue
+		}
+		scope.names[imp.localName] = true
+	}
+	return scope
 }
 
 func resolveLayer(absFile, baseRoot string) string {
@@ -162,7 +203,7 @@ func layerViolationText(srcLayer, impPath, dstLayer string) (string, string) {
 	switch srcLayer {
 	case "server":
 		return fmt.Sprintf("internal/server must only import internal/runtime (forbidden import %q)", impPath),
-			"Move business logic or dependency wiring into internal/runtime and expose it via server.Service"
+			"Move business logic into internal/runtime and expose it via server.Service; keep wiring in main.go"
 	case "runtime":
 		return fmt.Sprintf("internal/runtime cannot import %q (layer %q)", impPath, dstLayer),
 			"Keep HTTP transport concerns in internal/server and depend only on internal/{agent,store,llm,tool}"
@@ -213,28 +254,43 @@ func checkNoHTTPInCoreLayer(ctx fileContext) []Violation {
 	return violations
 }
 
-func checkNoHTTPServerInLLM(ctx fileContext) []Violation {
-	var violations []Violation
-	httpAliases := make(map[string]bool)
-	for _, imp := range collectImports(ctx.file) {
-		switch imp.path {
-		case "net/http/httptest":
-			pos := ctx.fset.Position(imp.spec.Path.Pos())
-			violations = append(violations, Violation{
-				File:    ctx.displayPath,
-				Line:    pos.Line,
-				Col:     pos.Column,
-				Rule:    "arch/no-http-in-core",
-				Message: fmt.Sprintf("production file in internal/llm must not import %q", imp.path),
-				Fix:     "Keep httptest usage strictly inside *_test.go files",
-			})
-		case "net/http":
-			if !imp.isBlank {
-				httpAliases[imp.localName] = true
-			}
+func isAllowedLLMHTTPSymbol(name string) bool {
+	if allowedLLMHTTPSymbols[name] {
+		return true
+	}
+	for _, prefix := range allowedLLMHTTPSymbolPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
 		}
 	}
-	if len(httpAliases) == 0 {
+	return false
+}
+
+func checkNoHTTPServerInLLM(ctx fileContext) []Violation {
+	var violations []Violation
+	for _, imp := range collectImports(ctx.file) {
+		dotImportedHTTP := imp.path == "net/http" && imp.localName == "."
+		if imp.path != "net/http/httptest" && !dotImportedHTTP {
+			continue
+		}
+		message := fmt.Sprintf("production file in internal/llm must not import %q", imp.path)
+		fix := "Keep httptest usage strictly inside *_test.go files"
+		if dotImportedHTTP {
+			message = `internal/llm must not dot-import "net/http" because bare server symbols bypass the client-only check`
+			fix = "Move HTTP server handlers and routing to internal/server; import net/http under its package name so every server symbol stays visible to the client-only check"
+		}
+		pos := ctx.fset.Position(imp.spec.Path.Pos())
+		violations = append(violations, Violation{
+			File:    ctx.displayPath,
+			Line:    pos.Line,
+			Col:     pos.Column,
+			Rule:    "arch/no-http-in-core",
+			Message: message,
+			Fix:     fix,
+		})
+	}
+	httpScope := importScopeFor(ctx.file, "net/http")
+	if len(httpScope.names) == 0 {
 		return violations
 	}
 
@@ -244,7 +300,7 @@ func checkNoHTTPServerInLLM(ctx fileContext) []Violation {
 			return true
 		}
 		x, ok := sel.X.(*ast.Ident)
-		if !ok || !httpAliases[x.Name] || !bannedLLMHTTPSymbols[sel.Sel.Name] {
+		if !ok || !httpScope.names[x.Name] || isAllowedLLMHTTPSymbol(sel.Sel.Name) {
 			return true
 		}
 		pos := ctx.fset.Position(sel.Pos())
@@ -253,7 +309,7 @@ func checkNoHTTPServerInLLM(ctx fileContext) []Violation {
 			Line:    pos.Line,
 			Col:     pos.Column,
 			Rule:    "arch/no-http-in-core",
-			Message: fmt.Sprintf("internal/llm must only use net/http as an HTTP client (forbidden server symbol %s.%s)", x.Name, sel.Sel.Name),
+			Message: fmt.Sprintf("internal/llm may only use net/http as an HTTP client (forbidden symbol %s.%s)", x.Name, sel.Sel.Name),
 			Fix:     "Move HTTP server handlers and routing to internal/server",
 		})
 		return true
@@ -344,17 +400,19 @@ func isAPIKeyName(name string) bool {
 	return normalizeAPIKeyName(name) == "apikey"
 }
 
-func referencesSecretBearingStoreType(expr ast.Expr) bool {
+func referencesSecretBearingStoreType(expr ast.Expr, store importScope) bool {
 	switch t := expr.(type) {
 	case *ast.SelectorExpr:
 		pkg, ok := t.X.(*ast.Ident)
-		return ok && pkg.Name == "store" && secretBearingStoreTypes[t.Sel.Name]
+		return ok && store.names[pkg.Name] && secretBearingStoreTypes[t.Sel.Name]
+	case *ast.Ident:
+		return store.dot && secretBearingStoreTypes[t.Name]
 	case *ast.StarExpr:
-		return referencesSecretBearingStoreType(t.X)
+		return referencesSecretBearingStoreType(t.X, store)
 	case *ast.ArrayType:
-		return referencesSecretBearingStoreType(t.Elt)
+		return referencesSecretBearingStoreType(t.Elt, store)
 	case *ast.MapType:
-		return referencesSecretBearingStoreType(t.Key) || referencesSecretBearingStoreType(t.Value)
+		return referencesSecretBearingStoreType(t.Key, store) || referencesSecretBearingStoreType(t.Value, store)
 	default:
 		return false
 	}
@@ -364,6 +422,7 @@ func checkNoAPIKeyJSONLeak(ctx fileContext) []Violation {
 	if ctx.layer != "server" && ctx.layer != "runtime" {
 		return nil
 	}
+	store := importScopeFor(ctx.file, ctx.modulePath+"/internal/store")
 
 	var violations []Violation
 	ast.Inspect(ctx.file, func(n ast.Node) bool {
@@ -373,7 +432,7 @@ func checkNoAPIKeyJSONLeak(ctx fileContext) []Violation {
 				return true
 			}
 			for _, field := range node.Fields.List {
-				if referencesSecretBearingStoreType(field.Type) {
+				if referencesSecretBearingStoreType(field.Type, store) {
 					pos := ctx.fset.Position(field.Pos())
 					violations = append(violations, Violation{
 						File:    ctx.displayPath,

@@ -7,9 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -248,6 +252,35 @@ func TestEmbeddedWebUIAndSPAFallback(t *testing.T) {
 		if resp.Status != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != "GET, HEAD" {
 			t.Fatalf("%s / expected 405 with Allow header, got %d allow=%q", method, resp.Status, resp.Header.Get("Allow"))
 		}
+	}
+}
+
+func TestEmbeddedIndexHTMLThemeKeyMatchesStorageThemeKey(t *testing.T) {
+	storageSrc, err := os.ReadFile(filepath.Join("..", "..", "web", "src", "state", "storage.ts"))
+	if err != nil {
+		t.Fatalf("read web/src/state/storage.ts: %v", err)
+	}
+	themeKeyDecl := regexp.MustCompile(`const THEME_KEY = ['"]([^'"]+)['"]`).FindSubmatch(storageSrc)
+	if themeKeyDecl == nil {
+		t.Fatalf("const THEME_KEY declaration not found in web/src/state/storage.ts")
+	}
+
+	rawHTML, err := fs.ReadFile(webDist, "web/dist/index.html")
+	if err != nil {
+		t.Fatalf("read embedded web/dist/index.html: %v", err)
+	}
+	html := string(rawHTML)
+
+	itemCalls := regexp.MustCompile(`localStorage\.getItem\(['"]([^'"]+)['"]\)`).FindAllStringSubmatch(html, -1)
+	if len(itemCalls) != 1 {
+		t.Fatalf("expected exactly one localStorage.getItem call in the embedded index.html, got %d:\n%s", len(itemCalls), html)
+	}
+	if got, want := itemCalls[0][1], string(themeKeyDecl[1]); got != want {
+		t.Fatalf("index.html theme key %q != THEME_KEY %q; update web/index.html to match web/src/state/storage.ts", got, want)
+	}
+
+	if inlineScripts := strings.Count(html, "<script>"); inlineScripts != 1 {
+		t.Fatalf("expected exactly one inline <script> element in the embedded index.html, got %d:\n%s", inlineScripts, html)
 	}
 }
 

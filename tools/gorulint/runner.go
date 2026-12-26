@@ -38,6 +38,7 @@ func (v Violation) String() string {
 
 type fileContext struct {
 	absPath     string
+	relPath     string
 	displayPath string
 	layer       string
 	modulePath  string
@@ -114,11 +115,29 @@ func lintTargets(targets []string) ([]Violation, error) {
 		}
 		displayPath := formatDisplayPath(cwd, modFile)
 		violations = append(violations, checkZeroExternalDeps(displayPath, src)...)
+		docViolations, docErr := checkArchitectureDoc(cwd, filepath.Dir(modFile))
+		if docErr != nil {
+			return nil, docErr
+		}
+		violations = append(violations, docViolations...)
+	}
+
+	if err := incompleteViolationError(violations); err != nil {
+		return nil, err
 	}
 
 	slices.SortFunc(violations, compareViolation)
 	violations = slices.Compact(violations)
 	return violations, nil
+}
+
+func incompleteViolationError(violations []Violation) error {
+	for _, v := range violations {
+		if v.Message == "" || v.Fix == "" {
+			return fmt.Errorf("rule %s reported %s:%d without a fix; every violation must set both Violation.Message and Violation.Fix", v.Rule, v.File, v.Line)
+		}
+	}
+	return nil
 }
 
 func collectTargets(targets []string) ([]collectedFile, []string, error) {
@@ -228,6 +247,10 @@ func lintGoFile(cf collectedFile, cwd string, modCache map[string]modRootInfo) (
 	if !modInfo.found || modInfo.modulePath == "" {
 		return nil, fmt.Errorf("%s is not inside a Go module with a module path; gorulint needs a go.mod above the linted files", formatDisplayPath(cwd, cf.absPath))
 	}
+	relPath, err := filepath.Rel(modInfo.root, cf.absPath)
+	if err != nil {
+		return nil, fmt.Errorf("relativize %s against module root %s: %w", formatDisplayPath(cwd, cf.absPath), modInfo.root, err)
+	}
 
 	src, err := os.ReadFile(cf.absPath)
 	if err != nil {
@@ -242,6 +265,7 @@ func lintGoFile(cf collectedFile, cwd string, modCache map[string]modRootInfo) (
 
 	ctx := fileContext{
 		absPath:     cf.absPath,
+		relPath:     filepath.ToSlash(relPath),
 		displayPath: formatDisplayPath(cwd, cf.absPath),
 		layer:       resolveLayer(cf.absPath, modInfo.root),
 		modulePath:  modInfo.modulePath,
@@ -253,10 +277,13 @@ func lintGoFile(cf collectedFile, cwd string, modCache map[string]modRootInfo) (
 
 	var violations []Violation
 	violations = append(violations, checkLayerImports(ctx)...)
+	violations = append(violations, checkNoInternalImportOutsideLayers(ctx)...)
 	violations = append(violations, checkNoHTTPInCore(ctx)...)
 	violations = append(violations, checkNoFatalOutsideMain(ctx)...)
 	violations = append(violations, checkNoInitFunc(ctx)...)
 	violations = append(violations, checkNoAPIKeyJSONLeak(ctx)...)
+	violations = append(violations, checkNoDirectPersistence(ctx)...)
+	violations = append(violations, checkNoSwallowedError(ctx)...)
 	violations = append(violations, checkMaxFileLines(ctx)...)
 	violations = append(violations, checkNoComments(ctx)...)
 	return violations, nil
