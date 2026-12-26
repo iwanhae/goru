@@ -60,7 +60,7 @@ go run . --addr :8080 --workdir .
 | `--base-url` | `OPENAI_BASE_URL` | `http://localhost:11434/v1` | OpenAI 호환 Base URL |
 | `--api-key` | `OPENAI_API_KEY` | `""` | API 키 (로컬 서버는 생략 가능) |
 | `--model` | `GORU_MODEL` | `qwen2.5-coder` | 모델 이름 |
-| `--max-steps` | `GORU_MAX_STEPS` | `20` | 턴당 최대 루프 횟수 |
+| `--max-steps` | `GORU_MAX_STEPS` | `0` | 턴당 최대 루프 횟수 (`0` = 무제한, 도달 시 도구 비활성화 후 요약 종료) |
 
 ## HTTP / SSE 엔드포인트
 

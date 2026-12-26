@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -192,24 +193,115 @@ func TestAgentToolOutputDelta(t *testing.T) {
 	}
 }
 
-func TestAgentMaxStepsExceeded(t *testing.T) {
+func TestAgentMaxStepsGracefulStop(t *testing.T) {
+	dir := t.TempDir()
+	reg := tool.NewRegistry(tool.NewReadTool(dir))
 	p := &mockProvider{
-		fn: func(_ context.Context, _ int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		fn: func(_ context.Context, call int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if call < 3 {
+				if len(req.Tools) == 0 {
+					t.Fatalf("step %d: expected tools to be available", call)
+				}
+				return llm.ChatResponse{Message: llm.Message{
+					Role: llm.RoleAssistant,
+					ToolCalls: []llm.ToolCall{{
+						ID:        fmt.Sprintf("c%d", call),
+						Name:      "read",
+						Arguments: fmt.Sprintf(`{"path":"missing_%d.txt"}`, call),
+					}},
+				}}, nil
+			}
+			if len(req.Tools) != 0 {
+				t.Fatalf("last step: expected tools to be disabled, got %d", len(req.Tools))
+			}
+			last := req.Messages[len(req.Messages)-1]
+			if last.Role != llm.RoleUser || !strings.Contains(last.Content, lastStepPrompt) {
+				t.Fatalf("last step: expected lastStepPrompt, got %+v", last)
+			}
+			return llm.ChatResponse{Message: llm.Message{
+				Role:    llm.RoleAssistant,
+				Content: "summary of work",
+				// Even if a model ignores Tools: nil, agent must strip tool calls on the final step.
+				ToolCalls: []llm.ToolCall{{ID: "ignored", Name: "read", Arguments: `{"path":"."}`}},
+			}}, nil
+		},
+	}
+
+	ag := New(Config{Provider: p, Registry: reg, MaxSteps: 3})
+	var events []Event
+	history, err := ag.Run(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "work"}}, func(ev Event) {
+		events = append(events, ev)
+	})
+	if err != nil {
+		t.Fatalf("expected graceful stop without error, got: %v", err)
+	}
+	if len(events) == 0 || events[len(events)-1].Type != EventDone {
+		t.Fatalf("expected final EventDone, got: %+v", events)
+	}
+	lastMsg := history[len(history)-1]
+	if lastMsg.Role != llm.RoleAssistant || lastMsg.Content != "summary of work" || len(lastMsg.ToolCalls) != 0 {
+		t.Fatalf("unexpected final history message: %+v", lastMsg)
+	}
+}
+
+func TestAgentUnlimitedStepsByDefault(t *testing.T) {
+	p := &mockProvider{
+		fn: func(_ context.Context, call int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if call <= 25 {
+				return llm.ChatResponse{Message: llm.Message{
+					Role: llm.RoleAssistant,
+					ToolCalls: []llm.ToolCall{{
+						ID:        fmt.Sprintf("c%d", call),
+						Name:      "unknown",
+						Arguments: fmt.Sprintf(`{"n":%d}`, call),
+					}},
+				}}, nil
+			}
+			return llm.ChatResponse{Message: llm.Message{
+				Role:    llm.RoleAssistant,
+				Content: "finished 25 steps",
+			}}, nil
+		},
+	}
+
+	ag := New(Config{Provider: p, Registry: tool.NewRegistry()})
+	history, err := ag.Run(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "go"}}, nil)
+	if err != nil {
+		t.Fatalf("unexpected error with unlimited steps: %v", err)
+	}
+	if p.calls != 26 {
+		t.Fatalf("expected 26 provider calls, got %d", p.calls)
+	}
+	if got := history[len(history)-1].Content; got != "finished 25 steps" {
+		t.Fatalf("unexpected final content: %q", got)
+	}
+}
+
+func TestAgentRepeatedToolCallLoopDetected(t *testing.T) {
+	p := &mockProvider{
+		fn: func(_ context.Context, call int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
 			return llm.ChatResponse{Message: llm.Message{
 				Role: llm.RoleAssistant,
 				ToolCalls: []llm.ToolCall{{
-					ID:        "loop",
+					ID:        fmt.Sprintf("loop_%d", call),
 					Name:      "unknown",
-					Arguments: `{}`,
+					Arguments: `{"x":1}`,
 				}},
 			}}, nil
 		},
 	}
 
-	ag := New(Config{Provider: p, Registry: tool.NewRegistry(), MaxSteps: 3})
-	_, err := ag.Run(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "loop"}}, nil)
-	if err == nil || !strings.Contains(err.Error(), "max steps") {
-		t.Fatalf("expected max steps error, got: %v", err)
+	ag := New(Config{Provider: p, Registry: tool.NewRegistry()})
+	history, err := ag.Run(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "loop"}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "repeated identical tool call") {
+		t.Fatalf("expected repeated identical tool call error, got: %v", err)
+	}
+	if p.calls != maxRepeatedToolCalls {
+		t.Fatalf("expected %d calls, got %d", maxRepeatedToolCalls, p.calls)
+	}
+	last := history[len(history)-1]
+	if last.Role == llm.RoleAssistant && len(last.ToolCalls) > 0 {
+		t.Fatalf("expected no dangling tool_calls in history, got: %+v", last)
 	}
 }
 

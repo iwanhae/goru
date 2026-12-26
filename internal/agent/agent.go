@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	defaultMaxSteps = 20
+	maxRepeatedToolCalls = 5
+	lastStepPrompt       = "You have reached the maximum step limit. Tools are disabled for this final step. Summarize what you completed, what remains, and what to do next."
 
 	EventStepStart       = "step_start"
 	EventReasoningDelta  = "reasoning_delta"
@@ -62,8 +63,8 @@ type Agent struct {
 // New creates a new Agent instance.
 func New(cfg Config) *Agent {
 	maxSteps := cfg.MaxSteps
-	if maxSteps <= 0 {
-		maxSteps = defaultMaxSteps
+	if maxSteps < 0 {
+		maxSteps = 0
 	}
 	reg := cfg.Registry
 	if reg == nil {
@@ -109,29 +110,41 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 	copy(messages, history)
 
 	specs := a.registry.Specs()
+	var lastToolSig string
+	repeatCount := 0
 
-	for step := 0; step < a.maxSteps; step++ {
+	for step := 1; ; step++ {
 		if err := ctx.Err(); err != nil {
 			emit(Event{Type: EventError, Error: err.Error()})
 			return messages, err
 		}
 
+		isLastStep := a.maxSteps > 0 && step == a.maxSteps
+
 		emit(Event{
 			Type:     EventStepStart,
-			Step:     step + 1,
+			Step:     step,
 			MaxSteps: a.maxSteps,
 		})
 
-		reqMsgs := make([]llm.Message, 0, len(messages)+1)
+		reqMsgs := make([]llm.Message, 0, len(messages)+2)
 		if a.systemPrompt != "" {
 			reqMsgs = append(reqMsgs, llm.Message{Role: llm.RoleSystem, Content: a.systemPrompt})
 		}
 		reqMsgs = append(reqMsgs, messages...)
+		if isLastStep && step > 1 {
+			reqMsgs = append(reqMsgs, llm.Message{Role: llm.RoleUser, Content: lastStepPrompt})
+		}
+
+		callTools := specs
+		if isLastStep {
+			callTools = nil
+		}
 
 		resp, err := a.provider.Chat(ctx, llm.ChatRequest{
 			Model:    a.model,
 			Messages: reqMsgs,
-			Tools:    specs,
+			Tools:    callTools,
 		}, func(d llm.StreamDelta) {
 			if d.Reasoning != "" {
 				emit(Event{
@@ -155,12 +168,38 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 		if assistantMsg.Role == "" {
 			assistantMsg.Role = llm.RoleAssistant
 		}
-		messages = append(messages, assistantMsg)
 
-		if len(assistantMsg.ToolCalls) == 0 {
+		if isLastStep {
+			assistantMsg.ToolCalls = nil
+			messages = append(messages, assistantMsg)
 			emit(Event{Type: EventDone})
 			return messages, nil
 		}
+
+		if len(assistantMsg.ToolCalls) == 0 {
+			messages = append(messages, assistantMsg)
+			emit(Event{Type: EventDone})
+			return messages, nil
+		}
+
+		sig := toolCallsSignature(assistantMsg.ToolCalls)
+		if sig == lastToolSig {
+			repeatCount++
+		} else {
+			lastToolSig = sig
+			repeatCount = 1
+		}
+		if repeatCount >= maxRepeatedToolCalls {
+			names := make([]string, 0, len(assistantMsg.ToolCalls))
+			for _, tc := range assistantMsg.ToolCalls {
+				names = append(names, tc.Name)
+			}
+			err := fmt.Errorf("agent stopped: repeated identical tool call %d times (%s)", repeatCount, strings.Join(names, ", "))
+			emit(Event{Type: EventError, Error: err.Error()})
+			return messages, err
+		}
+
+		messages = append(messages, assistantMsg)
 
 		for i, tc := range assistantMsg.ToolCalls {
 			if err := ctx.Err(); err != nil {
@@ -170,7 +209,7 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 
 			callID := tc.ID
 			if callID == "" {
-				callID = fmt.Sprintf("call_%d_%d", step+1, i+1)
+				callID = fmt.Sprintf("call_%d_%d", step, i+1)
 			}
 			args := strings.TrimSpace(tc.Arguments)
 			if args == "" {
@@ -214,8 +253,12 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 			})
 		}
 	}
+}
 
-	err := fmt.Errorf("agent stopped: reached max steps (%d)", a.maxSteps)
-	emit(Event{Type: EventError, Error: err.Error()})
-	return messages, err
+func toolCallsSignature(calls []llm.ToolCall) string {
+	parts := make([]string, len(calls))
+	for i, tc := range calls {
+		parts[i] = tc.Name + "\x00" + strings.TrimSpace(tc.Arguments)
+	}
+	return strings.Join(parts, "\x1e")
 }

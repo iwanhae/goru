@@ -30,7 +30,7 @@ func envOr(key, fallback string) string {
 
 func envIntOr(key string, fallback int) int {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			return n
 		}
 	}
@@ -43,7 +43,7 @@ func main() {
 	baseURL := flag.String("base-url", envOr("OPENAI_BASE_URL", "http://localhost:11434/v1"), "OpenAI-compatible API base URL")
 	apiKey := flag.String("api-key", os.Getenv("OPENAI_API_KEY"), "API key (optional for local servers)")
 	model := flag.String("model", envOr("GORU_MODEL", "qwen2.5-coder"), "Model name")
-	maxSteps := flag.Int("max-steps", envIntOr("GORU_MAX_STEPS", 20), "Maximum agent loop steps per turn")
+	maxSteps := flag.Int("max-steps", envIntOr("GORU_MAX_STEPS", 0), "Maximum agent loop steps per turn (0 = unlimited)")
 	flag.Parse()
 
 	absWorkdir, err := filepath.Abs(*workdir)
