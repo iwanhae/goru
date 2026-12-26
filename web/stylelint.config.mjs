@@ -5,15 +5,17 @@ const noCommentsName = 'goru/no-comments';
 const noRawColorsName = 'goru/no-raw-colors';
 
 const MAX_LINES = 400;
-const RAW_COLOR_PATTERN = /#[\da-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|light-dark)\(/i;
-const RELATIVE_COLOR_PATTERN = /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix)\(\s*from\b(?:[^()]*|\([^()]*\))*\)/gi;
+const RAW_COLOR_FUNCTION_PATTERN = /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color)\((?!\s*from\b)/i;
 const URL_PATTERN = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\)/gi;
 const STRING_PATTERN = /"[^"]*"|'[^']*'/g;
 
 const rawColorIn = (value) => {
   const sanitized = value.replace(URL_PATTERN, 'url()').replace(STRING_PATTERN, '""');
-  return RAW_COLOR_PATTERN.test(sanitized.replace(RELATIVE_COLOR_PATTERN, ''));
+  return RAW_COLOR_FUNCTION_PATTERN.test(sanitized);
 };
+
+const TOKENS_FIX =
+  'Declare the color once in web/src/styles/tokens.css and reference it here with var(--token) so light and dark themes stay consistent.';
 
 const maxLinesMessages = stylelint.utils.ruleMessages(maxLinesName, {
   tooLong: (lines, max) =>
@@ -25,8 +27,7 @@ const noCommentsMessages = stylelint.utils.ruleMessages(noCommentsName, {
 });
 
 const noRawColorsMessages = stylelint.utils.ruleMessages(noRawColorsName, {
-  found: (prop) =>
-    `Raw color in "${prop}". Declare the color once in web/src/styles/tokens.css and reference it here with var(--token) so light and dark themes stay consistent.`,
+  found: (prop) => `Raw color in "${prop}". ${TOKENS_FIX}`,
 });
 
 const countPhysicalLines = (css) => css.split('\n').length - (css.endsWith('\n') ? 1 : 0);
@@ -80,7 +81,8 @@ export default {
     'goru/max-lines': true,
     'goru/no-comments': true,
     'goru/no-raw-colors': true,
-    'color-named': 'never',
+    'color-no-hex': [true, { message: `Hex colors are raw colors. ${TOKENS_FIX}` }],
+    'color-named': ['never', { message: `Named colors are raw colors. ${TOKENS_FIX}` }],
     'selector-class-pattern': [
       '^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:_[a-z0-9]*)?$',
       {
@@ -94,6 +96,7 @@ export default {
       files: ['src/styles/tokens.css'],
       rules: {
         'goru/no-raw-colors': null,
+        'color-no-hex': null,
         'color-named': null,
       },
     },

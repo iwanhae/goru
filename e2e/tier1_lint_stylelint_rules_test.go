@@ -1,0 +1,89 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"strings"
+	"testing"
+)
+
+const stylelintTokensFix = "Declare the color once in web/src/styles/tokens.css and reference it here with var(--token) so light and dark themes stay consistent."
+
+func assertStylelintMessageContains(t *testing.T, name string, res CmdResult, rule string, message string) {
+	t.Helper()
+	assertStylelintHasRules(t, name, res, rule)
+	if !strings.Contains(res.Combined, message) {
+		t.Fatalf("%s: expected stylelint %q message to contain %q, got:\n%s", name, rule, message, res.Combined)
+	}
+}
+
+func assertStylelintRuleCount(t *testing.T, name string, res CmdResult, rule string, want int) {
+	t.Helper()
+	assertStylelintHasRules(t, name, res, rule)
+	if got := strings.Count(res.Combined, rule); got != want {
+		t.Fatalf("%s: expected %d stylelint reports for %q, got %d:\n%s", name, want, rule, got, res.Combined)
+	}
+}
+
+func TestTier1_WebLint_StylelintRejectsRawLiteralInsideRelativeColorFunctions(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		css   string
+		rules []string
+	}{
+		{name: "relative_hex_base", css: ".probe-box {\n  color: rgb(from #fff r g b / 0.5);\n}\n", rules: []string{"color-no-hex"}},
+		{name: "relative_named_base", css: ".probe-box {\n  color: hsl(from white h s l);\n}\n", rules: []string{"color-named"}},
+		{name: "relative_function_base", css: ".probe-box {\n  color: rgb(from rgb(1 2 3) r g b);\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "relative_hex_channel", css: ".probe-box {\n  color: rgb(from var(--fg) r g #fff);\n}\n", rules: []string{"color-no-hex"}},
+		{name: "relative_named_channel", css: ".probe-box {\n  color: rgb(from var(--fg) r g white);\n}\n", rules: []string{"color-named"}},
+		{name: "relative_function_channel", css: ".probe-box {\n  color: rgb(from var(--fg) r g rgb(0 0 0));\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "relative_light_dark_base_hex", css: ".probe-box {\n  color: rgb(from light-dark(#fff, var(--fg)) r g b);\n}\n", rules: []string{"color-no-hex"}},
+	}
+
+	for _, tc := range cases {
+		res := runStylelintStdin(t, "src/styles/chat.css", tc.css)
+		assertStylelintHasRules(t, tc.name, res, tc.rules...)
+	}
+}
+
+func TestTier1_WebLint_StylelintRejectsRawLiteralInsideColorMixAndLightDark(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		css   string
+		rules []string
+	}{
+		{name: "color_mix_hex", css: ".probe-box {\n  color: color-mix(in srgb, #fff, var(--fg));\n}\n", rules: []string{"color-no-hex"}},
+		{name: "color_mix_named", css: ".probe-box {\n  color: color-mix(in srgb, white, var(--fg));\n}\n", rules: []string{"color-named"}},
+		{name: "color_mix_function", css: ".probe-box {\n  color: color-mix(in srgb, rgb(0 0 0), var(--fg));\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "light_dark_named", css: ".probe-box {\n  color: light-dark(white, var(--fg));\n}\n", rules: []string{"color-named"}},
+		{name: "light_dark_function", css: ".probe-box {\n  color: light-dark(var(--fg), rgb(0 0 0));\n}\n", rules: []string{"goru/no-raw-colors"}},
+	}
+
+	for _, tc := range cases {
+		res := runStylelintStdin(t, "src/styles/chat.css", tc.css)
+		assertStylelintHasRules(t, tc.name, res, tc.rules...)
+	}
+
+	resHexPair := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: light-dark(#fff, #000);\n}\n")
+	assertStylelintRuleCount(t, "light_dark_every_hex_literal_reported", resHexPair, "color-no-hex", 2)
+}
+
+func TestTier1_WebLint_StylelintHexColorMessageStatesFixHint(t *testing.T) {
+	t.Parallel()
+	res := runStylelintStdin(t, "src/styles/chat.css", ":root {\n  --probe-local: #abc;\n}\n")
+	assertStylelintMessageContains(t, "hex_in_custom_property_outside_tokens", res, "color-no-hex", "Hex colors are raw colors. "+stylelintTokensFix)
+}
+
+func TestTier1_WebLint_StylelintNamedColorMessageStatesFixHint(t *testing.T) {
+	t.Parallel()
+	res := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: white;\n}\n")
+	assertStylelintMessageContains(t, "css_named_fix_hint", res, "color-named", "Named colors are raw colors. "+stylelintTokensFix)
+}
+
+func TestTier1_WebLint_StylelintDisableCommentCannotSuppressRawColorFunction(t *testing.T) {
+	t.Parallel()
+	res := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  /* stylelint-disable-next-line goru/no-raw-colors */\n  color: rgb(1 2 3);\n}\n")
+	assertStylelintHasRules(t, "css_disable_raw_color_bypass", res, "goru/no-comments", "goru/no-raw-colors")
+}

@@ -282,11 +282,11 @@ func TestTier1_WebLint_StylelintRejectsCommentsDisablesAndRawColors(t *testing.T
 	resComment := runStylelintStdin(t, "src/styles/chat.css", "/* header */\n.probe-box {\n  color: var(--fg);\n}\n")
 	assertStylelintHasRules(t, "css_comment", resComment, "goru/no-comments")
 
-	resBypass := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  /* stylelint-disable-next-line goru/no-raw-colors */\n  color: #112233;\n}\n")
-	assertStylelintHasRules(t, "css_disable_bypass", resBypass, "goru/no-comments", "goru/no-raw-colors")
+	resBypass := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  /* stylelint-disable-next-line color-no-hex */\n  color: #112233;\n}\n")
+	assertStylelintHasRules(t, "css_disable_bypass", resBypass, "goru/no-comments", "color-no-hex")
 
 	resHex := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: #fff;\n}\n")
-	assertStylelintHasRules(t, "css_hex", resHex, "goru/no-raw-colors")
+	assertStylelintHasRules(t, "css_hex", resHex, "color-no-hex")
 
 	resRGB := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: rgb(10 20 30);\n}\n")
 	assertStylelintHasRules(t, "css_rgb", resRGB, "goru/no-raw-colors")

@@ -281,7 +281,7 @@ func TestTier2_WebLint_RawColorsAllowedInTokensCSSRejectedElsewhere(t *testing.T
 	assertStylelintPasses(t, "raw_colors_in_tokens_css", resTokens)
 
 	resChatHex := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: #112233;\n}\n")
-	assertStylelintHasRules(t, "raw_hex_in_chat_css", resChatHex, "goru/no-raw-colors")
+	assertStylelintHasRules(t, "raw_hex_in_chat_css", resChatHex, "color-no-hex")
 
 	resChatHSL := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: hsl(210deg 50% 40%);\n}\n")
 	assertStylelintHasRules(t, "raw_hsl_in_chat_css", resChatHSL, "goru/no-raw-colors")
