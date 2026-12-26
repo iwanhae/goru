@@ -218,7 +218,7 @@ func TestTier2_WebLint_CSSExact400LinesPasses401LinesFails(t *testing.T) {
 
 func TestTier2_WebLint_RawColorsAllowedInTokensCSSRejectedElsewhere(t *testing.T) {
 	t.Parallel()
-	paletteCSS := ":root {\n  --probe-bg: #112233;\n  --probe-fg: #fff;\n  --probe-overlay: rgb(0 0 0 / 50%);\n  --probe-accent: hsl(210deg 50% 40%);\n}\n"
+	paletteCSS := ":root {\n  --probe-bg: #123;\n  --probe-fg: #fff;\n  --probe-overlay: rgb(0 0 0 / 50%);\n  --probe-accent: hsl(210deg 50% 40%);\n}\n"
 	resTokens := runStylelintStdin(t, "src/styles/tokens.css", paletteCSS)
 	assertStylelintPasses(t, "raw_colors_in_tokens_css", resTokens)
 
