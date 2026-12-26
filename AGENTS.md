@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidelines and principles for working in this repository. For project overview, configuration, layout, and usage, treat `README.md` as the single source of truth (SSoT).
+Guidelines and principles for working in this repository. For project overview, configuration, layout, and usage, treat `README.md` as the single source of truth (SSoT); for the layers, data flow, and conventions a lint cannot check, see `ARCHITECTURE.md`, and for every enforceable rule, the lint messages (`make lint`).
 
 ## Core Principles
 
@@ -20,8 +20,6 @@ Guidelines and principles for working in this repository. For project overview, 
 
 - The Go backend uses only the standard library (zero external Go dependencies in `go.mod`).
 
-See `ARCHITECTURE.md` for the layers, data flow, and conventions a lint cannot check, and the lint messages (`make lint`) for every enforceable rule.
-
 ## Commands
 
 Prefer the `make` targets below over invoking `go` or `npm` commands directly.
@@ -29,7 +27,7 @@ Prefer the `make` targets below over invoking `go` or `npm` commands directly.
 - `make build` — Build `web/` and compile `./goru`.
 - `make run` — Build `web/` and run `go run .`.
 - `make test` — Build `web/`, run the web unit tests (`node --test`), and run `go test -race`.
-- `make lint` — Check formatting and module tidiness, then run `go vet`, `golangci-lint`, `gorulint`, and the web `tsc`/`eslint`/`stylelint` checks. Requires `golangci-lint` v2 on `PATH`.
-- `make dist-check` — Build `web/` and fail if `internal/server/web/dist` changed (run it before committing changes under `web/`).
+- `make lint` — Check formatting and module tidiness, then run `golangci-lint` (which includes `go vet`), `gorulint`, and the web `tsc`/`eslint`/`stylelint` checks. Requires `golangci-lint` v2 on `PATH`.
+- `make dist-check` — Build `web/` and fail if the embedded bundle is stale or has untracked output (run it before committing changes under `web/`).
 - `make dev-web` — Start the Vite dev server with HMR.
 - `go test -tags=e2e ./e2e/...` — Run the opaque-box end-to-end suite against the compiled binary (needs `rg`, `gofmt`, `golangci-lint`, and `web/node_modules`; the first-run default-address test is skipped when port 8080 is busy).

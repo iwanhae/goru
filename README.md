@@ -23,13 +23,13 @@ tools/gorulint/          # Custom Go linter enforcing the layer DAG and reposito
 e2e/                     # Opaque-box end-to-end suite (go test -tags=e2e ./e2e/...)
 web/src/
   api/client.ts          # The only module that calls fetch
-  state/                 # Pure TypeScript: types, timeline reducer (node --test), storage access
+  state/                 # Pure TypeScript: types, timeline reducer (node --test), errors.ts, workspace.ts, storage access
   hooks/                 # useTheme, useWorkspace, useChatStream
-  components/            # React components (at most 12 props each)
+  components/            # React components (at most 12 props each) plus component-only hooks (usePopoverDismiss, useTicker, useCopyFeedback)
   styles/                # Design tokens plus one stylesheet per UI surface
 ```
 
-Dependencies point strictly downward: on the backend `main.go` is the composition root that wires every layer, `server -> runtime -> {agent, store, llm, tool}`, with `agent -> {llm, tool}` and `store`/`tool` importing only `llm`; on the frontend `state <- api/client.ts <- hooks <- App.tsx` plus `state <- components <- App.tsx` (hooks and components are siblings). `tools/gorulint` fails `make lint` on any violation; see `ARCHITECTURE.md` for the layer rules and the full list of quality gates.
+Dependencies point strictly downward: on the backend `main.go` is the composition root that wires every layer, `server -> runtime -> {agent, store, llm, tool}`, with `agent -> {llm, tool}` and `store`/`tool` importing only `llm`; on the frontend `state <- api/client.ts <- hooks <- App.tsx` plus `state <- components <- App.tsx` (hooks and components are siblings, so hooks used only by components live in `components/`). `tools/gorulint` fails `make lint` on any violation; see `ARCHITECTURE.md` for the layer rules and the full list of quality gates.
 
 ## Built-in Tools
 
@@ -68,9 +68,9 @@ Open the URL Vite prints (by default `http://localhost:5173`); opening `http://l
 ### Quality Checks
 
 ```bash
-make lint                        # gofmt, go mod tidy, go vet, golangci-lint, gorulint, tsc, eslint, stylelint
+make lint                        # gofmt, go mod tidy, golangci-lint (incl. go vet), gorulint, tsc, eslint, stylelint
 make test                        # web unit tests (node --test) + go test -race
-make dist-check                  # fail when internal/server/web/dist is stale relative to web/
+make dist-check                  # fail when internal/server/web/dist is stale or has untracked build output
 go test -tags=e2e ./e2e/...      # end-to-end suite against the compiled binary
 ```
 
@@ -208,7 +208,7 @@ All endpoints are JSON. Request bodies are capped at 1 MiB (`413`), trailing dat
 - `POST /api/sessions` — Create a new session (optional `{"model": "..."}`); returns the session detail, including `context_window` and `context_window_default`
 - `GET /api/sessions/{id}` — Retrieve session metadata, message history, compaction checkpoints, and active `context_window`
 - `PATCH /api/sessions/{id}` — Update session `title` or `model`
-- `DELETE /api/sessions/{id}` — Cancel and delete a session from disk (the session stays listed with `500` if the file cannot be removed)
+- `DELETE /api/sessions/{id}` — Delete a session from disk, then drop it from the list and cancel its run; a failed deletion returns `500` and leaves the session listed and its running turn untouched
 - `POST /api/sessions/{id}/chat` — SSE (`text/event-stream`) chat streaming; the user message is persisted before the stream opens, so persistence failures surface as a plain `500`
 - `POST /api/sessions/{id}/compact` — Manually compact a session (optional `{"instructions": "..."}`); a manual compaction never splits a turn: once the transcript exceeds `keep_recent_tokens` the most recent turn is kept verbatim, a shorter session is summarized in full
 - `POST /api/sessions/{id}/cancel` — Cancel the running agent loop and child commands; `cancelled` is `false` when nothing was running. A cancelled turn ends with a terminal `error` event whose text contains `context canceled`; the web UI treats that as a stop and shows no error
