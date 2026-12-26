@@ -1,4 +1,4 @@
-import { isValidElement, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
+import { isValidElement, memo, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
@@ -26,7 +26,11 @@ function extractLanguage(node: ReactNode): string {
   return match ? match[1] : '';
 }
 
-function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
+interface CodeBlockProps {
+  children?: ReactNode;
+}
+
+function CodeBlock({ children }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
   const lang = extractLanguage(children);
   const rawText = extractText(children).replace(/\n$/, '');
@@ -64,30 +68,32 @@ interface MarkdownViewProps {
   content: string;
 }
 
-export function MarkdownView({ content }: MarkdownViewProps) {
+const MARKDOWN_COMPONENTS = {
+  pre: CodeBlock,
+  table: ({ children }: { children?: ReactNode }) => (
+    <div className="md-table">
+      <div className="md-table-scroll">
+        <table>{children}</table>
+      </div>
+    </div>
+  ),
+  a: ({ href, children }: { href?: string; children?: ReactNode }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  ),
+};
+
+export const MarkdownView = memo(function MarkdownView({ content }: MarkdownViewProps) {
   return (
     <div className="markdown">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHighlight]}
-        components={{
-          pre: CodeBlock,
-          table: ({ children }) => (
-            <div className="md-table">
-              <div className="md-table-scroll">
-                <table>{children}</table>
-              </div>
-            </div>
-          ),
-          a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer">
-              {children}
-            </a>
-          ),
-        }}
+        components={MARKDOWN_COMPONENTS}
       >
         {content}
       </ReactMarkdown>
     </div>
   );
-}
+});

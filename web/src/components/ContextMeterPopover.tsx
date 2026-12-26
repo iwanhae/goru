@@ -31,8 +31,22 @@ export function ContextMeterPopover({
 }: ContextMeterPopoverProps) {
   const [ctxInput, setCtxInput] = useState(() => String(context.window));
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
+
+  const close = () => {
+    triggerRef.current?.focus();
+    onOpenChange(false);
+  };
+
+  const saveCustomWindow = () => {
+    const n = Number(ctxInput);
+    if (Number.isFinite(n) && n > 0) {
+      context.onSaveWindow(n);
+      close();
+    }
+  };
 
   useEffect(() => {
     setCtxInput(String(context.window));
@@ -51,6 +65,7 @@ export function ContextMeterPopover({
     const handleKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
+        triggerRef.current?.focus();
         onOpenChangeRef.current(false);
       }
     };
@@ -71,6 +86,7 @@ export function ContextMeterPopover({
   return (
     <div className="popover-anchor" ref={anchorRef}>
       <button
+        ref={triggerRef}
         type="button"
         className={`composer-pill ctx-pill${context.isDefault ? ' is-default' : ''}${open ? ' open' : ''}`}
         aria-haspopup="dialog"
@@ -124,7 +140,7 @@ export function ContextMeterPopover({
                   onClick={() => {
                     setCtxInput(String(preset));
                     context.onSaveWindow(preset);
-                    onOpenChange(false);
+                    close();
                   }}
                 >
                   {formatTokensCompact(preset)}
@@ -132,31 +148,30 @@ export function ContextMeterPopover({
               ))}
             </div>
 
-            <form
-              className="ctx-custom-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                const n = Number(ctxInput);
-                if (Number.isFinite(n) && n > 0) {
-                  context.onSaveWindow(n);
-                  onOpenChange(false);
-                }
-              }}
-            >
+            <div className="ctx-custom-form">
               <input
                 type="number"
-                min={1024}
-                step={1024}
+                min={1}
+                step={1}
                 value={ctxInput}
                 onChange={(e) => setCtxInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter') return;
+                  e.preventDefault();
+                  saveCustomWindow();
+                }}
                 placeholder="e.g. 65536"
                 aria-label="Custom context window size"
               />
-              <button type="submit" className="ctx-save-btn" disabled={context.saving}>
+              <button
+                type="button"
+                className="ctx-save-btn"
+                disabled={context.saving}
+                onClick={saveCustomWindow}
+              >
                 Save
               </button>
-            </form>
+            </div>
 
             <div className="popover-divider" />
 
@@ -165,7 +180,7 @@ export function ContextMeterPopover({
               className="popover-action-btn"
               disabled={streaming || !context.canCompact}
               onClick={() => {
-                onOpenChange(false);
+                close();
                 context.onCompact();
               }}
             >

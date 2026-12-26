@@ -8,15 +8,20 @@ export interface ModelOption {
   discovered?: boolean;
 }
 
+export interface DiscoveryError {
+  provider: string;
+  error: string;
+}
+
 export interface Config {
-  model: string;
-  default_model?: string;
+  default_model: string;
   base_url: string;
   workdir: string;
   home_dir?: string;
   tools: string[];
   max_steps: number;
   models?: ModelOption[];
+  discovery_errors?: DiscoveryError[];
 }
 
 export interface SessionSummary {

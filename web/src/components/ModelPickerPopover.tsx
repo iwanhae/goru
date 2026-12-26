@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, RefreshCw } from 'lucide-react';
 import { formatTokensCompact } from '../state/timeline';
-import type { ModelOption } from '../state/types';
+import type { DiscoveryError, ModelOption } from '../state/types';
 
 export interface ModelPickerProps {
   models: ModelOption[];
@@ -9,6 +9,7 @@ export interface ModelPickerProps {
   refreshing: boolean;
   onChange: (modelId: string) => void;
   onRefresh: () => void;
+  discoveryErrors: DiscoveryError[];
 }
 
 interface ModelPickerPopoverProps {
@@ -28,8 +29,14 @@ export function ModelPickerPopover({
 }: ModelPickerPopoverProps) {
   const [query, setQuery] = useState('');
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
+
+  const close = () => {
+    triggerRef.current?.focus();
+    onOpenChange(false);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -44,6 +51,7 @@ export function ModelPickerPopover({
     const handleKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
+        triggerRef.current?.focus();
         onOpenChangeRef.current(false);
       }
     };
@@ -91,10 +99,11 @@ export function ModelPickerPopover({
   return (
     <div className="popover-anchor" ref={anchorRef}>
       <button
+        ref={triggerRef}
         type="button"
         className={`composer-pill${open ? ' open' : ''}`}
         disabled={disabled}
-        aria-haspopup="listbox"
+        aria-haspopup="dialog"
         aria-expanded={open}
         title={`Model: ${model.activeModel || 'None'}`}
         onClick={() => {
@@ -130,10 +139,33 @@ export function ModelPickerPopover({
               type="text"
               className="popover-search"
               placeholder="Filter models..."
+              aria-label="Filter models"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                const first = filteredModels[0];
+                if (first) {
+                  model.onChange(first.id);
+                  close();
+                }
+              }}
               autoFocus
             />
+          )}
+
+          {model.discoveryErrors.length > 0 && (
+            <div className="model-popover-errors" role="alert">
+              {model.discoveryErrors.map((failure) => (
+                <div key={failure.provider} className="model-popover-error">
+                  <AlertTriangle size={12} />
+                  <span>
+                    <strong>{failure.provider}</strong>: {failure.error}
+                  </span>
+                </div>
+              ))}
+            </div>
           )}
 
           <div className="model-popover-list" role="listbox">
@@ -158,7 +190,7 @@ export function ModelPickerPopover({
                         className={`model-option-btn${selected ? ' selected' : ''}`}
                         onClick={() => {
                           model.onChange(m.id);
-                          onOpenChange(false);
+                          close();
                         }}
                       >
                         <span className="model-option-main">

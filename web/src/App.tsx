@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PanelLeft } from 'lucide-react';
 import { ChatTimeline } from './components/ChatTimeline';
 import { Composer } from './components/Composer';
@@ -9,6 +9,10 @@ import { useTheme } from './hooks/useTheme';
 import { useWorkspace } from './hooks/useWorkspace';
 import { readSidebarWidth, writeSidebarWidth } from './state/storage';
 import type { GlobalExpandState, SessionDetail } from './state/types';
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => window.innerWidth > 720);
@@ -24,6 +28,7 @@ export default function App() {
 
   const { themeMode, cycleTheme } = useTheme();
   const chat = useChatStream();
+  const { appendError, streaming, items, runStatus, contextTokens } = chat;
 
   const workspace = useWorkspace({
     onSessionLoaded: (detail: SessionDetail) => {
@@ -36,12 +41,39 @@ export default function App() {
       setGlobalExpand({ version: 0, open: false });
       setResetScrollKey((k) => k + 1);
     },
-    onError: chat.appendError,
+    onError: appendError,
     onMobileCloseSidebar: () => setSidebarOpen(false),
-    onFocusInput: () => textareaRef.current?.focus(),
   });
+  const {
+    config,
+    sessions,
+    sessionId,
+    activeModel,
+    modelOptions,
+    discoveryErrors,
+    refreshingModels,
+    contextWindow,
+    contextWindowDefault,
+    savingCtxWindow,
+    initError,
+    busy,
+    ensureSession,
+    applyContextWindow,
+    refreshModels,
+    changeModel,
+    saveContextWindow,
+    refreshSessions,
+    openSession,
+    startNewSession,
+    renameSession,
+    deleteSession,
+  } = workspace;
 
-  const { refreshSessions } = workspace;
+  const locked = streaming || busy;
+
+  useEffect(() => {
+    textareaRef.current?.focus();
+  }, [resetScrollKey]);
 
   const finishTurn = useCallback(async () => {
     await refreshSessions();
@@ -60,16 +92,8 @@ export default function App() {
     }));
   }, []);
 
-  const keyCancelRef = useRef({
-    streaming: chat.streaming,
-    sessionId: workspace.sessionId,
-    cancel: chat.cancel,
-  });
-  keyCancelRef.current = {
-    streaming: chat.streaming,
-    sessionId: workspace.sessionId,
-    cancel: chat.cancel,
-  };
+  const keyCancelRef = useRef({ streaming, sessionId, cancel: chat.cancel });
+  keyCancelRef.current = { streaming, sessionId, cancel: chat.cancel };
 
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
@@ -79,14 +103,13 @@ export default function App() {
         return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
-        const key = e.key.toLowerCase();
-        if (key === 'o') {
+        if (e.code === 'KeyO') {
           e.preventDefault();
           setGlobalExpand((prev) => ({
             version: prev.version + 1,
             open: !prev.open,
           }));
-        } else if (key === 'b') {
+        } else if (e.code === 'KeyB') {
           e.preventDefault();
           setSidebarOpen((prev) => !prev);
         }
@@ -97,7 +120,7 @@ export default function App() {
   }, []);
 
   const handleSubmit = () => {
-    if (chat.streaming) return;
+    if (locked) return;
     const text = input.trim();
     if (!text) return;
     setInput('');
@@ -105,16 +128,68 @@ export default function App() {
       textareaRef.current.style.height = 'auto';
     }
     void chat.send(text, {
-      sessionId: workspace.sessionId,
-      maxSteps: workspace.config?.max_steps ?? 0,
-      ensureSession: workspace.ensureSession,
+      sessionId,
+      maxSteps: config?.max_steps ?? 0,
+      ensureSession,
       onBeforeSend: () => setResetScrollKey((k) => k + 1),
-      onContextWindow: workspace.applyContextWindow,
+      onContextWindow: applyContextWindow,
       onComplete: finishTurn,
     });
   };
 
-  const hasToolItems = chat.items.some((it) => it.kind === 'tool');
+  const hasToolItems = items.some((it) => it.kind === 'tool');
+
+  const sidebarProps = useMemo(
+    () => ({
+      layout: {
+        open: sidebarOpen,
+        width: sidebarWidth,
+        onWidthChange: handleSidebarWidthChange,
+        onClose: () => setSidebarOpen(false),
+      },
+      sessions: {
+        items: sessions,
+        activeId: sessionId,
+        disabled: locked,
+        onSelect: (id: string) => {
+          void openSession(id).catch((err: unknown) => {
+            appendError(errorMessage(err));
+          });
+        },
+        onCreate: () => {
+          void startNewSession(config?.default_model || undefined).catch((err: unknown) => {
+            appendError(errorMessage(err));
+          });
+        },
+        onRename: renameSession,
+        onDelete: (id: string) => void deleteSession(id),
+      },
+      env: {
+        workdir: config?.workdir || '',
+        tools: config?.tools || [],
+      },
+      theme: {
+        mode: themeMode,
+        onCycle: cycleTheme,
+      },
+    }),
+    [
+      appendError,
+      config,
+      cycleTheme,
+      deleteSession,
+      handleSidebarWidthChange,
+      locked,
+      openSession,
+      renameSession,
+      sessionId,
+      sessions,
+      sidebarOpen,
+      sidebarWidth,
+      startNewSession,
+      themeMode,
+    ],
+  );
 
   const renderComposer = (variant: 'centered' | 'docked') => (
     <Composer
@@ -123,72 +198,40 @@ export default function App() {
         input,
         onInputChange: setInput,
         onSubmit: handleSubmit,
-        onCancel: () => void chat.cancel(workspace.sessionId),
+        onCancel: () => void chat.cancel(sessionId),
         textareaRef,
       }}
       model={{
-        models: workspace.modelOptions,
-        activeModel: workspace.activeModel,
-        refreshing: workspace.refreshingModels,
-        onChange: (id) => void workspace.changeModel(id),
-        onRefresh: () => void workspace.refreshModels(),
+        models: modelOptions,
+        activeModel,
+        refreshing: refreshingModels,
+        onChange: (id) => void changeModel(id),
+        onRefresh: () => void refreshModels(),
+        discoveryErrors,
       }}
       context={{
-        tokens: chat.contextTokens,
-        window: workspace.contextWindow,
-        isDefault: workspace.contextWindowDefault,
-        saving: workspace.savingCtxWindow,
-        canCompact: Boolean(workspace.sessionId) && chat.items.length > 0,
-        onSaveWindow: (val) => void workspace.saveContextWindow(val),
-        onCompact: () => void chat.compact(workspace.sessionId, undefined, finishTurn),
+        tokens: contextTokens,
+        window: contextWindow,
+        isDefault: contextWindowDefault,
+        saving: savingCtxWindow,
+        canCompact: Boolean(sessionId) && items.length > 0,
+        onSaveWindow: (val) => void saveContextWindow(val),
+        onCompact: () => void chat.compact(sessionId, undefined, finishTurn),
       }}
       tools={{
         hasToolItems,
         expanded: globalExpand.open,
         onToggleAll: toggleAllTools,
       }}
-      streaming={chat.streaming}
-      runStatus={chat.runStatus}
+      streaming={streaming}
+      disabled={busy}
+      runStatus={runStatus}
     />
   );
 
   return (
     <div className="app">
-      <SessionSidebar
-        layout={{
-          open: sidebarOpen,
-          width: sidebarWidth,
-          onWidthChange: handleSidebarWidthChange,
-          onClose: () => setSidebarOpen(false),
-        }}
-        sessions={{
-          items: workspace.sessions,
-          activeId: workspace.sessionId,
-          disabled: chat.streaming,
-          onSelect: (id) => {
-            void workspace.openSession(id).catch((err) => {
-              chat.appendError(err instanceof Error ? err.message : String(err));
-            });
-          },
-          onCreate: () => {
-            void workspace
-              .startNewSession(workspace.config?.default_model || workspace.config?.model || undefined)
-              .catch((err) => {
-                chat.appendError(err instanceof Error ? err.message : String(err));
-              });
-          },
-          onRename: workspace.renameSession,
-          onDelete: (id) => void workspace.deleteSession(id),
-        }}
-        env={{
-          workdir: workspace.config?.workdir || '',
-          tools: workspace.config?.tools || [],
-        }}
-        theme={{
-          mode: themeMode,
-          onCycle: cycleTheme,
-        }}
-      />
+      <SessionSidebar {...sidebarProps} />
 
       <div className="main-column">
         {!sidebarOpen && (
@@ -203,15 +246,20 @@ export default function App() {
           </button>
         )}
 
-        {workspace.initError && <div className="init-error-banner">{workspace.initError}</div>}
+        {initError && (
+          <div className="init-error-banner" role="alert">
+            {initError}
+          </div>
+        )}
 
-        {chat.items.length === 0 ? (
+        {items.length === 0 ? (
           <EmptyState>{renderComposer('centered')}</EmptyState>
         ) : (
           <>
             <ChatTimeline
-              items={chat.items}
-              runStatus={chat.runStatus}
+              key={sessionId ?? 'new'}
+              items={items}
+              runStatus={runStatus}
               globalExpand={globalExpand}
               resetScrollKey={resetScrollKey}
             />

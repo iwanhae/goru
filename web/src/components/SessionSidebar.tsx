@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Monitor, Moon, PanelLeftClose, Pencil, Plus, Sun, Trash2 } from 'lucide-react';
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../state/storage';
 import type { SessionSummary, ThemeMode } from '../state/types';
@@ -47,7 +47,12 @@ function shortenPath(p: string): string {
   return `…/${parts.slice(-2).join('/')}`;
 }
 
-export function SessionSidebar({ layout, sessions, env, theme }: SessionSidebarProps) {
+export const SessionSidebar = memo(function SessionSidebar({
+  layout,
+  sessions,
+  env,
+  theme,
+}: SessionSidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -156,13 +161,25 @@ export function SessionSidebar({ layout, sessions, env, theme }: SessionSidebarP
               const active = sess.id === sessions.activeId;
               const isEditing = sess.id === editingId;
               const displayTitle = sess.title || 'New session';
+              const selectSession = () => {
+                if (!sessions.disabled && !active && !isEditing) {
+                  sessions.onSelect(sess.id);
+                }
+              };
               return (
                 <div
                   key={sess.id}
                   className={`session-item${active ? ' active' : ''}${sessions.disabled ? ' disabled' : ''}`}
-                  onClick={() => {
-                    if (!sessions.disabled && !active && !isEditing) {
-                      sessions.onSelect(sess.id);
+                  role="button"
+                  tabIndex={isEditing ? -1 : 0}
+                  aria-current={active ? 'true' : undefined}
+                  aria-disabled={sessions.disabled || undefined}
+                  onClick={selectSession}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      selectSession();
                     }
                   }}
                 >
@@ -278,4 +295,4 @@ export function SessionSidebar({ layout, sessions, env, theme }: SessionSidebarP
       </aside>
     </>
   );
-}
+});

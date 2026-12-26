@@ -21,19 +21,10 @@ export function readLastSessionId(): string | null {
   }
 }
 
-export function persistActiveSessionId(id: string | null): void {
-  if (id) {
-    window.history.replaceState(null, '', `#session=${id}`);
-    try {
-      localStorage.setItem(LAST_SESSION_KEY, id);
-    } catch {
-      return;
-    }
-    return;
-  }
-  window.history.replaceState(null, '', window.location.pathname + window.location.search);
+export function persistActiveSessionId(id: string): void {
+  window.history.replaceState(null, '', `#session=${id}`);
   try {
-    localStorage.removeItem(LAST_SESSION_KEY);
+    localStorage.setItem(LAST_SESSION_KEY, id);
   } catch {
     return;
   }

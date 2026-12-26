@@ -64,9 +64,12 @@ export async function deleteSession(sessionId: string): Promise<void> {
 }
 
 export async function cancelSession(sessionId: string): Promise<void> {
-  await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, {
     method: 'POST',
   });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: failed to cancel the run`);
+  }
 }
 
 export async function compactSession(
@@ -105,11 +108,13 @@ export async function streamChat(
   sessionId: string,
   message: string,
   onEvent: (ev: AgentEvent) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message }),
+    signal,
   });
 
   if (!res.ok) {
@@ -123,6 +128,7 @@ export async function streamChat(
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let finished = false;
 
   const dispatchBlock = (block: string) => {
     const dataLines: string[] = [];
@@ -135,27 +141,42 @@ export async function streamChat(
     if (dataLines.length === 0) return;
     const payload = dataLines.join('\n').trim();
     if (!payload) return;
-    onEvent(JSON.parse(payload) as AgentEvent);
+    let event: AgentEvent;
+    try {
+      event = JSON.parse(payload) as AgentEvent;
+    } catch {
+      throw new Error(`Malformed server event: ${payload.slice(0, 200)}`);
+    }
+    if (event.type === 'done' || event.type === 'error') finished = true;
+    onEvent(event);
   };
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
 
-    let sepIndex = buffer.search(/\r?\n\r?\n/);
-    while (sepIndex !== -1) {
-      const sepMatch = buffer.slice(sepIndex).match(/^\r?\n\r?\n/);
-      const sepLen = sepMatch ? sepMatch[0].length : 2;
-      const block = buffer.slice(0, sepIndex);
-      buffer = buffer.slice(sepIndex + sepLen);
-      dispatchBlock(block);
-      sepIndex = buffer.search(/\r?\n\r?\n/);
+      let sepIndex = buffer.search(/\r?\n\r?\n/);
+      while (sepIndex !== -1) {
+        const sepMatch = buffer.slice(sepIndex).match(/^\r?\n\r?\n/);
+        const sepLen = sepMatch ? sepMatch[0].length : 2;
+        const block = buffer.slice(0, sepIndex);
+        buffer = buffer.slice(sepIndex + sepLen);
+        dispatchBlock(block);
+        sepIndex = buffer.search(/\r?\n\r?\n/);
+      }
     }
+
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      dispatchBlock(buffer);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
   }
 
-  buffer += decoder.decode();
-  if (buffer.trim()) {
-    dispatchBlock(buffer);
+  if (!finished) {
+    throw new Error('Stream closed before the run finished');
   }
 }

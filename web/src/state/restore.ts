@@ -18,8 +18,16 @@ export function compactionEntryToItem(entry: CompactionEntry, id: string): Compa
   };
 }
 
-export function extractLatestUsageTokens(messages: StoredMessage[]): number {
-  for (let i = messages.length - 1; i >= 0; i--) {
+export function extractLatestUsageTokens(
+  messages: StoredMessage[],
+  compactions: CompactionEntry[] = [],
+): number {
+  let start = 0;
+  const latest = compactions[compactions.length - 1];
+  if (latest && typeof latest.at_message_index === 'number') {
+    start = Math.max(0, Math.min(messages.length, latest.at_message_index));
+  }
+  for (let i = messages.length - 1; i >= start; i--) {
     const u = messages[i].usage;
     if (!u) continue;
     const total = u.total_tokens || (u.prompt_tokens || 0) + (u.completion_tokens || 0);
@@ -28,13 +36,14 @@ export function extractLatestUsageTokens(messages: StoredMessage[]): number {
   return 0;
 }
 
+let restoreSeq = 1;
+
 export function messagesToTimeline(
   messages: StoredMessage[],
   compactions: CompactionEntry[] = [],
   now: number = Date.now(),
 ): TimelineItem[] {
-  let seq = 1;
-  const makeRestoreId = (prefix: string): string => `${prefix}-r-${seq++}`;
+  const makeRestoreId = (prefix: string): string => `${prefix}-r-${restoreSeq++}`;
   const items: TimelineItem[] = [];
   const toolByCallId = new Map<string, ToolItem>();
   const cmpByIndex = new Map<number, CompactionEntry[]>();
@@ -73,7 +82,6 @@ export function messagesToTimeline(
           text: msg.reasoning,
           active: false,
           startedAt,
-          endedAt: startedAt,
         });
       }
       if (msg.content) {

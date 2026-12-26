@@ -37,6 +37,12 @@
   color: var(--fg-secondary);
 }
 
+.status-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .status-step {
   color: var(--fg-accent);
   font-weight: 525;

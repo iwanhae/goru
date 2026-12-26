@@ -1,19 +1,15 @@
 import { ChevronRight, Minimize2 } from 'lucide-react';
 import { MarkdownView } from './MarkdownView';
+import { formatTokensCompact } from '../state/timeline';
 import type { CompactionItem } from '../state/types';
-
-function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
-}
 
 interface CompactionCardProps {
   item: CompactionItem;
 }
 
 export function CompactionCard({ item }: CompactionCardProps) {
-  const tokenLabel = item.tokensBefore > 0 ? `${formatTokens(item.tokensBefore)} tok before` : '';
+  const tokenLabel =
+    item.tokensBefore > 0 ? `${formatTokensCompact(item.tokensBefore)} tok before` : '';
 
   return (
     <details className="compaction-card">

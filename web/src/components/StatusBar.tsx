@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { RunStatus } from '../state/types';
 
 interface StatusBarProps {
   status: RunStatus;
 }
 
-export function StatusBar({ status }: StatusBarProps) {
+export const StatusBar = memo(function StatusBar({ status }: StatusBarProps) {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -24,16 +24,20 @@ export function StatusBar({ status }: StatusBarProps) {
         : 'Thinking';
 
   return (
-    <div className="status-bar" role="status" aria-live="polite">
+    <div className="status-bar">
       <span className="loading-dots" aria-hidden="true">
         <span />
         <span />
         <span />
       </span>
-      <span className="status-step">{stepLabel}</span>
-      <span className="status-sep">·</span>
-      <span className="status-phase">{phaseLabel}</span>
-      <span className="status-elapsed">{elapsed}s</span>
+      <span className="status-live" role="status" aria-live="polite">
+        <span className="status-step">{stepLabel}</span>
+        <span className="status-sep">·</span>
+        <span>{phaseLabel}</span>
+      </span>
+      <span className="status-elapsed" aria-hidden="true">
+        {elapsed}s
+      </span>
     </div>
   );
-}
+});

@@ -26,6 +26,7 @@ export interface ComposerProps {
   context: ContextMeterProps;
   tools: ComposerToolsProps;
   streaming: boolean;
+  disabled: boolean;
   runStatus: RunStatus | null;
 }
 
@@ -36,6 +37,7 @@ export function Composer({
   context,
   tools,
   streaming,
+  disabled,
   runStatus,
 }: ComposerProps) {
   const [openPopover, setOpenPopover] = useState<'model' | 'context' | null>(null);
@@ -43,9 +45,11 @@ export function Composer({
   const popoverPlacement = variant === 'docked' ? 'above' : 'below';
   const hasInput = draft.input.trim().length > 0;
 
+  const locked = streaming || disabled;
+
   const handleFormSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (streaming || !hasInput) return;
+    if (locked || !hasInput) return;
     draft.onSubmit();
   };
 
@@ -55,7 +59,7 @@ export function Composer({
         return;
       }
       e.preventDefault();
-      if (!streaming && hasInput) {
+      if (!locked && hasInput) {
         draft.onSubmit();
       }
     }
@@ -71,7 +75,8 @@ export function Composer({
           className="composer-textarea"
           rows={1}
           value={draft.input}
-          disabled={streaming}
+          disabled={locked}
+          aria-label="Message"
           placeholder="Ask goru to inspect, edit, or run something..."
           onChange={(e) => {
             draft.onInputChange(e.target.value);
@@ -89,7 +94,7 @@ export function Composer({
                 setOpenPopover((prev) => (next ? 'model' : prev === 'model' ? null : prev))
               }
               placement={popoverPlacement}
-              disabled={streaming}
+              disabled={locked}
               model={model}
             />
 
@@ -99,7 +104,7 @@ export function Composer({
                 setOpenPopover((prev) => (next ? 'context' : prev === 'context' ? null : prev))
               }
               placement={popoverPlacement}
-              streaming={streaming}
+              streaming={locked}
               context={context}
             />
           </div>
@@ -133,7 +138,7 @@ export function Composer({
               <button
                 type="submit"
                 className={`composer-send-btn${hasInput ? ' active' : ''}`}
-                disabled={!hasInput}
+                disabled={!hasInput || disabled}
                 title="Send (Enter)"
                 aria-label="Send message"
               >

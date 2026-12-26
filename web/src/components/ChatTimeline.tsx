@@ -107,7 +107,7 @@ export function ChatTimeline({
                 return <CompactionCard key={item.id} item={item} />;
               case 'error':
                 return (
-                  <div key={item.id} className="msg-error">
+                  <div key={item.id} className="msg-error" role="alert">
                     {item.text}
                   </div>
                 );

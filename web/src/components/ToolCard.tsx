@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { diffLines } from 'diff';
 import {
   ChevronRight,
@@ -119,7 +119,7 @@ function buildDiffLines(oldText: string, newText: string): DiffLine[] {
   return lines;
 }
 
-export function ToolCard({ item, globalExpand }: ToolCardProps) {
+export const ToolCard = memo(function ToolCard({ item, globalExpand }: ToolCardProps) {
   const [open, setOpen] = useState(false);
   const [showRawArgs, setShowRawArgs] = useState(false);
 
@@ -229,4 +229,4 @@ export function ToolCard({ item, globalExpand }: ToolCardProps) {
       </div>
     </details>
   );
-}
+});

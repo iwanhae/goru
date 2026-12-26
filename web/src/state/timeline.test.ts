@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_CONTEXT_WINDOW,
+  INTERRUPTED_TOOL_NOTE,
   MAX_LIVE_TOOL_OUTPUT,
   appendCompactionEntry,
   appendErrorMessage,
@@ -16,7 +17,7 @@ import {
   reduceAgentEvent,
   setRunStatus,
 } from './timeline.ts';
-import type { CompactionEntry, StoredMessage } from './types.ts';
+import type { AgentEvent, CompactionEntry, StoredMessage } from './types.ts';
 
 test('createInitialTimelineState and append helpers maintain immutability and monotonic IDs', () => {
   const s0 = createInitialTimelineState();
@@ -145,7 +146,7 @@ test('reasoning_delta and assistant_delta handle empty chunks, streaming appends
   });
 });
 
-test('finalizeStream is a reference no-op when idle and preserves running tools and runStatus', () => {
+test('finalizeStream is a reference no-op when idle, keeps runStatus, and interrupts running tools', () => {
   const initial = createInitialTimelineState();
   assert.equal(finalizeStream(initial, 500), initial);
 
@@ -171,13 +172,33 @@ test('finalizeStream is a reference no-op when idle and preserves running tools 
 
   const toolItem = finalized.items.find((it) => it.kind === 'tool');
   assert.ok(toolItem && toolItem.kind === 'tool');
-  assert.equal(toolItem.status, 'running');
+  assert.equal(toolItem.status, 'error');
+  assert.equal(toolItem.output, INTERRUPTED_TOOL_NOTE);
 
   const asstItem = finalized.items.find((it) => it.kind === 'assistant');
   assert.ok(asstItem && asstItem.kind === 'assistant');
   assert.equal(asstItem.streaming, false);
 
   assert.equal(finalizeStream(finalized, 400), finalized);
+});
+
+test('finalizeStream keeps captured output when it interrupts a running tool', () => {
+  let state = createInitialTimelineState();
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_call', tool_call_id: 'c9', tool_name: 'bash', arguments: '{}' },
+    { now: 10 },
+  ).state;
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_output_delta', tool_call_id: 'c9', output: 'partial output' },
+    { now: 11 },
+  ).state;
+  const finalized = finalizeStream(state, 12);
+  const toolItem = finalized.items.find((it) => it.kind === 'tool');
+  assert.ok(toolItem && toolItem.kind === 'tool');
+  assert.equal(toolItem.status, 'error');
+  assert.equal(toolItem.output, `partial output\n${INTERRUPTED_TOOL_NOTE}`);
 });
 
 test('tool_call, tool_output_delta (50KB tail cap + unknown/prototype keys), and tool_result', () => {
@@ -412,6 +433,15 @@ test('compactionEntryToItem and extractLatestUsageTokens handle defaults and bac
   ];
   assert.equal(extractLatestUsageTokens(msgs), 150);
   assert.equal(extractLatestUsageTokens([{ role: 'user', content: 'hi' }]), 0);
+  const compacted: CompactionEntry[] = [
+    { id: 'c1', trigger: 'auto', first_kept_index: 2, at_message_index: 2, tokens_before: 150, summary: 's' },
+  ];
+  assert.equal(extractLatestUsageTokens(msgs, compacted), 0);
+  const afterCompaction: StoredMessage[] = [
+    ...msgs,
+    { role: 'assistant', content: 'fresh', usage: { total_tokens: 40 } },
+  ];
+  assert.equal(extractLatestUsageTokens(afterCompaction, compacted), 40);
 });
 
 test('messagesToTimeline and createTimelineFromSession restore order, clamping, orphans, determinism, and unique IDs', () => {
@@ -479,7 +509,10 @@ test('messagesToTimeline and createTimelineFromSession restore order, clamping, 
 
   const first = messagesToTimeline(messages, compactions, 9999);
   const second = messagesToTimeline(messages, compactions, 9999);
-  assert.deepEqual(first, second);
+  const withoutIds = (items: typeof first) => items.map((it) => ({ ...it, id: '' }));
+  assert.deepEqual(withoutIds(first), withoutIds(second));
+  const firstIds = new Set(first.map((it) => it.id));
+  assert.equal(second.filter((it) => firstIds.has(it.id)).length, 0);
 
   assert.deepEqual(
     first.map((it) => it.kind),
@@ -491,7 +524,7 @@ test('messagesToTimeline and createTimelineFromSession restore order, clamping, 
   if (thinking.kind === 'thinking') {
     assert.equal(thinking.active, false);
     assert.equal(thinking.startedAt, 9999);
-    assert.equal(thinking.endedAt, 9999);
+    assert.equal(thinking.endedAt, undefined);
   }
 
   const matchedTool = first[5];
@@ -514,10 +547,155 @@ test('messagesToTimeline and createTimelineFromSession restore order, clamping, 
   }
 
   const restoredState = createTimelineFromSession(messages, compactions, 9999);
-  assert.equal(restoredState.contextTokens, 3456);
+  assert.equal(restoredState.contextTokens, 0);
   const afterLive = appendUserMessage(restoredState, 'follow up', 10, 10000);
   const ids = afterLive.items.map((it) => it.id);
   assert.equal(new Set(ids).size, ids.length);
+  assert.ok(restoredState.items.every((it) => it.id.includes('-r-')));
+  assert.ok(afterLive.items.filter((it) => !it.id.includes('-r-')).length > 0);
+});
+
+test('events applied to a restored timeline ignore stale call ids and keep ids unique', () => {
+  const messages: StoredMessage[] = [
+    { role: 'user', content: 'earlier' },
+    {
+      role: 'assistant',
+      tool_calls: [{ id: 'tc-1', name: 'read', arguments: '{}' }],
+    },
+    { role: 'tool', tool_call_id: 'tc-1', tool_name: 'read', content: 'old output' },
+  ];
+  let state = createTimelineFromSession(messages, [], 1000);
+  const before = state;
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_output_delta', tool_call_id: 'tc-1', output: 'late delta' },
+    { now: 1001 },
+  ).state;
+  assert.equal(state, before);
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_result', tool_call_id: 'tc-1', output: 'late result' },
+    { now: 1002 },
+  ).state;
+  assert.equal(state, before);
+
+  state = appendUserMessage(state, 'continue', 0, 1010);
+  state = reduceAgentEvent(state, { type: 'step_start', step: 1, max_steps: 4 }, { now: 1011 }).state;
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_call', tool_call_id: 'tc-2', tool_name: 'bash', arguments: '{}' },
+    { now: 1012 },
+  ).state;
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_output_delta', tool_call_id: 'tc-2', output: 'live' },
+    { now: 1013 },
+  ).state;
+  const ids = state.items.map((it) => it.id);
+  assert.equal(new Set(ids).size, ids.length);
+  const liveTool = state.items.find((it) => it.kind === 'tool' && it.toolCallId === 'tc-2');
+  assert.ok(liveTool && liveTool.kind === 'tool' && liveTool.output === 'live');
+});
+
+test('tool_result without output, unknown call ids, and step_start max_steps fallback', () => {
+  let state = createInitialTimelineState();
+  const idle = state;
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_result', tool_call_id: 'missing', output: 'ignored' },
+    { now: 1 },
+  ).state;
+  assert.equal(state, idle);
+
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_call', tool_call_id: 'c1', tool_name: 'read', arguments: '{}' },
+    { now: 2 },
+  ).state;
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_result', tool_call_id: 'c1', is_error: true, duration_ms: 3 },
+    { now: 3 },
+  ).state;
+  const toolItem = state.items.find((it) => it.kind === 'tool');
+  assert.ok(toolItem && toolItem.kind === 'tool');
+  assert.equal(toolItem.output, '');
+  assert.equal(toolItem.status, 'error');
+  assert.equal(toolItem.durationMs, 3);
+
+  const nextTurn = appendUserMessage(createInitialTimelineState(), 'go', 7, 100);
+  const withMax = reduceAgentEvent(nextTurn, { type: 'step_start', step: 1, max_steps: 7 }, { now: 101 }).state;
+  assert.equal(withMax.runStatus?.maxSteps, 7);
+  const withoutMax = reduceAgentEvent(
+    appendUserMessage(withMax, 'again', 0, 200),
+    { type: 'step_start', step: 1 },
+    { now: 201, defaultMaxSteps: 0 },
+  ).state;
+  assert.equal(withoutMax.runStatus?.maxSteps, 0);
+  assert.equal(withoutMax.runStatus?.startedAt, 200);
+});
+
+test('assistant_delta closes an active thinking block and appends to the active assistant block', () => {
+  let state = createInitialTimelineState();
+  state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'plan' }, { now: 1 }).state;
+  state = reduceAgentEvent(state, { type: 'assistant_delta', text: 'Hello' }, { now: 2 }).state;
+  state = reduceAgentEvent(state, { type: 'assistant_delta', text: ' world' }, { now: 3 }).state;
+  assert.equal(state.activeThinkingId, null);
+  assert.equal(
+    state.items.map((it) => it.kind).join(','),
+    'thinking,assistant',
+  );
+  const thinking = state.items[0];
+  const assistant = state.items[1];
+  assert.ok(thinking.kind === 'thinking' && !thinking.active && thinking.endedAt === 2);
+  assert.ok(assistant.kind === 'assistant' && assistant.text === 'Hello world' && assistant.streaming);
+  assert.equal(state.activeAssistantId, assistant.id);
+});
+
+test('live reducer output matches the restored timeline for the same turn', () => {
+  const events: AgentEvent[] = [
+    { type: 'step_start', step: 1, max_steps: 0 },
+    { type: 'reasoning_delta', text: 'thinking...' },
+    { type: 'assistant_delta', text: 'answer' },
+    {
+      type: 'tool_call',
+      tool_call_id: 'tc-1',
+      tool_name: 'read',
+      arguments: '{"path":"a.go"}',
+    },
+    { type: 'tool_output_delta', tool_call_id: 'tc-1', output: 'file ' },
+    { type: 'tool_output_delta', tool_call_id: 'tc-1', output: 'content' },
+    { type: 'tool_result', tool_call_id: 'tc-1', output: 'file content', duration_ms: 19 },
+    { type: 'usage', usage: { total_tokens: 3456 }, context_tokens: 3456 },
+    { type: 'done' },
+  ];
+  let live = createInitialTimelineState();
+  for (const event of events) {
+    live = reduceAgentEvent(live, event, { now: 50 }).state;
+  }
+  const stored: StoredMessage[] = [
+    {
+      role: 'assistant',
+      reasoning: 'thinking...',
+      content: 'answer',
+      tool_calls: [{ id: 'tc-1', name: 'read', arguments: '{"path":"a.go"}' }],
+      usage: { total_tokens: 3456 },
+    },
+    { role: 'tool', tool_call_id: 'tc-1', tool_name: 'read', content: 'file content', duration_ms: 19 },
+  ];
+  const restored = createTimelineFromSession(stored, [], 50);
+  assert.equal(live.contextTokens, restored.contextTokens);
+  assert.equal(
+    live.items.map((it) => it.kind).join(','),
+    restored.items.map((it) => it.kind).join(','),
+  );
+  const liveTool = live.items.find((it) => it.kind === 'tool');
+  const restoredTool = restored.items.find((it) => it.kind === 'tool');
+  assert.ok(liveTool && restoredTool && liveTool.kind === 'tool' && restoredTool.kind === 'tool');
+  assert.equal(liveTool.output, restoredTool.output);
+  assert.equal(liveTool.status, restoredTool.status);
+  assert.equal(liveTool.durationMs, restoredTool.durationMs);
+  assert.equal(liveTool.arguments, restoredTool.arguments);
 });
 
 test('formatTokensCompact formats raw, k, and M values accurately', () => {
@@ -528,4 +706,6 @@ test('formatTokensCompact formats raw, k, and M values accurately', () => {
   assert.equal(formatTokensCompact(128000), '128k');
   assert.equal(formatTokensCompact(1_000_000), '1M');
   assert.equal(formatTokensCompact(1_250_000), '1.3M');
+  assert.equal(formatTokensCompact(999_949), '999.9k');
+  assert.equal(formatTokensCompact(999_999), '1M');
 });

@@ -70,7 +70,7 @@ export function createTimelineFromSession(
   return {
     ...createInitialTimelineState(),
     items: messagesToTimeline(messages, compactions, now),
-    contextTokens: extractLatestUsageTokens(messages),
+    contextTokens: extractLatestUsageTokens(messages, compactions),
   };
 }
 
@@ -110,9 +110,12 @@ export function setRunStatus(state: TimelineState, runStatus: RunStatus | null):
   return { ...state, runStatus };
 }
 
+export const INTERRUPTED_TOOL_NOTE = '[Stream ended before the tool reported a result]';
+
 export function finalizeStream(state: TimelineState, now: number = Date.now()): TimelineState {
   const { activeThinkingId, activeAssistantId } = state;
-  if (!activeThinkingId && !activeAssistantId) return state;
+  const hasRunningTool = state.items.some((it) => it.kind === 'tool' && it.status === 'running');
+  if (!activeThinkingId && !activeAssistantId && !hasRunningTool) return state;
 
   const items = state.items.map((it) => {
     if (it.kind === 'thinking' && it.id === activeThinkingId && it.active) {
@@ -120,6 +123,13 @@ export function finalizeStream(state: TimelineState, now: number = Date.now()): 
     }
     if (it.kind === 'assistant' && it.id === activeAssistantId && it.streaming) {
       return { ...it, streaming: false };
+    }
+    if (it.kind === 'tool' && it.status === 'running') {
+      return {
+        ...it,
+        status: 'error' as const,
+        output: it.output ? `${it.output}\n${INTERRUPTED_TOOL_NOTE}` : INTERRUPTED_TOOL_NOTE,
+      };
     }
     return it;
   });
@@ -340,12 +350,12 @@ export function reduceAgentEvent(
 }
 
 export function formatTokensCompact(n: number): string {
-  if (n >= 1_000_000) {
-    const val = n / 1_000_000;
+  if (n >= 999_950) {
+    const val = Math.round(n / 100_000) / 10;
     return `${Number.isInteger(val) ? val : val.toFixed(1)}M`;
   }
   if (n >= 1000) {
-    const val = n / 1000;
+    const val = Math.round(n / 100) / 10;
     return `${Number.isInteger(val) ? val : val.toFixed(1)}k`;
   }
   return String(n);
