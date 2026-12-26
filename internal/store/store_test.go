@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -32,7 +33,7 @@ func TestStoreOpenAndEnsureConfig(t *testing.T) {
 	if !created {
 		t.Fatalf("expected created=true on first EnsureConfig")
 	}
-	if cfg.Server.Addr != ":8080" || cfg.Providers["ollama"].BaseURL != "http://localhost:11434/v1" {
+	if cfg.Server.Addr != "127.0.0.1:8080" || cfg.Providers["ollama"].BaseURL != "http://localhost:11434/v1" {
 		t.Fatalf("unexpected default config: %+v", cfg)
 	}
 	if !cfg.Providers["ollama"].AutoDiscover {
@@ -346,6 +347,85 @@ func TestSessionCompactionRoundTrip(t *testing.T) {
 	}
 	if !got.Timestamp.Equal(cmp.Timestamp) {
 		t.Fatalf("timestamp mismatch: got=%v want=%v", got.Timestamp, cmp.Timestamp)
+	}
+}
+
+func TestLoadSessionStopsAtTornRecordInTheMiddle(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(SessionMeta{ID: "cccc3333", Title: "torn"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendMessages("cccc3333",
+		MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}},
+		MessageEntry{Message: llm.Message{Role: llm.RoleAssistant, Content: "second"}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(st.SessionsDir(), "cccc3333.jsonl")
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"type":"message","message":{"role":"user","content":"tor`)
+	_, _ = f.WriteString(`{"type":"message","message":{"role":"user","content":"after"}}` + "\n")
+	_ = f.Close()
+
+	loaded, err := st.LoadSession("cccc3333")
+	if err != nil {
+		t.Fatalf("expected records before the torn line to load, got %v", err)
+	}
+	if loaded.Meta.Title != "torn" || len(loaded.Messages) != 2 || loaded.Messages[1].Content != "second" {
+		t.Fatalf("unexpected recovered session: %+v", loaded)
+	}
+	list, err := st.ListSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ID != "cccc3333" {
+		t.Fatalf("expected the session to stay listed, got %+v", list)
+	}
+}
+
+func TestUpdateModelContextWindowKeepsExternalEdits(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := st.EnsureConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewConfigManager(st.ConfigPath(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	edited := cfg
+	edited.Models = map[string]ModelConfig{"external": {Provider: "ollama", Model: "external-model"}}
+	raw, err := json.Marshal(edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.ConfigPath(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(st.ConfigPath(), future, future); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.UpdateModelContextWindow("external", 32000); err != nil {
+		t.Fatalf("UpdateModelContextWindow: %v", err)
+	}
+	reloaded, err := st.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mc := reloaded.Models["external"]; mc.ContextWindow != 32000 || mc.Model != "external-model" {
+		t.Fatalf("expected the external edit and the update to coexist, got %+v", reloaded.Models)
 	}
 }
 

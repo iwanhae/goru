@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	defaultServerAddr               = ":8080"
+	defaultServerAddr               = "127.0.0.1:8080"
 	defaultBashTimeoutSec           = 120
 	defaultBashMaxTimeoutSec        = 600
 	defaultSpillRetentionDays       = 7
@@ -327,6 +327,10 @@ func writeConfigAtomic(path string, cfg Config) error {
 		cleanup()
 		return fmt.Errorf("chmod temp config: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("sync temp config: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("close temp config: %w", err)
@@ -365,44 +369,53 @@ func NewConfigManager(path string, initial Config) (*ConfigManager, error) {
 }
 
 func (m *ConfigManager) Current() Config {
+	cfg, _ := m.current()
+	return cfg
+}
+
+func (m *ConfigManager) current() (Config, uint64) {
 	info, err := os.Stat(m.path)
 	if err == nil {
 		m.mu.RLock()
 		unchanged := info.ModTime().Equal(m.modTime) && info.Size() == m.size
 		if unchanged {
-			cfg := cloneConfig(m.cfg)
-			m.mu.RUnlock()
-			return cfg
+			defer m.mu.RUnlock()
+			return cloneConfig(m.cfg), m.gen
 		}
 		m.mu.RUnlock()
 
 		m.mu.Lock()
 		defer m.mu.Unlock()
 
-		if info.ModTime().Equal(m.modTime) && info.Size() == m.size {
-			return cloneConfig(m.cfg)
-		}
-		m.modTime = info.ModTime()
-		m.size = info.Size()
-
-		nextCfg, loadErr := loadConfigFile(m.path)
-		if loadErr != nil {
-			log.Printf("config reload failed (keeping previous config): %v", loadErr)
-			return cloneConfig(m.cfg)
-		}
-		if nextCfg.Server.Addr != m.initialAddr {
-			log.Printf("config reloaded: server.addr changed (%q -> %q); restart required to apply new listen address", m.initialAddr, nextCfg.Server.Addr)
-		} else {
-			log.Printf("config reloaded from %s", m.path)
-		}
-		m.cfg = nextCfg
-		m.gen++
-		return cloneConfig(m.cfg)
+		m.reloadIfChanged()
+		return cloneConfig(m.cfg), m.gen
 	}
 
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return cloneConfig(m.cfg)
+	return cloneConfig(m.cfg), m.gen
+}
+
+func (m *ConfigManager) reloadIfChanged() {
+	info, err := os.Stat(m.path)
+	if err != nil || (info.ModTime().Equal(m.modTime) && info.Size() == m.size) {
+		return
+	}
+	m.modTime = info.ModTime()
+	m.size = info.Size()
+
+	nextCfg, loadErr := loadConfigFile(m.path)
+	if loadErr != nil {
+		log.Printf("config reload failed (keeping previous config): %v", loadErr)
+		return
+	}
+	if nextCfg.Server.Addr != m.initialAddr {
+		log.Printf("config reloaded: server.addr changed (%q -> %q); restart required to apply new listen address", m.initialAddr, nextCfg.Server.Addr)
+	} else {
+		log.Printf("config reloaded from %s", m.path)
+	}
+	m.cfg = nextCfg
+	m.gen++
 }
 
 func (m *ConfigManager) Generation() uint64 {
@@ -412,11 +425,7 @@ func (m *ConfigManager) Generation() uint64 {
 }
 
 func (m *ConfigManager) CurrentWithGeneration() (Config, uint64) {
-	cfg := m.Current()
-	m.mu.RLock()
-	gen := m.gen
-	m.mu.RUnlock()
-	return cfg, gen
+	return m.current()
 }
 
 func (m *ConfigManager) UpdateModelContextWindow(modelKey string, contextWindow int) (Config, error) {
@@ -431,6 +440,7 @@ func (m *ConfigManager) UpdateModelContextWindow(modelKey string, contextWindow 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.reloadIfChanged()
 	cfg := cloneConfig(m.cfg)
 	if cfg.Models == nil {
 		cfg.Models = map[string]ModelConfig{}

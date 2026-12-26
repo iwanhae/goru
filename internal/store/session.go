@@ -245,11 +245,8 @@ func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, err
 		if len(trimmed) > 0 {
 			var rec jsonlRecord
 			if err := json.Unmarshal(trimmed, &rec); err != nil {
-				if errors.Is(readErr, io.EOF) {
-					log.Printf("warning: ignoring truncated trailing line in session %s (line %d): %v", id, lineNo, err)
-					break
-				}
-				return nil, fmt.Errorf("parse session %s line %d: %w", id, lineNo, err)
+				log.Printf("warning: stopping session %s at corrupt record on line %d; loaded %d messages before it: %v", id, lineNo, msgCount, err)
+				break
 			}
 			switch rec.Type {
 			case "meta":
