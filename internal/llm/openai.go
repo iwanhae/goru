@@ -233,7 +233,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 		return ChatResponse{}, fmt.Errorf("openai provider: HTTP %d: %s", resp.StatusCode, snippet)
 	}
 
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	ct := strings.ToLower(p.redact(resp.Header.Get("Content-Type")))
 	if strings.Contains(ct, "application/json") {
 		return p.decodeJSONResponse(resp.Body, onDelta)
 	}
@@ -244,12 +244,12 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 func (p *OpenAIProvider) decodeJSONResponse(r io.Reader, onDelta func(StreamDelta)) (ChatResponse, error) {
 	respBody, err := io.ReadAll(io.LimitReader(r, 10<<20))
 	if err != nil {
-		return ChatResponse{}, fmt.Errorf("openai provider: read response: %w", err)
+		return ChatResponse{}, fmt.Errorf("openai provider: read response: %w", p.redactErr(err))
 	}
 
 	var parsed openAIChatResponse
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return ChatResponse{}, fmt.Errorf("openai provider: decode response: %w", err)
+		return ChatResponse{}, fmt.Errorf("openai provider: decode response: %w", p.redactErr(err))
 	}
 	if parsed.Error != nil && parsed.Error.Message != "" {
 		return ChatResponse{}, fmt.Errorf("openai provider: API error: %s", p.redact(parsed.Error.Message))
@@ -343,7 +343,7 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
 
 	var parsed openAIModelsResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 10<<20)).Decode(&parsed); err != nil {
-		return nil, fmt.Errorf("openai provider: decode models response: %w", err)
+		return nil, fmt.Errorf("openai provider: decode models response: %w", p.redactErr(err))
 	}
 
 	seen := make(map[string]struct{}, len(parsed.Data))

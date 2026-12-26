@@ -153,7 +153,7 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 
 		var chunk openAIStreamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return ChatResponse{}, fmt.Errorf("openai provider: decode stream chunk: %w", err)
+			return ChatResponse{}, fmt.Errorf("openai provider: decode stream chunk: %w", p.redactErr(err))
 		}
 		if chunk.Error != nil && chunk.Error.Message != "" {
 			return ChatResponse{}, fmt.Errorf("openai provider: API error: %s", p.redact(chunk.Error.Message))
@@ -206,7 +206,7 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 		if idle != nil && idle.TimedOut() {
 			return ChatResponse{}, fmt.Errorf("openai provider: stream idle timeout after %s", p.chunkIdleTimeout)
 		}
-		return ChatResponse{}, fmt.Errorf("openai provider: read stream: %w", err)
+		return ChatResponse{}, fmt.Errorf("openai provider: read stream: %w", p.redactErr(err))
 	}
 	if err := ctx.Err(); err != nil {
 		return ChatResponse{}, fmt.Errorf("openai provider: %w", err)

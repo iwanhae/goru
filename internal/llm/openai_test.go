@@ -297,35 +297,207 @@ func TestIsContextOverflowError(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type errReader struct {
+	err error
+}
+
+func (r errReader) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+func servedBody(text string) io.ReadCloser {
+	return io.NopCloser(strings.NewReader(text))
+}
+
+func failingBody(text string, err error) io.ReadCloser {
+	return io.NopCloser(io.MultiReader(strings.NewReader(text), errReader{err}))
+}
+
+func upstream(status int, contentType string, body io.ReadCloser) roundTripFunc {
+	return func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: status,
+			Header:     http.Header{"Content-Type": {contentType}},
+			Body:       body,
+		}, nil
+	}
+}
+
+func failingTransport(err error) roundTripFunc {
+	return func(*http.Request) (*http.Response, error) {
+		return nil, err
+	}
+}
+
 func TestOpenAIProviderRedactsAPIKeyInUpstreamErrors(t *testing.T) {
 	const secret = "sk-test-SECRETVALUE123"
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/models" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			writeBody(t, w, `{"error":{"message":"Incorrect API key provided: `+r.Header.Get("Authorization")+`"}}`)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		writeBody(t, w, "data: {\"error\":{\"message\":\"token "+secret+" rejected\"}}\n\n")
-	}))
-	defer ts.Close()
-
-	p := NewOpenAIProvider(OpenAIConfig{BaseURL: ts.URL + "/v1", APIKey: secret})
-	_, chatErr := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
-	if chatErr == nil || strings.Contains(chatErr.Error(), secret) || !strings.Contains(chatErr.Error(), "***") {
-		t.Fatalf("expected the stream error to redact the key, got %v", chatErr)
+	bodyReadErr := errors.New("upstream body read failed for " + secret)
+	transportErr := errors.New("dial refused, credential " + secret + " unknown")
+	chat := func(p *OpenAIProvider) error {
+		_, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
+		return err
 	}
-	_, listErr := p.ListModels(context.Background())
-	if listErr == nil || strings.Contains(listErr.Error(), secret) || !strings.Contains(listErr.Error(), "***") {
-		t.Fatalf("expected the HTTP error to redact the key, got %v", listErr)
+	listModels := func(p *OpenAIProvider) error {
+		_, err := p.ListModels(context.Background())
+		return err
+	}
+	unauthorized := `{"error":{"message":"Incorrect API key provided: ` + secret + `"}}`
+
+	cases := []struct {
+		name         string
+		call         func(*OpenAIProvider) error
+		roundTrip    roundTripFunc
+		wantMarker   string
+		wantRedacted bool
+		wantErrIs    error
+	}{
+		{
+			name:         "request failed",
+			call:         chat,
+			roundTrip:    failingTransport(transportErr),
+			wantMarker:   "request failed",
+			wantRedacted: true,
+			wantErrIs:    transportErr,
+		},
+		{
+			name:         "http status snippet",
+			call:         chat,
+			roundTrip:    upstream(http.StatusUnauthorized, "application/json", servedBody(unauthorized)),
+			wantMarker:   "HTTP 401",
+			wantRedacted: true,
+		},
+		{
+			name:         "http status body read failure",
+			call:         chat,
+			roundTrip:    upstream(http.StatusBadGateway, "text/plain", failingBody("upstream ", bodyReadErr)),
+			wantMarker:   "read body failed",
+			wantRedacted: true,
+			wantErrIs:    bodyReadErr,
+		},
+		{
+			name:         "sse api error",
+			call:         chat,
+			roundTrip:    upstream(http.StatusOK, "text/event-stream", servedBody("data: {\"error\":{\"message\":\"token "+secret+" rejected\"}}\n\n")),
+			wantMarker:   "API error",
+			wantRedacted: true,
+		},
+		{
+			name:       "sse chunk decode failure",
+			call:       chat,
+			roundTrip:  upstream(http.StatusOK, "text/event-stream", servedBody("data: {\"error\":{\"message\":"+secret+"}}\n\n")),
+			wantMarker: "decode stream chunk",
+		},
+		{
+			name:         "sse read failure",
+			call:         chat,
+			roundTrip:    upstream(http.StatusOK, "text/event-stream", failingBody("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n", bodyReadErr)),
+			wantMarker:   "read stream",
+			wantRedacted: true,
+			wantErrIs:    bodyReadErr,
+		},
+		{
+			name:         "json body read failure",
+			call:         chat,
+			roundTrip:    upstream(http.StatusOK, "application/json", failingBody(`{"choices":[`, bodyReadErr)),
+			wantMarker:   "read response",
+			wantRedacted: true,
+			wantErrIs:    bodyReadErr,
+		},
+		{
+			name:       "json decode failure",
+			call:       chat,
+			roundTrip:  upstream(http.StatusOK, "application/json", servedBody(`{"choices":[{"message":{"content":`+secret+`}}]}`)),
+			wantMarker: "decode response",
+		},
+		{
+			name:         "unexpected content type",
+			call:         chat,
+			roundTrip:    upstream(http.StatusOK, "text/html; key="+secret, servedBody("<html>Sign in</html>")),
+			wantMarker:   "unexpected response",
+			wantRedacted: true,
+		},
+		{
+			name:         "models request failed",
+			call:         listModels,
+			roundTrip:    failingTransport(transportErr),
+			wantMarker:   "list models failed",
+			wantRedacted: true,
+			wantErrIs:    transportErr,
+		},
+		{
+			name:         "models http status snippet",
+			call:         listModels,
+			roundTrip:    upstream(http.StatusUnauthorized, "application/json", servedBody(unauthorized)),
+			wantMarker:   "list models HTTP 401",
+			wantRedacted: true,
+		},
+		{
+			name:         "models http status body read failure",
+			call:         listModels,
+			roundTrip:    upstream(http.StatusBadGateway, "text/plain", failingBody("upstream ", bodyReadErr)),
+			wantMarker:   "read body failed",
+			wantRedacted: true,
+			wantErrIs:    bodyReadErr,
+		},
+		{
+			name:       "models decode failure",
+			call:       listModels,
+			roundTrip:  upstream(http.StatusOK, "application/json", servedBody(`{"data":[{"id":"gemma4:cloud"},{"id":`+secret+`}]}`)),
+			wantMarker: "decode models response",
+		},
+		{
+			name:         "models body read failure",
+			call:         listModels,
+			roundTrip:    upstream(http.StatusOK, "application/json", failingBody(`{"data":[{"id":"gemma4:cloud"},`, bodyReadErr)),
+			wantMarker:   "decode models response",
+			wantRedacted: true,
+			wantErrIs:    bodyReadErr,
+		},
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, ctxErr := p.Chat(ctx, ChatRequest{Model: "m"}, nil)
-	if !errors.Is(ctxErr, context.Canceled) {
-		t.Fatalf("redaction must preserve error unwrapping, got %v", ctxErr)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewOpenAIProvider(OpenAIConfig{
+				BaseURL:    "https://upstream.invalid/v1",
+				APIKey:     secret,
+				HTTPClient: &http.Client{Transport: tc.roundTrip},
+			})
+			err := tc.call(p)
+			if err == nil {
+				t.Fatal("expected an upstream error")
+			}
+			if !strings.Contains(err.Error(), tc.wantMarker) {
+				t.Fatalf("expected the %q error path, got %v", tc.wantMarker, err)
+			}
+			if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(secret)) {
+				t.Fatalf("error leaks the API key: %v", err)
+			}
+			if tc.wantRedacted && !strings.Contains(err.Error(), "***") {
+				t.Fatalf("expected the API key to be replaced, got %v", err)
+			}
+			if tc.wantErrIs != nil && !errors.Is(err, tc.wantErrIs) {
+				t.Fatalf("redaction must preserve error unwrapping, got %v", err)
+			}
+		})
+	}
+}
+
+func TestOpenAIProviderRedactionIgnoresShortKeys(t *testing.T) {
+	readErr := errors.New("token rejected for tok")
+	p := NewOpenAIProvider(OpenAIConfig{
+		BaseURL:    "https://upstream.invalid/v1",
+		APIKey:     "tok",
+		HTTPClient: &http.Client{Transport: upstream(http.StatusOK, "application/json", failingBody(`{"choices":[`, readErr))},
+	})
+	_, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
+	if !errors.Is(err, readErr) || !strings.Contains(err.Error(), "token rejected for tok") || strings.Contains(err.Error(), "***") {
+		t.Fatalf("short API keys must not be redacted, got %v", err)
 	}
 }
 
