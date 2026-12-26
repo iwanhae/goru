@@ -56,7 +56,6 @@ func TestBuildSystemPromptOverridesAndAddendum(t *testing.T) {
 	writeTestFile(t, filepath.Join(home, systemPromptFileName), "from SYSTEM.md")
 	writeTestFile(t, filepath.Join(home, appendPromptFileName), "from APPEND_SYSTEM.md")
 
-	// SYSTEM.md replaces default preamble, tools, and guidelines.
 	p1 := BuildSystemPrompt(PromptOptions{
 		HomeDir:            home,
 		Tools:              []string{"read", "bash"},
@@ -72,7 +71,6 @@ func TestBuildSystemPromptOverridesAndAddendum(t *testing.T) {
 		t.Fatalf("expected both addendum parts, got:\n%s", p1)
 	}
 
-	// Config custom prompt takes precedence over SYSTEM.md.
 	p2 := BuildSystemPrompt(PromptOptions{
 		HomeDir:            home,
 		CustomSystemPrompt: "from config system_prompt",
@@ -164,7 +162,6 @@ func TestBuildSystemPromptDiscoverySymlinkDedupAndSizeCap(t *testing.T) {
 	globalAgents := filepath.Join(goruHome, "AGENTS.md")
 	writeTestFile(t, globalAgents, "UNIQUE_SHARED_RULE")
 
-	// Symlink repo AGENTS.md to global AGENTS.md so canonicalPath matches.
 	if err := os.Symlink(globalAgents, filepath.Join(repo, "AGENTS.md")); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
@@ -177,7 +174,6 @@ func TestBuildSystemPromptDiscoverySymlinkDedupAndSizeCap(t *testing.T) {
 		t.Fatalf("expected symlinked instruction file to be deduplicated (count 1), got %d:\n%s", count, got)
 	}
 
-	// Oversized file should be skipped.
 	sub := filepath.Join(repo, "big")
 	oversized := strings.Repeat("a", maxInstructionFileBytes+10)
 	writeTestFile(t, filepath.Join(sub, "AGENTS.md"), oversized)

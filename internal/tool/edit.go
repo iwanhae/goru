@@ -14,7 +14,6 @@ type editTool struct {
 	workdir string
 }
 
-// NewEditTool creates a tool that performs exact string replacement inside a file.
 func NewEditTool(workdir string) Tool {
 	return &editTool{workdir: workdir}
 }

@@ -1,0 +1,215 @@
+.composer-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  padding: 24px 24px 14px;
+  background: linear-gradient(
+    to top,
+    var(--surface-base) 68%,
+    color-mix(in srgb, var(--surface-base) 82%, transparent) 85%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.composer-dock-inner {
+  max-width: var(--chat-max-width);
+  margin: 0 auto;
+  pointer-events: auto;
+}
+
+.composer-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fg-secondary);
+}
+
+.status-step {
+  color: var(--fg-accent);
+  font-weight: 525;
+}
+
+.status-sep {
+  color: var(--fg-tertiary);
+}
+
+.status-elapsed {
+  margin-left: auto;
+  color: var(--fg-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-island {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-composer);
+  border: 1px solid var(--border-l1);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-composer);
+  padding: 0 8px 8px;
+  transition: border-color 150ms ease;
+}
+
+.composer-island:focus-within {
+  border-color: var(--input-border-focus);
+}
+
+.composer-textarea {
+  width: 100%;
+  min-height: 60px;
+  max-height: 240px;
+  padding: 16px 10px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-primary);
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 425;
+  resize: none;
+  outline: none;
+}
+
+.composer-textarea::placeholder {
+  color: var(--fg-tertiary);
+}
+
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.composer-toolbar-left,
+.composer-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.popover-anchor {
+  position: relative;
+  min-width: 0;
+}
+
+.composer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  max-width: 220px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: 13px;
+  font-weight: 425;
+  line-height: 16px;
+  white-space: nowrap;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.composer-pill:disabled {
+  color: var(--fg-tertiary);
+  opacity: 0.55;
+}
+
+.composer-pill:hover:not(:disabled) {
+  background: var(--surface-l1-hover);
+  color: var(--fg-primary);
+}
+
+.composer-pill:active:not(:disabled),
+.composer-pill.open {
+  background: var(--surface-l2-active);
+  color: var(--fg-primary);
+}
+
+.composer-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-pill.ctx-pill {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-pill.ctx-pill.is-default {
+  color: var(--fg-warning);
+}
+
+.ctx-pct {
+  color: var(--fg-tertiary);
+}
+
+.composer-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--surface-l2-active);
+  color: var(--fg-tertiary);
+  transition: background-color 150ms ease, color 150ms ease;
+  flex-shrink: 0;
+}
+
+.composer-send-btn:disabled {
+  background: color-mix(in srgb, var(--surface-l2-active) 55%, transparent);
+  color: var(--fg-tertiary);
+}
+
+.composer-send-btn.active {
+  background: var(--accent-primary);
+  color: var(--fg-on-accent);
+}
+
+.composer-send-btn.active:hover {
+  background: var(--accent-primary-hover);
+}
+
+.composer-send-btn.active:active {
+  background: var(--accent-primary-active);
+}
+
+.composer-stop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--fg-primary);
+  color: var(--fg-invert);
+  transition: opacity 150ms ease;
+  flex-shrink: 0;
+}
+
+.composer-stop-btn:hover {
+  opacity: 0.85;
+}

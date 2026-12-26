@@ -1,0 +1,63 @@
+.app {
+  height: 100svh;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+  background: var(--surface-base);
+}
+
+.main-column {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-base);
+}
+
+.sidebar-reopen-btn {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 25;
+}
+
+.init-error-banner {
+  margin: 16px auto 0;
+  max-width: var(--chat-max-width);
+  width: calc(100% - 48px);
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--fg-danger-soft);
+  border: 1px solid var(--border-danger);
+  color: var(--fg-danger);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.empty-state {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 24px 8vh;
+  animation: fade-in 0.25s var(--ease-frame);
+}
+
+.empty-greeting {
+  margin: 0 0 28px;
+  font-size: 28px;
+  font-weight: 525;
+  line-height: 36px;
+  letter-spacing: -0.02em;
+  color: var(--fg-primary);
+  text-align: center;
+}
+
+.empty-composer-wrap {
+  width: 100%;
+  max-width: var(--composer-centered-max);
+}

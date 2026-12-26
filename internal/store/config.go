@@ -23,7 +23,6 @@ const (
 	DefaultCompactionKeepRecentToks = 20000
 )
 
-// Config represents the persistent config.json structure.
 type Config struct {
 	Version   int                       `json:"version"`
 	Server    ServerConfig              `json:"server"`
@@ -33,12 +32,10 @@ type Config struct {
 	Tools     ToolsConfig               `json:"tools"`
 }
 
-// ServerConfig configures the HTTP server.
 type ServerConfig struct {
 	Addr string `json:"addr"`
 }
 
-// CompactionConfig configures automatic and manual context compaction.
 type CompactionConfig struct {
 	Enabled          *bool  `json:"enabled,omitempty"`
 	ReserveTokens    int    `json:"reserve_tokens,omitempty"`
@@ -46,7 +43,6 @@ type CompactionConfig struct {
 	Model            string `json:"model,omitempty"`
 }
 
-// IsEnabled reports whether auto-compaction is enabled (defaults to true).
 func (c CompactionConfig) IsEnabled() bool {
 	if c.Enabled == nil {
 		return true
@@ -54,7 +50,6 @@ func (c CompactionConfig) IsEnabled() bool {
 	return *c.Enabled
 }
 
-// AgentConfig configures default agent behavior.
 type AgentConfig struct {
 	DefaultModel       string           `json:"default_model"`
 	MaxSteps           int              `json:"max_steps"`
@@ -63,7 +58,6 @@ type AgentConfig struct {
 	Compaction         CompactionConfig `json:"compaction,omitempty"`
 }
 
-// ProviderConfig configures an LLM provider endpoint.
 type ProviderConfig struct {
 	Type                string `json:"type"`
 	BaseURL             string `json:"base_url"`
@@ -73,7 +67,6 @@ type ProviderConfig struct {
 	ChunkIdleTimeoutSec int    `json:"chunk_idle_timeout_sec,omitempty"`
 }
 
-// ModelConfig defines a named model alias bound to a provider.
 type ModelConfig struct {
 	Provider      string `json:"provider"`
 	Model         string `json:"model"`
@@ -81,19 +74,16 @@ type ModelConfig struct {
 	ContextWindow int    `json:"context_window,omitempty"`
 }
 
-// ToolsConfig configures built-in tools.
 type ToolsConfig struct {
 	Bash BashToolConfig `json:"bash"`
 }
 
-// BashToolConfig configures bash execution timeouts and spill log retention.
 type BashToolConfig struct {
 	DefaultTimeoutSec  int `json:"default_timeout_sec"`
 	MaxTimeoutSec      int `json:"max_timeout_sec"`
 	SpillRetentionDays int `json:"spill_retention_days"`
 }
 
-// DefaultConfig returns the initial config.json written on first startup.
 func DefaultConfig() Config {
 	enabled := true
 	return Config{
@@ -129,7 +119,6 @@ func DefaultConfig() Config {
 	}
 }
 
-// NormalizeAndValidate fills default values and validates config invariants.
 func NormalizeAndValidate(cfg *Config) error {
 	if cfg.Version == 0 {
 		cfg.Version = 1
@@ -237,8 +226,6 @@ func NormalizeAndValidate(cfg *Config) error {
 	return nil
 }
 
-// ResolveAPIKey expands "$VAR" or "${VAR}" references via os.Getenv,
-// otherwise returning raw verbatim.
 func ResolveAPIKey(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if strings.HasPrefix(trimmed, "${") && strings.HasSuffix(trimmed, "}") && len(trimmed) > 3 {
@@ -274,9 +261,6 @@ func isEnvVarName(s string) bool {
 	return true
 }
 
-// EnsureConfig creates config.json with DefaultConfig() if missing,
-// then loads and validates the configuration.
-// It returns (cfg, created, err).
 func (s *Store) EnsureConfig() (Config, bool, error) {
 	cfgPath := s.ConfigPath()
 	_, err := os.Stat(cfgPath)
@@ -298,7 +282,6 @@ func (s *Store) EnsureConfig() (Config, bool, error) {
 	return cfg, true, nil
 }
 
-// LoadConfig reads, parses, normalizes, and validates config.json.
 func (s *Store) LoadConfig() (Config, error) {
 	return loadConfigFile(s.ConfigPath())
 }
@@ -355,7 +338,6 @@ func writeConfigAtomic(path string, cfg Config) error {
 	return nil
 }
 
-// ConfigManager watches config.json via stat checks and hot-reloads valid updates.
 type ConfigManager struct {
 	path        string
 	initialAddr string
@@ -367,7 +349,6 @@ type ConfigManager struct {
 	size    int64
 }
 
-// NewConfigManager creates a ConfigManager initialized with initial.
 func NewConfigManager(path string, initial Config) (*ConfigManager, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -383,8 +364,6 @@ func NewConfigManager(path string, initial Config) (*ConfigManager, error) {
 	}, nil
 }
 
-// Current returns the active Config, reloading from disk if the file changed.
-// On parse/validation error, it logs a warning and retains the previous valid Config.
 func (m *ConfigManager) Current() Config {
 	info, err := os.Stat(m.path)
 	if err == nil {
@@ -400,7 +379,6 @@ func (m *ConfigManager) Current() Config {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 
-		// Re-check under write lock.
 		if info.ModTime().Equal(m.modTime) && info.Size() == m.size {
 			return cloneConfig(m.cfg)
 		}
@@ -427,14 +405,12 @@ func (m *ConfigManager) Current() Config {
 	return cloneConfig(m.cfg)
 }
 
-// Generation returns the monotonically increasing reload generation counter.
 func (m *ConfigManager) Generation() uint64 {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.gen
 }
 
-// CurrentWithGeneration checks for reload and returns both Config and its generation.
 func (m *ConfigManager) CurrentWithGeneration() (Config, uint64) {
 	cfg := m.Current()
 	m.mu.RLock()
@@ -443,9 +419,6 @@ func (m *ConfigManager) CurrentWithGeneration() (Config, uint64) {
 	return cfg, gen
 }
 
-// UpdateModelContextWindow sets context_window for modelKey in config.json and persists it atomically.
-// If modelKey is in <provider>/<model> form for a known provider and not yet defined in models,
-// an explicit model entry is created.
 func (m *ConfigManager) UpdateModelContextWindow(modelKey string, contextWindow int) (Config, error) {
 	key := strings.TrimSpace(modelKey)
 	if key == "" {

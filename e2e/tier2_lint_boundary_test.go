@@ -1,0 +1,233 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTier2_GoLint_Exact600LinesPasses601LinesFails(t *testing.T) {
+	t.Parallel()
+	res600 := runGorulintFixture(t, map[string]string{
+		"internal/agent/exact600.go": generateGoLines("agent", 600),
+	})
+	assertGorulintPasses(t, "go_exact_600", res600)
+
+	res601 := runGorulintFixture(t, map[string]string{
+		"internal/agent/over601.go": generateGoLines("agent", 601),
+	})
+	assertGorulintRejects(t, "go_over_601", res601, "arch/max-file-lines")
+}
+
+func TestTier2_GoLint_TestFileOver600LinesAllowedButCommentsForbidden(t *testing.T) {
+	t.Parallel()
+	clean650 := generateGoLines("agent", 650)
+	resPass := runGorulintFixture(t, map[string]string{
+		"internal/agent/big_test.go": clean650,
+	})
+	assertGorulintPasses(t, "go_test_650_lines", resPass)
+
+	withComment := "package agent\n\n// test comment\n" + strings.Repeat("var _ = 0\n", 10)
+	resFail := runGorulintFixture(t, map[string]string{
+		"internal/agent/big_test.go": withComment,
+	})
+	assertGorulintRejects(t, "go_test_with_comment", resFail, "style/no-comments")
+}
+
+func TestTier2_GoLint_GoDirectiveAllowedSpaceAfterSlashesRejected(t *testing.T) {
+	t.Parallel()
+	resAllowed := runGorulintFixture(t, map[string]string{
+		"internal/agent/dir.go": "//go:build linux\n\npackage agent\n\nconst URL = \"https://example.com/*ok*/\"\n",
+	})
+	assertGorulintPasses(t, "go_directive_allowed", resAllowed)
+
+	resSpaced := runGorulintFixture(t, map[string]string{
+		"internal/agent/dir.go": "// go:build linux\n\npackage agent\n\nconst X = 1\n",
+	})
+	assertGorulintRejects(t, "go_directive_with_space", resSpaced, "style/no-comments")
+}
+
+func TestTier2_GoLint_APIKeyAllowedInStoreAndJSONDashAllowedInServer(t *testing.T) {
+	t.Parallel()
+	resPass := runGorulintFixture(t, map[string]string{
+		"internal/store/cfg.go":  "package store\n\ntype Provider struct {\n\tAPIKey string `json:\"api_key\"`\n}\n",
+		"internal/server/dto.go": "package server\n\ntype SafeDTO struct {\n\tAPIKey string `json:\"-\"`\n}\n",
+	})
+	assertGorulintPasses(t, "apikey_allowed_in_store_and_dash_in_server", resPass)
+
+	resFail := runGorulintFixture(t, map[string]string{
+		"internal/server/dto.go": "package server\n\ntype LeakDTO struct {\n\tAPIKey string `json:\"api_key,omitempty\"`\n}\n",
+	})
+	assertGorulintRejects(t, "apikey_omitempty_in_server", resFail, "security/no-apikey-json-leak")
+}
+
+func TestTier2_GoLint_LLMTestAllowsHTTPHandlerProdForbidsIt(t *testing.T) {
+	t.Parallel()
+	resPass := runGorulintFixture(t, map[string]string{
+		"internal/llm/client.go":      "package llm\n\nimport \"net/http\"\n\nvar _ = &http.Client{}\n",
+		"internal/llm/client_test.go": "package llm\n\nimport (\n\t\"net/http\"\n\t\"net/http/httptest\"\n\t\"testing\"\n)\n\nfunc TestMock(t *testing.T) {\n\tsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))\n\tsrv.Close()\n}\n",
+	})
+	assertGorulintPasses(t, "llm_test_http_handler_allowed", resPass)
+
+	resFail := runGorulintFixture(t, map[string]string{
+		"internal/llm/handler.go": "package llm\n\nimport \"net/http\"\n\nfunc Handle(w http.ResponseWriter, r *http.Request) {}\n",
+	})
+	assertGorulintRejects(t, "llm_prod_http_handler_rejected", resFail, "arch/no-http-in-core")
+}
+
+func TestTier2_GoLint_GolangciLintCatchesRealStaticBug(t *testing.T) {
+	t.Parallel()
+	repoRoot := findRepoRoot(t)
+	cfgPath := filepath.Join(repoRoot, ".golangci.yml")
+
+	badDir := t.TempDir()
+	writeFixtureFiles(t, badDir, map[string]string{
+		"go.mod": "module goruprobe\n\ngo 1.26\n",
+		"probe/bad.go": `package probe
+
+import (
+	"context"
+	"errors"
+	"net/http"
+)
+
+func fail() error {
+	return errors.New("boom")
+}
+
+func UncheckedErr() {
+	fail()
+}
+
+func SwallowErr(err error) error {
+	if err != nil {
+		return nil
+	}
+	return nil
+}
+
+func LeakBody(ctx context.Context, url string) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		return 0, err
+	}
+	return resp.StatusCode, nil
+}
+`,
+	})
+
+	badRes := runCmd(t, badDir, nil, "", 2*time.Minute, "golangci-lint", "run", "--config", cfgPath, "./...")
+	if badRes.ExitCode != 1 {
+		t.Fatalf("expected golangci-lint exit 1 on static bugs, got %d\noutput:\n%s", badRes.ExitCode, badRes.Combined)
+	}
+	for _, linter := range []string{"errcheck", "nilerr", "bodyclose"} {
+		if !strings.Contains(badRes.Combined, linter) {
+			t.Fatalf("expected golangci-lint output to report %q, got:\n%s", linter, badRes.Combined)
+		}
+	}
+
+	cleanDir := t.TempDir()
+	writeFixtureFiles(t, cleanDir, map[string]string{
+		"go.mod": "module goruprobe\n\ngo 1.26\n",
+		"probe/clean.go": `package probe
+
+func Add(a, b int) int {
+	return a + b
+}
+`,
+	})
+	cleanRes := runCmd(t, cleanDir, nil, "", 2*time.Minute, "golangci-lint", "run", "--config", cfgPath, "./...")
+	if cleanRes.ExitCode != 0 {
+		t.Fatalf("expected clean zero-comment exported func to pass golangci-lint, got exit %d:\n%s", cleanRes.ExitCode, cleanRes.Combined)
+	}
+}
+
+func TestTier2_WebLint_TSExact400LinesPasses401LinesFails(t *testing.T) {
+	t.Parallel()
+	res400, parsed400 := runESLintStdin(t, "src/state/exact.ts", generateTSLines(400))
+	assertESLintPasses(t, "ts_exact_400", res400, parsed400)
+
+	res401, parsed401 := runESLintStdin(t, "src/state/exact.ts", generateTSLines(401))
+	assertESLintHasRules(t, "ts_over_401", res401, parsed401, "goru/max-file-lines")
+}
+
+func TestTier2_WebLint_TSTestOver400LinesAllowedButCommentForbidden(t *testing.T) {
+	t.Parallel()
+	resPass, parsedPass := runESLintStdin(t, "src/state/big.test.ts", generateTSLines(450))
+	assertESLintPasses(t, "ts_test_450_lines", resPass, parsedPass)
+
+	resFail, parsedFail := runESLintStdin(t, "src/state/big.test.ts", "// test comment\nexport const x = 1;\n")
+	assertESLintHasRules(t, "ts_test_comment", resFail, parsedFail, "goru/no-comments")
+}
+
+func buildReactComponentWithNProps(n int) string {
+	var iface, params, refs []string
+	for i := 1; i <= n; i++ {
+		iface = append(iface, fmt.Sprintf("  p%d: string;", i))
+		params = append(params, fmt.Sprintf("p%d", i))
+		refs = append(refs, fmt.Sprintf("p%d", i))
+	}
+	return fmt.Sprintf(
+		"interface CardProps {\n%s\n}\nexport function Card({ %s }: CardProps) {\n  return <div>{[%s].join(',')}</div>;\n}\n",
+		strings.Join(iface, "\n"),
+		strings.Join(params, ", "),
+		strings.Join(refs, ", "),
+	)
+}
+
+func TestTier2_WebLint_Component12PropsPasses13PropsFails(t *testing.T) {
+	t.Parallel()
+	res12, parsed12 := runESLintStdin(t, "src/components/Card.tsx", buildReactComponentWithNProps(12))
+	assertESLintPasses(t, "component_12_props", res12, parsed12)
+
+	res13, parsed13 := runESLintStdin(t, "src/components/Card.tsx", buildReactComponentWithNProps(13))
+	assertESLintHasRules(t, "component_13_props", res13, parsed13, "goru/max-component-props")
+}
+
+func TestTier2_WebLint_FetchAllowedInAPIStorageAllowedInStorageTS(t *testing.T) {
+	t.Parallel()
+	resFetchOK, parsedFetchOK := runESLintStdin(t, "src/api/client.ts", "export const load = () => fetch('/api/config');\n")
+	assertESLintPasses(t, "fetch_in_api_client", resFetchOK, parsedFetchOK)
+
+	resFetchBad, parsedFetchBad := runESLintStdin(t, "src/state/probe.ts", "export const load = () => globalThis.fetch('/api/config');\n")
+	assertESLintHasRules(t, "fetch_in_state", resFetchBad, parsedFetchBad, "goru/no-direct-fetch")
+
+	resStoreOK, parsedStoreOK := runESLintStdin(t, "src/state/storage.ts", "export const readKey = () => localStorage.getItem('goru.theme');\n")
+	assertESLintPasses(t, "storage_in_storage_ts", resStoreOK, parsedStoreOK)
+
+	resStoreBad, parsedStoreBad := runESLintStdin(t, "src/App.tsx", "export function App() {\n  return <div>{window.localStorage.getItem('goru.theme')}</div>;\n}\n")
+	assertESLintHasRules(t, "storage_in_app_tsx", resStoreBad, parsedStoreBad, "goru/no-raw-storage")
+}
+
+func TestTier2_WebLint_CSSExact400LinesPasses401LinesFails(t *testing.T) {
+	t.Parallel()
+	res400 := runStylelintStdin(t, "src/styles/exact.css", generateCSSLines(400))
+	assertStylelintPasses(t, "css_exact_400", res400)
+
+	res401 := runStylelintStdin(t, "src/styles/exact.css", generateCSSLines(401))
+	assertStylelintHasRules(t, "css_over_401", res401, "goru/max-lines")
+}
+
+func TestTier2_WebLint_RawColorsAllowedInTokensCSSRejectedElsewhere(t *testing.T) {
+	t.Parallel()
+	paletteCSS := ":root {\n  --probe-bg: #112233;\n  --probe-fg: #fff;\n  --probe-overlay: rgb(0 0 0 / 50%);\n  --probe-accent: hsl(210deg 50% 40%);\n}\n"
+	resTokens := runStylelintStdin(t, "src/styles/tokens.css", paletteCSS)
+	assertStylelintPasses(t, "raw_colors_in_tokens_css", resTokens)
+
+	resChatHex := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: #112233;\n}\n")
+	assertStylelintHasRules(t, "raw_hex_in_chat_css", resChatHex, "goru/no-raw-colors")
+
+	resChatHSL := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: hsl(210deg 50% 40%);\n}\n")
+	assertStylelintHasRules(t, "raw_hsl_in_chat_css", resChatHSL, "goru/no-raw-colors")
+
+	resTokensComment := runStylelintStdin(t, "src/styles/tokens.css", "/* token note */\n:root {\n  --probe-fg: #fff;\n}\n")
+	assertStylelintHasRules(t, "comment_in_tokens_css", resTokensComment, "goru/no-comments")
+}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
-import type { ThinkingItem } from '../types';
+import type { ThinkingItem } from '../state/types';
 
 interface ThinkingCardProps {
   item: ThinkingItem;

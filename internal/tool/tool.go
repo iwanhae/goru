@@ -17,12 +17,10 @@ const (
 	DefaultMaxBytes = 50 * 1024
 )
 
-// OutputCallback receives incremental output chunks emitted while a tool runs.
 type OutputCallback func(chunk string)
 
 type outputCallbackKey struct{}
 
-// WithOutputCallback attaches an OutputCallback to ctx for streaming tool output.
 func WithOutputCallback(ctx context.Context, cb OutputCallback) context.Context {
 	if cb == nil {
 		return ctx
@@ -30,7 +28,6 @@ func WithOutputCallback(ctx context.Context, cb OutputCallback) context.Context 
 	return context.WithValue(ctx, outputCallbackKey{}, cb)
 }
 
-// EmitOutput delivers an incremental output chunk to the callback stored in ctx, if any.
 func EmitOutput(ctx context.Context, chunk string) {
 	if chunk == "" {
 		return
@@ -40,25 +37,21 @@ func EmitOutput(ctx context.Context, chunk string) {
 	}
 }
 
-// Result is the output returned by executing a tool.
 type Result struct {
 	Output  string
 	IsError bool
 }
 
-// Tool defines an executable agent tool.
 type Tool interface {
 	Spec() llm.ToolSpec
 	Execute(ctx context.Context, args json.RawMessage) Result
 }
 
-// Registry stores and dispatches registered tools in insertion order.
 type Registry struct {
 	order []string
 	tools map[string]Tool
 }
 
-// NewRegistry creates a Registry initialized with the given tools.
 func NewRegistry(tools ...Tool) *Registry {
 	r := &Registry{
 		tools: make(map[string]Tool, len(tools)),
@@ -69,7 +62,6 @@ func NewRegistry(tools ...Tool) *Registry {
 	return r
 }
 
-// Register adds or replaces a tool in the registry.
 func (r *Registry) Register(t Tool) {
 	name := t.Spec().Name
 	if _, exists := r.tools[name]; !exists {
@@ -78,14 +70,12 @@ func (r *Registry) Register(t Tool) {
 	r.tools[name] = t
 }
 
-// Names returns registered tool names in registration order.
 func (r *Registry) Names() []string {
 	out := make([]string, len(r.order))
 	copy(out, r.order)
 	return out
 }
 
-// Specs returns tool specifications in registration order.
 func (r *Registry) Specs() []llm.ToolSpec {
 	out := make([]llm.ToolSpec, 0, len(r.order))
 	for _, name := range r.order {
@@ -94,7 +84,6 @@ func (r *Registry) Specs() []llm.ToolSpec {
 	return out
 }
 
-// Execute invokes a registered tool by name.
 func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage) Result {
 	t, ok := r.tools[name]
 	if !ok {
@@ -109,8 +98,6 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 	return t.Execute(ctx, args)
 }
 
-// ResolvePath expands a leading ~ or ~/ and resolves relative paths against workdir.
-// No path restriction/sandboxing is applied.
 func ResolvePath(workdir, p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
@@ -137,8 +124,6 @@ func ResolvePath(workdir, p string) string {
 	return filepath.Clean(p)
 }
 
-// splitLines splits s into lines preserving logical line count (empty string has 0 lines).
-// A trailing newline does not create an extra empty line.
 func splitLines(s string) []string {
 	if s == "" {
 		return nil
@@ -147,7 +132,6 @@ func splitLines(s string) []string {
 	return strings.Split(trimmed, "\n")
 }
 
-// trimPrefixUTF8 trims s to at most maxBytes without splitting a UTF-8 rune.
 func trimPrefixUTF8(s string, maxBytes int) string {
 	if maxBytes <= 0 {
 		return ""
@@ -162,7 +146,6 @@ func trimPrefixUTF8(s string, maxBytes int) string {
 	return s[:n]
 }
 
-// trimSuffixUTF8 keeps at most the last maxBytes of s without splitting a UTF-8 rune.
 func trimSuffixUTF8(s string, maxBytes int) string {
 	if maxBytes <= 0 {
 		return ""
@@ -177,8 +160,6 @@ func trimSuffixUTF8(s string, maxBytes int) string {
 	return s[start:]
 }
 
-// TruncateHead keeps up to maxLines and maxBytes from the beginning of s.
-// It avoids cutting in the middle of a line unless the very first line alone exceeds maxBytes.
 func TruncateHead(s string, maxLines, maxBytes int) (out string, truncated bool, shownLines int, totalLines int) {
 	lines := splitLines(s)
 	totalLines = len(lines)
@@ -193,11 +174,10 @@ func TruncateHead(s string, maxLines, maxBytes int) (out string, truncated bool,
 		}
 		addBytes := len(line)
 		if i > 0 {
-			addBytes++ // newline separator
+			addBytes++
 		}
 		if maxBytes > 0 && b.Len()+addBytes > maxBytes {
 			if i == 0 {
-				// First line alone exceeds byte budget; trim safely on UTF-8 boundary.
 				return trimPrefixUTF8(line, maxBytes), true, 1, totalLines
 			}
 			return b.String(), true, i, totalLines
@@ -212,8 +192,6 @@ func TruncateHead(s string, maxLines, maxBytes int) (out string, truncated bool,
 	return b.String(), false, shownLines, totalLines
 }
 
-// TruncateTail keeps up to maxLines and maxBytes from the end of s.
-// It avoids cutting in the middle of a line unless the very last line alone exceeds maxBytes.
 func TruncateTail(s string, maxLines, maxBytes int) (out string, truncated bool, keptLines int, totalLines int) {
 	lines := splitLines(s)
 	totalLines = len(lines)
@@ -230,12 +208,11 @@ func TruncateTail(s string, maxLines, maxBytes int) (out string, truncated bool,
 		}
 		addBytes := len(lines[i])
 		if keptLines > 0 {
-			addBytes++ // newline separator
+			addBytes++
 		}
 		if maxBytes > 0 && totalBytes+addBytes > maxBytes {
 			truncated = true
 			if keptLines == 0 {
-				// Last line alone exceeds byte budget; keep its trailing UTF-8-safe slice.
 				return trimSuffixUTF8(lines[i], maxBytes), true, 1, totalLines
 			}
 			break

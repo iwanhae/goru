@@ -1,9 +1,11 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -142,7 +144,6 @@ func TestConfigManagerHotReload(t *testing.T) {
 	}
 	initialGen := mgr.Generation()
 
-	// Write a valid updated config with a newer mtime.
 	updated := `{
   "version": 1,
   "server": {"addr": ":8080"},
@@ -164,7 +165,6 @@ func TestConfigManagerHotReload(t *testing.T) {
 		t.Fatalf("unexpected reloaded config: %+v", got.Agent)
 	}
 
-	// Write an invalid config; manager must keep previous valid config.
 	if err := os.WriteFile(st.ConfigPath(), []byte(`{invalid json`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,6 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Invalid session ID rejected.
 	if err := st.CreateSession(SessionMeta{ID: "../escape"}); err == nil {
 		t.Fatalf("expected invalid session id error")
 	}
@@ -204,7 +203,6 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Append large >100KB tool output message to test bufio.Reader (no 64KB scanner cap).
 	big := strings.Repeat("x", 120*1024)
 	if err := st.AppendMessages("aaaa1111",
 		MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "run"}, Timestamp: t1.Add(10 * time.Second)},
@@ -213,12 +211,10 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Update metadata title.
 	if err := st.UpdateSessionMeta("aaaa1111", SessionMeta{ID: "aaaa1111", Title: "updated title", CreatedAt: t0, UpdatedAt: t1.Add(12 * time.Second)}); err != nil {
 		t.Fatal(err)
 	}
 
-	// Simulate truncated trailing line (crash mid-write).
 	p := filepath.Join(st.SessionsDir(), "aaaa1111.jsonl")
 	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -241,7 +237,6 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 		t.Fatalf("expected tool metadata restored, got %+v", loaded.Messages[1])
 	}
 
-	// ListSessions sorts by UpdatedAt desc (aaaa1111 was updated after bbbb2222).
 	list, err := st.ListSessions()
 	if err != nil {
 		t.Fatal(err)
@@ -293,7 +288,7 @@ func TestPruneBashSpills(t *testing.T) {
 	}
 }
 
-func TestSessionCompactionRoundTripAndBuildActiveHistory(t *testing.T) {
+func TestSessionCompactionRoundTrip(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -336,22 +331,21 @@ func TestSessionCompactionRoundTripAndBuildActiveHistory(t *testing.T) {
 	if loaded.Messages[1].Usage == nil || loaded.Messages[1].Usage.TotalTokens != 120 {
 		t.Fatalf("expected usage persisted on message[1], got %+v", loaded.Messages[1].Usage)
 	}
-	if len(loaded.Compactions) != 1 || loaded.Compactions[0].ID != cmp.ID || loaded.Compactions[0].FirstKeptIndex != 2 {
+	if len(loaded.Compactions) != 1 {
 		t.Fatalf("unexpected compactions: %+v", loaded.Compactions)
 	}
-
-	active, latest, offset := BuildActiveHistory(loaded.Messages, loaded.Compactions)
-	if latest == nil || offset != 2 {
-		t.Fatalf("expected latest compaction and offset=2, got latest=%v offset=%d", latest, offset)
+	got := loaded.Compactions[0]
+	if got.ID != cmp.ID || got.Trigger != cmp.Trigger || got.FirstKeptIndex != cmp.FirstKeptIndex || got.AtMessageIndex != cmp.AtMessageIndex || got.TokensBefore != cmp.TokensBefore || got.Summary != cmp.Summary {
+		t.Fatalf("compaction mismatch: got=%+v want=%+v", got, cmp)
 	}
-	if len(active) != 3 {
-		t.Fatalf("expected 3 active messages (checkpoint + u2 + a2), got %d", len(active))
+	if len(got.ReadFiles) != 1 || got.ReadFiles[0] != "a.go" {
+		t.Fatalf("read_files mismatch: %+v", got.ReadFiles)
 	}
-	if !strings.Contains(active[0].Content, "## Goal\nTest compaction") {
-		t.Fatalf("unexpected checkpoint content: %q", active[0].Content)
+	if len(got.ModifiedFiles) != 1 || got.ModifiedFiles[0] != "b.go" {
+		t.Fatalf("modified_files mismatch: %+v", got.ModifiedFiles)
 	}
-	if active[1].Content != "u2" || active[2].Content != "a2" {
-		t.Fatalf("unexpected kept messages: %+v", active[1:])
+	if !got.Timestamp.Equal(cmp.Timestamp) {
+		t.Fatalf("timestamp mismatch: got=%v want=%v", got.Timestamp, cmp.Timestamp)
 	}
 }
 
@@ -369,7 +363,6 @@ func TestConfigManagerUpdateModelContextWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Discovered model form creates an explicit entry in config.json.
 	updated, err := mgr.UpdateModelContextWindow("ollama/qwen3:32b", 65536)
 	if err != nil {
 		t.Fatalf("UpdateModelContextWindow: %v", err)
@@ -379,7 +372,6 @@ func TestConfigManagerUpdateModelContextWindow(t *testing.T) {
 		t.Fatalf("unexpected updated model config: %+v", mc)
 	}
 
-	// Reload from disk to confirm persistence.
 	reloaded, err := st.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -388,11 +380,183 @@ func TestConfigManagerUpdateModelContextWindow(t *testing.T) {
 		t.Fatalf("expected persisted context_window=65536, got %+v", reloaded.Models)
 	}
 
-	// Invalid inputs rejected.
 	if _, err := mgr.UpdateModelContextWindow("unknown", 32000); err == nil {
 		t.Fatalf("expected error for unknown model")
 	}
 	if _, err := mgr.UpdateModelContextWindow("ollama/qwen3:32b", -1); err == nil {
 		t.Fatalf("expected error for negative context_window")
+	}
+}
+
+func TestAppendRecordsEdgeCases(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(SessionMeta{ID: "aaaa1111", Title: "init"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.AppendMessages("aaaa1111"); err != nil {
+		t.Fatalf("empty AppendMessages: %v", err)
+	}
+	if err := st.UpdateSessionMeta("aaaa1111", SessionMeta{ID: "bbbb2222"}); err == nil {
+		t.Fatalf("expected id mismatch error")
+	}
+	if err := st.UpdateSessionMeta("aaaa1111", SessionMeta{Title: "auto-id"}); err != nil {
+		t.Fatalf("UpdateSessionMeta with empty ID: %v", err)
+	}
+	if err := st.AppendMessages("aaaa1111", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "hello"}}); err != nil {
+		t.Fatalf("AppendMessages zero ts: %v", err)
+	}
+	if err := st.AppendCompaction("aaaa1111", CompactionEntry{ID: "cmp_1", Trigger: "manual", Summary: "sum"}); err != nil {
+		t.Fatalf("AppendCompaction zero ts: %v", err)
+	}
+
+	loaded, err := st.LoadSession("aaaa1111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.ID != "aaaa1111" || loaded.Meta.Title != "auto-id" {
+		t.Fatalf("unexpected meta: %+v", loaded.Meta)
+	}
+	if len(loaded.Messages) != 1 || loaded.Messages[0].Timestamp.IsZero() {
+		t.Fatalf("expected non-zero message timestamp, got %+v", loaded.Messages)
+	}
+	if len(loaded.Compactions) != 1 || loaded.Compactions[0].Timestamp.IsZero() {
+		t.Fatalf("expected non-zero compaction timestamp, got %+v", loaded.Compactions)
+	}
+
+	err = st.AppendMessages("eeee5555", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "missing"}})
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist for missing session, got %v", err)
+	}
+}
+
+func TestDeleteSessionCleansUpSessionLock(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasLock := func(id string) bool {
+		st.locksMu.Lock()
+		defer st.locksMu.Unlock()
+		_, ok := st.sessionLocks[id]
+		return ok
+	}
+
+	if err := st.CreateSession(SessionMeta{ID: "dddd4444", Title: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendMessages("dddd4444", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasLock("dddd4444") {
+		t.Fatalf("expected session lock to exist before delete")
+	}
+
+	if err := st.DeleteSession("dddd4444"); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if hasLock("dddd4444") {
+		t.Fatalf("expected session lock to be cleaned up after delete")
+	}
+
+	err = st.DeleteSession("eeee5555")
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist for missing session delete, got %v", err)
+	}
+	if hasLock("eeee5555") {
+		t.Fatalf("expected missing session delete not to leak lock")
+	}
+
+	if err := st.CreateSession(SessionMeta{ID: "dddd4444", Title: "recreated"}); err != nil {
+		t.Fatalf("recreate session: %v", err)
+	}
+	if err := st.AppendMessages("dddd4444", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "again"}}); err != nil {
+		t.Fatalf("append recreated session: %v", err)
+	}
+	loaded, err := st.LoadSession("dddd4444")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.Title != "recreated" || len(loaded.Messages) != 1 {
+		t.Fatalf("unexpected recreated session: %+v", loaded)
+	}
+
+	if err := st.DeleteSession("dddd4444"); err != nil {
+		t.Fatalf("second DeleteSession: %v", err)
+	}
+	if hasLock("dddd4444") {
+		t.Fatalf("expected session lock cleaned up after second delete")
+	}
+}
+
+func TestDeleteSessionConcurrentAccess(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasLock := func(id string) bool {
+		st.locksMu.Lock()
+		defer st.locksMu.Unlock()
+		_, ok := st.sessionLocks[id]
+		return ok
+	}
+
+	for range 20 {
+		if err := st.CreateSession(SessionMeta{ID: "ffff6666", Title: "concurrent"}); err != nil {
+			t.Fatal(err)
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var delErr error
+
+		wg.Add(6)
+		go func() {
+			defer wg.Done()
+			<-start
+			delErr = st.DeleteSession("ffff6666")
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = st.AppendMessages("ffff6666", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "race"}})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = st.UpdateSessionMeta("ffff6666", SessionMeta{ID: "ffff6666", Title: "race"})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = st.AppendCompaction("ffff6666", CompactionEntry{ID: "cmp_1", Trigger: "manual", Summary: "s"})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = st.LoadSession("ffff6666")
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = st.ListSessions()
+		}()
+
+		close(start)
+		wg.Wait()
+
+		if delErr != nil {
+			t.Fatalf("concurrent DeleteSession failed: %v", delErr)
+		}
+		err := st.DeleteSession("ffff6666")
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("final DeleteSession failed: %v", err)
+		}
+		if hasLock("ffff6666") {
+			t.Fatalf("expected session lock cleaned up after concurrent round")
+		}
 	}
 }

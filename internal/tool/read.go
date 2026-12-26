@@ -16,8 +16,6 @@ type readTool struct {
 	workdir string
 }
 
-// NewReadTool creates a tool that reads files (with line numbers and pagination)
-// or lists directory contents.
 func NewReadTool(workdir string) Tool {
 	return &readTool{workdir: workdir}
 }

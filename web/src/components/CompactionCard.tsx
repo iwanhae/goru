@@ -1,6 +1,6 @@
 import { ChevronRight, Minimize2 } from 'lucide-react';
 import { MarkdownView } from './MarkdownView';
-import type { CompactionItem } from '../types';
+import type { CompactionItem } from '../state/types';
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;

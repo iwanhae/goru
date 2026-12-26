@@ -1,0 +1,531 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  MAX_LIVE_TOOL_OUTPUT,
+  appendCompactionEntry,
+  appendErrorMessage,
+  appendUserMessage,
+  compactionEntryToItem,
+  createInitialTimelineState,
+  createTimelineFromSession,
+  extractLatestUsageTokens,
+  finalizeStream,
+  formatTokensCompact,
+  messagesToTimeline,
+  reduceAgentEvent,
+  setRunStatus,
+} from './timeline.ts';
+import type { CompactionEntry, StoredMessage } from './types.ts';
+
+test('createInitialTimelineState and append helpers maintain immutability and monotonic IDs', () => {
+  const s0 = createInitialTimelineState();
+  assert.deepEqual(s0.items, []);
+  assert.equal(s0.runStatus, null);
+  assert.equal(s0.activeThinkingId, null);
+  assert.equal(s0.activeAssistantId, null);
+  assert.deepEqual(s0.toolItemIdByCallId, {});
+  assert.equal(s0.contextTokens, 0);
+  assert.equal(s0.nextSeq, 1);
+  assert.equal(DEFAULT_CONTEXT_WINDOW, 128000);
+
+  const s1 = appendUserMessage(s0, 'hello', 12, 1000);
+  assert.equal(s0.items.length, 0);
+  assert.equal(s1.items.length, 1);
+  assert.deepEqual(s1.items[0], { id: 'user-1', kind: 'user', text: 'hello' });
+  assert.deepEqual(s1.runStatus, { step: 1, maxSteps: 12, phase: 'model', startedAt: 1000 });
+  assert.equal(s1.nextSeq, 2);
+
+  const entry: CompactionEntry = {
+    id: 'c1',
+    trigger: 'manual',
+    first_kept_index: 2,
+    at_message_index: 4,
+    tokens_before: 42000,
+    summary: 'summary text',
+    read_files: ['a.ts'],
+    modified_files: ['b.ts'],
+  };
+  const s2 = appendCompactionEntry(s1, entry);
+  assert.equal(s2.items.length, 2);
+  assert.deepEqual(s2.items[1], {
+    id: 'cmp-c1-2',
+    kind: 'compaction',
+    trigger: 'manual',
+    tokensBefore: 42000,
+    summary: 'summary text',
+    readFiles: ['a.ts'],
+    modifiedFiles: ['b.ts'],
+  });
+  assert.equal(s2.nextSeq, 3);
+
+  const s3 = appendErrorMessage(s2, 'something failed');
+  assert.equal(s3.items.length, 3);
+  assert.deepEqual(s3.items[2], { id: 'err-3', kind: 'error', text: 'something failed' });
+  assert.equal(s3.nextSeq, 4);
+
+  const s4 = setRunStatus(s3, null);
+  assert.equal(s4.runStatus, null);
+});
+
+test('step_start initializes, increments, preserves startedAt, closes active blocks, and clears toolName', () => {
+  let state = createInitialTimelineState();
+
+  state = reduceAgentEvent(state, { type: 'step_start' }, { now: 100, defaultMaxSteps: 8 }).state;
+  assert.deepEqual(state.runStatus, { step: 1, maxSteps: 8, phase: 'model', startedAt: 100 });
+
+  state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'think' }, { now: 110 }).state;
+  state = reduceAgentEvent(state, { type: 'assistant_delta', text: 'ans' }, { now: 120 }).state;
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_call', tool_call_id: 'tc1', tool_name: 'read' },
+    { now: 130 },
+  ).state;
+  assert.equal(state.runStatus?.phase, 'tool');
+  assert.equal(state.runStatus?.toolName, 'read');
+
+  state = reduceAgentEvent(state, { type: 'step_start' }, { now: 200, defaultMaxSteps: 8 }).state;
+  assert.deepEqual(state.runStatus, { step: 2, maxSteps: 8, phase: 'model', startedAt: 100 });
+  assert.equal(state.runStatus?.toolName, undefined);
+
+  state = reduceAgentEvent(
+    state,
+    { type: 'step_start', step: 5, max_steps: 20 },
+    { now: 300, defaultMaxSteps: 8 },
+  ).state;
+  assert.deepEqual(state.runStatus, { step: 5, maxSteps: 20, phase: 'model', startedAt: 100 });
+});
+
+test('reasoning_delta and assistant_delta handle empty chunks, streaming appends, and closing thinking', () => {
+  let state = createInitialTimelineState();
+
+  const noopR = reduceAgentEvent(state, { type: 'reasoning_delta', text: '' }, { now: 10 });
+  assert.equal(noopR.state, state);
+
+  const noopA = reduceAgentEvent(state, { type: 'assistant_delta', text: '' }, { now: 10 });
+  assert.equal(noopA.state, state);
+
+  state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'part 1 ' }, { now: 100 }).state;
+  state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'part 2' }, { now: 150 }).state;
+  assert.equal(state.items.length, 1);
+  assert.equal(state.activeThinkingId, 'think-1');
+  assert.deepEqual(state.items[0], {
+    id: 'think-1',
+    kind: 'thinking',
+    text: 'part 1 part 2',
+    active: true,
+    startedAt: 100,
+  });
+
+  state = reduceAgentEvent(state, { type: 'assistant_delta', text: 'Hello ' }, { now: 200 }).state;
+  assert.equal(state.activeThinkingId, null);
+  assert.equal(state.activeAssistantId, 'asst-2');
+  assert.deepEqual(state.items[0], {
+    id: 'think-1',
+    kind: 'thinking',
+    text: 'part 1 part 2',
+    active: false,
+    startedAt: 100,
+    endedAt: 200,
+  });
+  assert.deepEqual(state.items[1], {
+    id: 'asst-2',
+    kind: 'assistant',
+    text: 'Hello ',
+    streaming: true,
+  });
+
+  state = reduceAgentEvent(state, { type: 'assistant_delta', text: 'world' }, { now: 250 }).state;
+  assert.equal(state.items.length, 2);
+  assert.deepEqual(state.items[1], {
+    id: 'asst-2',
+    kind: 'assistant',
+    text: 'Hello world',
+    streaming: true,
+  });
+});
+
+test('finalizeStream is a reference no-op when idle and preserves running tools and runStatus', () => {
+  const initial = createInitialTimelineState();
+  assert.equal(finalizeStream(initial, 500), initial);
+
+  let state = appendUserMessage(initial, 'hi', 5, 100);
+  state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'hmm' }, { now: 110 }).state;
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_call', tool_call_id: 'call-1', tool_name: 'bash', arguments: '{"command":"ls"}' },
+    { now: 120 },
+  ).state;
+  state = reduceAgentEvent(state, { type: 'assistant_delta', text: 'working' }, { now: 130 }).state;
+
+  const finalized = finalizeStream(state, 300);
+  assert.equal(finalized.activeThinkingId, null);
+  assert.equal(finalized.activeAssistantId, null);
+  assert.deepEqual(finalized.runStatus, {
+    step: 1,
+    maxSteps: 5,
+    phase: 'tool',
+    toolName: 'bash',
+    startedAt: 100,
+  });
+
+  const toolItem = finalized.items.find((it) => it.kind === 'tool');
+  assert.ok(toolItem && toolItem.kind === 'tool');
+  assert.equal(toolItem.status, 'running');
+
+  const asstItem = finalized.items.find((it) => it.kind === 'assistant');
+  assert.ok(asstItem && asstItem.kind === 'assistant');
+  assert.equal(asstItem.streaming, false);
+
+  assert.equal(finalizeStream(finalized, 400), finalized);
+});
+
+test('tool_call, tool_output_delta (50KB tail cap + unknown/prototype keys), and tool_result', () => {
+  let state = createInitialTimelineState();
+
+  state = reduceAgentEvent(state, { type: 'tool_call' }, { now: 100, defaultMaxSteps: 4 }).state;
+  assert.equal(state.items.length, 1);
+  const fallbackTool = state.items[0];
+  assert.equal(fallbackTool.kind, 'tool');
+  if (fallbackTool.kind === 'tool') {
+    assert.equal(fallbackTool.toolCallId, 'call-1');
+    assert.equal(fallbackTool.toolName, 'tool');
+    assert.equal(fallbackTool.arguments, '{}');
+    assert.equal(fallbackTool.status, 'running');
+  }
+
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_call', tool_call_id: 'c-big', tool_name: 'bash', arguments: '{"command":"cat"}' },
+    { now: 200 },
+  ).state;
+
+  const ignoredUnknown = reduceAgentEvent(
+    state,
+    { type: 'tool_output_delta', tool_call_id: 'unknown', output: 'abc' },
+    { now: 210 },
+  );
+  assert.equal(ignoredUnknown.state, state);
+
+  const ignoredProto = reduceAgentEvent(
+    state,
+    { type: 'tool_output_delta', tool_call_id: 'toString', output: 'abc' },
+    { now: 210 },
+  );
+  assert.equal(ignoredProto.state, state);
+
+  const ignoredEmpty = reduceAgentEvent(
+    state,
+    { type: 'tool_output_delta', tool_call_id: 'c-big', output: '' },
+    { now: 210 },
+  );
+  assert.equal(ignoredEmpty.state, state);
+
+  const chunkA = 'A'.repeat(MAX_LIVE_TOOL_OUTPUT - 10);
+  const chunkB = 'B'.repeat(25);
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_output_delta', tool_call_id: 'c-big', output: chunkA },
+    { now: 220 },
+  ).state;
+  state = reduceAgentEvent(
+    state,
+    { type: 'tool_output_delta', tool_call_id: 'c-big', output: chunkB },
+    { now: 230 },
+  ).state;
+
+  const streamedTool = state.items[1];
+  assert.equal(streamedTool.kind, 'tool');
+  if (streamedTool.kind === 'tool') {
+    assert.equal(streamedTool.output.length, MAX_LIVE_TOOL_OUTPUT);
+    assert.equal(
+      streamedTool.output,
+      'A'.repeat(MAX_LIVE_TOOL_OUTPUT - 25) + 'B'.repeat(25),
+    );
+  }
+
+  const fullResult = 'R'.repeat(MAX_LIVE_TOOL_OUTPUT + 100);
+  state = reduceAgentEvent(
+    state,
+    {
+      type: 'tool_result',
+      tool_call_id: 'c-big',
+      output: fullResult,
+      is_error: false,
+      duration_ms: 42,
+    },
+    { now: 240 },
+  ).state;
+
+  const completedTool = state.items[1];
+  assert.equal(completedTool.kind, 'tool');
+  if (completedTool.kind === 'tool') {
+    assert.equal(completedTool.status, 'ok');
+    assert.equal(completedTool.output.length, MAX_LIVE_TOOL_OUTPUT + 100);
+    assert.equal(completedTool.durationMs, 42);
+  }
+
+  state = reduceAgentEvent(
+    state,
+    {
+      type: 'tool_result',
+      tool_call_id: 'call-1',
+      output: 'boom',
+      is_error: true,
+      duration_ms: 7,
+    },
+    { now: 250 },
+  ).state;
+  const errTool = state.items[0];
+  assert.equal(errTool.kind, 'tool');
+  if (errTool.kind === 'tool') {
+    assert.equal(errTool.status, 'error');
+    assert.equal(errTool.output, 'boom');
+    assert.equal(errTool.durationMs, 7);
+  }
+
+  const ignoredResult = reduceAgentEvent(
+    state,
+    { type: 'tool_result', tool_call_id: 'constructor', output: 'x' },
+    { now: 260 },
+  );
+  assert.equal(ignoredResult.state, state);
+});
+
+test('usage event handles context_tokens precedence, fallbacks, zero non-overwrite, and contextWindowUpdate', () => {
+  let state = createInitialTimelineState();
+
+  const r1 = reduceAgentEvent(state, {
+    type: 'usage',
+    context_tokens: 5000,
+    usage: { total_tokens: 9000, prompt_tokens: 4000, completion_tokens: 5000 },
+    context_window: 200000,
+    context_window_default: false,
+  });
+  state = r1.state;
+  assert.equal(state.contextTokens, 5000);
+  assert.deepEqual(r1.contextWindowUpdate, { contextWindow: 200000, isDefault: false });
+
+  const r2 = reduceAgentEvent(state, {
+    type: 'usage',
+    usage: { prompt_tokens: 3000, completion_tokens: 1200 },
+    context_window: 128000,
+    context_window_default: true,
+  });
+  state = r2.state;
+  assert.equal(state.contextTokens, 4200);
+  assert.deepEqual(r2.contextWindowUpdate, { contextWindow: 128000, isDefault: true });
+
+  const r3 = reduceAgentEvent(state, {
+    type: 'usage',
+    context_tokens: 0,
+    usage: { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0 },
+    context_window: 0,
+  });
+  assert.equal(r3.state, state);
+  assert.equal(r3.state.contextTokens, 4200);
+  assert.equal(r3.contextWindowUpdate, undefined);
+});
+
+test('compaction_start, compaction_end, error, and done events update timeline accurately', () => {
+  let state = createInitialTimelineState();
+
+  const endWhenNull = reduceAgentEvent(state, { type: 'compaction_end' }, { now: 50 }).state;
+  assert.equal(endWhenNull.runStatus, null);
+
+  state = reduceAgentEvent(state, { type: 'assistant_delta', text: 'partial' }, { now: 100 }).state;
+  state = reduceAgentEvent(
+    state,
+    { type: 'compaction_start' },
+    { now: 150, defaultMaxSteps: 10 },
+  ).state;
+  assert.equal(state.activeAssistantId, null);
+  assert.deepEqual(state.runStatus, { step: 1, maxSteps: 10, phase: 'compact', startedAt: 150 });
+
+  state = reduceAgentEvent(
+    state,
+    {
+      type: 'compaction_end',
+      compaction: {
+        id: 'cmp1',
+        trigger: 'auto',
+        first_kept_index: 1,
+        at_message_index: 3,
+        tokens_before: 100000,
+        summary: 'compacted summary',
+      },
+    },
+    { now: 200 },
+  ).state;
+  assert.equal(state.items.length, 2);
+  assert.equal(state.items[1].kind, 'compaction');
+  assert.deepEqual(state.runStatus, {
+    step: 1,
+    maxSteps: 10,
+    phase: 'model',
+    toolName: undefined,
+    startedAt: 150,
+  });
+
+  state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'more' }, { now: 210 }).state;
+  state = reduceAgentEvent(state, { type: 'error' }, { now: 220 }).state;
+  assert.equal(state.activeThinkingId, null);
+  const lastErr = state.items[state.items.length - 1];
+  assert.deepEqual(lastErr, { id: 'err-4', kind: 'error', text: 'Unknown error' });
+
+  state = reduceAgentEvent(state, { type: 'assistant_delta', text: 'final' }, { now: 230 }).state;
+  state = reduceAgentEvent(state, { type: 'done' }, { now: 240 }).state;
+  assert.equal(state.activeAssistantId, null);
+  const lastItem = state.items[state.items.length - 1];
+  assert.equal(lastItem.kind, 'assistant');
+  if (lastItem.kind === 'assistant') {
+    assert.equal(lastItem.streaming, false);
+  }
+});
+
+test('compactionEntryToItem and extractLatestUsageTokens handle defaults and backwards scan', () => {
+  const item = compactionEntryToItem(
+    {
+      id: '',
+      trigger: '',
+      first_kept_index: 0,
+      at_message_index: 0,
+      tokens_before: 0,
+      summary: '',
+    },
+    'cmp-id',
+  );
+  assert.deepEqual(item, {
+    id: 'cmp-id',
+    kind: 'compaction',
+    trigger: 'manual',
+    tokensBefore: 0,
+    summary: '',
+    readFiles: undefined,
+    modifiedFiles: undefined,
+  });
+
+  const msgs: StoredMessage[] = [
+    { role: 'assistant', usage: { prompt_tokens: 100, completion_tokens: 50 } },
+    { role: 'assistant', usage: { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0 } },
+    { role: 'user', content: 'next' },
+  ];
+  assert.equal(extractLatestUsageTokens(msgs), 150);
+  assert.equal(extractLatestUsageTokens([{ role: 'user', content: 'hi' }]), 0);
+});
+
+test('messagesToTimeline and createTimelineFromSession restore order, clamping, orphans, determinism, and unique IDs', () => {
+  const messages: StoredMessage[] = [
+    { role: 'system', content: 'sys prompt' },
+    { role: 'user', content: 'inspect', ts: '2026-01-01T00:00:00Z' },
+    {
+      role: 'assistant',
+      reasoning: 'thinking...',
+      content: 'running tools',
+      tool_calls: [{ id: 'tc-1', name: 'read', arguments: '{"path":"a.go"}' }],
+      usage: { total_tokens: 3456 },
+      ts: 'not-a-date',
+    },
+    {
+      role: 'tool',
+      tool_call_id: 'tc-1',
+      content: 'file content',
+      is_error: false,
+      duration_ms: 19,
+    },
+    {
+      role: 'tool',
+      tool_call_id: 'tc-orphan',
+      tool_name: 'bash',
+      content: 'failed',
+      is_error: true,
+      duration_ms: 5,
+    },
+  ];
+  const compactions: CompactionEntry[] = [
+    {
+      id: 'neg',
+      trigger: 'auto',
+      first_kept_index: 0,
+      at_message_index: -5,
+      tokens_before: 1000,
+      summary: 'before all',
+    },
+    {
+      id: 'zero',
+      trigger: 'manual',
+      first_kept_index: 0,
+      at_message_index: 0,
+      tokens_before: 2000,
+      summary: 'also at 0',
+    },
+    {
+      id: 'mid',
+      trigger: 'overflow',
+      first_kept_index: 2,
+      at_message_index: 3,
+      tokens_before: 3000,
+      summary: 'middle',
+    },
+    {
+      id: 'end',
+      trigger: 'auto',
+      first_kept_index: 4,
+      at_message_index: 99,
+      tokens_before: 4000,
+      summary: 'after all',
+    },
+  ];
+
+  const first = messagesToTimeline(messages, compactions, 9999);
+  const second = messagesToTimeline(messages, compactions, 9999);
+  assert.deepEqual(first, second);
+
+  assert.deepEqual(
+    first.map((it) => it.kind),
+    ['compaction', 'compaction', 'user', 'thinking', 'assistant', 'tool', 'compaction', 'tool', 'compaction'],
+  );
+
+  const thinking = first[3];
+  assert.equal(thinking.kind, 'thinking');
+  if (thinking.kind === 'thinking') {
+    assert.equal(thinking.active, false);
+    assert.equal(thinking.startedAt, 9999);
+    assert.equal(thinking.endedAt, 9999);
+  }
+
+  const matchedTool = first[5];
+  assert.equal(matchedTool.kind, 'tool');
+  if (matchedTool.kind === 'tool') {
+    assert.equal(matchedTool.output, 'file content');
+    assert.equal(matchedTool.status, 'ok');
+    assert.equal(matchedTool.durationMs, 19);
+  }
+
+  const orphanTool = first[7];
+  assert.equal(orphanTool.kind, 'tool');
+  if (orphanTool.kind === 'tool') {
+    assert.equal(orphanTool.toolCallId, 'tc-orphan');
+    assert.equal(orphanTool.toolName, 'bash');
+    assert.equal(orphanTool.arguments, '{}');
+    assert.equal(orphanTool.output, 'failed');
+    assert.equal(orphanTool.status, 'error');
+    assert.equal(orphanTool.durationMs, 5);
+  }
+
+  const restoredState = createTimelineFromSession(messages, compactions, 9999);
+  assert.equal(restoredState.contextTokens, 3456);
+  const afterLive = appendUserMessage(restoredState, 'follow up', 10, 10000);
+  const ids = afterLive.items.map((it) => it.id);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test('formatTokensCompact formats raw, k, and M values accurately', () => {
+  assert.equal(formatTokensCompact(0), '0');
+  assert.equal(formatTokensCompact(999), '999');
+  assert.equal(formatTokensCompact(1000), '1k');
+  assert.equal(formatTokensCompact(1500), '1.5k');
+  assert.equal(formatTokensCompact(128000), '128k');
+  assert.equal(formatTokensCompact(1_000_000), '1M');
+  assert.equal(formatTokensCompact(1_250_000), '1.3M');
+});

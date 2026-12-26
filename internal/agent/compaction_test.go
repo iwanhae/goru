@@ -18,8 +18,6 @@ func TestFindCutPointNeverSplitsToolPairs(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "done"},
 	}
 
-	// Keep ~100 tokens (400 chars): lands inside the tool result (index 2).
-	// Should NOT cut at index 2; should pick index 3 (assistant "done").
 	cut := FindCutPoint(msgs, 100)
 	if cut.CutIndex == 2 {
 		t.Fatalf("cut must never land on tool result (index 2), got %+v", cut)
@@ -28,7 +26,6 @@ func TestFindCutPointNeverSplitsToolPairs(t *testing.T) {
 		t.Fatalf("expected CutIndex=3 IsSplitTurn=true TurnStartIndex=0, got %+v", cut)
 	}
 
-	// Keep 105 tokens: walks into assistant tool call (index 1, cumulative 109 >= 105).
 	cut2 := FindCutPoint(msgs, 105)
 	if cut2.CutIndex != 1 || !cut2.IsSplitTurn || cut2.TurnStartIndex != 0 {
 		t.Fatalf("expected CutIndex=1 IsSplitTurn=true TurnStartIndex=0, got %+v", cut2)
@@ -174,17 +171,22 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 			},
 		}
 
-		ag := New(Config{Provider: p, Registry: tool.NewRegistry(), Model: "m"})
+		ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
 		history := []llm.Message{
 			{Role: llm.RoleUser, Content: strings.Repeat("x", 400)},
 			{Role: llm.RoleAssistant, Content: strings.Repeat("y", 400)},
 			{Role: llm.RoleUser, Content: "latest"},
 		}
 		var gotStart, gotEnd, gotUsage bool
-		_, err := ag.RunWithOptions(context.Background(), history, RunOptions{
+		_, err := ag.Run(context.Background(), RunRequest{
+			Provider:      p,
+			Model:         "m",
+			History:       history,
 			ContextWindow: 200,
 			Compaction: &CompactionRunConfig{
 				Enabled:          true,
+				Provider:         p,
+				Model:            "m",
 				ReserveTokens:    50,
 				KeepRecentTokens: 10,
 			},
@@ -221,16 +223,21 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 			},
 		}
 
-		ag := New(Config{Provider: p, Registry: tool.NewRegistry(), Model: "m"})
+		ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
 		history := []llm.Message{
 			{Role: llm.RoleUser, Content: "first"},
 			{Role: llm.RoleAssistant, Content: "second"},
 			{Role: llm.RoleUser, Content: "third"},
 		}
 		var trigger string
-		out, err := ag.RunWithOptions(context.Background(), history, RunOptions{
+		out, err := ag.Run(context.Background(), RunRequest{
+			Provider: p,
+			Model:    "m",
+			History:  history,
 			Compaction: &CompactionRunConfig{
 				Enabled:          true,
+				Provider:         p,
+				Model:            "m",
 				ReserveTokens:    100,
 				KeepRecentTokens: 1000,
 			},
@@ -247,6 +254,301 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 		}
 		if out[len(out)-1].Content != "recovered" {
 			t.Fatalf("unexpected final message: %+v", out)
+		}
+	})
+}
+
+func TestCompactFailFastValidation(t *testing.T) {
+	sampleMsgs := []llm.Message{
+		{Role: llm.RoleUser, Content: "hello"},
+		{Role: llm.RoleAssistant, Content: "world"},
+	}
+
+	validationCases := []struct {
+		name  string
+		build func(p llm.Provider) CompactRequest
+	}{
+		{
+			name: "nil provider",
+			build: func(_ llm.Provider) CompactRequest {
+				return CompactRequest{
+					Model:            "m",
+					Messages:         sampleMsgs,
+					KeepRecentTokens: 100,
+					Trigger:          "manual",
+				}
+			},
+		},
+		{
+			name: "empty model",
+			build: func(p llm.Provider) CompactRequest {
+				return CompactRequest{
+					Provider:         p,
+					Model:            "",
+					Messages:         sampleMsgs,
+					KeepRecentTokens: 100,
+					Trigger:          "manual",
+				}
+			},
+		},
+		{
+			name: "whitespace model",
+			build: func(p llm.Provider) CompactRequest {
+				return CompactRequest{
+					Provider:         p,
+					Model:            "  ",
+					Messages:         sampleMsgs,
+					KeepRecentTokens: 100,
+					Trigger:          "manual",
+				}
+			},
+		},
+		{
+			name: "zero keep_recent_tokens",
+			build: func(p llm.Provider) CompactRequest {
+				return CompactRequest{
+					Provider:         p,
+					Model:            "m",
+					Messages:         sampleMsgs,
+					KeepRecentTokens: 0,
+					Trigger:          "manual",
+				}
+			},
+		},
+		{
+			name: "negative keep_recent_tokens",
+			build: func(p llm.Provider) CompactRequest {
+				return CompactRequest{
+					Provider:         p,
+					Model:            "m",
+					Messages:         sampleMsgs,
+					KeepRecentTokens: -10,
+					Trigger:          "manual",
+				}
+			},
+		},
+		{
+			name: "negative base_message_index",
+			build: func(p llm.Provider) CompactRequest {
+				return CompactRequest{
+					Provider:         p,
+					Model:            "m",
+					Messages:         sampleMsgs,
+					BaseMessageIndex: -1,
+					KeepRecentTokens: 100,
+					Trigger:          "manual",
+				}
+			},
+		},
+		{
+			name: "empty trigger",
+			build: func(p llm.Provider) CompactRequest {
+				return CompactRequest{
+					Provider:         p,
+					Model:            "m",
+					Messages:         sampleMsgs,
+					KeepRecentTokens: 100,
+					Trigger:          "",
+				}
+			},
+		},
+		{
+			name: "invalid trigger",
+			build: func(p llm.Provider) CompactRequest {
+				return CompactRequest{
+					Provider:         p,
+					Model:            "m",
+					Messages:         sampleMsgs,
+					KeepRecentTokens: 100,
+					Trigger:          "invalid",
+				}
+			},
+		},
+		{
+			name: "invalid param takes precedence over empty messages",
+			build: func(p llm.Provider) CompactRequest {
+				return CompactRequest{
+					Provider:         p,
+					Model:            "",
+					Messages:         nil,
+					KeepRecentTokens: 100,
+					Trigger:          "manual",
+				}
+			},
+		},
+	}
+
+	for _, tc := range validationCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &mockProvider{
+				fn: func(_ context.Context, _ int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+					return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "summary"}}, nil
+				},
+			}
+			_, err := Compact(context.Background(), tc.build(p))
+			if err == nil {
+				t.Fatalf("expected validation error for %s, got nil", tc.name)
+			}
+			if errors.Is(err, ErrNothingToCompact) {
+				t.Fatalf("expected validation error, not ErrNothingToCompact, got %v", err)
+			}
+			if p.calls != 0 {
+				t.Fatalf("expected 0 provider calls, got %d", p.calls)
+			}
+		})
+	}
+
+	t.Run("valid params with empty messages returns ErrNothingToCompact", func(t *testing.T) {
+		p := &mockProvider{
+			fn: func(_ context.Context, _ int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+				return llm.ChatResponse{}, nil
+			},
+		}
+		_, err := Compact(context.Background(), CompactRequest{
+			Provider:         p,
+			Model:            "m",
+			Messages:         nil,
+			KeepRecentTokens: 100,
+			Trigger:          "manual",
+		})
+		if !errors.Is(err, ErrNothingToCompact) {
+			t.Fatalf("expected ErrNothingToCompact, got %v", err)
+		}
+		if p.calls != 0 {
+			t.Fatalf("expected 0 provider calls, got %d", p.calls)
+		}
+	})
+
+	t.Run("auto trigger with cut index zero returns ErrNothingToCompact", func(t *testing.T) {
+		p := &mockProvider{
+			fn: func(_ context.Context, _ int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+				return llm.ChatResponse{}, nil
+			},
+		}
+		_, err := Compact(context.Background(), CompactRequest{
+			Provider:         p,
+			Model:            "m",
+			Messages:         sampleMsgs,
+			KeepRecentTokens: 10000,
+			Trigger:          "auto",
+		})
+		if !errors.Is(err, ErrNothingToCompact) {
+			t.Fatalf("expected ErrNothingToCompact, got %v", err)
+		}
+		if p.calls != 0 {
+			t.Fatalf("expected 0 provider calls, got %d", p.calls)
+		}
+	})
+}
+
+func TestFormatCompactionCheckpoint(t *testing.T) {
+	got := FormatCompactionCheckpoint("## Goal\nShip M1")
+	want := "The conversation history before this point was compacted into the following summary:\n\n<summary>\n## Goal\nShip M1\n</summary>"
+	if got != want {
+		t.Fatalf("FormatCompactionCheckpoint mismatch:\ngot:  %q\nwant: %q", got, want)
+	}
+}
+
+func TestBuildActiveHistory(t *testing.T) {
+	msgs := []llm.Message{
+		{Role: llm.RoleUser, Content: "u1"},
+		{Role: llm.RoleAssistant, Content: "a1"},
+		{Role: llm.RoleUser, Content: "u2"},
+		{Role: llm.RoleAssistant, Content: "a2"},
+	}
+
+	t.Run("empty compactions returns isolated copy", func(t *testing.T) {
+		active, latest, offset := BuildActiveHistory(msgs, nil)
+		if latest != nil || offset != 0 {
+			t.Fatalf("got latest=%v offset=%d, want nil, 0", latest, offset)
+		}
+		if len(active) != 4 || active[0].Content != "u1" || active[3].Content != "a2" {
+			t.Fatalf("unexpected active messages: %+v", active)
+		}
+		active[0].Content = "mutated"
+		if msgs[0].Content != "u1" {
+			t.Fatalf("expected caller slice to remain unmodified")
+		}
+
+		emptyActive, emptyLatest, emptyOffset := BuildActiveHistory(nil, nil)
+		if emptyActive == nil || len(emptyActive) != 0 || emptyLatest != nil || emptyOffset != 0 {
+			t.Fatalf("unexpected empty result: active=%#v latest=%v offset=%d", emptyActive, emptyLatest, emptyOffset)
+		}
+	})
+
+	t.Run("single compaction slices from FirstKeptIndex and isolates latest copy", func(t *testing.T) {
+		cmps := []CompactionResult{
+			{ID: "cmp_1", FirstKeptIndex: 2, Summary: "summary-1"},
+		}
+		active, latest, offset := BuildActiveHistory(msgs, cmps)
+		if latest == nil || latest.ID != "cmp_1" || offset != 2 {
+			t.Fatalf("got latest=%+v offset=%d", latest, offset)
+		}
+		if len(active) != 3 {
+			t.Fatalf("expected 3 messages, got %d", len(active))
+		}
+		if active[0].Role != llm.RoleUser || active[0].Content != FormatCompactionCheckpoint("summary-1") {
+			t.Fatalf("unexpected checkpoint message: %+v", active[0])
+		}
+		if active[1].Content != "u2" || active[2].Content != "a2" {
+			t.Fatalf("unexpected kept messages: %+v", active[1:])
+		}
+		latest.Summary = "changed"
+		if cmps[0].Summary != "summary-1" {
+			t.Fatalf("expected compaction slice element to remain unmodified")
+		}
+	})
+
+	t.Run("multiple compactions selects latest", func(t *testing.T) {
+		cmps := []CompactionResult{
+			{ID: "cmp_1", FirstKeptIndex: 1, Summary: "old"},
+			{ID: "cmp_2", FirstKeptIndex: 3, Summary: "new"},
+		}
+		active, latest, offset := BuildActiveHistory(msgs, cmps)
+		if latest == nil || latest.ID != "cmp_2" || offset != 3 {
+			t.Fatalf("got latest=%+v offset=%d", latest, offset)
+		}
+		if len(active) != 2 || active[0].Content != FormatCompactionCheckpoint("new") || active[1].Content != "a2" {
+			t.Fatalf("unexpected active messages: %+v", active)
+		}
+	})
+
+	t.Run("negative FirstKeptIndex clamps to 0", func(t *testing.T) {
+		cmps := []CompactionResult{
+			{ID: "cmp_neg", FirstKeptIndex: -3, Summary: "neg"},
+		}
+		active, latest, offset := BuildActiveHistory(msgs, cmps)
+		if latest == nil || offset != 0 {
+			t.Fatalf("got latest=%+v offset=%d", latest, offset)
+		}
+		if len(active) != 5 || active[1].Content != "u1" || active[4].Content != "a2" {
+			t.Fatalf("unexpected active messages: %+v", active)
+		}
+	})
+
+	t.Run("out-of-bounds FirstKeptIndex clamps to len", func(t *testing.T) {
+		cmps := []CompactionResult{
+			{ID: "cmp_oob", FirstKeptIndex: 99, Summary: "oob"},
+		}
+		active, latest, offset := BuildActiveHistory(msgs, cmps)
+		if latest == nil || offset != len(msgs) {
+			t.Fatalf("got latest=%+v offset=%d", latest, offset)
+		}
+		if len(active) != 1 || active[0].Content != FormatCompactionCheckpoint("oob") {
+			t.Fatalf("unexpected active messages: %+v", active)
+		}
+	})
+
+	t.Run("exact-end FirstKeptIndex returns checkpoint only", func(t *testing.T) {
+		cmps := []CompactionResult{
+			{ID: "cmp_end", FirstKeptIndex: len(msgs), Summary: "end"},
+		}
+		active, latest, offset := BuildActiveHistory(msgs, cmps)
+		if latest == nil || offset != len(msgs) {
+			t.Fatalf("got latest=%+v offset=%d", latest, offset)
+		}
+		if len(active) != 1 || active[0].Content != FormatCompactionCheckpoint("end") {
+			t.Fatalf("unexpected active messages: %+v", active)
 		}
 	})
 }

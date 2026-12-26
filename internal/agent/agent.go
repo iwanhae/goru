@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"goru/internal/llm"
-	"goru/internal/store"
 	"goru/internal/tool"
 )
 
@@ -29,7 +28,6 @@ const (
 	EventError           = "error"
 )
 
-// Event represents a real-time event emitted during an agent run.
 type Event struct {
 	Type                 string            `json:"type"`
 	Step                 int               `json:"step,omitempty"`
@@ -50,53 +48,29 @@ type Event struct {
 	Error                string            `json:"error,omitempty"`
 }
 
-// Config configures an Agent.
 type Config struct {
-	Provider           llm.Provider
-	Registry           *tool.Registry
-	Model              string
-	Workdir            string
-	HomeDir            string
-	SystemPrompt       string
-	AppendSystemPrompt string
-	MaxSteps           int
+	Registry *tool.Registry
+	Workdir  string
+	HomeDir  string
 }
 
-// Agent runs a ReAct tool-calling loop over a Provider and Tool Registry.
 type Agent struct {
-	provider           llm.Provider
-	registry           *tool.Registry
-	model              string
-	workdir            string
-	homeDir            string
-	systemPrompt       string
-	appendSystemPrompt string
-	maxSteps           int
+	registry *tool.Registry
+	workdir  string
+	homeDir  string
 }
 
-// New creates a new Agent instance.
-func New(cfg Config) *Agent {
-	maxSteps := cfg.MaxSteps
-	if maxSteps < 0 {
-		maxSteps = 0
-	}
-	reg := cfg.Registry
-	if reg == nil {
-		reg = tool.NewRegistry()
+func New(cfg Config) (*Agent, error) {
+	if cfg.Registry == nil {
+		return nil, fmt.Errorf("agent: registry is required")
 	}
 	return &Agent{
-		provider:           cfg.Provider,
-		registry:           reg,
-		model:              cfg.Model,
-		workdir:            cfg.Workdir,
-		homeDir:            cfg.HomeDir,
-		systemPrompt:       strings.TrimSpace(cfg.SystemPrompt),
-		appendSystemPrompt: strings.TrimSpace(cfg.AppendSystemPrompt),
-		maxSteps:           maxSteps,
-	}
+		registry: cfg.Registry,
+		workdir:  cfg.Workdir,
+		homeDir:  cfg.HomeDir,
+	}, nil
 }
 
-// MessageRecord captures a persisted conversation message and optional tool/usage metadata.
 type MessageRecord struct {
 	Message    llm.Message
 	IsError    bool
@@ -105,13 +79,13 @@ type MessageRecord struct {
 	Timestamp  time.Time
 }
 
-// RunOptions allows per-turn overrides and incremental persistence callbacks.
-type RunOptions struct {
+type RunRequest struct {
 	Provider             llm.Provider
 	Model                string
-	MaxSteps             *int
-	SystemPrompt         *string
-	AppendSystemPrompt   *string
+	History              []llm.Message
+	MaxSteps             int
+	SystemPrompt         string
+	AppendSystemPrompt   string
 	ContextWindow        int
 	ContextWindowDefault bool
 	BaseMessageOffset    int
@@ -121,59 +95,71 @@ type RunOptions struct {
 	OnCompaction         func(CompactionResult)
 }
 
-// Run executes the agent loop starting from history and emits events via onEvent.
-// It returns the updated conversation history (excluding the injected system prompt).
-func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Event)) ([]llm.Message, error) {
-	return a.RunWithOptions(ctx, history, RunOptions{}, onEvent)
+func validateRunRequest(req RunRequest) error {
+	if req.Provider == nil {
+		return fmt.Errorf("agent: provider is required")
+	}
+	if strings.TrimSpace(req.Model) == "" {
+		return fmt.Errorf("agent: model is required")
+	}
+	if req.MaxSteps < 0 {
+		return fmt.Errorf("agent: max_steps must be non-negative")
+	}
+	if req.ContextWindow < 0 {
+		return fmt.Errorf("agent: context_window must be non-negative")
+	}
+	if req.BaseMessageOffset < 0 {
+		return fmt.Errorf("agent: base_message_offset must be non-negative")
+	}
+	if req.Compaction != nil {
+		if req.Compaction.Provider == nil {
+			return fmt.Errorf("agent: compaction provider is required")
+		}
+		if strings.TrimSpace(req.Compaction.Model) == "" {
+			return fmt.Errorf("agent: compaction model is required")
+		}
+		if req.Compaction.KeepRecentTokens <= 0 {
+			return fmt.Errorf("agent: compaction keep_recent_tokens must be positive")
+		}
+		if req.Compaction.Enabled && req.Compaction.ReserveTokens <= 0 {
+			return fmt.Errorf("agent: compaction reserve_tokens must be positive when enabled")
+		}
+	}
+	return nil
 }
 
-// RunWithOptions executes the agent loop with optional per-turn overrides and persistence hooks.
-func (a *Agent) RunWithOptions(ctx context.Context, history []llm.Message, opts RunOptions, onEvent func(Event)) ([]llm.Message, error) {
+func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([]llm.Message, error) {
+	if a == nil || a.registry == nil {
+		return nil, fmt.Errorf("agent: registry is required")
+	}
+	if err := validateRunRequest(req); err != nil {
+		return nil, err
+	}
+
 	emit := func(ev Event) {
 		if onEvent != nil {
 			onEvent(ev)
 		}
 	}
 
-	provider := opts.Provider
-	if provider == nil {
-		provider = a.provider
-	}
-	model := opts.Model
-	if model == "" {
-		model = a.model
-	}
-	maxSteps := a.maxSteps
-	if opts.MaxSteps != nil {
-		maxSteps = *opts.MaxSteps
-		if maxSteps < 0 {
-			maxSteps = 0
-		}
-	}
-	customPrompt := a.systemPrompt
-	if opts.SystemPrompt != nil {
-		customPrompt = strings.TrimSpace(*opts.SystemPrompt)
-	}
-	appendPrompt := a.appendSystemPrompt
-	if opts.AppendSystemPrompt != nil {
-		appendPrompt = strings.TrimSpace(*opts.AppendSystemPrompt)
-	}
+	model := strings.TrimSpace(req.Model)
+	maxSteps := req.MaxSteps
 	systemPrompt := BuildSystemPrompt(PromptOptions{
 		Workdir:            a.workdir,
 		HomeDir:            a.homeDir,
 		Model:              model,
 		Tools:              a.registry.Names(),
-		CustomSystemPrompt: customPrompt,
-		AppendSystemPrompt: appendPrompt,
+		CustomSystemPrompt: strings.TrimSpace(req.SystemPrompt),
+		AppendSystemPrompt: strings.TrimSpace(req.AppendSystemPrompt),
 	})
 
-	rawMessages := make([]llm.Message, len(history))
-	copy(rawMessages, history)
+	rawMessages := make([]llm.Message, len(req.History))
+	copy(rawMessages, req.History)
 
-	baseOffset := opts.BaseMessageOffset
+	baseOffset := req.BaseMessageOffset
 	var prevCompaction *CompactionState
-	if opts.PreviousCompaction != nil {
-		cp := *opts.PreviousCompaction
+	if req.PreviousCompaction != nil {
+		cp := *req.PreviousCompaction
 		prevCompaction = &cp
 	}
 
@@ -187,7 +173,7 @@ func (a *Agent) RunWithOptions(ctx context.Context, history []llm.Message, opts 
 		out := make([]llm.Message, 0, len(rawMessages)+1)
 		out = append(out, llm.Message{
 			Role:    llm.RoleUser,
-			Content: store.FormatCompactionCheckpoint(prevCompaction.Summary),
+			Content: FormatCompactionCheckpoint(prevCompaction.Summary),
 		})
 		out = append(out, rawMessages...)
 		return out
@@ -206,21 +192,33 @@ func (a *Agent) RunWithOptions(ctx context.Context, history []llm.Message, opts 
 		return reqMsgs
 	}
 
-	runCompaction := func(trigger string, tokensBefore int) bool {
-		cmpProvider := provider
-		cmpModel := model
-		keepRecent := store.DefaultCompactionKeepRecentToks
-		if opts.Compaction != nil {
-			if opts.Compaction.Provider != nil {
-				cmpProvider = opts.Compaction.Provider
-			}
-			if opts.Compaction.Model != "" {
-				cmpModel = opts.Compaction.Model
-			}
-			if opts.Compaction.KeepRecentTokens > 0 {
-				keepRecent = opts.Compaction.KeepRecentTokens
-			}
+	recordAssistantMessage := func(msg llm.Message, usagePtr *llm.Usage) {
+		rawMessages = append(rawMessages, msg)
+		if usagePtr != nil {
+			lastUsage = usagePtr
+			lastUsageActiveIdx = len(buildActiveMessages()) - 1
 		}
+	}
+
+	emitUsage := func(usagePtr *llm.Usage) {
+		if usagePtr == nil && req.ContextWindow <= 0 {
+			return
+		}
+		active := buildActiveMessages()
+		ctxTokens := EstimateContextTokens(systemPrompt, active, lastUsage, lastUsageActiveIdx)
+		emit(Event{
+			Type:                 EventUsage,
+			Usage:                usagePtr,
+			ContextTokens:        ctxTokens,
+			ContextWindow:        req.ContextWindow,
+			ContextWindowDefault: req.ContextWindowDefault,
+		})
+	}
+
+	runCompaction := func(trigger string, tokensBefore int) bool {
+		cmpProvider := req.Compaction.Provider
+		cmpModel := strings.TrimSpace(req.Compaction.Model)
+		keepRecent := req.Compaction.KeepRecentTokens
 
 		var prevSummary string
 		var prevRead, prevMod []string
@@ -264,8 +262,8 @@ func (a *Agent) RunWithOptions(ctx context.Context, history []llm.Message, opts 
 		lastUsage = nil
 		lastUsageActiveIdx = -1
 
-		if opts.OnCompaction != nil {
-			opts.OnCompaction(res)
+		if req.OnCompaction != nil {
+			req.OnCompaction(res)
 		}
 		resCopy := res
 		emit(Event{
@@ -294,15 +292,11 @@ func (a *Agent) RunWithOptions(ctx context.Context, history []llm.Message, opts 
 			MaxSteps: maxSteps,
 		})
 
-		// Pre-step threshold auto-compaction.
-		if opts.Compaction != nil && opts.Compaction.Enabled && opts.ContextWindow > 0 {
-			reserve := opts.Compaction.ReserveTokens
-			if reserve <= 0 {
-				reserve = store.DefaultCompactionReserveTokens
-			}
+		if req.Compaction != nil && req.Compaction.Enabled && req.ContextWindow > 0 {
+			reserve := req.Compaction.ReserveTokens
 			active := buildActiveMessages()
 			ctxTokens := EstimateContextTokens(systemPrompt, active, lastUsage, lastUsageActiveIdx)
-			if opts.ContextWindow > reserve && ctxTokens > opts.ContextWindow-reserve {
+			if req.ContextWindow > reserve && ctxTokens > req.ContextWindow-reserve {
 				runCompaction("auto", ctxTokens)
 			}
 		}
@@ -317,7 +311,7 @@ func (a *Agent) RunWithOptions(ctx context.Context, history []llm.Message, opts 
 		overflowRecovered := false
 		for {
 			reqMsgs := buildRequestMessages(isLastStep && step > 1)
-			resp, err = provider.Chat(ctx, llm.ChatRequest{
+			resp, err = req.Provider.Chat(ctx, llm.ChatRequest{
 				Model:    model,
 				Messages: reqMsgs,
 				Tools:    callTools,
@@ -338,7 +332,7 @@ func (a *Agent) RunWithOptions(ctx context.Context, history []llm.Message, opts 
 			if err == nil {
 				break
 			}
-			if !overflowRecovered && llm.IsContextOverflowError(err) && opts.Compaction != nil {
+			if !overflowRecovered && llm.IsContextOverflowError(err) && req.Compaction != nil {
 				overflowRecovered = true
 				active := buildActiveMessages()
 				tokensBefore := EstimateContextTokens(systemPrompt, active, lastUsage, lastUsageActiveIdx)
@@ -361,59 +355,19 @@ func (a *Agent) RunWithOptions(ctx context.Context, history []llm.Message, opts 
 			usagePtr = &u
 		}
 
-		if isLastStep {
-			assistantMsg.ToolCalls = nil
-			rawMessages = append(rawMessages, assistantMsg)
-			if usagePtr != nil {
-				lastUsage = usagePtr
-				lastUsageActiveIdx = len(buildActiveMessages()) - 1
+		if isLastStep || len(assistantMsg.ToolCalls) == 0 {
+			if isLastStep {
+				assistantMsg.ToolCalls = nil
 			}
-			if opts.OnStepMessages != nil {
-				opts.OnStepMessages([]MessageRecord{{
+			recordAssistantMessage(assistantMsg, usagePtr)
+			if req.OnStepMessages != nil {
+				req.OnStepMessages([]MessageRecord{{
 					Message:   assistantMsg,
 					Usage:     usagePtr,
 					Timestamp: time.Now().UTC(),
 				}})
 			}
-			if usagePtr != nil || opts.ContextWindow > 0 {
-				active := buildActiveMessages()
-				ctxTokens := EstimateContextTokens(systemPrompt, active, lastUsage, lastUsageActiveIdx)
-				emit(Event{
-					Type:                 EventUsage,
-					Usage:                usagePtr,
-					ContextTokens:        ctxTokens,
-					ContextWindow:        opts.ContextWindow,
-					ContextWindowDefault: opts.ContextWindowDefault,
-				})
-			}
-			emit(Event{Type: EventDone})
-			return buildActiveMessages(), nil
-		}
-
-		if len(assistantMsg.ToolCalls) == 0 {
-			rawMessages = append(rawMessages, assistantMsg)
-			if usagePtr != nil {
-				lastUsage = usagePtr
-				lastUsageActiveIdx = len(buildActiveMessages()) - 1
-			}
-			if opts.OnStepMessages != nil {
-				opts.OnStepMessages([]MessageRecord{{
-					Message:   assistantMsg,
-					Usage:     usagePtr,
-					Timestamp: time.Now().UTC(),
-				}})
-			}
-			if usagePtr != nil || opts.ContextWindow > 0 {
-				active := buildActiveMessages()
-				ctxTokens := EstimateContextTokens(systemPrompt, active, lastUsage, lastUsageActiveIdx)
-				emit(Event{
-					Type:                 EventUsage,
-					Usage:                usagePtr,
-					ContextTokens:        ctxTokens,
-					ContextWindow:        opts.ContextWindow,
-					ContextWindowDefault: opts.ContextWindowDefault,
-				})
-			}
+			emitUsage(usagePtr)
 			emit(Event{Type: EventDone})
 			return buildActiveMessages(), nil
 		}
@@ -435,22 +389,8 @@ func (a *Agent) RunWithOptions(ctx context.Context, history []llm.Message, opts 
 			return buildActiveMessages(), err
 		}
 
-		rawMessages = append(rawMessages, assistantMsg)
-		if usagePtr != nil {
-			lastUsage = usagePtr
-			lastUsageActiveIdx = len(buildActiveMessages()) - 1
-		}
-		if usagePtr != nil || opts.ContextWindow > 0 {
-			active := buildActiveMessages()
-			ctxTokens := EstimateContextTokens(systemPrompt, active, lastUsage, lastUsageActiveIdx)
-			emit(Event{
-				Type:                 EventUsage,
-				Usage:                usagePtr,
-				ContextTokens:        ctxTokens,
-				ContextWindow:        opts.ContextWindow,
-				ContextWindowDefault: opts.ContextWindowDefault,
-			})
-		}
+		recordAssistantMessage(assistantMsg, usagePtr)
+		emitUsage(usagePtr)
 
 		stepRecords := make([]MessageRecord, 0, len(assistantMsg.ToolCalls)+1)
 		stepRecords = append(stepRecords, MessageRecord{
@@ -518,8 +458,8 @@ func (a *Agent) RunWithOptions(ctx context.Context, history []llm.Message, opts 
 			})
 		}
 
-		if opts.OnStepMessages != nil {
-			opts.OnStepMessages(stepRecords)
+		if req.OnStepMessages != nil {
+			req.OnStepMessages(stepRecords)
 		}
 	}
 }

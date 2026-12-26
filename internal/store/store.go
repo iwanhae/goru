@@ -17,7 +17,6 @@ const (
 	bashSpillRelDir = "tmp/bash"
 )
 
-// DefaultHomeDir returns GORU_HOME if set, otherwise $HOME/.goru.
 func DefaultHomeDir() (string, error) {
 	if v := strings.TrimSpace(os.Getenv(defaultHomeEnv)); v != "" {
 		return v, nil
@@ -29,14 +28,12 @@ func DefaultHomeDir() (string, error) {
 	return filepath.Join(home, defaultDirName), nil
 }
 
-// Store manages persistent state under a goru home directory.
 type Store struct {
 	homeDir      string
 	locksMu      sync.Mutex
 	sessionLocks map[string]*sync.Mutex
 }
 
-// Open initializes the directory layout under homeDir and returns a Store.
 func Open(homeDir string) (*Store, error) {
 	if strings.TrimSpace(homeDir) == "" {
 		return nil, fmt.Errorf("store home directory is required")
@@ -60,22 +57,18 @@ func Open(homeDir string) (*Store, error) {
 	return s, nil
 }
 
-// HomeDir returns the absolute path of the goru home directory.
 func (s *Store) HomeDir() string {
 	return s.homeDir
 }
 
-// ConfigPath returns the path to config.json.
 func (s *Store) ConfigPath() string {
 	return filepath.Join(s.homeDir, configFileName)
 }
 
-// SessionsDir returns the directory containing per-session JSONL files.
 func (s *Store) SessionsDir() string {
 	return filepath.Join(s.homeDir, sessionsDirName)
 }
 
-// BashSpillDir returns the directory storing bash tool output spill logs.
 func (s *Store) BashSpillDir() string {
 	return filepath.Join(s.homeDir, filepath.FromSlash(bashSpillRelDir))
 }
@@ -91,8 +84,14 @@ func (s *Store) sessionLock(id string) *sync.Mutex {
 	return mu
 }
 
-// PruneBashSpills removes goru-bash-*.log files older than maxAge from BashSpillDir.
-// A non-positive maxAge disables pruning.
+func (s *Store) deleteSessionLock(id string, mu *sync.Mutex) {
+	s.locksMu.Lock()
+	defer s.locksMu.Unlock()
+	if s.sessionLocks[id] == mu {
+		delete(s.sessionLocks, id)
+	}
+}
+
 func (s *Store) PruneBashSpills(maxAge time.Duration) error {
 	if maxAge <= 0 {
 		return nil

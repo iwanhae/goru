@@ -10,11 +10,11 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import type { ToolItem } from '../types';
+import type { GlobalExpandState, ToolItem } from '../state/types';
 
 interface ToolCardProps {
   item: ToolItem;
-  globalExpand: { version: number; open: boolean };
+  globalExpand: GlobalExpandState;
 }
 
 function getToolIcon(toolName: string) {
@@ -109,7 +109,6 @@ function buildDiffLines(oldText: string, newText: string): DiffLine[] {
   for (const part of parts) {
     const kind: DiffLine['kind'] = part.added ? 'add' : part.removed ? 'del' : 'ctx';
     const rawLines = part.value.split('\n');
-    // Remove only the single trailing empty element produced by a final newline.
     if (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
       rawLines.pop();
     }

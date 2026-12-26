@@ -1,0 +1,152 @@
+.chat-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-scroll {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    var(--mask-opaque) 20px,
+    var(--mask-opaque) calc(100% - 28px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    var(--mask-opaque) 20px,
+    var(--mask-opaque) calc(100% - 28px),
+    transparent 100%
+  );
+}
+
+.chat-column {
+  max-width: var(--chat-max-width);
+  width: 100%;
+  margin: 0 auto;
+  padding: 52px 24px 168px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.chat-column > * {
+  flex-shrink: 0;
+}
+
+.turn-user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  margin-top: 12px;
+}
+
+.turn-user:first-child {
+  margin-top: 0;
+}
+
+.msg-user-bubble {
+  max-width: min(var(--user-bubble-max), 86%);
+  width: fit-content;
+  padding: 12px 16px;
+  border-radius: var(--radius-xl);
+  background: var(--surface-user-bubble);
+  color: var(--fg-primary);
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 425;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.turn-assistant {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+
+.msg-assistant {
+  width: 100%;
+  color: var(--fg-primary);
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 425;
+  overflow-wrap: anywhere;
+}
+
+.msg-assistant.streaming .markdown > :last-child::after,
+.msg-assistant.streaming .markdown:empty::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: -0.15em;
+  background: var(--fg-accent);
+  animation: caret-blink 1.2s step-end infinite;
+}
+
+.msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 28px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.turn-user:hover .msg-actions,
+.turn-user:focus-within .msg-actions,
+.turn-assistant:hover .msg-actions,
+.turn-assistant:focus-within .msg-actions,
+.msg-actions.always-visible {
+  opacity: 1;
+}
+
+.msg-error {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--fg-danger-soft);
+  border: 1px solid var(--border-danger);
+  color: var(--fg-danger);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.jump-latest-btn {
+  position: absolute;
+  right: 24px;
+  bottom: 136px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-l1);
+  background: var(--surface-elevated);
+  color: var(--fg-secondary);
+  box-shadow: var(--shadow-elevated);
+  transition: background-color 150ms ease, color 150ms ease;
+  animation: fade-in 0.15s ease;
+}
+
+.jump-latest-btn:hover {
+  background: var(--surface-l2-active);
+  color: var(--fg-primary);
+}

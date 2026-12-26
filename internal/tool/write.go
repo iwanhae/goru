@@ -15,7 +15,6 @@ type writeTool struct {
 	workdir string
 }
 
-// NewWriteTool creates a tool that creates or overwrites files, creating parent directories as needed.
 func NewWriteTool(workdir string) Tool {
 	return &writeTool{workdir: workdir}
 }

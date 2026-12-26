@@ -1,0 +1,54 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - govet
+    - errcheck
+    - staticcheck
+    - ineffassign
+    - unused
+    - bodyclose
+    - errorlint
+    - exhaustive
+    - gosec
+    - nilerr
+    - noctx
+    - gocritic
+  settings:
+    staticcheck:
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1020
+        - -ST1021
+        - -ST1022
+    exhaustive:
+      default-signifies-exhaustive: true
+    gosec:
+      excludes:
+        - G204
+        - G304
+        - G104
+        - G301
+        - G302
+        - G306
+  exclusions:
+    rules:
+      - path: ^internal/store/
+        linters:
+          - gosec
+        text: "G117:"
+      - path: ^tools/gorulint/
+        linters:
+          - gosec
+        text: "G122:"
+      - path: ^internal/tool/
+        linters:
+          - gosec
+        text: "G703:"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
