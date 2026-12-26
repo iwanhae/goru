@@ -534,6 +534,38 @@ func TestRunFailFastValidation(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "usage baseline negative index",
+			build: func(p llm.Provider) RunRequest {
+				return RunRequest{
+					Provider:      p,
+					Model:         "m",
+					History:       []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+					UsageBaseline: &UsageBaseline{Usage: llm.Usage{TotalTokens: 10}, Index: -1},
+				}
+			},
+		},
+		{
+			name: "usage baseline index beyond history",
+			build: func(p llm.Provider) RunRequest {
+				return RunRequest{
+					Provider:      p,
+					Model:         "m",
+					History:       []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+					UsageBaseline: &UsageBaseline{Usage: llm.Usage{TotalTokens: 10}, Index: 1},
+				}
+			},
+		},
+		{
+			name: "usage baseline with empty history",
+			build: func(p llm.Provider) RunRequest {
+				return RunRequest{
+					Provider:      p,
+					Model:         "m",
+					UsageBaseline: &UsageBaseline{Usage: llm.Usage{TotalTokens: 10}, Index: 0},
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -588,6 +620,23 @@ func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 		}
 	})
 
+	t.Run("usage baseline may point at last history message", func(t *testing.T) {
+		p := newOKProvider()
+		history := []llm.Message{{Role: llm.RoleUser, Content: "hi"}, {Role: llm.RoleAssistant, Content: "there"}}
+		_, err := ag.Run(context.Background(), RunRequest{
+			Provider:      p,
+			Model:         "m",
+			History:       history,
+			UsageBaseline: &UsageBaseline{Usage: llm.Usage{TotalTokens: 12}, Index: len(history) - 1},
+		}, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if p.calls != 1 {
+			t.Fatalf("expected 1 call, got %d", p.calls)
+		}
+	})
+
 	t.Run("enabled compaction allows zero context_window", func(t *testing.T) {
 		p := newOKProvider()
 		_, err := ag.Run(context.Background(), RunRequest{
@@ -610,6 +659,74 @@ func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 			t.Fatalf("expected 1 call, got %d", p.calls)
 		}
 	})
+}
+
+func TestRunUsageBaselineSeedsContextEstimate(t *testing.T) {
+	newProvider := func() *mockProvider {
+		return &mockProvider{
+			fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+				if req.Messages[0].Content == summarizationSystemPrompt {
+					return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "## Goal\nSeeded summary"}}, nil
+				}
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "ok"}}, nil
+			},
+		}
+	}
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: strings.Repeat("first", 9)},
+		{Role: llm.RoleAssistant, Content: strings.Repeat("second", 8)},
+		{Role: llm.RoleUser, Content: strings.Repeat("third", 10)},
+	}
+	run := func(p llm.Provider, baseline *UsageBaseline) []Event {
+		t.Helper()
+		var events []Event
+		_, err := ag.Run(context.Background(), RunRequest{
+			Provider:      p,
+			Model:         "m",
+			History:       history,
+			UsageBaseline: baseline,
+			ContextWindow: 1000,
+			Compaction: &CompactionRunConfig{
+				Enabled:          true,
+				Provider:         p,
+				Model:            "m",
+				ReserveTokens:    50,
+				KeepRecentTokens: 10,
+			},
+		}, func(ev Event) { events = append(events, ev) })
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return events
+	}
+
+	withoutBaseline := run(newProvider(), nil)
+	if hasEvent(withoutBaseline, EventCompactionStart) {
+		t.Fatalf("short history must stay under the threshold without a baseline: %+v", eventTypes(withoutBaseline))
+	}
+
+	withBaseline := run(newProvider(), &UsageBaseline{Usage: llm.Usage{TotalTokens: 990}, Index: 1})
+	if !hasEvent(withBaseline, EventCompactionStart) || !hasEvent(withBaseline, EventCompactionEnd) {
+		t.Fatalf("expected baseline usage to trigger auto compaction: %+v", eventTypes(withBaseline))
+	}
+}
+
+func hasEvent(events []Event, typ string) bool {
+	for _, ev := range events {
+		if ev.Type == typ {
+			return true
+		}
+	}
+	return false
+}
+
+func eventTypes(events []Event) []string {
+	types := make([]string, len(events))
+	for i, ev := range events {
+		types[i] = ev.Type
+	}
+	return types
 }
 
 func TestRunStepCallbacksAndEventOrder(t *testing.T) {

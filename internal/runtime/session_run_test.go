@@ -1,0 +1,442 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"goru/internal/agent"
+	"goru/internal/llm"
+	"goru/internal/store"
+)
+
+type chatOutcome struct {
+	events []Event
+	err    error
+}
+
+func startChat(h *harness, id, message string) <-chan chatOutcome {
+	done := make(chan chatOutcome, 1)
+	go func() {
+		var events []Event
+		err := h.rt.Chat(context.Background(), id, message, func() {}, func(ev Event) { events = append(events, ev) })
+		done <- chatOutcome{events: events, err: err}
+	}()
+	return done
+}
+
+func holdUntilCanceled(h *harness, id, message string) (<-chan chatOutcome, <-chan struct{}) {
+	started := make(chan struct{})
+	h.providers["p"].setQueue(reply{started: started, hold: true})
+	return startChat(h, id, message), started
+}
+
+func awaitSignal(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the provider call to start")
+	}
+}
+
+func hasEventType(events []Event, typ string) bool {
+	for _, ev := range events {
+		if ev.Type == typ {
+			return true
+		}
+	}
+	return false
+}
+
+func storedRoles(messages []Message) string {
+	roles := make([]string, len(messages))
+	for i, m := range messages {
+		roles[i] = string(m.Role)
+	}
+	return strings.Join(roles, ",")
+}
+
+func messageContents(req llm.ChatRequest) string {
+	parts := make([]string, len(req.Messages))
+	for i, m := range req.Messages {
+		parts[i] = string(m.Role) + ":" + m.Content
+	}
+	return strings.Join(parts, "|")
+}
+
+func TestChatRunsToolLoopStreamsEventsAndPersists(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	p.setQueue(
+		toolReply("tc1", "write", `{"path":"hi.txt","content":"hello runtime"}`, llm.Usage{TotalTokens: 10}),
+		textReply("all done", llm.Usage{PromptTokens: 15, CompletionTokens: 5, TotalTokens: 20}),
+	)
+	detail := h.createSession(t, "")
+
+	started := 0
+	var events []Event
+	err := h.rt.Chat(context.Background(), detail.ID, "write hi.txt", func() { started++ }, func(ev Event) { events = append(events, ev) })
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	if started != 1 {
+		t.Fatalf("expected onStart to be called exactly once, got %d", started)
+	}
+	if got, want := strings.Join(eventTypes(events), ","), "step_start,usage,tool_call,tool_result,step_start,assistant_delta,usage,done"; got != want {
+		t.Fatalf("event stream mismatch:\ngot:  %s\nwant: %s", got, want)
+	}
+	usage := events[len(events)-2]
+	if usage.Type != agent.EventUsage || usage.Usage == nil || usage.Usage.TotalTokens != 20 || usage.ContextTokens != 20 || usage.ContextWindow != store.DefaultContextWindow || !usage.ContextWindowDefault {
+		t.Fatalf("unexpected final usage event: %+v", usage)
+	}
+
+	content, err := os.ReadFile(filepath.Join(h.workdir, "hi.txt"))
+	if err != nil || string(content) != "hello runtime" {
+		t.Fatalf("expected tool side effect on disk, got %q err=%v", content, err)
+	}
+
+	got, err := h.rt.GetSession(detail.ID)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if got.Title != "write hi.txt" || len(got.Messages) != 4 {
+		t.Fatalf("unexpected session after chat: %+v", got)
+	}
+	if got, want := storedRoles(got.Messages), "user,assistant,tool,assistant"; got != want {
+		t.Fatalf("unexpected persisted roles: %s", got)
+	}
+
+	persisted, err := h.st.LoadSession(detail.ID)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if len(persisted.Messages) != 4 || persisted.Meta.Title != "write hi.txt" || persisted.Meta.MessageCount != 4 {
+		t.Fatalf("unexpected JSONL content: %+v", persisted)
+	}
+	if persisted.Messages[2].IsError {
+		t.Fatalf("expected successful tool entry, got %+v", persisted.Messages[2])
+	}
+
+	if len(p.requests) != 2 || p.requests[1].Model != "m1" {
+		t.Fatalf("expected 2 provider requests for model m1, got %+v", p.requests)
+	}
+	if got, want := requestRoles(p.requests[1]), "system,user,assistant,tool"; got != want {
+		t.Fatalf("step 2 request roles: got %s want %s", got, want)
+	}
+}
+
+func TestChatRejectsBlankMessageBeforeTouchingProvider(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	detail := h.createSession(t, "")
+
+	for _, message := range []string{"", "   \n\t  "} {
+		err := h.rt.Chat(context.Background(), detail.ID, message, func() {
+			t.Error("onStart must not be called for a blank message")
+		}, nil)
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for %q, got %v", message, err)
+		}
+	}
+	if got := h.providers["p"].requestCount(); got != 0 {
+		t.Fatalf("provider must not be called, got %d requests", got)
+	}
+	stored, err := h.rt.GetSession(detail.ID)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if len(stored.Messages) != 0 || stored.Title != "" {
+		t.Fatalf("blank message mutated session: %+v", stored)
+	}
+}
+
+func TestChatSurfacesProviderErrorsAsEventsAndReleasesSession(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	h.providers["p"].setQueue(
+		reply{err: errors.New("openai provider: HTTP 500: backend exploded")},
+		textReply("recovered", llm.Usage{}),
+	)
+	detail := h.createSession(t, "")
+
+	events := h.chat(t, detail.ID, "trigger 500")
+	if got, want := strings.Join(eventTypes(events), ","), "step_start,error"; got != want {
+		t.Fatalf("event stream mismatch: got %s want %s", got, want)
+	}
+	if !strings.Contains(events[1].Error, "500") {
+		t.Fatalf("expected provider error text in error event, got %+v", events[1])
+	}
+
+	events = h.chat(t, detail.ID, "follow up")
+	if !hasEventType(events, agent.EventDone) {
+		t.Fatalf("expected follow-up turn to complete after provider error, got %v", eventTypes(events))
+	}
+}
+
+func TestConcurrentChatAndCompactRejectedWhileRunning(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	detail := h.createSession(t, "")
+
+	held, started := holdUntilCanceled(h, detail.ID, "turn in flight")
+	awaitSignal(t, started)
+	h.providers["p"].setQueue(textReply("recovered", llm.Usage{TotalTokens: 5}))
+
+	if err := h.rt.Chat(context.Background(), detail.ID, "conflicting chat", nil, nil); !errors.Is(err, ErrSessionRunning) {
+		t.Fatalf("expected ErrSessionRunning for concurrent chat, got %v", err)
+	}
+	if _, err := h.rt.CompactSession(context.Background(), detail.ID, ""); !errors.Is(err, ErrSessionRunning) {
+		t.Fatalf("expected ErrSessionRunning for concurrent compact, got %v", err)
+	}
+
+	cancelled, err := h.rt.CancelSession(detail.ID)
+	if err != nil || !cancelled {
+		t.Fatalf("expected cancelled=true while running, got %v err=%v", cancelled, err)
+	}
+	first := <-held
+	if first.err != nil {
+		t.Fatalf("held chat returned error: %v", first.err)
+	}
+	if !hasEventType(first.events, agent.EventError) || hasEventType(first.events, agent.EventDone) {
+		t.Fatalf("expected cancelled run to end with an error event, got %v", eventTypes(first.events))
+	}
+
+	events := h.chat(t, detail.ID, "after cancel")
+	if !hasEventType(events, agent.EventDone) {
+		t.Fatalf("expected session lock released after cancel, got %v", eventTypes(events))
+	}
+}
+
+func TestDeleteWhileRunningCancelsAndRemovesSession(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	detail := h.createSession(t, "")
+	held, started := holdUntilCanceled(h, detail.ID, "delete while running")
+	awaitSignal(t, started)
+
+	if err := h.rt.DeleteSession(detail.ID); err != nil {
+		t.Fatalf("delete running session: %v", err)
+	}
+	first := <-held
+	if first.err != nil {
+		t.Fatalf("deleted running chat returned error: %v", first.err)
+	}
+	if _, err := os.Stat(filepath.Join(h.st.SessionsDir(), detail.ID+".jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected JSONL removed, got %v", err)
+	}
+	if _, err := h.rt.GetSession(detail.ID); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("expected ErrSessionNotFound after delete, got %v", err)
+	}
+	if got := len(h.rt.ListSessions()); got != 0 {
+		t.Fatalf("expected no sessions after delete, got %d", got)
+	}
+}
+
+func TestManualCompactSummarizesHistoryAndInjectsCheckpoint(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	p.setQueue(textReply("reply", llm.Usage{}), textReply("reply", llm.Usage{}), textReply("reply", llm.Usage{}))
+	detail := h.createSession(t, "")
+
+	h.chat(t, detail.ID, "turn one")
+	h.chat(t, detail.ID, "turn two")
+
+	entry, err := h.rt.CompactSession(context.Background(), detail.ID, "focus on goal")
+	if err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	if entry.Trigger != "manual" || entry.Summary != "SUMMARY" || entry.FirstKeptIndex != 4 || entry.ID == "" {
+		t.Fatalf("unexpected compaction entry: %+v", entry)
+	}
+	var compactPrompt string
+	for _, req := range p.requests {
+		if isCompactionRequest(req) && len(req.Messages) > 1 {
+			compactPrompt = req.Messages[1].Content
+		}
+	}
+	if !strings.Contains(compactPrompt, "focus on goal") {
+		t.Fatalf("expected custom instructions forwarded to the compaction request, got %q", compactPrompt)
+	}
+
+	stored, err := h.rt.GetSession(detail.ID)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if len(stored.Messages) != 4 || len(stored.Compactions) != 1 || stored.Compactions[0].ID != entry.ID {
+		t.Fatalf("expected non-destructive compaction, got %+v", stored)
+	}
+	persisted, err := h.st.LoadSession(detail.ID)
+	if err != nil || len(persisted.Compactions) != 1 {
+		t.Fatalf("expected compaction persisted to JSONL, got %+v err=%v", persisted, err)
+	}
+
+	p.clearRequests()
+	h.chat(t, detail.ID, "turn three")
+	req := p.lastRequest()
+	if got, want := requestRoles(req), "system,user,user"; got != want {
+		t.Fatalf("expected checkpoint followed by new turn, got roles %s want %s", got, want)
+	}
+	if !strings.Contains(req.Messages[1].Content, "SUMMARY") || req.Messages[2].Content != "turn three" {
+		t.Fatalf("unexpected request after compaction: %s", messageContents(req))
+	}
+	if strings.Contains(messageContents(req), "turn one") || strings.Contains(messageContents(req), "turn two") {
+		t.Fatalf("raw compacted history must not be resent: %s", messageContents(req))
+	}
+}
+
+func TestCompactEmptySessionReturnsNothingToCompact(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	detail := h.createSession(t, "")
+	if _, err := h.rt.CompactSession(context.Background(), detail.ID, ""); !errors.Is(err, ErrNothingToCompact) {
+		t.Fatalf("expected ErrNothingToCompact for empty session, got %v", err)
+	}
+	if got := len(h.rt.ListSessions()); got != 1 {
+		t.Fatalf("failed compact must not drop the session, got %d", got)
+	}
+	if h.providers["p"].requestCount() != 0 {
+		t.Fatal("compaction provider must not be called for an empty session")
+	}
+}
+
+func TestCompactionUsesDedicatedModelAndNeverFallsBack(t *testing.T) {
+	cfg := testConfig()
+	cfg.Providers["cmp"] = store.ProviderConfig{Type: "openai", BaseURL: "http://cmp/v1"}
+	cfg.Models["small"] = store.ModelConfig{Provider: "cmp", Model: "s1"}
+	cfg.Agent.Compaction.Model = "small"
+	cfg.Agent.Compaction.KeepRecentTokens = 20
+
+	chat := &scriptedProvider{}
+	chat.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if isCompactionRequest(req) {
+			return llm.ChatResponse{}, errors.New("chat provider must not handle compaction")
+		}
+		return respond(ctx, textReply("chat reply "+strings.Repeat("c", 120), llm.Usage{}), onDelta)
+	})
+	compactor := &scriptedProvider{}
+	compactor.setHandler(func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if !isCompactionRequest(req) {
+			return llm.ChatResponse{}, errors.New("compactor must only receive compaction requests")
+		}
+		return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "DEDICATED_COMPACT_SUMMARY"}}, nil
+	})
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": chat, "cmp": compactor})
+	detail := h.createSession(t, "local")
+
+	h.chat(t, detail.ID, "turn 1 "+strings.Repeat("a", 150))
+	h.chat(t, detail.ID, "turn 2 "+strings.Repeat("b", 150))
+
+	entry, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+	if err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	if !strings.Contains(entry.Summary, "DEDICATED_COMPACT_SUMMARY") {
+		t.Fatalf("expected dedicated compactor summary, got %q", entry.Summary)
+	}
+	if len(compactor.requests) == 0 {
+		t.Fatal("expected compaction requests on the dedicated compactor")
+	}
+	for _, req := range compactor.requests {
+		if req.Model != "s1" || !isCompactionRequest(req) {
+			t.Fatalf("expected compaction request on model s1, got model %q", req.Model)
+		}
+	}
+	for _, req := range chat.requests {
+		if isCompactionRequest(req) {
+			t.Fatal("compaction silently fell back to the chat provider")
+		}
+	}
+}
+
+func TestProviderFactoryFailureFailsFastWithoutFallback(t *testing.T) {
+	cfg := testConfig()
+	cfg.Providers["broken"] = store.ProviderConfig{Type: "openai", BaseURL: "http://broken/v1"}
+	chat := &scriptedProvider{}
+	deps := buildDependencies(t, "", "", map[string]*scriptedProvider{"p": chat})
+	deps.writeConfig(t, cfg)
+	const sessionID = "0123456789abcdef"
+	if err := deps.store.CreateSession(store.SessionMeta{ID: sessionID, Model: "local", CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	h := startHarness(t, deps, map[string]*scriptedProvider{"p": chat})
+
+	if _, err := h.rt.Config(context.Background(), false); !errors.Is(err, ErrInvalidModel) {
+		t.Fatalf("expected ErrInvalidModel from config, got %v", err)
+	}
+	if _, err := h.rt.CreateSession(context.Background(), "local"); !errors.Is(err, ErrInvalidModel) {
+		t.Fatalf("expected ErrInvalidModel from create, got %v", err)
+	}
+	if err := h.rt.Chat(context.Background(), sessionID, "hello", func() {
+		t.Error("onStart must not be called when providers cannot be built")
+	}, nil); !errors.Is(err, ErrInvalidModel) {
+		t.Fatalf("expected ErrInvalidModel from chat, got %v", err)
+	}
+	if _, err := h.rt.CompactSession(context.Background(), sessionID, ""); !errors.Is(err, ErrInvalidModel) {
+		t.Fatalf("expected ErrInvalidModel from compact, got %v", err)
+	}
+	if got := chat.requestCount(); got != 0 {
+		t.Fatalf("no provider may be used as a fallback, got %d requests", got)
+	}
+	stored, err := h.rt.GetSession(sessionID)
+	if err != nil || len(stored.Messages) != 0 {
+		t.Fatalf("failed chat must not persist a user message: %+v err=%v", stored, err)
+	}
+}
+
+func TestAutoCompactionTriggersAtReserveThresholdAndPersists(t *testing.T) {
+	cfg := testConfig()
+	cfg.Models["local"] = store.ModelConfig{Provider: "p", Model: "m1", ContextWindow: 1000}
+	cfg.Agent.Compaction.ReserveTokens = 200
+	cfg.Agent.Compaction.KeepRecentTokens = 50
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	h.providers["p"].setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if isCompactionRequest(req) {
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "AUTO_SUMMARY"}}, nil
+		}
+		return respond(ctx, textReply("reply "+strings.Repeat("r", 300), llm.Usage{PromptTokens: 500, CompletionTokens: 350, TotalTokens: 850}), onDelta)
+	})
+	detail := h.createSession(t, "local")
+
+	first := h.chat(t, detail.ID, "turn1 "+strings.Repeat("u", 300))
+	if hasEventType(first, agent.EventCompactionStart) {
+		t.Fatalf("first turn must not compact: %v", eventTypes(first))
+	}
+
+	second := h.chat(t, detail.ID, "turn2 "+strings.Repeat("v", 300))
+	if got, want := strings.Join(eventTypes(second), ","), "step_start,compaction_start,compaction_end,assistant_delta,usage,done"; got != want {
+		t.Fatalf("event stream mismatch:\ngot:  %s\nwant: %s", got, want)
+	}
+	if second[1].Trigger != "auto" || second[2].Compaction == nil || second[2].Compaction.Summary != "AUTO_SUMMARY" {
+		t.Fatalf("unexpected auto compaction events: %+v", second[1:3])
+	}
+
+	stored, err := h.rt.GetSession(detail.ID)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if len(stored.Messages) != 4 || len(stored.Compactions) != 1 || stored.Compactions[0].Trigger != "auto" {
+		t.Fatalf("expected persisted auto compaction with raw history intact, got %+v", stored)
+	}
+}
+
+func TestUsageEventCarriesSessionContextWindow(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	h.providers["p"].setQueue(textReply("ok", llm.Usage{TotalTokens: 9}))
+	if _, err := h.rt.UpdateModelContextWindow("local", 64000); err != nil {
+		t.Fatalf("update context window: %v", err)
+	}
+	detail := h.createSession(t, "local")
+	if detail.ContextWindow != 64000 || detail.ContextWindowDefault {
+		t.Fatalf("expected patched context window on session detail, got %+v", detail)
+	}
+	events := h.chat(t, detail.ID, "hello")
+	var usage *Event
+	for i := range events {
+		if events[i].Type == agent.EventUsage {
+			usage = &events[i]
+		}
+	}
+	if usage == nil || usage.ContextWindow != 64000 || usage.ContextWindowDefault || usage.ContextTokens != 9 {
+		t.Fatalf("unexpected usage event: %+v", usage)
+	}
+}

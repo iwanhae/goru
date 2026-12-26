@@ -2,583 +2,537 @@ package server
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"goru/internal/agent"
-	"goru/internal/llm"
-	"goru/internal/store"
-	"goru/internal/tool"
+	"goru/internal/runtime"
 )
 
-type stubProvider struct {
-	calls int
+type recordedCall struct {
+	path          string
+	id            string
+	model         string
+	patch         runtime.PatchSessionInput
+	message       string
+	instructions  string
+	forceRefresh  bool
+	contextWindow int
 }
 
-func (p *stubProvider) Chat(_ context.Context, _ llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
-	p.calls++
-	if p.calls == 1 {
-		return llm.ChatResponse{Message: llm.Message{
-			Role: llm.RoleAssistant,
-			ToolCalls: []llm.ToolCall{{
-				ID:        "tc1",
-				Name:      "write",
-				Arguments: `{"path":"hi.txt","content":"hello sse"}`,
-			}},
-		}}, nil
-	}
-	if onDelta != nil {
-		onDelta(llm.StreamDelta{Content: "all done"})
-	}
-	return llm.ChatResponse{Message: llm.Message{
-		Role:    llm.RoleAssistant,
-		Content: "all done",
-	}}, nil
+type fakeService struct {
+	mu             sync.Mutex
+	calls          []recordedCall
+	config         runtime.ConfigSnapshot
+	configErr      error
+	updateModel    runtime.ModelContextUpdate
+	updateModelErr error
+	list           []runtime.SessionSummary
+	create         runtime.SessionDetail
+	createErr      error
+	get            runtime.SessionDetail
+	getErr         error
+	patch          runtime.SessionSummary
+	patchErr       error
+	deleteErr      error
+	cancelled      bool
+	cancelErr      error
+	compact        runtime.Compaction
+	compactErr     error
+	chatFn         func(ctx context.Context, onStart func(), onEvent func(runtime.Event)) error
 }
 
-func TestServerEndToEndSSE(t *testing.T) {
-	dir := t.TempDir()
-	reg := tool.NewRegistry(tool.NewWriteTool(dir), tool.NewReadTool(dir))
-	ag := agent.New(agent.Config{
-		Provider: &stubProvider{},
-		Registry: reg,
-		Model:    "stub-model",
-		Workdir:  dir,
-		MaxSteps: 5,
-	})
-	srv := New(Config{
-		Agent:    ag,
-		Registry: reg,
-		Model:    "stub-model",
-		BaseURL:  "http://localhost:11434/v1",
-		Workdir:  dir,
-		MaxSteps: 5,
-	})
+func (f *fakeService) record(c recordedCall) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, c)
+}
+
+func (f *fakeService) lastCall() recordedCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.calls) == 0 {
+		return recordedCall{}
+	}
+	return f.calls[len(f.calls)-1]
+}
+
+func (f *fakeService) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+func (f *fakeService) Config(_ context.Context, forceRefresh bool) (runtime.ConfigSnapshot, error) {
+	f.record(recordedCall{path: "config", forceRefresh: forceRefresh})
+	return f.config, f.configErr
+}
+
+func (f *fakeService) UpdateModelContextWindow(modelKey string, contextWindow int) (runtime.ModelContextUpdate, error) {
+	f.record(recordedCall{path: "updateModel", model: modelKey, contextWindow: contextWindow})
+	return f.updateModel, f.updateModelErr
+}
+
+func (f *fakeService) ListSessions() []runtime.SessionSummary {
+	f.record(recordedCall{path: "list"})
+	return f.list
+}
+
+func (f *fakeService) CreateSession(_ context.Context, model string) (runtime.SessionDetail, error) {
+	f.record(recordedCall{path: "create", model: model})
+	return f.create, f.createErr
+}
+
+func (f *fakeService) GetSession(id string) (runtime.SessionDetail, error) {
+	f.record(recordedCall{path: "get", id: id})
+	return f.get, f.getErr
+}
+
+func (f *fakeService) PatchSession(_ context.Context, id string, patch runtime.PatchSessionInput) (runtime.SessionSummary, error) {
+	f.record(recordedCall{path: "patch", id: id, patch: patch})
+	return f.patch, f.patchErr
+}
+
+func (f *fakeService) DeleteSession(id string) error {
+	f.record(recordedCall{path: "delete", id: id})
+	return f.deleteErr
+}
+
+func (f *fakeService) Chat(ctx context.Context, id, message string, onStart func(), onEvent func(runtime.Event)) error {
+	f.record(recordedCall{path: "chat", id: id, message: message})
+	if f.chatFn != nil {
+		return f.chatFn(ctx, onStart, onEvent)
+	}
+	return nil
+}
+
+func (f *fakeService) CompactSession(_ context.Context, id, instructions string) (runtime.Compaction, error) {
+	f.record(recordedCall{path: "compact", id: id, instructions: instructions})
+	return f.compact, f.compactErr
+}
+
+func (f *fakeService) CancelSession(id string) (bool, error) {
+	f.record(recordedCall{path: "cancel", id: id})
+	return f.cancelled, f.cancelErr
+}
+
+func decodeMessage(t *testing.T, raw string) runtime.Message {
+	t.Helper()
+	var msg runtime.Message
+	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+		t.Fatalf("decode message %s: %v", raw, err)
+	}
+	return msg
+}
+
+type testResponse struct {
+	Status int
+	Header http.Header
+	Body   string
+}
+
+func newTestServer(t *testing.T, svc Service) *httptest.Server {
+	t.Helper()
+	srv, err := New(svc)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	ts := httptest.NewServer(srv)
-	defer ts.Close()
+	t.Cleanup(ts.Close)
+	return ts
+}
 
-	// GET /
-	resp, err := http.Get(ts.URL + "/")
+func newTestRequest(t *testing.T, ts *httptest.Server, method, path, body string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), method, ts.URL+path, strings.NewReader(body))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("build request %s %s: %v", method, path, err)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET / status = %d", resp.StatusCode)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
 	}
+	return req
+}
 
-	// GET /api/config
-	resp, err = http.Get(ts.URL + "/api/config")
+func doRequest(t *testing.T, ts *httptest.Server, method, path, body string) testResponse {
+	t.Helper()
+	resp, err := ts.Client().Do(newTestRequest(t, ts, method, path, body))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("execute %s %s: %v", method, path, err)
 	}
-	var cfg map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&cfg); err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if cfg["model"] != "stub-model" {
-		t.Fatalf("unexpected model in config: %v", cfg["model"])
-	}
-
-	// POST /api/sessions
-	resp, err = http.Post(ts.URL+"/api/sessions", "application/json", nil)
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read %s %s: %v", method, path, err)
 	}
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /api/sessions status = %d", resp.StatusCode)
-	}
-	var created struct {
-		ID string `json:"id"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if created.ID == "" {
-		t.Fatalf("expected non-empty session ID")
-	}
+	return testResponse{Status: resp.StatusCode, Header: resp.Header.Clone(), Body: string(raw)}
+}
 
-	// POST /api/sessions/{id}/chat (SSE)
-	body := bytes.NewBufferString(`{"message":"write hi.txt"}`)
-	resp, err = http.Post(ts.URL+"/api/sessions/"+created.ID+"/chat", "application/json", body)
+func doChatStream(t *testing.T, ts *httptest.Server, path, body string) (testResponse, []string) {
+	t.Helper()
+	resp, err := ts.Client().Do(newTestRequest(t, ts, http.MethodPost, path, body))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("execute chat stream %s: %v", path, err)
 	}
-	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
-		t.Fatalf("unexpected content-type: %q", ct)
-	}
-
-	var eventTypes []string
+	defer func() { _ = resp.Body.Close() }()
+	var types []string
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if strings.HasPrefix(line, "data: ") {
-			var ev agent.Event
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
-				t.Fatalf("bad event JSON %q: %v", line, err)
-			}
-			eventTypes = append(eventTypes, ev.Type)
+		if !strings.HasPrefix(line, "data: ") {
+			continue
 		}
+		var ev runtime.Event
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
+			t.Fatalf("decode event %q: %v", line, err)
+		}
+		types = append(types, ev.Type)
 	}
-	resp.Body.Close()
+	return testResponse{Status: resp.StatusCode, Header: resp.Header.Clone()}, types
+}
 
-	want := "step_start,tool_call,tool_result,step_start,assistant_delta,done"
-	if got := strings.Join(eventTypes, ","); got != want {
-		t.Fatalf("SSE events mismatch:\ngot:  %s\nwant: %s", got, want)
-	}
-
-	// Unknown API path returns 404 rather than SPA index.html.
-	resp, err = http.Get(ts.URL + "/api/does-not-exist")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("GET /api/does-not-exist status = %d, want 404", resp.StatusCode)
-	}
-
-	// GET /api/sessions/{id} verifies persisted history.
-	resp, err = http.Get(ts.URL + "/api/sessions/" + created.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sess struct {
-		Messages []llm.Message `json:"messages"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&sess); err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if len(sess.Messages) != 4 {
-		t.Fatalf("expected 4 persisted messages, got %d: %+v", len(sess.Messages), sess.Messages)
-	}
-
-	// DELETE /api/sessions/{id}
-	req, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/sessions/"+created.ID, nil)
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("DELETE status = %d", resp.StatusCode)
+func TestNewRejectsNilService(t *testing.T) {
+	if _, err := New(nil); err == nil {
+		t.Fatal("expected error for nil service")
 	}
 }
 
-func TestServerPersistenceAcrossRestart(t *testing.T) {
-	home := t.TempDir()
-	workdir := t.TempDir()
-	st, err := store.Open(home)
-	if err != nil {
-		t.Fatal(err)
+func TestEmbeddedWebUIAndSPAFallback(t *testing.T) {
+	ts := newTestServer(t, &fakeService{})
+
+	index := doRequest(t, ts, http.MethodGet, "/", "")
+	if index.Status != http.StatusOK || !strings.Contains(index.Header.Get("Content-Type"), "text/html") {
+		t.Fatalf("GET / status=%d content-type=%q", index.Status, index.Header.Get("Content-Type"))
+	}
+	if !strings.Contains(index.Body, `id="root"`) {
+		t.Fatalf("expected root mount in index.html, got:\n%s", index.Body)
 	}
 
-	reg := tool.NewRegistry(tool.NewWriteTool(workdir), tool.NewReadTool(workdir))
-	ag := agent.New(agent.Config{
-		Provider: &stubProvider{},
-		Registry: reg,
-		Model:    "stub-model",
-		Workdir:  workdir,
-		MaxSteps: 5,
-	})
-	srv1 := New(Config{
-		Agent:    ag,
-		Registry: reg,
-		Store:    st,
-		HomeDir:  home,
-		Model:    "stub-model",
-		Workdir:  workdir,
-		MaxSteps: 5,
-	})
-	ts1 := httptest.NewServer(srv1)
-
-	resp, err := http.Post(ts1.URL+"/api/sessions", "application/json", nil)
-	if err != nil {
-		t.Fatal(err)
+	start := strings.Index(index.Body, "/assets/")
+	if start < 0 {
+		t.Fatalf("expected /assets/ reference in index.html, got:\n%s", index.Body)
 	}
-	var created struct {
-		ID string `json:"id"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&created)
-	resp.Body.Close()
-
-	resp, err = http.Post(ts1.URL+"/api/sessions/"+created.ID+"/chat", "application/json", bytes.NewBufferString(`{"message":"hello persist"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Drain SSE stream until done.
-	scanner := bufio.NewScanner(resp.Body)
-	for scanner.Scan() {
-	}
-	resp.Body.Close()
-	ts1.Close()
-
-	// Simulate server restart with a brand new Server instance pointing to the same Store.
-	st2, err := store.Open(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv2 := New(Config{
-		Agent:    ag,
-		Registry: reg,
-		Store:    st2,
-		HomeDir:  home,
-		Model:    "stub-model",
-		Workdir:  workdir,
-		MaxSteps: 5,
-	})
-	ts2 := httptest.NewServer(srv2)
-	defer ts2.Close()
-
-	resp, err = http.Get(ts2.URL + "/api/sessions")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var list []store.SessionMeta
-	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if len(list) != 1 || list[0].ID != created.ID || list[0].Title != "hello persist" || list[0].MessageCount != 4 {
-		t.Fatalf("unexpected restored session list: %+v", list)
+	assetPath := index.Body[start : start+strings.IndexAny(index.Body[start:], `"'`)]
+	asset := doRequest(t, ts, http.MethodGet, assetPath, "")
+	if asset.Status != http.StatusOK || asset.Body == "" {
+		t.Fatalf("GET %s status=%d len=%d", assetPath, asset.Status, len(asset.Body))
 	}
 
-	resp, err = http.Get(ts2.URL + "/api/sessions/" + created.ID)
-	if err != nil {
-		t.Fatal(err)
+	fallback := doRequest(t, ts, http.MethodGet, "/sessions/arbitrary-client-route", "")
+	if fallback.Status != http.StatusOK || !strings.Contains(fallback.Header.Get("Content-Type"), "text/html") || fallback.Body != index.Body {
+		t.Fatalf("expected SPA fallback to index.html, status=%d content-type=%q", fallback.Status, fallback.Header.Get("Content-Type"))
 	}
-	var detail struct {
-		Title    string               `json:"title"`
-		Messages []store.MessageEntry `json:"messages"`
+
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		resp := doRequest(t, ts, method, "/api/nonexistent", "")
+		if resp.Status != http.StatusNotFound || strings.Contains(resp.Body, `id="root"`) {
+			t.Fatalf("%s /api/nonexistent expected 404 plain text, got %d body=%q", method, resp.Status, resp.Body)
+		}
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if detail.Title != "hello persist" || len(detail.Messages) != 4 {
-		t.Fatalf("unexpected restored session detail: %+v", detail)
-	}
-	if detail.Messages[2].Role != llm.RoleTool || detail.Messages[2].IsError {
-		t.Fatalf("expected successful tool entry at index 2, got %+v", detail.Messages[2])
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		resp := doRequest(t, ts, method, "/", "")
+		if resp.Status != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != "GET, HEAD" {
+			t.Fatalf("%s / expected 405 with Allow header, got %d allow=%q", method, resp.Status, resp.Header.Get("Allow"))
+		}
 	}
 }
 
-func TestServerModelSwitchAndHotReload(t *testing.T) {
-	mockOpenAI := func(reply string, models []string) *httptest.Server {
-		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/v1/models" {
-				w.Header().Set("Content-Type", "application/json")
-				data := make([]map[string]string, 0, len(models))
-				for _, m := range models {
-					data = append(data, map[string]string{"id": m})
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
-				return
-			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt := `data: {"choices":[{"delta":{"content":"` + reply + `"}}]}` + "\n\n"
-			_, _ = w.Write([]byte(fmt))
-			_, _ = w.Write([]byte("data: [DONE]\n\n"))
-		}))
+func TestConfigRoutesDelegateToService(t *testing.T) {
+	svc := &fakeService{
+		config: runtime.ConfigSnapshot{
+			Model:        "fast",
+			DefaultModel: "fast",
+			BaseURL:      "http://p/v1",
+			Workdir:      "/work",
+			HomeDir:      "/home",
+			Tools:        []string{"read"},
+			MaxSteps:     7,
+			Models: []runtime.ModelOption{
+				{ID: "fast", Name: "Fast", Provider: "p", Model: "m1", ContextWindow: 128000, ContextWindowDefault: true},
+			},
+		},
+		updateModel: runtime.ModelContextUpdate{Model: "fast", ContextWindow: 4096},
 	}
-	p1 := mockOpenAI("from-p1", []string{"auto-a"})
-	defer p1.Close()
-	p2 := mockOpenAI("from-p2", []string{"auto-b"})
-	defer p2.Close()
+	ts := newTestServer(t, svc)
 
-	home := t.TempDir()
-	st, err := store.Open(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	initialCfg := `{
-  "version": 1,
-  "server": {"addr": ":8080"},
-  "agent": {"default_model": "fast", "max_steps": 5},
-  "providers": {
-    "one": {"type": "openai", "base_url": "` + p1.URL + `/v1", "auto_discover": true},
-    "two": {"type": "openai", "base_url": "` + p2.URL + `/v1", "auto_discover": false}
-  },
-  "models": {
-    "fast": {"provider": "one", "model": "m1", "name": "Fast One"},
-    "alt": {"provider": "two", "model": "m2", "name": "Alt Two"}
-  }
-}`
-	if err := os.WriteFile(st.ConfigPath(), []byte(initialCfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := st.LoadConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	mgr, err := store.NewConfigManager(st.ConfigPath(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	reg := tool.NewRegistry()
-	ag := agent.New(agent.Config{Registry: reg, Workdir: t.TempDir()})
-	srv := New(Config{
-		Agent:         ag,
-		Registry:      reg,
-		Store:         st,
-		ConfigManager: mgr,
-		HomeDir:       home,
-		Workdir:       t.TempDir(),
-	})
-	ts := httptest.NewServer(srv)
-	defer ts.Close()
-
-	// GET /api/config includes explicit + discovered models.
-	resp, err := http.Get(ts.URL + "/api/config")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cfgResp struct {
-		DefaultModel string        `json:"default_model"`
-		Models       []ModelOption `json:"models"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&cfgResp)
-	resp.Body.Close()
-	if cfgResp.DefaultModel != "fast" {
-		t.Fatalf("default_model = %q, want fast", cfgResp.DefaultModel)
-	}
-	var sawDiscovered bool
-	for _, m := range cfgResp.Models {
-		if m.ID == "one/auto-a" && m.Discovered {
-			sawDiscovered = true
+	for _, tc := range []struct {
+		query        string
+		forceRefresh bool
+	}{
+		{query: "", forceRefresh: false},
+		{query: "?refresh=1", forceRefresh: true},
+		{query: "?refresh=true", forceRefresh: true},
+		{query: "?refresh=TRUE", forceRefresh: true},
+		{query: "?refresh=0", forceRefresh: false},
+	} {
+		resp := doRequest(t, ts, http.MethodGet, "/api/config"+tc.query, "")
+		if resp.Status != http.StatusOK {
+			t.Fatalf("GET /api/config%s status=%d body=%s", tc.query, resp.Status, resp.Body)
+		}
+		if !strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
+			t.Fatalf("expected JSON content type, got %q", resp.Header.Get("Content-Type"))
+		}
+		var got runtime.ConfigSnapshot
+		if err := json.Unmarshal([]byte(resp.Body), &got); err != nil {
+			t.Fatalf("decode config snapshot: %v", err)
+		}
+		if !reflect.DeepEqual(got, svc.config) {
+			t.Fatalf("config snapshot mismatch:\ngot:  %+v\nwant: %+v", got, svc.config)
+		}
+		if last := svc.lastCall(); last.path != "config" || last.forceRefresh != tc.forceRefresh {
+			t.Fatalf("unexpected service call for %q: %+v", tc.query, last)
 		}
 	}
-	if !sawDiscovered {
-		t.Fatalf("expected discovered model one/auto-a in %+v", cfgResp.Models)
+
+	resp := doRequest(t, ts, http.MethodPatch, "/api/config/models", `{"model":"fast","context_window":4096}`)
+	if resp.Status != http.StatusOK {
+		t.Fatalf("PATCH /api/config/models status=%d body=%s", resp.Status, resp.Body)
+	}
+	var updated runtime.ModelContextUpdate
+	if err := json.Unmarshal([]byte(resp.Body), &updated); err != nil {
+		t.Fatalf("decode update response: %v", err)
+	}
+	if updated != svc.updateModel {
+		t.Fatalf("update response mismatch: %+v", updated)
+	}
+	if last := svc.lastCall(); last.path != "updateModel" || last.model != "fast" || last.contextWindow != 4096 {
+		t.Fatalf("unexpected update call: %+v", last)
 	}
 
-	// Create session and switch model to "alt" (routes to p2).
-	resp, _ = http.Post(ts.URL+"/api/sessions", "application/json", nil)
-	var created struct {
-		ID string `json:"id"`
+	before := svc.callCount()
+	resp = doRequest(t, ts, http.MethodPatch, "/api/config/models", `{bad`)
+	if resp.Status != http.StatusBadRequest || !strings.Contains(resp.Body, "invalid JSON body") {
+		t.Fatalf("expected 400 for malformed JSON, got %d %q", resp.Status, resp.Body)
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&created)
-	resp.Body.Close()
-
-	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/sessions/"+created.ID, bytes.NewBufferString(`{"model":"alt"}`))
-	patchReq.Header.Set("Content-Type", "application/json")
-	resp, err = http.DefaultClient.Do(patchReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("PATCH status = %d", resp.StatusCode)
-	}
-
-	resp, err = http.Post(ts.URL+"/api/sessions/"+created.ID+"/chat", "application/json", bytes.NewBufferString(`{"message":"hi"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var gotText string
-	scanner := bufio.NewScanner(resp.Body)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.HasPrefix(line, "data: ") {
-			var ev agent.Event
-			_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev)
-			if ev.Type == agent.EventAssistantDelta {
-				gotText += ev.Text
-			}
-		}
-	}
-	resp.Body.Close()
-	if gotText != "from-p2" {
-		t.Fatalf("expected response from p2, got %q", gotText)
-	}
-
-	// Hot reload config.json to switch default_model to "alt" and enable auto_discover on "two".
-	reloadedCfg := strings.Replace(initialCfg, `"default_model": "fast"`, `"default_model": "alt"`, 1)
-	reloadedCfg = strings.Replace(reloadedCfg, `"auto_discover": false`, `"auto_discover": true`, 1)
-	if err := os.WriteFile(st.ConfigPath(), []byte(reloadedCfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	future := time.Now().Add(2 * time.Second)
-	_ = os.Chtimes(st.ConfigPath(), future, future)
-
-	resp, err = http.Get(ts.URL + "/api/config?refresh=1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cfgResp2 struct {
-		DefaultModel string        `json:"default_model"`
-		Models       []ModelOption `json:"models"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&cfgResp2)
-	resp.Body.Close()
-	if cfgResp2.DefaultModel != "alt" {
-		t.Fatalf("expected hot-reloaded default_model=alt, got %q", cfgResp2.DefaultModel)
-	}
-	var sawTwo bool
-	for _, m := range cfgResp2.Models {
-		if m.ID == "two/auto-b" && m.Discovered {
-			sawTwo = true
-		}
-	}
-	if !sawTwo {
-		t.Fatalf("expected hot-reloaded discovered model two/auto-b in %+v", cfgResp2.Models)
+	if got := svc.callCount(); got != before {
+		t.Fatalf("service must not be called on malformed JSON, calls=%d", got)
 	}
 }
 
-func TestServerCompactAndUpdateModelContextWindow(t *testing.T) {
-	var seenMessages []string
-	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
+func TestSessionRoutesDelegateToService(t *testing.T) {
+	now := time.Now().UTC()
+	svc := &fakeService{
+		list: []runtime.SessionSummary{},
+		create: runtime.SessionDetail{
+			ID: "0123456789abcdef", Title: "", Model: "primary", Workdir: "/work",
+			ContextWindow: 128000, ContextWindowDefault: true,
+			CreatedAt: now, UpdatedAt: now, Messages: []runtime.Message{}, Compactions: []runtime.Compaction{},
+		},
+		get:       runtime.SessionDetail{ID: "sess1", Title: "Detail", Messages: []runtime.Message{decodeMessage(t, `{"role":"user","content":"hi"}`)}, Compactions: []runtime.Compaction{}},
+		patch:     runtime.SessionSummary{ID: "sess1", Title: "Renamed", Model: "alt", CreatedAt: now, UpdatedAt: now},
+		cancelled: true,
+		compact:   runtime.Compaction{ID: "cmp1", Trigger: "manual", Summary: "summary", Timestamp: now},
+	}
+	ts := newTestServer(t, svc)
+
+	resp := doRequest(t, ts, http.MethodGet, "/api/sessions", "")
+	if resp.Status != http.StatusOK || strings.TrimSpace(resp.Body) != "[]" {
+		t.Fatalf("expected empty JSON array, got %d %q", resp.Status, resp.Body)
+	}
+
+	resp = doRequest(t, ts, http.MethodPost, "/api/sessions", "")
+	if resp.Status != http.StatusCreated {
+		t.Fatalf("POST /api/sessions (empty body) status=%d body=%s", resp.Status, resp.Body)
+	}
+	var created runtime.SessionDetail
+	if err := json.Unmarshal([]byte(resp.Body), &created); err != nil {
+		t.Fatalf("decode created session: %v", err)
+	}
+	if created.ID != svc.create.ID || created.Messages == nil || created.Compactions == nil {
+		t.Fatalf("unexpected created session payload: %s", resp.Body)
+	}
+	if last := svc.lastCall(); last.path != "create" || last.model != "" {
+		t.Fatalf("unexpected create call: %+v", last)
+	}
+
+	resp = doRequest(t, ts, http.MethodPost, "/api/sessions", `{"model":"alt"}`)
+	if resp.Status != http.StatusCreated {
+		t.Fatalf("POST /api/sessions status=%d", resp.Status)
+	}
+	if last := svc.lastCall(); last.path != "create" || last.model != "alt" {
+		t.Fatalf("unexpected create call: %+v", last)
+	}
+
+	resp = doRequest(t, ts, http.MethodPost, "/api/sessions", `{bad`)
+	if resp.Status != http.StatusBadRequest || !strings.Contains(resp.Body, "invalid JSON body") {
+		t.Fatalf("expected 400 for malformed JSON, got %d %q", resp.Status, resp.Body)
+	}
+
+	resp = doRequest(t, ts, http.MethodGet, "/api/sessions/sess1", "")
+	if resp.Status != http.StatusOK {
+		t.Fatalf("GET session status=%d body=%s", resp.Status, resp.Body)
+	}
+	if !strings.Contains(resp.Body, `"content":"hi"`) || !strings.Contains(resp.Body, `"compactions":[]`) {
+		t.Fatalf("unexpected session detail body: %s", resp.Body)
+	}
+	if last := svc.lastCall(); last.path != "get" || last.id != "sess1" {
+		t.Fatalf("unexpected get call: %+v", last)
+	}
+
+	resp = doRequest(t, ts, http.MethodPatch, "/api/sessions/sess1", `{"title":"  Renamed ","model":"alt"}`)
+	if resp.Status != http.StatusOK || !strings.Contains(resp.Body, `"title":"Renamed"`) {
+		t.Fatalf("PATCH session status=%d body=%s", resp.Status, resp.Body)
+	}
+	last := svc.lastCall()
+	if last.path != "patch" || last.id != "sess1" || last.patch.Title == nil || *last.patch.Title != "  Renamed " || last.patch.Model == nil || *last.patch.Model != "alt" {
+		t.Fatalf("unexpected patch call: %+v", last)
+	}
+
+	resp = doRequest(t, ts, http.MethodPatch, "/api/sessions/sess1", ``)
+	if resp.Status != http.StatusBadRequest || !strings.Contains(resp.Body, "invalid JSON body") {
+		t.Fatalf("expected 400 for empty PATCH body, got %d %q", resp.Status, resp.Body)
+	}
+
+	resp = doRequest(t, ts, http.MethodDelete, "/api/sessions/sess1", "")
+	if resp.Status != http.StatusNoContent {
+		t.Fatalf("DELETE session status=%d", resp.Status)
+	}
+	if last := svc.lastCall(); last.path != "delete" || last.id != "sess1" {
+		t.Fatalf("unexpected delete call: %+v", last)
+	}
+
+	resp = doRequest(t, ts, http.MethodPost, "/api/sessions/sess1/compact", "")
+	if resp.Status != http.StatusOK || !strings.Contains(resp.Body, `"trigger":"manual"`) {
+		t.Fatalf("POST compact (empty body) status=%d body=%s", resp.Status, resp.Body)
+	}
+	if last := svc.lastCall(); last.path != "compact" || last.id != "sess1" || last.instructions != "" {
+		t.Fatalf("unexpected compact call: %+v", last)
+	}
+
+	resp = doRequest(t, ts, http.MethodPost, "/api/sessions/sess1/compact", `{"instructions":"focus"}`)
+	if resp.Status != http.StatusOK {
+		t.Fatalf("POST compact status=%d", resp.Status)
+	}
+	if last := svc.lastCall(); last.instructions != "focus" {
+		t.Fatalf("expected instructions forwarded, got %+v", last)
+	}
+
+	resp = doRequest(t, ts, http.MethodPost, "/api/sessions/sess1/compact", `{bad`)
+	if resp.Status != http.StatusBadRequest || !strings.Contains(resp.Body, "invalid JSON body") {
+		t.Fatalf("expected 400 for malformed compact body, got %d %q", resp.Status, resp.Body)
+	}
+
+	resp = doRequest(t, ts, http.MethodPost, "/api/sessions/sess1/cancel", "")
+	if resp.Status != http.StatusOK || strings.TrimSpace(resp.Body) != `{"cancelled":true}` {
+		t.Fatalf("POST cancel status=%d body=%q", resp.Status, resp.Body)
+	}
+	if last := svc.lastCall(); last.path != "cancel" || last.id != "sess1" {
+		t.Fatalf("unexpected cancel call: %+v", last)
+	}
+}
+
+func TestErrorStatusMapping(t *testing.T) {
+	routes := []struct {
+		method string
+		path   string
+		inject func(svc *fakeService, err error)
+	}{
+		{method: http.MethodGet, path: "/api/config", inject: func(svc *fakeService, err error) { svc.configErr = err }},
+		{method: http.MethodGet, path: "/api/sessions/abc", inject: func(svc *fakeService, err error) { svc.getErr = err }},
+		{method: http.MethodPost, path: "/api/sessions", inject: func(svc *fakeService, err error) { svc.createErr = err }},
+		{method: http.MethodPost, path: "/api/sessions/abc/compact", inject: func(svc *fakeService, err error) { svc.compactErr = err }},
+		{method: http.MethodPost, path: "/api/sessions/abc/cancel", inject: func(svc *fakeService, err error) { svc.cancelErr = err }},
+		{method: http.MethodDelete, path: "/api/sessions/abc", inject: func(svc *fakeService, err error) { svc.deleteErr = err }},
+	}
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{name: "not found", err: fmt.Errorf("%w: %q", runtime.ErrSessionNotFound, "abc"), status: http.StatusNotFound},
+		{name: "running", err: fmt.Errorf("%w: %q", runtime.ErrSessionRunning, "abc"), status: http.StatusConflict},
+		{name: "invalid model", err: fmt.Errorf("%w: unknown model", runtime.ErrInvalidModel), status: http.StatusBadRequest},
+		{name: "invalid input", err: fmt.Errorf("%w: message is required", runtime.ErrInvalidInput), status: http.StatusBadRequest},
+		{name: "nothing to compact", err: fmt.Errorf("%w", runtime.ErrNothingToCompact), status: http.StatusBadRequest},
+		{name: "internal", err: errors.New("boom"), status: http.StatusInternalServerError},
+	} {
+		for _, route := range routes {
+			svc := &fakeService{}
+			route.inject(svc, tc.err)
+			ts := newTestServer(t, svc)
+			resp := doRequest(t, ts, route.method, route.path, "")
+			if resp.Status != tc.status {
+				t.Errorf("%s %s: %s expected status %d, got %d body=%q", route.method, route.path, tc.name, tc.status, resp.Status, resp.Body)
+			}
+			if !strings.Contains(strings.ToLower(resp.Body), strings.ToLower(tc.err.Error())) {
+				t.Errorf("%s %s: %s expected body to contain %q, got %q", route.method, route.path, tc.name, tc.err.Error(), resp.Body)
+			}
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		w.Header().Set("Content-Type", "text/event-stream")
-		if len(req.Messages) > 0 && strings.Contains(req.Messages[0].Content, "context compaction assistant") {
-			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"## Goal\\nKeep this summary\"}}]}\n\n"))
-			_, _ = w.Write([]byte("data: [DONE]\n\n"))
-			return
+	}
+}
+
+func TestChatStreamsServiceEvents(t *testing.T) {
+	svc := &fakeService{}
+	svc.chatFn = func(ctx context.Context, onStart func(), onEvent func(runtime.Event)) error {
+		if ctx == nil || ctx.Err() != nil {
+			t.Errorf("expected live request context, got %v", ctx)
 		}
-		var joined []string
-		for _, m := range req.Messages {
-			joined = append(joined, m.Role+":"+m.Content)
+		onStart()
+		onEvent(runtime.Event{Type: "step_start", Step: 1})
+		onEvent(runtime.Event{Type: "done"})
+		return nil
+	}
+	ts := newTestServer(t, svc)
+
+	resp, types := doChatStream(t, ts, "/api/sessions/abc/chat", `{"message":"hello"}`)
+	if resp.Status != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("expected 200 text/event-stream, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
+	}
+	if strings.Join(types, ",") != "step_start,done" {
+		t.Fatalf("unexpected SSE events: %v", types)
+	}
+	if last := svc.lastCall(); last.path != "chat" || last.id != "abc" || last.message != "hello" {
+		t.Fatalf("unexpected chat call: %+v", last)
+	}
+}
+
+func TestChatReportsPreStreamErrorsAndKeepsStartedStreams(t *testing.T) {
+	svc := &fakeService{}
+	svc.chatFn = func(_ context.Context, onStart func(), _ func(runtime.Event)) error {
+		return fmt.Errorf("%w: %q", runtime.ErrSessionRunning, "abc")
+	}
+	ts := newTestServer(t, svc)
+	resp := doRequest(t, ts, http.MethodPost, "/api/sessions/abc/chat", `{"message":"hello"}`)
+	if resp.Status != http.StatusConflict || strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("expected 409 before stream start, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
+	}
+	if !strings.Contains(resp.Body, "already running") {
+		t.Fatalf("expected service error text, got %q", resp.Body)
+	}
+
+	svc.chatFn = func(_ context.Context, onStart func(), onEvent func(runtime.Event)) error {
+		onStart()
+		onEvent(runtime.Event{Type: "error", Error: "boom"})
+		return errors.New("boom")
+	}
+	resp, types := doChatStream(t, ts, "/api/sessions/abc/chat", `{"message":"hello"}`)
+	if resp.Status != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("started stream must stay 200 SSE, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
+	}
+	if strings.Join(types, ",") != "error" {
+		t.Fatalf("unexpected SSE events: %v", types)
+	}
+}
+
+func TestChatRejectsMalformedBodyBeforeService(t *testing.T) {
+	svc := &fakeService{}
+	ts := newTestServer(t, svc)
+	for _, requestBody := range []string{"", `{bad`} {
+		resp := doRequest(t, ts, http.MethodPost, "/api/sessions/abc/chat", requestBody)
+		if resp.Status != http.StatusBadRequest || !strings.Contains(resp.Body, "invalid JSON body") {
+			t.Fatalf("expected 400 for body %q, got %d %q", requestBody, resp.Status, resp.Body)
 		}
-		seenMessages = append(seenMessages, strings.Join(joined, "|"))
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"reply\"}}]}\n\n"))
-		_, _ = w.Write([]byte("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":10,\"total_tokens\":60}}\n\n"))
-		_, _ = w.Write([]byte("data: [DONE]\n\n"))
-	}))
-	defer mockLLM.Close()
-
-	home := t.TempDir()
-	st, err := store.Open(home)
-	if err != nil {
-		t.Fatal(err)
 	}
-	cfgJSON := `{
-  "version": 1,
-  "server": {"addr": ":8080"},
-  "agent": {"default_model": "local", "max_steps": 5},
-  "providers": {"p": {"type": "openai", "base_url": "` + mockLLM.URL + `/v1"}},
-  "models": {"local": {"provider": "p", "model": "m1"}}
-}`
-	if err := os.WriteFile(st.ConfigPath(), []byte(cfgJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := st.LoadConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	mgr, err := store.NewConfigManager(st.ConfigPath(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	reg := tool.NewRegistry()
-	ag := agent.New(agent.Config{Registry: reg, Workdir: t.TempDir()})
-	srv := New(Config{
-		Agent:         ag,
-		Registry:      reg,
-		Store:         st,
-		ConfigManager: mgr,
-		HomeDir:       home,
-		Workdir:       t.TempDir(),
-	})
-	ts := httptest.NewServer(srv)
-	defer ts.Close()
-
-	// PATCH /api/config/models sets context_window explicitly.
-	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/config/models", bytes.NewBufferString(`{"model":"local","context_window":64000}`))
-	patchReq.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(patchReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var patchResp struct {
-		ContextWindow        int  `json:"context_window"`
-		ContextWindowDefault bool `json:"context_window_default"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&patchResp)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || patchResp.ContextWindow != 64000 || patchResp.ContextWindowDefault {
-		t.Fatalf("unexpected PATCH /api/config/models response: status=%d body=%+v", resp.StatusCode, patchResp)
-	}
-
-	// Create session and send two chat turns.
-	resp, _ = http.Post(ts.URL+"/api/sessions", "application/json", nil)
-	var created struct {
-		ID string `json:"id"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&created)
-	resp.Body.Close()
-
-	for _, msg := range []string{"turn one", "turn two"} {
-		resp, err = http.Post(ts.URL+"/api/sessions/"+created.ID+"/chat", "application/json", bytes.NewBufferString(`{"message":"`+msg+`"}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		sc := bufio.NewScanner(resp.Body)
-		for sc.Scan() {
-		}
-		resp.Body.Close()
-	}
-
-	// Manual compact.
-	resp, err = http.Post(ts.URL+"/api/sessions/"+created.ID+"/compact", "application/json", bytes.NewBufferString(`{"instructions":"focus on goal"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST compact status = %d", resp.StatusCode)
-	}
-	var cmp store.CompactionEntry
-	if err := json.NewDecoder(resp.Body).Decode(&cmp); err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if cmp.Trigger != "manual" || !strings.Contains(cmp.Summary, "Keep this summary") {
-		t.Fatalf("unexpected compaction entry: %+v", cmp)
-	}
-
-	// GET session includes compactions and explicit context_window.
-	resp, err = http.Get(ts.URL + "/api/sessions/" + created.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var detail struct {
-		ContextWindow        int                     `json:"context_window"`
-		ContextWindowDefault bool                    `json:"context_window_default"`
-		Compactions          []store.CompactionEntry `json:"compactions"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&detail)
-	resp.Body.Close()
-	if detail.ContextWindow != 64000 || detail.ContextWindowDefault || len(detail.Compactions) != 1 {
-		t.Fatalf("unexpected session detail: %+v", detail)
-	}
-
-	// Subsequent chat sends the compaction summary instead of raw turn one.
-	resp, err = http.Post(ts.URL+"/api/sessions/"+created.ID+"/chat", "application/json", bytes.NewBufferString(`{"message":"turn three"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	sc := bufio.NewScanner(resp.Body)
-	for sc.Scan() {
-	}
-	resp.Body.Close()
-	lastReq := seenMessages[len(seenMessages)-1]
-	if !strings.Contains(lastReq, "Keep this summary") {
-		t.Fatalf("expected compacted summary in next request, got: %s", lastReq)
+	if svc.callCount() != 0 {
+		t.Fatalf("service must not be called for malformed chat bodies: %+v", svc.lastCall())
 	}
 }

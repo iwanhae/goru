@@ -1,0 +1,261 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"goru/internal/llm"
+	"goru/internal/store"
+)
+
+func multiProviderConfig() (store.Config, map[string]*scriptedProvider) {
+	cfg := testConfig()
+	cfg.Providers = map[string]store.ProviderConfig{
+		"one": {Type: "openai", BaseURL: "http://one/v1", AutoDiscover: true},
+		"two": {Type: "openai", BaseURL: "http://two/v1"},
+	}
+	cfg.Models = map[string]store.ModelConfig{
+		"fast": {Provider: "one", Model: "m1", Name: "Fast One"},
+		"alt":  {Provider: "two", Model: "m2", ContextWindow: 64000},
+	}
+	cfg.Agent.DefaultModel = "fast"
+	providers := map[string]*scriptedProvider{
+		"one": {models: []string{"auto-a", "auto-b"}},
+		"two": {models: []string{"auto-c"}},
+	}
+	return cfg, providers
+}
+
+func modelIDs(snapshot ConfigSnapshot) []string {
+	ids := make([]string, len(snapshot.Models))
+	for i, m := range snapshot.Models {
+		ids[i] = m.ID
+	}
+	return ids
+}
+
+func findOption(snapshot ConfigSnapshot, id string) *ModelOption {
+	for i := range snapshot.Models {
+		if snapshot.Models[i].ID == id {
+			return &snapshot.Models[i]
+		}
+	}
+	return nil
+}
+
+func TestConfigSnapshotListsModelsAndCachesDiscoveryPerTTL(t *testing.T) {
+	cfg, providers := multiProviderConfig()
+	h := newHarness(t, cfg, providers)
+	one, two := providers["one"], providers["two"]
+
+	now := time.Now()
+	h.rt.catalog.now = func() time.Time { return now }
+
+	snapshot := h.mustConfig(t, false)
+	if snapshot.DefaultModel != "fast" || snapshot.Model != "fast" || snapshot.BaseURL != "http://one/v1" || snapshot.MaxSteps != 5 {
+		t.Fatalf("unexpected snapshot metadata: %+v", snapshot)
+	}
+	if snapshot.Workdir != h.workdir || snapshot.HomeDir != h.st.HomeDir() {
+		t.Fatalf("unexpected snapshot paths: workdir=%q home=%q", snapshot.Workdir, snapshot.HomeDir)
+	}
+	if got := len(snapshot.Tools); got == 0 || snapshot.Tools[0] != "read" {
+		t.Fatalf("expected registry tools in snapshot, got %v", snapshot.Tools)
+	}
+	if got, want := modelIDs(snapshot), "alt,fast,one/auto-a,one/auto-b"; strings.Join(got, ",") != want {
+		t.Fatalf("unexpected model order: %s", strings.Join(got, ","))
+	}
+	if fast := findOption(snapshot, "fast"); fast == nil || fast.Name != "Fast One" || fast.Provider != "one" || fast.Model != "m1" || !fast.ContextWindowDefault || fast.ContextWindow != store.DefaultContextWindow || fast.Discovered {
+		t.Fatalf("unexpected explicit model option: %+v", fast)
+	}
+	if alt := findOption(snapshot, "alt"); alt == nil || alt.ContextWindow != 64000 || alt.ContextWindowDefault || alt.Name != "alt" {
+		t.Fatalf("unexpected explicit context window option: %+v", alt)
+	}
+	if discovered := findOption(snapshot, "one/auto-a"); discovered == nil || !discovered.Discovered || discovered.Provider != "one" || discovered.Model != "auto-a" || discovered.Name != "auto-a (one)" || !discovered.ContextWindowDefault {
+		t.Fatalf("unexpected discovered option: %+v", discovered)
+	}
+	if one.listCalls != 1 || two.listCalls != 0 {
+		t.Fatalf("expected single discovery call for one and none for two, got one=%d two=%d", one.listCalls, two.listCalls)
+	}
+
+	h.mustConfig(t, false)
+	if one.listCalls != 1 {
+		t.Fatalf("expected discovery result cached within TTL, got %d calls", one.listCalls)
+	}
+
+	now = now.Add(modelDiscoverTTL)
+	h.mustConfig(t, false)
+	if one.listCalls != 2 {
+		t.Fatalf("expected cache expiry to trigger rediscovery, got %d calls", one.listCalls)
+	}
+
+	h.mustConfig(t, true)
+	if one.listCalls != 3 {
+		t.Fatalf("expected forced refresh to bypass cache, got %d calls", one.listCalls)
+	}
+}
+
+func TestConfigHotReloadRebuildsProvidersAndDiscoveryCache(t *testing.T) {
+	cfg, providers := multiProviderConfig()
+	h := newHarness(t, cfg, providers)
+	one, two := providers["one"], providers["two"]
+
+	h.mustConfig(t, false)
+	detail := h.createSession(t, "fast")
+
+	reloaded := cfg
+	reloaded.Providers = maps.Clone(cfg.Providers)
+	twoCfg := reloaded.Providers["two"]
+	twoCfg.AutoDiscover = true
+	reloaded.Providers["two"] = twoCfg
+	reloaded.Agent.DefaultModel = "alt"
+	raw, err := json.Marshal(reloaded)
+	if err != nil {
+		t.Fatalf("marshal reloaded config: %v", err)
+	}
+	if err := os.WriteFile(h.st.ConfigPath(), raw, 0o600); err != nil {
+		t.Fatalf("write reloaded config: %v", err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(h.st.ConfigPath(), future, future); err != nil {
+		t.Fatalf("bump config mtime: %v", err)
+	}
+
+	snapshot := h.mustConfig(t, false)
+	if snapshot.DefaultModel != "alt" || snapshot.BaseURL != "http://two/v1" {
+		t.Fatalf("expected hot-reloaded default model, got %+v", snapshot)
+	}
+	if findOption(snapshot, "two/auto-c") == nil {
+		t.Fatalf("expected discovery for newly enabled provider: %v", modelIDs(snapshot))
+	}
+	if one.listCalls != 2 || two.listCalls != 1 {
+		t.Fatalf("expected provider rebuild to reset discovery caches, got one=%d two=%d", one.listCalls, two.listCalls)
+	}
+
+	if _, err := h.rt.PatchSession(context.Background(), detail.ID, PatchSessionInput{Model: strPtr("alt")}); err != nil {
+		t.Fatalf("patch model: %v", err)
+	}
+	two.setQueue(textReply("from-two", llm.Usage{}))
+	events := h.chat(t, detail.ID, "route to two")
+	if !hasEventType(events, "done") || two.requestCount() != 1 || two.lastRequest().Model != "m2" {
+		t.Fatalf("expected patched session to route to provider two, got events=%v requests=%+v", eventTypes(events), two.requests)
+	}
+
+	invalid := cfg
+	invalid.Agent.MaxSteps = -1
+	raw, err = json.Marshal(invalid)
+	if err != nil {
+		t.Fatalf("marshal invalid config: %v", err)
+	}
+	if err := os.WriteFile(h.st.ConfigPath(), raw, 0o600); err != nil {
+		t.Fatalf("write invalid config: %v", err)
+	}
+	if err := os.Chtimes(h.st.ConfigPath(), future.Add(time.Second), future.Add(time.Second)); err != nil {
+		t.Fatalf("bump config mtime: %v", err)
+	}
+	if snapshot := h.mustConfig(t, false); snapshot.DefaultModel != "alt" {
+		t.Fatalf("invalid hot reload must retain previous config, got %+v", snapshot)
+	}
+}
+
+func strPtr(s string) *string { return &s }
+
+func TestUpdateModelContextWindowValidatesAndPersists(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+
+	updated, err := h.rt.UpdateModelContextWindow("local", 64000)
+	if err != nil {
+		t.Fatalf("update context window: %v", err)
+	}
+	if updated != (ModelContextUpdate{Model: "local", ContextWindow: 64000, ContextWindowDefault: false}) {
+		t.Fatalf("unexpected update result: %+v", updated)
+	}
+	persisted, err := h.st.LoadConfig()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if persisted.Models["local"].ContextWindow != 64000 {
+		t.Fatalf("context window not persisted: %+v", persisted.Models["local"])
+	}
+	if option := findOption(h.mustConfig(t, false), "local"); option == nil || option.ContextWindow != 64000 || option.ContextWindowDefault {
+		t.Fatalf("expected config snapshot to reflect the update: %+v", option)
+	}
+
+	discovered, err := h.rt.UpdateModelContextWindow("p/dynamic", 4096)
+	if err != nil {
+		t.Fatalf("update discovered model: %v", err)
+	}
+	if discovered != (ModelContextUpdate{Model: "p/dynamic", ContextWindow: 4096, ContextWindowDefault: false}) {
+		t.Fatalf("unexpected discovered update result: %+v", discovered)
+	}
+
+	reset, err := h.rt.UpdateModelContextWindow("local", 0)
+	if err != nil {
+		t.Fatalf("reset context window: %v", err)
+	}
+	if reset != (ModelContextUpdate{Model: "local", ContextWindow: store.DefaultContextWindow, ContextWindowDefault: true}) {
+		t.Fatalf("expected reset to default window, got %+v", reset)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		model  string
+		window int
+		want   error
+	}{
+		{name: "empty model", model: "", window: 10, want: ErrInvalidModel},
+		{name: "unknown model", model: "ghost", window: 10, want: ErrInvalidModel},
+		{name: "unknown provider", model: "ghost/model", window: 10, want: ErrInvalidModel},
+		{name: "negative window", model: "local", window: -1, want: ErrInvalidInput},
+	} {
+		if _, err := h.rt.UpdateModelContextWindow(tc.model, tc.window); !errors.Is(err, tc.want) {
+			t.Errorf("%s: expected %v, got %v", tc.name, tc.want, err)
+		}
+	}
+}
+
+func TestSessionsPersistAcrossRestart(t *testing.T) {
+	providers := map[string]*scriptedProvider{"p": {}}
+	h := newHarness(t, testConfig(), providers)
+	providers["p"].setQueue(
+		toolReply("tc1", "write", `{"path":"persist.txt","content":"kept"}`, llm.Usage{TotalTokens: 10}),
+		textReply("persisted reply", llm.Usage{TotalTokens: 20}),
+	)
+	detail := h.createSession(t, "")
+	h.chat(t, detail.ID, "hello persist")
+	title := "Restarted Session"
+	if _, err := h.rt.PatchSession(context.Background(), detail.ID, PatchSessionInput{Title: &title}); err != nil {
+		t.Fatalf("patch title: %v", err)
+	}
+
+	restarted := h.restart(t)
+	list := restarted.rt.ListSessions()
+	if len(list) != 1 || list[0].ID != detail.ID || list[0].Title != "Restarted Session" || list[0].MessageCount != 4 {
+		t.Fatalf("unexpected restored session list: %+v", list)
+	}
+	stored, err := restarted.rt.GetSession(detail.ID)
+	if err != nil {
+		t.Fatalf("get restored session: %v", err)
+	}
+	if stored.Title != "Restarted Session" || storedRoles(stored.Messages) != "user,assistant,tool,assistant" || stored.Messages[2].IsError {
+		t.Fatalf("unexpected restored session detail: %+v", stored)
+	}
+
+	providers["p"].setQueue(textReply("after restart", llm.Usage{}))
+	events := restarted.chat(t, detail.ID, "hello again")
+	if !hasEventType(events, "done") {
+		t.Fatalf("expected restored session to accept chat, got %v", eventTypes(events))
+	}
+	req := providers["p"].lastRequest()
+	if got, want := requestRoles(req), "system,user,assistant,tool,assistant,user"; got != want {
+		t.Fatalf("expected restored history on next request, got %s want %s", got, want)
+	}
+	if req.Messages[4].Content != "persisted reply" || req.Messages[5].Content != "hello again" {
+		t.Fatalf("unexpected restored history contents: %s", messageContents(req))
+	}
+}

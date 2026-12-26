@@ -83,6 +83,7 @@ type RunRequest struct {
 	Provider             llm.Provider
 	Model                string
 	History              []llm.Message
+	UsageBaseline        *UsageBaseline
 	MaxSteps             int
 	SystemPrompt         string
 	AppendSystemPrompt   string
@@ -93,6 +94,11 @@ type RunRequest struct {
 	Compaction           *CompactionRunConfig
 	OnStepMessages       func([]MessageRecord)
 	OnCompaction         func(CompactionResult)
+}
+
+type UsageBaseline struct {
+	Usage llm.Usage
+	Index int
 }
 
 func validateRunRequest(req RunRequest) error {
@@ -110,6 +116,9 @@ func validateRunRequest(req RunRequest) error {
 	}
 	if req.BaseMessageOffset < 0 {
 		return fmt.Errorf("agent: base_message_offset must be non-negative")
+	}
+	if req.UsageBaseline != nil && (req.UsageBaseline.Index < 0 || req.UsageBaseline.Index >= len(req.History)) {
+		return fmt.Errorf("agent: usage_baseline index must point into history")
 	}
 	if req.Compaction != nil {
 		if req.Compaction.Provider == nil {
@@ -177,6 +186,12 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 		})
 		out = append(out, rawMessages...)
 		return out
+	}
+
+	if req.UsageBaseline != nil {
+		baseline := *req.UsageBaseline
+		lastUsage = &baseline.Usage
+		lastUsageActiveIdx = len(buildActiveMessages()) - len(rawMessages) + baseline.Index
 	}
 
 	buildRequestMessages := func(includeLastStepPrompt bool) []llm.Message {

@@ -1,0 +1,63 @@
+package runtime
+
+import (
+	"time"
+
+	"goru/internal/agent"
+	"goru/internal/llm"
+	"goru/internal/store"
+)
+
+type (
+	ToolCall       = llm.ToolCall
+	Usage          = llm.Usage
+	Message        = store.MessageEntry
+	Compaction     = store.CompactionEntry
+	Event          = agent.Event
+	SessionSummary = store.SessionMeta
+)
+
+type ModelOption struct {
+	ID                   string `json:"id"`
+	Name                 string `json:"name"`
+	Provider             string `json:"provider"`
+	Model                string `json:"model"`
+	ContextWindow        int    `json:"context_window"`
+	ContextWindowDefault bool   `json:"context_window_default,omitempty"`
+	Discovered           bool   `json:"discovered,omitempty"`
+}
+
+type ModelContextUpdate struct {
+	Model                string `json:"model"`
+	ContextWindow        int    `json:"context_window"`
+	ContextWindowDefault bool   `json:"context_window_default"`
+}
+
+type ConfigSnapshot struct {
+	Model        string        `json:"model"`
+	DefaultModel string        `json:"default_model"`
+	BaseURL      string        `json:"base_url"`
+	Workdir      string        `json:"workdir"`
+	HomeDir      string        `json:"home_dir"`
+	Tools        []string      `json:"tools"`
+	MaxSteps     int           `json:"max_steps"`
+	Models       []ModelOption `json:"models"`
+}
+
+type SessionDetail struct {
+	ID                   string       `json:"id"`
+	Title                string       `json:"title"`
+	Workdir              string       `json:"workdir,omitempty"`
+	Model                string       `json:"model,omitempty"`
+	ContextWindow        int          `json:"context_window"`
+	ContextWindowDefault bool         `json:"context_window_default,omitempty"`
+	CreatedAt            time.Time    `json:"created_at"`
+	UpdatedAt            time.Time    `json:"updated_at"`
+	Messages             []Message    `json:"messages"`
+	Compactions          []Compaction `json:"compactions"`
+}
+
+type PatchSessionInput struct {
+	Title *string
+	Model *string
+}
