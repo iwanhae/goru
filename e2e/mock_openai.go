@@ -15,11 +15,11 @@ import (
 )
 
 type MockToolCall struct {
-	ID         string
-	Name       string
-	ArgChunks  []string
-	Arguments  string
-	OmitID     bool
+	ID        string
+	Name      string
+	ArgChunks []string
+	Arguments string
+	OmitID    bool
 }
 
 type MockResponse struct {

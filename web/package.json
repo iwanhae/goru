@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint src",
     "lint:css": "stylelint \"src/**/*.css\"",
-    "test": "node --test src/state/timeline.test.ts",
+    "test": "node --test --test-reporter=tap src/state/timeline.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

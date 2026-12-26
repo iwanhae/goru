@@ -160,8 +160,8 @@ func TestTier3_ToolCallsPlusManualCompactionPlusRestart(t *testing.T) {
 	ChatStreamMustSucceed(t, ts, sess.ID, "verify everything "+strings.Repeat("z", 120))
 
 	entry, _ := ts.CompactSession(t, sess.ID, "")
-	if !strings.Contains(strings.Join(entry.ReadFiles, ","), "work.txt") || !strings.Contains(strings.Join(entry.ModifiedFiles, ","), "work.txt") {
-		t.Fatalf("expected work.txt in both read_files and modified_files: read=%v mod=%v", entry.ReadFiles, entry.ModifiedFiles)
+	if !strings.Contains(strings.Join(entry.ModifiedFiles, ","), "work.txt") || strings.Contains(strings.Join(entry.ReadFiles, ","), "work.txt") {
+		t.Fatalf("expected work.txt tracked in modified_files only because edited files are not re-listed as read: read=%v mod=%v", entry.ReadFiles, entry.ModifiedFiles)
 	}
 
 	ts2 := ts.Restart(t)

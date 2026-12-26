@@ -337,7 +337,7 @@ func TestTier4_Scenario_InterruptedLongBashJobRecoveryAndCleanup(t *testing.T) {
 	mock := newMockOpenAI(t)
 	workdir := t.TempDir()
 	marker := filepath.Join(workdir, "long_job_started")
-	bigCmd := `i=1; while [ $i -le 2600 ]; do echo "spill-line-$i-0123456789abcdefghijklmnopqrstuvwxyz0123456789"; i=$((i+1)); done`
+	bigCmd := `i=1; while [ $i -le 2600 ]; do echo \"spill-line-$i-0123456789abcdefghijklmnopqrstuvwxyz0123456789\"; i=$((i+1)); done`
 
 	mock.Enqueue(
 		mockToolResp("job_1", "bash", `{"command":"touch long_job_started && sleep 30","timeout":30}`, &UsageDTO{PromptTokens: 20, CompletionTokens: 10, TotalTokens: 30}),

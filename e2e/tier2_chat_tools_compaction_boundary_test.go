@@ -284,7 +284,7 @@ func TestTier2_Tools_BashTimeoutAndCancelKillProcessGroup(t *testing.T) {
 func TestTier2_Tools_BashLargeOutputSpillsAndTruncates(t *testing.T) {
 	t.Parallel()
 	mock := newMockOpenAI(t)
-	cmdStr := `i=1; while [ $i -le 2600 ]; do echo "line-$i-0123456789abcdefghijklmnopqrstuvwxyz0123456789"; i=$((i+1)); done`
+	cmdStr := `i=1; while [ $i -le 2600 ]; do echo \"line-$i-0123456789abcdefghijklmnopqrstuvwxyz0123456789\"; i=$((i+1)); done`
 	mock.Enqueue(
 		mockToolResp("b_big", "bash", `{"command":"`+cmdStr+`","timeout":30}`, &UsageDTO{PromptTokens: 15, CompletionTokens: 8, TotalTokens: 23}),
 		mockTextResp("big output handled", &UsageDTO{PromptTokens: 25, CompletionTokens: 8, TotalTokens: 33}),
