@@ -1,25 +1,25 @@
 # goru
 
-Go 표준 라이브러리만으로 작성된 초경량 로컬 AI 에이전트 하네스입니다.
+A lightweight local AI agent harness written solely with the Go standard library.
 
-- 다중 프로바이더 인터페이스 (`internal/llm.Provider`) + OpenAI 호환(`/chat/completions`, `/models` 자동 탐색) 기본 구현
-- 승인 없이 자동 실행되는 ReAct 에이전트 루프 (`internal/agent`)
-- `$HOME/.goru` 기반 영구 상태 관리 (`config.json` 자동 생성/핫 리로드, 세션별 Append-Only JSONL 저장, `bash` spill 로그 정리)
-- `net/http` + `go:embed` 기반 단일 바이너리 웹서버 및 Vite/React SSE 스트리밍 UI (`internal/server`, `web/`)
+- Multi-provider interface (`internal/llm.Provider`) with a built-in OpenAI-compatible implementation (`/chat/completions` and `/models` auto-discovery)
+- Auto-executing ReAct agent loop (`internal/agent`) with no approval prompts
+- Persistent state management under `$HOME/.goru` (auto-created and hot-reloaded `config.json`, append-only per-session JSONL storage, `bash` spill log cleanup)
+- Single-binary web server built on `net/http` + `go:embed` with a Vite/React SSE streaming UI (`internal/server`, `web/`)
 
-## 기본 도구
+## Built-in Tools
 
-- `read` — 텍스트 파일 읽기(줄 번호, `offset`/`limit` 페이지네이션) 및 디렉터리 목록 조회
-- `write` — 파일 생성/덮어쓰기 (상위 디렉터리 자동 생성)
-- `edit` — 정확한 문자열 치환 (단일 고유 매칭 기본, `replace_all` 지원)
-- `bash` — `sh -c` 명령 실행 (프로세스 그룹 격리, 타임아웃/취소 시 트리 종료, 실시간 출력 스트리밍, tail 절단, `$HOME/.goru/tmp/bash` spill 저장)
-- `rg` — 서버 시작 시 `PATH`에 `rg`(ripgrep)가 있으면 자동으로 노출
+- `read` — Read text files (with line numbers and `offset`/`limit` pagination) and list directory contents
+- `write` — Create or overwrite files (creating parent directories automatically)
+- `edit` — Exact string replacement (unique single match by default, with `replace_all` support)
+- `bash` — Execute commands via `sh -c` (process group isolation, tree termination on timeout/cancel, real-time output streaming, tail truncation, spill logs in `$HOME/.goru/tmp/bash`)
+- `rg` — Automatically exposed if `rg` (ripgrep) is present on `PATH` at server startup
 
-모든 도구는 `2000줄 / 50KB` 출력 제한을 적용하며, 별도의 경로 접근 제한은 두지 않습니다.
+All tools enforce a `2000 lines / 50KB` output cap and impose no path access restrictions.
 
-## 빌드 및 실행
+## Build and Run
 
-### 빌드 (React UI + Go 바이너리)
+### Build (React UI + Go binary)
 
 ```bash
 cd web && npm install && cd ..
@@ -27,33 +27,33 @@ make build
 ./goru
 ```
 
-실행한 현재 디렉터리(`cwd`)가 `workdir`로 사용되며, 모든 영구 상태는 `$HOME/.goru` (`GORU_HOME` 환경변수로 재정의 가능)에 저장됩니다. CLI 플래그는 사용하지 않으며 설정은 모두 `$HOME/.goru/config.json`에서 관리합니다.
+The current working directory (`cwd`) is used as `workdir`, and all persistent state is stored under `$HOME/.goru` (overridable via the `GORU_HOME` environment variable). There are no CLI flags; all configuration lives in `$HOME/.goru/config.json`.
 
-### 프론트엔드 개발 모드 (HMR)
+### Frontend Dev Mode (HMR)
 
-백엔드(`go run .`)를 `:8080`에 띄운 상태에서 별도 터미널로 실행하세요. `/api` 요청은 자동으로 `http://127.0.0.1:8080`으로 프록시됩니다.
+With the backend running on `:8080` (`go run .`), start the dev server in a separate terminal. Requests to `/api` are automatically proxied to `http://127.0.0.1:8080`.
 
 ```bash
 cd web && npm run dev
 ```
 
-브라우저에서 `http://localhost:8080`에 접속하세요.
+Open `http://localhost:8080` in your browser.
 
-## `$HOME/.goru` 디렉터리 구조
+## `$HOME/.goru` Directory Layout
 
 ```text
-$HOME/.goru/                     # GORU_HOME으로 재정의 가능 (0700)
-├── config.json                  # 최초 실행 시 기본 생성 (0600), 수정 시 핫 리로드
+$HOME/.goru/                     # Overridable via GORU_HOME (0700)
+├── config.json                  # Auto-created on first run (0600), hot-reloaded on change
 ├── sessions/
-│   └── <session-id>.jsonl       # 세션별 Append-Only JSONL (메타 + 메시지 이력)
+│   └── <session-id>.jsonl       # Append-only per-session JSONL (metadata + message history)
 └── tmp/
     └── bash/
-        └── goru-bash-*.log      # bash 대용량 출력 spill 파일 (시작 시 자동 정리)
+        └── goru-bash-*.log      # Large bash output spill files (pruned on startup)
 ```
 
-## `config.json` 설정
+## `config.json` Configuration
 
-최초 실행 시 아래 기본 설정으로 자동 생성됩니다.
+On first run, `config.json` is generated with the following defaults:
 
 ```json
 {
@@ -84,7 +84,7 @@ $HOME/.goru/                     # GORU_HOME으로 재정의 가능 (0700)
 }
 ```
 
-### 다중 프로바이더 / 모델 별칭 예시
+### Multi-Provider / Model Alias Example
 
 ```json
 {
@@ -119,18 +119,18 @@ $HOME/.goru/                     # GORU_HOME으로 재정의 가능 (0700)
 }
 ```
 
-- `api_key`는 평문 입력 또는 `"$ENV_VAR"` / `"${ENV_VAR}"` 환경변수 참조를 지원하며 API 응답에 노출되지 않습니다.
-- `auto_discover: true`인 프로바이더는 OpenAI 표준 `GET {base_url}/models`로 모델 목록을 자동 탐색해 `<provider>/<model_id>` 키로 병합합니다.
-- `config.json` 수정 시 서버 재시작 없이 핫 리로드됩니다 (`server.addr` 변경만 재시작 필요). 문법/검증 오류가 있으면 경고 로그를 남기고 직전 정상 설정을 유지합니다.
+- `api_key` supports literal strings or `"$ENV_VAR"` / `"${ENV_VAR}"` environment variable references and is never exposed in API responses.
+- Providers with `auto_discover: true` query OpenAI-standard `GET {base_url}/models` and merge discovered models under `<provider>/<model_id>` keys.
+- Edits to `config.json` are hot-reloaded without restarting the server (only `server.addr` requires a restart). If parsing or validation fails, a warning is logged and the previous valid configuration is retained.
 
-## HTTP / SSE 엔드포인트
+## HTTP / SSE Endpoints
 
-- `GET /` — 내장 웹 UI
-- `GET /api/config` (`?refresh=1`) — 데이터 디렉터리, 작업 디렉터리, 활성 도구, 모델 목록(자동 탐색 포함)
-- `GET /api/sessions` — 저장된 세션 목록 (`updated_at` 내림차순)
-- `POST /api/sessions` — 새 세션 생성 (`{"model": "..."}` 선택)
-- `GET /api/sessions/{id}` — 세션 메타데이터 및 대화 기록 조회
-- `PATCH /api/sessions/{id}` — 세션 제목(`title`) 또는 모델(`model`) 변경
-- `DELETE /api/sessions/{id}` — 세션 취소 및 디스크 삭제
-- `POST /api/sessions/{id}/chat` — SSE(`text/event-stream`) 채팅 스트리밍
-- `POST /api/sessions/{id}/cancel` — 실행 중인 에이전트 루프 및 하위 명령 취소
+- `GET /` — Embedded web UI
+- `GET /api/config` (`?refresh=1`) — Data directory, working directory, active tools, and model list (including auto-discovery)
+- `GET /api/sessions` — List saved sessions (`updated_at` descending)
+- `POST /api/sessions` — Create a new session (optional `{"model": "..."}`)
+- `GET /api/sessions/{id}` — Retrieve session metadata and message history
+- `PATCH /api/sessions/{id}` — Update session `title` or `model`
+- `DELETE /api/sessions/{id}` — Cancel and delete a session from disk
+- `POST /api/sessions/{id}/chat` — SSE (`text/event-stream`) chat streaming
+- `POST /api/sessions/{id}/cancel` — Cancel the running agent loop and child commands

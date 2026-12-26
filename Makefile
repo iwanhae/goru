@@ -1,4 +1,4 @@
-.PHONY: build run test web-build dev-web
+.PHONY: build run test lint web-build dev-web
 
 web-build:
 	cd web && npm run build
@@ -11,6 +11,10 @@ run: web-build
 
 test: web-build
 	go test -race ./...
+
+lint:
+	go vet ./...
+	cd web && npx tsc --noEmit
 
 dev-web:
 	cd web && npm run dev
