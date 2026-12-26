@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -38,6 +39,16 @@ type bashTool struct {
 	spillDir          string
 	defaultTimeoutSec func() int
 	maxTimeoutSec     func() int
+	newSpillFile      func(dir string) (spillWriter, error)
+}
+
+type spillWriter interface {
+	io.WriteCloser
+	Name() string
+}
+
+func createSpillFile(dir string) (spillWriter, error) {
+	return os.CreateTemp(dir, "goru-bash-*.log")
 }
 
 func NewBashTool(workdir string) Tool {
@@ -50,6 +61,7 @@ func NewBashToolWithOptions(opts BashOptions) Tool {
 		spillDir:          opts.SpillDir,
 		defaultTimeoutSec: opts.DefaultTimeoutSec,
 		maxTimeoutSec:     opts.MaxTimeoutSec,
+		newSpillFile:      createSpillFile,
 	}
 }
 
@@ -89,23 +101,25 @@ type bashArgs struct {
 type syncBuffer struct {
 	ctx          context.Context
 	spillDir     string
+	newSpillFile func(dir string) (spillWriter, error)
 	mu           sync.Mutex
 	tail         []byte
 	totalBytes   int
 	newlineCount int
 	lastByte     byte
-	spillFile    *os.File
+	spillFile    spillWriter
 	spillPath    string
 	spillErr     error
 	pending      []byte
 	lastFlush    time.Time
 }
 
-func newSyncBuffer(ctx context.Context, spillDir string) *syncBuffer {
+func newSyncBuffer(ctx context.Context, spillDir string, newSpillFile func(dir string) (spillWriter, error)) *syncBuffer {
 	return &syncBuffer{
-		ctx:       ctx,
-		spillDir:  spillDir,
-		lastFlush: time.Now(),
+		ctx:          ctx,
+		spillDir:     spillDir,
+		newSpillFile: newSpillFile,
+		lastFlush:    time.Now(),
 	}
 }
 
@@ -117,26 +131,11 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	var chunk string
 	b.mu.Lock()
 	if b.spillFile == nil && b.spillErr == nil && b.totalBytes+len(p) > DefaultMaxBytes {
-		f, err := os.CreateTemp(b.spillDir, "goru-bash-*.log")
-		if err != nil {
-			b.spillErr = err
-		} else {
-			if len(b.tail) > 0 {
-				if _, werr := f.Write(b.tail); werr != nil {
-					b.spillErr = werr
-					_ = f.Close()
-					_ = os.Remove(f.Name())
-				}
-			}
-			if b.spillErr == nil {
-				b.spillFile = f
-				b.spillPath = f.Name()
-			}
-		}
+		b.openSpillLocked()
 	}
 	if b.spillFile != nil {
-		if _, werr := b.spillFile.Write(p); werr != nil {
-			b.spillErr = werr
+		if _, err := b.spillFile.Write(p); err != nil {
+			b.discardSpillLocked(err)
 		}
 	}
 
@@ -165,6 +164,32 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 		EmitOutput(b.ctx, chunk)
 	}
 	return len(p), nil
+}
+
+func (b *syncBuffer) openSpillLocked() {
+	f, err := b.newSpillFile(b.spillDir)
+	if err != nil {
+		b.spillErr = err
+		return
+	}
+	b.spillFile, b.spillPath = f, f.Name()
+	if len(b.tail) > 0 {
+		if _, err := f.Write(b.tail); err != nil {
+			b.discardSpillLocked(err)
+		}
+	}
+}
+
+func (b *syncBuffer) discardSpillLocked(err error) {
+	b.spillErr = err
+	if b.spillFile != nil {
+		_ = b.spillFile.Close()
+		b.spillFile = nil
+	}
+	if b.spillPath != "" {
+		_ = os.Remove(b.spillPath)
+		b.spillPath = ""
+	}
 }
 
 func (b *syncBuffer) drainPendingLocked(force bool) string {
@@ -204,14 +229,17 @@ func (b *syncBuffer) Flush(force bool) {
 	}
 }
 
-func (b *syncBuffer) Close() string {
+func (b *syncBuffer) Close() (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.spillFile != nil {
-		_ = b.spillFile.Close()
+		err := b.spillFile.Close()
 		b.spillFile = nil
+		if err != nil {
+			b.discardSpillLocked(err)
+		}
 	}
-	return b.spillPath
+	return b.spillPath, b.spillErr
 }
 
 func (b *syncBuffer) TailString() string {
@@ -280,7 +308,7 @@ func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	buf := newSyncBuffer(ctx, t.spillDir)
+	buf := newSyncBuffer(ctx, t.spillDir, t.newSpillFile)
 	cmd.Stdout = buf
 	cmd.Stderr = buf
 
@@ -318,7 +346,7 @@ loop:
 		}
 	}
 	buf.Flush(true)
-	spillPath := buf.Close()
+	spillPath, spillErr := buf.Close()
 
 	tailOut := buf.TailString()
 	out, truncated, kept, tailLines := TruncateTail(tailOut, DefaultMaxLines, DefaultMaxBytes)
@@ -327,16 +355,8 @@ loop:
 		totalLines = tailLines
 	}
 	if truncated || spillPath != "" {
-		if spillPath == "" {
-			if f, err := os.CreateTemp(t.spillDir, "goru-bash-*.log"); err == nil {
-				_, werr := f.WriteString(tailOut)
-				cerr := f.Close()
-				if werr == nil && cerr == nil {
-					spillPath = f.Name()
-				} else {
-					_ = os.Remove(f.Name())
-				}
-			}
+		if spillPath == "" && spillErr == nil {
+			spillPath = t.saveTail(tailOut)
 		}
 		if spillPath != "" {
 			out = fmt.Sprintf("[Output truncated; showing last %d lines of %d. Full output saved to %s]\n%s", kept, totalLines, spillPath, out)
@@ -373,4 +393,18 @@ loop:
 	}
 
 	return Result{Output: out}
+}
+
+func (t *bashTool) saveTail(tail string) string {
+	f, err := t.newSpillFile(t.spillDir)
+	if err != nil {
+		return ""
+	}
+	_, werr := io.WriteString(f, tail)
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(f.Name())
+		return ""
+	}
+	return f.Name()
 }

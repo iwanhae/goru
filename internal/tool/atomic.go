@@ -2,12 +2,15 @@ package tool
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 )
+
+const tempNameAttempts = 32
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) (string, error) {
 	target := path
@@ -67,29 +70,33 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) (string, error)
 }
 
 func createTempIn(dir, base string, perm os.FileMode, exactMode bool) (string, *os.File, error) {
+	return openTempFile(dir, base, perm, exactMode, rand.Text)
+}
+
+func openTempFile(dir, base string, perm os.FileMode, exactMode bool, suffix func() string) (string, *os.File, error) {
 	createPerm := perm
 	if exactMode {
 		createPerm = 0o600
 	}
-	probe, err := os.CreateTemp(dir, "."+base+".*.tmp")
-	if err != nil {
-		return "", nil, err
-	}
-	tmpPath := probe.Name()
-	_ = probe.Close()
-	_ = os.Remove(tmpPath)
-	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, createPerm)
-	if err != nil {
-		return "", nil, err
-	}
-	if exactMode {
-		if err := tmp.Chmod(perm); err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmpPath)
+	for range tempNameAttempts {
+		tmpPath := filepath.Join(dir, "."+base+"."+suffix()+".tmp")
+		tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, createPerm)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
 			return "", nil, err
 		}
+		if exactMode {
+			if err := tmp.Chmod(perm); err != nil {
+				_ = tmp.Close()
+				_ = os.Remove(tmpPath)
+				return "", nil, err
+			}
+		}
+		return tmpPath, tmp, nil
 	}
-	return tmpPath, tmp, nil
+	return "", nil, fmt.Errorf("no free temp file name for %s in %s after %d attempts", base, dir, tempNameAttempts)
 }
 
 func (b *limitedBuffer) String() string {
