@@ -32,15 +32,17 @@ type OpenAIProvider struct {
 	chunkIdleTimeout time.Duration
 }
 
+const minRedactableKeyLength = 8
+
 func (p *OpenAIProvider) redact(text string) string {
-	if p.apiKey == "" {
+	if len(p.apiKey) < minRedactableKeyLength {
 		return text
 	}
 	return strings.ReplaceAll(text, p.apiKey, "***")
 }
 
 func (p *OpenAIProvider) redactErr(err error) error {
-	if p.apiKey == "" || !strings.Contains(err.Error(), p.apiKey) {
+	if len(p.apiKey) < minRedactableKeyLength || !strings.Contains(err.Error(), p.apiKey) {
 		return err
 	}
 	return &redactedError{err: err, msg: p.redact(err.Error())}
