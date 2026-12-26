@@ -2,6 +2,19 @@ package llm
 
 import "strings"
 
+type redactedError struct {
+	err error
+	msg string
+}
+
+func (e *redactedError) Error() string {
+	return e.msg
+}
+
+func (e *redactedError) Unwrap() error {
+	return e.err
+}
+
 var nonOverflowPatterns = []string{
 	"rate limit",
 	"rate_limit",

@@ -106,7 +106,9 @@ func (r *idleTimeoutReader) TimedOut() bool {
 	return r.timedOut.Load()
 }
 
-func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadCloser, onDelta func(StreamDelta)) (ChatResponse, error) {
+const maxSSELineBytes = 64 << 20
+
+func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadCloser, contentType string, onDelta func(StreamDelta)) (ChatResponse, error) {
 	var r io.Reader = body
 	var idle *idleTimeoutReader
 	if p.chunkIdleTimeout > 0 {
@@ -116,7 +118,7 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 	}
 
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxSSELineBytes)
 
 	type toolCallAcc struct {
 		id   string
@@ -128,6 +130,7 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 	var reasoningBuilder strings.Builder
 	var usage Usage
 	toolCalls := make(map[int]*toolCallAcc)
+	sawData := false
 
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
@@ -140,6 +143,7 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 		}
 		data := strings.TrimPrefix(line, "data:")
 		data = strings.TrimPrefix(data, " ")
+		sawData = true
 		if strings.TrimSpace(data) == "[DONE]" {
 			break
 		}
@@ -152,7 +156,7 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 			return ChatResponse{}, fmt.Errorf("openai provider: decode stream chunk: %w", err)
 		}
 		if chunk.Error != nil && chunk.Error.Message != "" {
-			return ChatResponse{}, fmt.Errorf("openai provider: API error: %s", chunk.Error.Message)
+			return ChatResponse{}, fmt.Errorf("openai provider: API error: %s", p.redact(chunk.Error.Message))
 		}
 		if chunk.Usage != nil {
 			usage = *chunk.Usage
@@ -209,6 +213,9 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 	}
 	if idle != nil && idle.TimedOut() {
 		return ChatResponse{}, fmt.Errorf("openai provider: stream idle timeout after %s", p.chunkIdleTimeout)
+	}
+	if !sawData {
+		return ChatResponse{}, fmt.Errorf("openai provider: unexpected response (content-type %q, no SSE data)", contentType)
 	}
 
 	out := Message{

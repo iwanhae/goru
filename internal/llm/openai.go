@@ -32,6 +32,20 @@ type OpenAIProvider struct {
 	chunkIdleTimeout time.Duration
 }
 
+func (p *OpenAIProvider) redact(text string) string {
+	if p.apiKey == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, p.apiKey, "***")
+}
+
+func (p *OpenAIProvider) redactErr(err error) error {
+	if p.apiKey == "" || !strings.Contains(err.Error(), p.apiKey) {
+		return err
+	}
+	return &redactedError{err: err, msg: p.redact(err.Error())}
+}
+
 func NewOpenAIProvider(cfg OpenAIConfig) *OpenAIProvider {
 	headerTimeout := cfg.HeaderTimeout
 	if headerTimeout <= 0 {
@@ -201,16 +215,16 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
-		return ChatResponse{}, fmt.Errorf("openai provider: request failed: %w", err)
+		return ChatResponse{}, fmt.Errorf("openai provider: request failed: %w", p.redactErr(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 		if readErr != nil {
-			return ChatResponse{}, fmt.Errorf("openai provider: HTTP %d (read body failed: %w)", resp.StatusCode, readErr)
+			return ChatResponse{}, fmt.Errorf("openai provider: HTTP %d (read body failed: %w)", resp.StatusCode, p.redactErr(readErr))
 		}
-		snippet := strings.TrimSpace(string(respBody))
+		snippet := p.redact(strings.TrimSpace(string(respBody)))
 		if len(snippet) > 512 {
 			snippet = snippet[:512] + "..."
 		}
@@ -222,7 +236,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 		return p.decodeJSONResponse(resp.Body, onDelta)
 	}
 
-	return p.decodeSSEResponse(ctx, resp.Body, onDelta)
+	return p.decodeSSEResponse(ctx, resp.Body, ct, onDelta)
 }
 
 func (p *OpenAIProvider) decodeJSONResponse(r io.Reader, onDelta func(StreamDelta)) (ChatResponse, error) {
@@ -236,7 +250,7 @@ func (p *OpenAIProvider) decodeJSONResponse(r io.Reader, onDelta func(StreamDelt
 		return ChatResponse{}, fmt.Errorf("openai provider: decode response: %w", err)
 	}
 	if parsed.Error != nil && parsed.Error.Message != "" {
-		return ChatResponse{}, fmt.Errorf("openai provider: API error: %s", parsed.Error.Message)
+		return ChatResponse{}, fmt.Errorf("openai provider: API error: %s", p.redact(parsed.Error.Message))
 	}
 	if len(parsed.Choices) == 0 {
 		return ChatResponse{}, fmt.Errorf("openai provider: empty choices in response")
@@ -309,16 +323,16 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("openai provider: list models failed: %w", err)
+		return nil, fmt.Errorf("openai provider: list models failed: %w", p.redactErr(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		if readErr != nil {
-			return nil, fmt.Errorf("openai provider: list models HTTP %d (read body failed: %w)", resp.StatusCode, readErr)
+			return nil, fmt.Errorf("openai provider: list models HTTP %d (read body failed: %w)", resp.StatusCode, p.redactErr(readErr))
 		}
-		snippet := strings.TrimSpace(string(respBody))
+		snippet := p.redact(strings.TrimSpace(string(respBody)))
 		if len(snippet) > 512 {
 			snippet = snippet[:512] + "..."
 		}

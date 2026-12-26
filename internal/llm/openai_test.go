@@ -296,3 +296,72 @@ func TestIsContextOverflowError(t *testing.T) {
 		t.Errorf("expected false for nil error")
 	}
 }
+
+func TestOpenAIProviderRedactsAPIKeyInUpstreamErrors(t *testing.T) {
+	const secret = "sk-test-SECRETVALUE123"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			writeBody(t, w, `{"error":{"message":"Incorrect API key provided: `+r.Header.Get("Authorization")+`"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeBody(t, w, "data: {\"error\":{\"message\":\"token "+secret+" rejected\"}}\n\n")
+	}))
+	defer ts.Close()
+
+	p := NewOpenAIProvider(OpenAIConfig{BaseURL: ts.URL + "/v1", APIKey: secret})
+	_, chatErr := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
+	if chatErr == nil || strings.Contains(chatErr.Error(), secret) || !strings.Contains(chatErr.Error(), "***") {
+		t.Fatalf("expected the stream error to redact the key, got %v", chatErr)
+	}
+	_, listErr := p.ListModels(context.Background())
+	if listErr == nil || strings.Contains(listErr.Error(), secret) || !strings.Contains(listErr.Error(), "***") {
+		t.Fatalf("expected the HTTP error to redact the key, got %v", listErr)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, ctxErr := p.Chat(ctx, ChatRequest{Model: "m"}, nil)
+	if !errors.Is(ctxErr, context.Canceled) {
+		t.Fatalf("redaction must preserve error unwrapping, got %v", ctxErr)
+	}
+}
+
+func TestOpenAIProviderRejectsNonSSESuccessResponse(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		writeBody(t, w, "<html><body>Sign in to the network</body></html>")
+	}))
+	defer ts.Close()
+
+	p := NewOpenAIProvider(OpenAIConfig{BaseURL: ts.URL})
+	_, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "unexpected response") || !strings.Contains(err.Error(), "text/html") {
+		t.Fatalf("expected a non-SSE 200 response to fail explicitly, got %v", err)
+	}
+}
+
+func TestOpenAIProviderAcceptsVeryLargeStreamLines(t *testing.T) {
+	big := strings.Repeat("x", 3<<20)
+	payload, err := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]any{"content": big}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeBody(t, w, "data: "+string(payload)+"\n\n")
+		writeBody(t, w, "data: [DONE]\n\n")
+	}))
+	defer ts.Close()
+
+	p := NewOpenAIProvider(OpenAIConfig{BaseURL: ts.URL})
+	resp, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
+	if err != nil {
+		t.Fatalf("expected a large single chunk to decode, got %v", err)
+	}
+	if resp.Message.Content != big {
+		t.Fatalf("expected the full %d byte chunk, got %d bytes", len(big), len(resp.Message.Content))
+	}
+}
