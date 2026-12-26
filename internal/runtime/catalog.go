@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/url"
 	"slices"
@@ -73,7 +74,7 @@ type discoveredCacheEntry struct {
 	fetchedAt time.Time
 }
 
-type ModelCatalog struct {
+type modelCatalog struct {
 	factory ProviderFactory
 	now     func() time.Time
 
@@ -83,14 +84,14 @@ type ModelCatalog struct {
 	discovered map[string]discoveredCacheEntry
 }
 
-func NewModelCatalog(factory ProviderFactory) *ModelCatalog {
-	return &ModelCatalog{
+func newModelCatalog(factory ProviderFactory) *modelCatalog {
+	return &modelCatalog{
 		factory: factory,
 		now:     time.Now,
 	}
 }
 
-func (c *ModelCatalog) snapshot(cfg store.Config, gen uint64) map[string]provider {
+func (c *modelCatalog) snapshot(cfg store.Config, gen uint64) map[string]provider {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.providers != nil && c.gen == gen {
@@ -106,7 +107,7 @@ func (c *ModelCatalog) snapshot(cfg store.Config, gen uint64) map[string]provide
 	return providers
 }
 
-func (c *ModelCatalog) cachedModels(provName string) ([]string, bool) {
+func (c *modelCatalog) cachedModels(provName string) ([]string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.discovered[provName]
@@ -116,7 +117,7 @@ func (c *ModelCatalog) cachedModels(provName string) ([]string, bool) {
 	return entry.models, true
 }
 
-func (c *ModelCatalog) storeModels(gen uint64, provName string, models []string) {
+func (c *modelCatalog) storeModels(gen uint64, provName string, models []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gen != gen {
@@ -125,7 +126,7 @@ func (c *ModelCatalog) storeModels(gen uint64, provName string, models []string)
 	c.discovered[provName] = discoveredCacheEntry{models: models, fetchedAt: c.now()}
 }
 
-func (c *ModelCatalog) discover(ctx context.Context, cfg store.Config, gen uint64, providers map[string]provider, provName string, forceRefresh bool) ([]string, *DiscoveryError) {
+func (c *modelCatalog) discover(ctx context.Context, cfg store.Config, gen uint64, providers map[string]provider, provName string, forceRefresh bool) ([]string, *DiscoveryError) {
 	if !forceRefresh {
 		if models, ok := c.cachedModels(provName); ok {
 			return models, nil
@@ -142,12 +143,12 @@ func (c *ModelCatalog) discover(ctx context.Context, cfg store.Config, gen uint6
 	return fetched, nil
 }
 
-func (c *ModelCatalog) ListOptions(ctx context.Context, cfg store.Config, gen uint64, forceRefresh bool) ([]ModelOption, []DiscoveryError) {
+func (c *modelCatalog) ListOptions(ctx context.Context, cfg store.Config, gen uint64, forceRefresh bool) ([]ModelOption, []DiscoveryError) {
 	providers := c.snapshot(cfg, gen)
 
 	options := make([]ModelOption, 0, len(cfg.Models))
 	seen := make(map[string]struct{}, len(cfg.Models))
-	for _, alias := range sortedKeys(cfg.Models) {
+	for _, alias := range slices.Sorted(maps.Keys(cfg.Models)) {
 		mc := cfg.Models[alias]
 		display := strings.TrimSpace(mc.Name)
 		if display == "" {
@@ -166,7 +167,7 @@ func (c *ModelCatalog) ListOptions(ctx context.Context, cfg store.Config, gen ui
 	}
 
 	var discoveryErrors []DiscoveryError
-	for _, provName := range sortedKeys(cfg.Providers) {
+	for _, provName := range slices.Sorted(maps.Keys(cfg.Providers)) {
 		if !cfg.Providers[provName].AutoDiscover {
 			continue
 		}
@@ -195,7 +196,7 @@ func (c *ModelCatalog) ListOptions(ctx context.Context, cfg store.Config, gen ui
 	return options, discoveryErrors
 }
 
-func (c *ModelCatalog) Resolve(ctx context.Context, cfg store.Config, gen uint64, requestedKey string) (resolvedModel, error) {
+func (c *modelCatalog) Resolve(ctx context.Context, cfg store.Config, gen uint64, requestedKey string) (resolvedModel, error) {
 	providers := c.snapshot(cfg, gen)
 
 	key := strings.TrimSpace(requestedKey)
@@ -234,13 +235,4 @@ func defaultModelKey(cfg store.Config, options []ModelOption) string {
 		return options[0].ID
 	}
 	return ""
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
 }

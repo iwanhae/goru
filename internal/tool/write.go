@@ -54,7 +54,7 @@ func (t *writeTool) Execute(_ context.Context, raw json.RawMessage) Result {
 		return Result{Output: "path is required", IsError: true}
 	}
 
-	resolved := ResolvePath(t.workdir, args.Path)
+	resolved := resolvePath(t.workdir, args.Path)
 	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
 		return Result{Output: fmt.Sprintf("mkdir %s: %v", filepath.Dir(resolved), err), IsError: true}
 	}

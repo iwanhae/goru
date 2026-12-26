@@ -189,7 +189,7 @@ func TestAgentMultiTurnWriteReadAndErrorRecovery(t *testing.T) {
 
 func TestAgentToolOutputDelta(t *testing.T) {
 	dir := t.TempDir()
-	reg := tool.NewRegistry(tool.NewBashTool(dir))
+	reg := tool.NewRegistry(tool.NewBashToolWithOptions(tool.BashOptions{Workdir: dir}))
 
 	p := &mockProvider{
 		fn: func(_ context.Context, call int, _ llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
@@ -446,9 +446,9 @@ func TestRunFailFastValidation(t *testing.T) {
 			},
 		},
 		{
-			name: "negative base_message_offset",
+			name: "negative base_message_index",
 			build: func(p llm.Provider) RunRequest {
-				return RunRequest{Provider: p, Model: "m", BaseMessageOffset: -1}
+				return RunRequest{Provider: p, Model: "m", BaseMessageIndex: -1}
 			},
 		},
 		{
@@ -867,8 +867,8 @@ func TestRunCapsLiveToolOutput(t *testing.T) {
 	for _, d := range deltas {
 		total += len(d.Output)
 	}
-	if total > maxLiveToolOutput+len(liveOutputPausedNote) || total < maxLiveToolOutput/2 {
-		t.Fatalf("expected live output to stop around %d bytes, got %d bytes in %d deltas", maxLiveToolOutput, total, len(deltas))
+	if total > maxLiveToolOutputBytes+len(liveOutputPausedNote) || total < maxLiveToolOutputBytes/2 {
+		t.Fatalf("expected live output to stop around %d bytes, got %d bytes in %d deltas", maxLiveToolOutputBytes, total, len(deltas))
 	}
 	last := deltas[len(deltas)-1]
 	if !strings.Contains(last.Output, "live output paused") {

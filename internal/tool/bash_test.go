@@ -32,7 +32,7 @@ func (s *failingSpill) Name() string { return s.file.Name() }
 
 func newFailingSpill(okWrites int) func(dir string) (spillWriter, error) {
 	return func(dir string) (spillWriter, error) {
-		f, err := os.CreateTemp(dir, "goru-bash-*.log")
+		f, err := os.CreateTemp(dir, spillFilePattern)
 		if err != nil {
 			return nil, err
 		}
@@ -66,11 +66,11 @@ func TestSyncBufferDiscardsSpillFileAfterAWriteFailure(t *testing.T) {
 	dir := t.TempDir()
 	buf := newSyncBuffer(context.Background(), dir, newFailingSpill(2))
 
-	writeChunk(t, buf, bytes.Repeat([]byte("a"), DefaultMaxBytes))
+	writeChunk(t, buf, bytes.Repeat([]byte("a"), defaultMaxBytes))
 	assertDirEntries(t, dir)
 
 	writeChunk(t, buf, []byte("b"))
-	matches, err := filepath.Glob(filepath.Join(dir, "goru-bash-*.log"))
+	matches, err := filepath.Glob(filepath.Join(dir, spillFilePattern))
 	if err != nil || len(matches) != 1 {
 		t.Fatalf("expected one live spill file, got %v err=%v", matches, err)
 	}
@@ -78,7 +78,7 @@ func TestSyncBufferDiscardsSpillFileAfterAWriteFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Size() != DefaultMaxBytes+1 {
+	if info.Size() != defaultMaxBytes+1 {
 		t.Fatalf("expected the spill file to hold the tail and the new chunk, got %d bytes", info.Size())
 	}
 

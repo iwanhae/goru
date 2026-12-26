@@ -25,7 +25,7 @@ type Runtime struct {
 	agent    *agent.Agent
 	store    *store.Store
 	config   *store.ConfigManager
-	catalog  *ModelCatalog
+	catalog  *modelCatalog
 	registry *tool.Registry
 	homeDir  string
 	workdir  string
@@ -58,7 +58,7 @@ func New(cfg Config) (*Runtime, error) {
 		agent:    cfg.Agent,
 		store:    cfg.Store,
 		config:   cfg.ConfigManager,
-		catalog:  NewModelCatalog(cfg.ProviderFactory),
+		catalog:  newModelCatalog(cfg.ProviderFactory),
 		registry: cfg.Registry,
 		homeDir:  cfg.Store.HomeDir(),
 		workdir:  cfg.Workdir,

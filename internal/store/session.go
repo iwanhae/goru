@@ -47,6 +47,12 @@ type CompactionEntry struct {
 	Timestamp      time.Time `json:"ts"`
 }
 
+const (
+	recordTypeMeta       = "meta"
+	recordTypeMessage    = "message"
+	recordTypeCompaction = "compaction"
+)
+
 const tailRepairWindowBytes = 4 << 20
 
 type StoredSession struct {
@@ -101,7 +107,7 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	defer mu.Unlock()
 
 	rec := jsonlRecord{
-		Type: "meta",
+		Type: recordTypeMeta,
 		Meta: &meta,
 		TS:   time.Now().UTC(),
 	}
@@ -205,7 +211,7 @@ func metaRecord(id string, meta SessionMeta, now time.Time) (jsonlRecord, error)
 		return jsonlRecord{}, fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
 	}
 	return jsonlRecord{
-		Type: "meta",
+		Type: recordTypeMeta,
 		Meta: &meta,
 		TS:   now,
 	}, nil
@@ -216,7 +222,7 @@ func messageRecord(entry MessageEntry, now time.Time) jsonlRecord {
 		entry.Timestamp = now
 	}
 	return jsonlRecord{
-		Type:    "message",
+		Type:    recordTypeMessage,
 		Message: &entry,
 		TS:      entry.Timestamp,
 	}
@@ -258,7 +264,7 @@ func (s *Store) AppendCompaction(id string, entry CompactionEntry) error {
 		entry.Timestamp = time.Now().UTC()
 	}
 	return s.appendRecords(id, jsonlRecord{
-		Type:       "compaction",
+		Type:       recordTypeCompaction,
 		Compaction: &entry,
 		TS:         entry.Timestamp,
 	})
@@ -307,14 +313,14 @@ func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, err
 				break
 			}
 			switch rec.Type {
-			case "meta":
+			case recordTypeMeta:
 				if rec.Meta != nil {
 					ss.Meta = *rec.Meta
 					if ss.Meta.ID == "" {
 						ss.Meta.ID = id
 					}
 				}
-			case "message":
+			case recordTypeMessage:
 				if rec.Message != nil {
 					msgCount++
 					ts := rec.Message.Timestamp
@@ -328,7 +334,7 @@ func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, err
 						ss.Messages = append(ss.Messages, *rec.Message)
 					}
 				}
-			case "compaction":
+			case recordTypeCompaction:
 				if rec.Compaction != nil {
 					ts := rec.Compaction.Timestamp
 					if ts.IsZero() {

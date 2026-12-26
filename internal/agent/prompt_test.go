@@ -20,7 +20,7 @@ func writeTestFile(t *testing.T, path, content string) {
 }
 
 func TestBuildSystemPromptDefaultWithAndWithoutRG(t *testing.T) {
-	withoutRG := BuildSystemPrompt(PromptOptions{
+	withoutRG := buildSystemPrompt(promptOptions{
 		Workdir: "/tmp/proj",
 		Model:   "test-model",
 		Tools:   []string{"read", "write", "edit", "bash"},
@@ -42,7 +42,7 @@ func TestBuildSystemPromptDefaultWithAndWithoutRG(t *testing.T) {
 		t.Fatalf("system prompt must not include current date for KV cache stability, got:\n%s", withoutRG)
 	}
 
-	withRG := BuildSystemPrompt(PromptOptions{
+	withRG := buildSystemPrompt(promptOptions{
 		Workdir: "/tmp/proj",
 		Tools:   []string{"read", "write", "edit", "bash", "rg"},
 	})
@@ -56,7 +56,7 @@ func TestBuildSystemPromptOverridesAndAddendum(t *testing.T) {
 	writeTestFile(t, filepath.Join(home, systemPromptFileName), "from SYSTEM.md")
 	writeTestFile(t, filepath.Join(home, appendPromptFileName), "from APPEND_SYSTEM.md")
 
-	p1 := BuildSystemPrompt(PromptOptions{
+	p1 := buildSystemPrompt(promptOptions{
 		HomeDir:            home,
 		Tools:              []string{"read", "bash"},
 		AppendSystemPrompt: "from config append",
@@ -71,7 +71,7 @@ func TestBuildSystemPromptOverridesAndAddendum(t *testing.T) {
 		t.Fatalf("expected both addendum parts, got:\n%s", p1)
 	}
 
-	p2 := BuildSystemPrompt(PromptOptions{
+	p2 := buildSystemPrompt(promptOptions{
 		HomeDir:            home,
 		CustomSystemPrompt: "from config system_prompt",
 		Tools:              []string{"read"},
@@ -101,7 +101,7 @@ func TestBuildSystemPromptDiscoveryGitBoundaryAndPrecedence(t *testing.T) {
 	writeTestFile(t, filepath.Join(repoRoot, "pkg", "CLAUDE.md"), "PKG_CLAUDE_RULE")
 	writeTestFile(t, filepath.Join(subDir, "AGENTS.md"), "SUB_AGENTS_RULE")
 
-	got := BuildSystemPrompt(PromptOptions{
+	got := buildSystemPrompt(promptOptions{
 		HomeDir: goruHome,
 		Workdir: subDir,
 		Tools:   []string{"read"},
@@ -137,7 +137,7 @@ func TestBuildSystemPromptDiscoveryStopsAtHomeWithoutGit(t *testing.T) {
 	writeTestFile(t, filepath.Join(fakeHome, "AGENTS.md"), "HOME_AGENTS_RULE")
 	writeTestFile(t, filepath.Join(workSub, "AGENTS.md"), "APP_AGENTS_RULE")
 
-	got := BuildSystemPrompt(PromptOptions{
+	got := buildSystemPrompt(promptOptions{
 		HomeDir: filepath.Join(fakeHome, ".goru"),
 		Workdir: workSub,
 	})
@@ -166,7 +166,7 @@ func TestBuildSystemPromptDiscoverySymlinkDedupAndSizeCap(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	got := BuildSystemPrompt(PromptOptions{
+	got := buildSystemPrompt(promptOptions{
 		HomeDir: goruHome,
 		Workdir: repo,
 	})
@@ -178,7 +178,7 @@ func TestBuildSystemPromptDiscoverySymlinkDedupAndSizeCap(t *testing.T) {
 	oversized := strings.Repeat("a", maxInstructionFileBytes+10)
 	writeTestFile(t, filepath.Join(sub, "AGENTS.md"), oversized)
 
-	gotBig := BuildSystemPrompt(PromptOptions{
+	gotBig := buildSystemPrompt(promptOptions{
 		HomeDir: goruHome,
 		Workdir: sub,
 	})

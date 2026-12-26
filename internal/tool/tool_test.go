@@ -21,30 +21,30 @@ func TestTruncateHeadAndTail(t *testing.T) {
 	}
 	input := strings.Join(lines, "\n") + "\n"
 
-	out, trunc, shown, total := TruncateHead(input, 3, 1024)
+	out, trunc, shown, total := truncateHead(input, 3, 1024)
 	if !trunc || shown != 3 || total != 10 {
-		t.Fatalf("TruncateHead lines: trunc=%v shown=%d total=%d", trunc, shown, total)
+		t.Fatalf("truncateHead lines: trunc=%v shown=%d total=%d", trunc, shown, total)
 	}
 	if out != "line-1\nline-2\nline-3" {
 		t.Fatalf("unexpected head output: %q", out)
 	}
 
-	out, trunc, kept, total := TruncateTail(input, 3, 1024)
+	out, trunc, kept, total := truncateTail(input, 3, 1024)
 	if !trunc || kept != 3 || total != 10 {
-		t.Fatalf("TruncateTail lines: trunc=%v kept=%d total=%d", trunc, kept, total)
+		t.Fatalf("truncateTail lines: trunc=%v kept=%d total=%d", trunc, kept, total)
 	}
 	if out != "line-8\nline-9\nline-10" {
 		t.Fatalf("unexpected tail output: %q", out)
 	}
 
 	korean := strings.Repeat("가나다라마", 10)
-	head, trunc, _, _ := TruncateHead(korean, 10, 10)
+	head, trunc, _, _ := truncateHead(korean, 10, 10)
 	if !trunc || !utf8.ValidString(head) {
-		t.Fatalf("TruncateHead produced invalid UTF-8: %q", head)
+		t.Fatalf("truncateHead produced invalid UTF-8: %q", head)
 	}
-	tail, trunc, _, _ := TruncateTail(korean, 10, 10)
+	tail, trunc, _, _ := truncateTail(korean, 10, 10)
 	if !trunc || !utf8.ValidString(tail) {
-		t.Fatalf("TruncateTail produced invalid UTF-8: %q", tail)
+		t.Fatalf("truncateTail produced invalid UTF-8: %q", tail)
 	}
 }
 
@@ -126,7 +126,7 @@ func TestWriteAndEditTools(t *testing.T) {
 
 func TestBashTool(t *testing.T) {
 	dir := t.TempDir()
-	bt := NewBashTool(dir)
+	bt := NewBashToolWithOptions(BashOptions{Workdir: dir})
 
 	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"echo out; echo err >&2"}`))
 	if res.IsError {
@@ -191,7 +191,7 @@ func TestRGTool(t *testing.T) {
 
 func TestBashLiveOutputStreaming(t *testing.T) {
 	dir := t.TempDir()
-	bt := NewBashTool(dir)
+	bt := NewBashToolWithOptions(BashOptions{Workdir: dir})
 
 	var mu sync.Mutex
 	var firstChunkAt time.Time
@@ -231,7 +231,7 @@ func TestBashLiveOutputStreaming(t *testing.T) {
 
 func TestBashSpillToTempFile(t *testing.T) {
 	dir := t.TempDir()
-	bt := NewBashTool(dir)
+	bt := NewBashToolWithOptions(BashOptions{Workdir: dir})
 
 	cmd := `awk 'BEGIN{for(i=1;i<=2500;i++) printf "line-%04d-0123456789abcdef0123456789\n", i}'`
 	raw, _ := json.Marshal(map[string]any{"command": cmd})
@@ -264,7 +264,7 @@ func TestBashSpillToTempFile(t *testing.T) {
 
 func TestBashUnlimitedTimeoutZero(t *testing.T) {
 	dir := t.TempDir()
-	bt := NewBashTool(dir)
+	bt := NewBashToolWithOptions(BashOptions{Workdir: dir})
 
 	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"echo zero-ok","timeout":0}`))
 	if res.IsError || !strings.Contains(res.Output, "zero-ok") {
@@ -336,7 +336,7 @@ func TestBashSpillToCustomDir(t *testing.T) {
 }
 
 func TestBashReturnsWhenBackgroundChildKeepsThePipeOpen(t *testing.T) {
-	bt := NewBashTool(t.TempDir())
+	bt := NewBashToolWithOptions(BashOptions{Workdir: t.TempDir()})
 	start := time.Now()
 	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"sleep 3 & echo started"}`))
 	if elapsed := time.Since(start); elapsed > 2900*time.Millisecond {
@@ -348,7 +348,7 @@ func TestBashReturnsWhenBackgroundChildKeepsThePipeOpen(t *testing.T) {
 }
 
 func TestBashReturnsWhenChildEscapesTheProcessGroup(t *testing.T) {
-	bt := NewBashTool(t.TempDir())
+	bt := NewBashToolWithOptions(BashOptions{Workdir: t.TempDir()})
 	start := time.Now()
 	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"setsid sh -c 'sleep 8' & echo spawned","timeout":1}`))
 	if elapsed := time.Since(start); elapsed > 5*time.Second {

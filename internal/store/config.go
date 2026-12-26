@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -22,6 +23,8 @@ const (
 	DefaultContextWindow              = 128000
 	defaultCompactionReserveTokens    = 16384
 	defaultCompactionKeepRecentTokens = 20000
+	configVersion                     = 1
+	providerTypeOpenAI                = "openai"
 )
 
 var (
@@ -30,10 +33,9 @@ var (
 )
 
 type ModelRef struct {
-	Provider      string
-	Model         string
-	Alias         bool
-	ContextWindow int
+	Provider string
+	Model    string
+	Alias    bool
 }
 
 func ResolveModelRef(cfg Config, ref string) (ModelRef, error) {
@@ -41,7 +43,7 @@ func ResolveModelRef(cfg Config, ref string) (ModelRef, error) {
 		if _, exists := cfg.Providers[mc.Provider]; !exists {
 			return ModelRef{}, fmt.Errorf("%w %q: model %q references it", ErrUnknownProvider, mc.Provider, ref)
 		}
-		return ModelRef{Provider: mc.Provider, Model: mc.Model, Alias: true, ContextWindow: mc.ContextWindow}, nil
+		return ModelRef{Provider: mc.Provider, Model: mc.Model, Alias: true}, nil
 	}
 	prov, modelID, hasSlash := strings.Cut(ref, "/")
 	if !hasSlash || modelID == "" {
@@ -117,7 +119,7 @@ type BashToolConfig struct {
 func DefaultConfig() Config {
 	enabled := true
 	return Config{
-		Version: 1,
+		Version: configVersion,
 		Server: ServerConfig{
 			Addr: defaultServerAddr,
 		},
@@ -132,7 +134,7 @@ func DefaultConfig() Config {
 		},
 		Providers: map[string]ProviderConfig{
 			"ollama": {
-				Type:         "openai",
+				Type:         providerTypeOpenAI,
 				BaseURL:      defaultOllamaBaseURL,
 				APIKey:       "",
 				AutoDiscover: true,
@@ -149,9 +151,9 @@ func DefaultConfig() Config {
 	}
 }
 
-func NormalizeAndValidate(cfg *Config) error {
+func normalizeAndValidate(cfg *Config) error {
 	if cfg.Version == 0 {
-		cfg.Version = 1
+		cfg.Version = configVersion
 	}
 	if strings.TrimSpace(cfg.Server.Addr) == "" {
 		cfg.Server.Addr = defaultServerAddr
@@ -197,10 +199,10 @@ func NormalizeAndValidate(cfg *Config) error {
 			return fmt.Errorf("provider name cannot be empty")
 		}
 		if strings.TrimSpace(p.Type) == "" {
-			p.Type = "openai"
+			p.Type = providerTypeOpenAI
 		}
-		if p.Type != "openai" {
-			return fmt.Errorf("provider %q has unsupported type %q (only \"openai\" is supported)", name, p.Type)
+		if p.Type != providerTypeOpenAI {
+			return fmt.Errorf("provider %q has unsupported type %q (only %q is supported)", name, p.Type, providerTypeOpenAI)
 		}
 		p.BaseURL = strings.TrimSpace(p.BaseURL)
 		if p.BaseURL == "" {
@@ -319,7 +321,7 @@ func (s *Store) EnsureConfig() (Config, bool, error) {
 	}
 
 	cfg := DefaultConfig()
-	if err := NormalizeAndValidate(&cfg); err != nil {
+	if err := normalizeAndValidate(&cfg); err != nil {
 		return Config{}, false, err
 	}
 	if err := writeConfigAtomic(cfgPath, cfg); err != nil {
@@ -341,7 +343,7 @@ func loadConfigFile(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
 	}
-	if err := NormalizeAndValidate(&cfg); err != nil {
+	if err := normalizeAndValidate(&cfg); err != nil {
 		return Config{}, fmt.Errorf("invalid config %s: %w", path, err)
 	}
 	return cfg, nil
@@ -497,7 +499,7 @@ func (m *ConfigManager) UpdateModelContextWindow(modelKey string, contextWindow 
 		cfg.Models[key] = ModelConfig{Provider: ref.Provider, Model: ref.Model, ContextWindow: contextWindow}
 	}
 
-	if err := NormalizeAndValidate(&cfg); err != nil {
+	if err := normalizeAndValidate(&cfg); err != nil {
 		return Config{}, err
 	}
 	if err := writeConfigAtomic(m.path, cfg); err != nil {
@@ -518,17 +520,7 @@ func cloneConfig(in Config) Config {
 		v := *in.Agent.Compaction.Enabled
 		out.Agent.Compaction.Enabled = &v
 	}
-	if in.Providers != nil {
-		out.Providers = make(map[string]ProviderConfig, len(in.Providers))
-		for k, v := range in.Providers {
-			out.Providers[k] = v
-		}
-	}
-	if in.Models != nil {
-		out.Models = make(map[string]ModelConfig, len(in.Models))
-		for k, v := range in.Models {
-			out.Models[k] = v
-		}
-	}
+	out.Providers = maps.Clone(in.Providers)
+	out.Models = maps.Clone(in.Models)
 	return out
 }

@@ -13,14 +13,15 @@ import (
 )
 
 const (
-	defaultRGLimit    = 100
-	maxRGLimit        = 1000
-	maxRGLineBytes    = 1000
-	rgTimeout         = 30 * time.Second
-	maxRGOutputBytes  = 8 << 20
-	maxRGStderrBytes  = 64 << 10
-	rgOutputLimitNote = "\n[rg output exceeded the 8 MiB capture limit and was stopped; narrow the search with a path or glob]"
+	defaultRGLimit   = 100
+	maxRGLimit       = 1000
+	maxRGLineBytes   = 1000
+	rgTimeout        = 30 * time.Second
+	maxRGOutputBytes = 8 << 20
+	maxRGStderrBytes = 64 << 10
 )
+
+var rgOutputLimitNote = fmt.Sprintf("\n[rg output exceeded the %d MiB capture limit and was stopped; narrow the search with a path or glob]", maxRGOutputBytes>>20)
 
 type rgTool struct {
 	workdir string
@@ -63,7 +64,7 @@ func (t *rgTool) Spec() llm.ToolSpec {
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Maximum number of match lines to return (default: 100, max: 1000).",
+					"description": fmt.Sprintf("Maximum number of match lines to return (default: %d, max: %d).", defaultRGLimit, maxRGLimit),
 				},
 			},
 			"required": []string{"pattern"},
@@ -99,7 +100,7 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 
 	targetPath := "."
 	if strings.TrimSpace(args.Path) != "" {
-		targetPath = ResolvePath(t.workdir, args.Path)
+		targetPath = resolvePath(t.workdir, args.Path)
 	}
 
 	cmdArgs := []string{"--no-heading", "--line-number", "--color=never"}
@@ -130,7 +131,7 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	err := cmd.Run()
 	if err != nil && !stdout.exceeds {
 		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
-			return Result{Output: "rg timed out after 30s", IsError: true}
+			return Result{Output: fmt.Sprintf("rg timed out after %s", rgTimeout), IsError: true}
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
@@ -159,7 +160,7 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	}
 	output = strings.Join(lines, "\n")
 
-	out, truncated, shown, total := TruncateHead(output, limit, DefaultMaxBytes)
+	out, truncated, shown, total := truncateHead(output, limit, defaultMaxBytes)
 	if truncated {
 		out += fmt.Sprintf("\n[Output truncated; showing first %d of %d lines.]", shown, total)
 	}

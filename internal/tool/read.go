@@ -12,7 +12,10 @@ import (
 	"goru/internal/llm"
 )
 
-const maxReadFileBytes = 32 << 20
+const (
+	maxReadFileBytes = 32 << 20
+	binarySniffBytes = 8192
+)
 
 type readTool struct {
 	workdir string
@@ -31,7 +34,7 @@ func (t *readTool) Spec() llm.ToolSpec {
 			"properties": map[string]any{
 				"path": map[string]any{
 					"type":        "string",
-					"description": "Path to the file or directory (relative to workdir or absolute; ~ is supported). Files larger than 32 MiB are rejected; use bash for those.",
+					"description": fmt.Sprintf("Path to the file or directory (relative to workdir or absolute; ~ is supported). Files larger than %d MiB are rejected; use bash for those.", maxReadFileBytes>>20),
 				},
 				"offset": map[string]any{
 					"type":        "integer",
@@ -39,7 +42,7 @@ func (t *readTool) Spec() llm.ToolSpec {
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Maximum number of lines or entries to return (default: 2000, max: 2000).",
+					"description": fmt.Sprintf("Maximum number of lines or entries to return (default: %d, max: %d).", defaultMaxLines, defaultMaxLines),
 				},
 			},
 			"required": []string{"path"},
@@ -67,11 +70,11 @@ func (t *readTool) Execute(_ context.Context, raw json.RawMessage) Result {
 		offset = 1
 	}
 	limit := args.Limit
-	if limit <= 0 || limit > DefaultMaxLines {
-		limit = DefaultMaxLines
+	if limit <= 0 || limit > defaultMaxLines {
+		limit = defaultMaxLines
 	}
 
-	resolved := ResolvePath(t.workdir, args.Path)
+	resolved := resolvePath(t.workdir, args.Path)
 	info, err := os.Stat(resolved)
 	if err != nil {
 		return Result{Output: fmt.Sprintf("stat %s: %v", resolved, err), IsError: true}
@@ -125,7 +128,7 @@ func readDirectory(path string, offset, limit int) Result {
 	}
 
 	sliced := strings.Join(names[startIdx:endIdx], "\n")
-	out, truncated, shown, _ := TruncateHead(sliced, DefaultMaxLines, DefaultMaxBytes)
+	out, truncated, shown, _ := truncateHead(sliced, defaultMaxLines, defaultMaxBytes)
 	lastShown := startIdx + shown
 	if truncated || endIdx < total {
 		out += fmt.Sprintf("\n[Showing entries %d-%d of %d. Use offset=%d to continue.]", offset, lastShown, total, lastShown+1)
@@ -139,11 +142,7 @@ func readFile(path string, offset, limit int) Result {
 		return Result{Output: fmt.Sprintf("read file %s: %v", path, err), IsError: true}
 	}
 
-	checkLen := len(data)
-	if checkLen > 8192 {
-		checkLen = 8192
-	}
-	if bytes.IndexByte(data[:checkLen], 0) >= 0 {
+	if bytes.IndexByte(data[:min(len(data), binarySniffBytes)], 0) >= 0 {
 		return Result{Output: fmt.Sprintf("cannot display binary file: %s (%d bytes)", path, len(data)), IsError: true}
 	}
 
@@ -172,7 +171,7 @@ func readFile(path string, offset, limit int) Result {
 		fmt.Fprintf(&b, "%d: %s", i+1, lines[i])
 	}
 
-	out, truncated, shown, _ := TruncateHead(b.String(), DefaultMaxLines, DefaultMaxBytes)
+	out, truncated, shown, _ := truncateHead(b.String(), defaultMaxLines, defaultMaxBytes)
 	lastShown := startIdx + shown
 	if truncated || endIdx < total {
 		out += fmt.Sprintf("\n[Showing lines %d-%d of %d. Use offset=%d to continue.]", offset, lastShown, total, lastShown+1)

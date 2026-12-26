@@ -22,9 +22,10 @@ const (
 	defaultBashTimeoutSec  = 120
 	maxBashTimeoutSec      = 600
 	bashKillGrace          = 2 * time.Second
-	bashRollingCapBytes    = DefaultMaxBytes * 2
+	bashTailCapBytes       = defaultMaxBytes * 2
 	bashFlushInterval      = 100 * time.Millisecond
 	bashFlushThresholdByte = 4096
+	spillFilePattern       = "goru-bash-*.log"
 )
 
 type BashOptions struct {
@@ -48,11 +49,7 @@ type spillWriter interface {
 }
 
 func createSpillFile(dir string) (spillWriter, error) {
-	return os.CreateTemp(dir, "goru-bash-*.log")
-}
-
-func NewBashTool(workdir string) Tool {
-	return NewBashToolWithOptions(BashOptions{Workdir: workdir})
+	return os.CreateTemp(dir, spillFilePattern)
 }
 
 func NewBashToolWithOptions(opts BashOptions) Tool {
@@ -65,17 +62,26 @@ func NewBashToolWithOptions(opts BashOptions) Tool {
 	}
 }
 
-func (t *bashTool) Spec() llm.ToolSpec {
-	defaultTimeout, maxTimeout := defaultBashTimeoutSec, maxBashTimeoutSec
+func (t *bashTool) timeouts() (defaultTimeoutSec, maxTimeoutSec int) {
+	defaultTimeoutSec, maxTimeoutSec = defaultBashTimeoutSec, maxBashTimeoutSec
 	if t.defaultTimeoutSec != nil {
-		defaultTimeout = t.defaultTimeoutSec()
+		if v := t.defaultTimeoutSec(); v > 0 {
+			defaultTimeoutSec = v
+		}
 	}
 	if t.maxTimeoutSec != nil {
-		maxTimeout = t.maxTimeoutSec()
+		if v := t.maxTimeoutSec(); v > 0 {
+			maxTimeoutSec = v
+		}
 	}
+	return defaultTimeoutSec, maxTimeoutSec
+}
+
+func (t *bashTool) Spec() llm.ToolSpec {
+	defaultTimeout, maxTimeout := t.timeouts()
 	return llm.ToolSpec{
 		Name:        "bash",
-		Description: "Execute a shell command in the working directory via 'sh -c'. Returns combined stdout and stderr (tail-truncated to 2000 lines / 50KB; full output is saved to a temp file when truncated).",
+		Description: fmt.Sprintf("Execute a shell command in the working directory via 'sh -c'. Returns combined stdout and stderr (tail-truncated to %d lines / %dKB; full output is saved to a temp file when truncated).", defaultMaxLines, defaultMaxBytes/1024),
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -130,7 +136,7 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 
 	var chunk string
 	b.mu.Lock()
-	if b.spillFile == nil && b.spillErr == nil && b.totalBytes+len(p) > DefaultMaxBytes {
+	if b.spillFile == nil && b.spillErr == nil && b.totalBytes+len(p) > defaultMaxBytes {
 		b.openSpillLocked()
 	}
 	if b.spillFile != nil {
@@ -139,13 +145,13 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 		}
 	}
 
-	if len(p) >= bashRollingCapBytes {
-		b.tail = append(b.tail[:0], p[len(p)-bashRollingCapBytes:]...)
+	if len(p) >= bashTailCapBytes {
+		b.tail = append(b.tail[:0], p[len(p)-bashTailCapBytes:]...)
 	} else {
 		b.tail = append(b.tail, p...)
-		if len(b.tail) > bashRollingCapBytes {
-			trimmed := make([]byte, bashRollingCapBytes)
-			copy(trimmed, b.tail[len(b.tail)-bashRollingCapBytes:])
+		if len(b.tail) > bashTailCapBytes {
+			trimmed := make([]byte, bashTailCapBytes)
+			copy(trimmed, b.tail[len(b.tail)-bashTailCapBytes:])
 			b.tail = trimmed
 		}
 	}
@@ -269,18 +275,7 @@ func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		return Result{Output: "command is required", IsError: true}
 	}
 
-	timeoutSec := defaultBashTimeoutSec
-	if t.defaultTimeoutSec != nil {
-		if v := t.defaultTimeoutSec(); v > 0 {
-			timeoutSec = v
-		}
-	}
-	maxTimeoutSec := maxBashTimeoutSec
-	if t.maxTimeoutSec != nil {
-		if v := t.maxTimeoutSec(); v > 0 {
-			maxTimeoutSec = v
-		}
-	}
+	timeoutSec, maxTimeoutSec := t.timeouts()
 	hasTimeout := true
 	if args.Timeout != nil {
 		switch {
@@ -349,7 +344,7 @@ loop:
 	spillPath, spillErr := buf.Close()
 
 	tailOut := buf.TailString()
-	out, truncated, kept, tailLines := TruncateTail(tailOut, DefaultMaxLines, DefaultMaxBytes)
+	out, truncated, kept, tailLines := truncateTail(tailOut, defaultMaxLines, defaultMaxBytes)
 	totalLines := buf.TotalLines()
 	if totalLines < tailLines {
 		totalLines = tailLines

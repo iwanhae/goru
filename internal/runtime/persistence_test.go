@@ -401,11 +401,11 @@ func TestUsageBaselineIndexIsRelativeToTheActiveWindow(t *testing.T) {
 	}
 	compactions := []store.CompactionEntry{{ID: "c1", Trigger: "manual", FirstKeptIndex: 2, AtMessageIndex: 4}}
 
-	raw, latest, offset := activeWindow(entries, compactions)
-	if offset != 2 || len(raw) != 4 {
-		t.Fatalf("unexpected active window: offset=%d len=%d", offset, len(raw))
+	raw, latest, baseIndex := activeWindow(entries, compactions)
+	if baseIndex != 2 || len(raw) != 4 {
+		t.Fatalf("unexpected active window: baseIndex=%d len=%d", baseIndex, len(raw))
 	}
-	baseline := usageBaseline(entries, offset, latest)
+	baseline := usageBaseline(entries, baseIndex, latest)
 	if baseline == nil || baseline.Usage.TotalTokens != 10 {
 		t.Fatalf("expected only the post-compaction usage to seed the estimate, got %+v", baseline)
 	}

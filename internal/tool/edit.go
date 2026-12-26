@@ -66,7 +66,7 @@ func (t *editTool) Execute(_ context.Context, raw json.RawMessage) Result {
 		return Result{Output: "old_text must be non-empty", IsError: true}
 	}
 
-	resolved := ResolvePath(t.workdir, args.Path)
+	resolved := resolvePath(t.workdir, args.Path)
 	info, err := os.Stat(resolved)
 	if err != nil {
 		return Result{Output: fmt.Sprintf("stat %s: %v", resolved, err), IsError: true}

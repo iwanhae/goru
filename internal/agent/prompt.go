@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -25,7 +26,7 @@ var toolDescriptions = map[string]string{
 	"rg":    "Search file contents fast using ripgrep.",
 }
 
-type PromptOptions struct {
+type promptOptions struct {
 	Workdir            string
 	HomeDir            string
 	Model              string
@@ -39,7 +40,7 @@ type instructionFile struct {
 	content string
 }
 
-func BuildSystemPrompt(opts PromptOptions) string {
+func buildSystemPrompt(opts promptOptions) string {
 	var sections []string
 
 	baseOverride := strings.TrimSpace(opts.CustomSystemPrompt)
@@ -126,27 +127,22 @@ func buildToolsSection(tools []string) string {
 }
 
 func buildGuidelinesSection(tools []string) string {
-	has := make(map[string]bool, len(tools))
-	for _, name := range tools {
-		has[name] = true
-	}
-
 	var rules []string
-	if has["read"] {
+	if slices.Contains(tools, "read") {
 		rules = append(rules, "Use read to inspect files instead of bash commands like cat, head, tail, or sed.")
 	}
-	if has["rg"] {
+	if slices.Contains(tools, "rg") {
 		rules = append(rules, "Use rg to search file contents and locate patterns instead of bash grep or find.")
-	} else if has["bash"] {
+	} else if slices.Contains(tools, "bash") {
 		rules = append(rules, "Use bash to list and search files when dedicated search tools are unavailable.")
 	}
-	if has["edit"] {
+	if slices.Contains(tools, "edit") {
 		rules = append(rules, "Use edit for targeted modifications to existing files; read a file before editing it.")
 	}
-	if has["write"] {
+	if slices.Contains(tools, "write") {
 		rules = append(rules, "Use write for creating new files or complete rewrites.")
 	}
-	if has["bash"] {
+	if slices.Contains(tools, "bash") {
 		rules = append(rules, "Use bash for running builds, tests, git, and shell commands.")
 	}
 	rules = append(rules,

@@ -140,7 +140,7 @@ func TestNormalizeAndValidateErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.cfg
-			if err := NormalizeAndValidate(&cfg); err == nil {
+			if err := normalizeAndValidate(&cfg); err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})
@@ -731,14 +731,14 @@ func TestNormalizeAndValidateRejectsCredentialBearingBaseURLs(t *testing.T) {
 	} {
 		cfg := DefaultConfig()
 		cfg.Providers = map[string]ProviderConfig{"p": {Type: "openai", BaseURL: baseURL}}
-		if err := NormalizeAndValidate(&cfg); err == nil {
+		if err := normalizeAndValidate(&cfg); err == nil {
 			t.Errorf("%s: expected base_url %q to be rejected", name, baseURL)
 		}
 	}
 	for _, baseURL := range []string{"http://localhost:11434/v1", "https://api.example.com/v1", "http://127.0.0.1:11434"} {
 		cfg := DefaultConfig()
 		cfg.Providers = map[string]ProviderConfig{"p": {Type: "openai", BaseURL: baseURL}}
-		if err := NormalizeAndValidate(&cfg); err != nil {
+		if err := normalizeAndValidate(&cfg); err != nil {
 			t.Errorf("expected base_url %q to be accepted, got %v", baseURL, err)
 		}
 	}

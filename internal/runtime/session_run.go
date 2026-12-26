@@ -95,11 +95,11 @@ func (r *Runtime) openTurnLocked(id string, sess *session, message string, req *
 	}
 
 	pending := slices.Concat(sess.entries, []store.MessageEntry{userEntry})
-	raw, latest, offset := activeWindow(pending, sess.compactions)
+	raw, latest, baseIndex := activeWindow(pending, sess.compactions)
 	req.History = raw
-	req.BaseMessageOffset = offset
+	req.BaseMessageIndex = baseIndex
 	req.PreviousCompaction = compactionState(latest)
-	req.UsageBaseline = usageBaseline(pending, offset, latest)
+	req.UsageBaseline = usageBaseline(pending, baseIndex, latest)
 	if err := agent.ValidateRunRequest(*req); err != nil {
 		return err
 	}
@@ -139,9 +139,8 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 
 	sess.mu.Lock()
 	sessionModel := sess.meta.Model
-	raw, latest, offset := activeWindow(sess.entries, sess.compactions)
-	totalMessages := len(sess.entries)
-	tokens := tokensBefore(sess.entries, offset, latest)
+	raw, latest, baseIndex := activeWindow(sess.entries, sess.compactions)
+	tokens := tokensBefore(sess.entries, baseIndex, latest)
 	sess.mu.Unlock()
 
 	cfg, gen := r.config.CurrentWithGeneration()
@@ -154,23 +153,16 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 		return Compaction{}, r.runStartError(runCtx, id, sess, err)
 	}
 
-	var previous agent.CompactionState
-	if state := compactionState(latest); state != nil {
-		previous = *state
-	}
 	res, err := agent.Compact(runCtx, agent.CompactRequest{
-		Provider:             compactionModel.Provider,
-		Model:                compactionModel.ModelID,
-		Messages:             raw,
-		BaseMessageIndex:     offset,
-		TotalSessionMessages: totalMessages,
-		PreviousSummary:      previous.Summary,
-		PrevReadFiles:        previous.ReadFiles,
-		PrevModifiedFiles:    previous.ModifiedFiles,
-		KeepRecentTokens:     cfg.Agent.Compaction.KeepRecentTokens,
-		Trigger:              "manual",
-		CustomInstructions:   strings.TrimSpace(instructions),
-		TokensBefore:         tokens,
+		Provider:           compactionModel.Provider,
+		Model:              compactionModel.ModelID,
+		Messages:           raw,
+		BaseMessageIndex:   baseIndex,
+		PreviousCompaction: compactionState(latest),
+		KeepRecentTokens:   cfg.Agent.Compaction.KeepRecentTokens,
+		Trigger:            agent.TriggerManual,
+		CustomInstructions: strings.TrimSpace(instructions),
+		TokensBefore:       tokens,
 	})
 	if err != nil {
 		if errors.Is(err, ErrNothingToCompact) {
@@ -293,25 +285,25 @@ func activeWindow(entries []store.MessageEntry, compactions []store.CompactionEn
 		return messages, nil, 0
 	}
 	latest := compactionResult(compactions[len(compactions)-1])
-	offset := agent.FirstActiveIndex(&latest, len(messages))
-	return messages[offset:], &latest, offset
+	baseIndex := agent.FirstActiveIndex(&latest, len(messages))
+	return messages[baseIndex:], &latest, baseIndex
 }
 
-func tokensBefore(entries []store.MessageEntry, offset int, latest *agent.CompactionResult) int {
-	if baseline := usageBaseline(entries, offset, latest); baseline != nil {
+func tokensBefore(entries []store.MessageEntry, baseIndex int, latest *agent.CompactionResult) int {
+	if baseline := usageBaseline(entries, baseIndex, latest); baseline != nil {
 		return baseline.Usage.EffectiveTotal()
 	}
 	return 0
 }
 
-func usageBaseline(entries []store.MessageEntry, offset int, latest *agent.CompactionResult) *agent.UsageBaseline {
-	from := offset
+func usageBaseline(entries []store.MessageEntry, baseIndex int, latest *agent.CompactionResult) *agent.UsageBaseline {
+	from := baseIndex
 	if latest != nil && latest.AtMessageIndex > from {
 		from = latest.AtMessageIndex
 	}
 	for i := len(entries) - 1; i >= from; i-- {
 		if entries[i].Usage != nil && entries[i].Usage.EffectiveTotal() > 0 {
-			return &agent.UsageBaseline{Usage: *entries[i].Usage, Index: i - offset}
+			return &agent.UsageBaseline{Usage: *entries[i].Usage, Index: i - baseIndex}
 		}
 	}
 	return nil

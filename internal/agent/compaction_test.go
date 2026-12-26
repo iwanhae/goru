@@ -18,7 +18,7 @@ func TestFindCutPointNeverSplitsToolPairs(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "done"},
 	}
 
-	cut := FindCutPoint(msgs, 100)
+	cut := findCutPoint(msgs, 100)
 	if cut.CutIndex == 2 {
 		t.Fatalf("cut must never land on tool result (index 2), got %+v", cut)
 	}
@@ -26,7 +26,7 @@ func TestFindCutPointNeverSplitsToolPairs(t *testing.T) {
 		t.Fatalf("expected CutIndex=3 IsSplitTurn=true TurnStartIndex=0, got %+v", cut)
 	}
 
-	cut2 := FindCutPoint(msgs, 105)
+	cut2 := findCutPoint(msgs, 105)
 	if cut2.CutIndex != 1 || !cut2.IsSplitTurn || cut2.TurnStartIndex != 0 {
 		t.Fatalf("expected CutIndex=1 IsSplitTurn=true TurnStartIndex=0, got %+v", cut2)
 	}
@@ -42,7 +42,7 @@ func TestExtractFileOpsCumulative(t *testing.T) {
 		}},
 	}
 
-	readFiles, modFiles := ExtractFileOps(msgs, []string{"old_read.go", "c.go"}, []string{"old_mod.go"})
+	readFiles, modFiles := extractFileOps(msgs, []string{"old_read.go", "c.go"}, []string{"old_mod.go"})
 	wantRead := "a.go,old_read.go"
 	wantMod := "b.go,c.go,old_mod.go"
 	if got := strings.Join(readFiles, ","); got != wantRead {
@@ -79,15 +79,13 @@ func TestCompactIterativeAndSplitTurn(t *testing.T) {
 	}
 
 	res, err := Compact(context.Background(), CompactRequest{
-		Provider:             p,
-		Model:                "m",
-		Messages:             msgs,
-		BaseMessageIndex:     10,
-		TotalSessionMessages: 16,
-		PreviousSummary:      "## Goal\nPrior goal",
-		PrevReadFiles:        []string{"prev.go"},
-		KeepRecentTokens:     40,
-		Trigger:              "auto",
+		Provider:           p,
+		Model:              "m",
+		Messages:           msgs,
+		BaseMessageIndex:   10,
+		PreviousCompaction: &CompactionState{Summary: "## Goal\nPrior goal", ReadFiles: []string{"prev.go"}},
+		KeepRecentTokens:   40,
+		Trigger:            "auto",
 	})
 	if err != nil {
 		t.Fatalf("Compact: %v", err)
@@ -128,14 +126,13 @@ func TestCompactManualKeepsWholeFinalTurn(t *testing.T) {
 	}
 
 	res, err := Compact(context.Background(), CompactRequest{
-		Provider:             p,
-		Model:                "m",
-		Messages:             msgs,
-		BaseMessageIndex:     2,
-		TotalSessionMessages: 6,
-		PreviousSummary:      "## Goal\nPrior goal",
-		KeepRecentTokens:     3,
-		Trigger:              "manual",
+		Provider:           p,
+		Model:              "m",
+		Messages:           msgs,
+		BaseMessageIndex:   2,
+		PreviousCompaction: &CompactionState{Summary: "## Goal\nPrior goal"},
+		KeepRecentTokens:   3,
+		Trigger:            "manual",
 	})
 	if err != nil {
 		t.Fatalf("Compact: %v", err)
@@ -174,13 +171,12 @@ func TestCompactManualShortSessionSummarizesWholeConversation(t *testing.T) {
 	}
 
 	res, err := Compact(context.Background(), CompactRequest{
-		Provider:             p,
-		Model:                "m",
-		Messages:             msgs,
-		BaseMessageIndex:     0,
-		TotalSessionMessages: 2,
-		KeepRecentTokens:     20000,
-		Trigger:              "manual",
+		Provider:         p,
+		Model:            "m",
+		Messages:         msgs,
+		BaseMessageIndex: 0,
+		KeepRecentTokens: 20000,
+		Trigger:          "manual",
 	})
 	if err != nil {
 		t.Fatalf("Compact: %v", err)
@@ -492,10 +488,10 @@ func TestCompactFailFastValidation(t *testing.T) {
 }
 
 func TestFormatCompactionCheckpoint(t *testing.T) {
-	got := FormatCompactionCheckpoint("## Goal\nShip M1")
+	got := formatCompactionCheckpoint("## Goal\nShip M1")
 	want := "The conversation history before this point was compacted into the following summary:\n\n<summary>\n## Goal\nShip M1\n</summary>"
 	if got != want {
-		t.Fatalf("FormatCompactionCheckpoint mismatch:\ngot:  %q\nwant: %q", got, want)
+		t.Fatalf("formatCompactionCheckpoint mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
 }
 

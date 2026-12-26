@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	DefaultMaxLines = 2000
-	DefaultMaxBytes = 50 * 1024
+	defaultMaxLines = 2000
+	defaultMaxBytes = 50 * 1024
 )
 
 type OutputCallback func(chunk string)
@@ -98,7 +98,7 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 	return t.Execute(ctx, args)
 }
 
-func ResolvePath(workdir, p string) string {
+func resolvePath(workdir, p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
 		if workdir != "" {
@@ -160,7 +160,7 @@ func trimSuffixUTF8(s string, maxBytes int) string {
 	return s[start:]
 }
 
-func TruncateHead(s string, maxLines, maxBytes int) (out string, truncated bool, shownLines int, totalLines int) {
+func truncateHead(s string, maxLines, maxBytes int) (out string, truncated bool, shownLines int, totalLines int) {
 	lines := splitLines(s)
 	totalLines = len(lines)
 	if totalLines == 0 {
@@ -192,7 +192,7 @@ func TruncateHead(s string, maxLines, maxBytes int) (out string, truncated bool,
 	return b.String(), false, shownLines, totalLines
 }
 
-func TruncateTail(s string, maxLines, maxBytes int) (out string, truncated bool, keptLines int, totalLines int) {
+func truncateTail(s string, maxLines, maxBytes int) (out string, truncated bool, keptLines int, totalLines int) {
 	lines := splitLines(s)
 	totalLines = len(lines)
 	if totalLines == 0 {
