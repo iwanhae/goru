@@ -117,6 +117,8 @@ export default function App() {
   const pinnedRef = useRef(true);
   const sessionIdRef = useRef<string | null>(null);
   const streamingRef = useRef(false);
+  const configRef = useRef<Config | null>(null);
+  const initializedRef = useRef(false);
 
   // Active streaming item IDs for the current run turn.
   const activeThinkingIdRef = useRef<string | null>(null);
@@ -125,6 +127,7 @@ export default function App() {
 
   sessionIdRef.current = sessionId;
   streamingRef.current = streaming;
+  configRef.current = config;
 
   const hasToolItems = items.some((it) => it.kind === 'tool');
   const modelOptions = config?.models ?? [];
@@ -208,7 +211,7 @@ export default function App() {
       persistActiveSessionId(created.id);
       setItems([]);
       setContextTokens(0);
-      const opt = config?.models?.find((m) => m.id === nextModel);
+      const opt = configRef.current?.models?.find((m) => m.id === nextModel);
       const win = opt?.context_window || DEFAULT_CONTEXT_WINDOW;
       setContextWindow(win);
       setCtxInput(String(win));
@@ -217,7 +220,7 @@ export default function App() {
       await refreshSessions();
       textareaRef.current?.focus();
     },
-    [config?.models, refreshSessions, resetViewRefs],
+    [refreshSessions, resetViewRefs],
   );
 
   const handleDeleteSession = useCallback(
@@ -251,7 +254,7 @@ export default function App() {
   const handleModelChange = useCallback(
     async (nextModel: string) => {
       setSessionModel(nextModel);
-      const opt = config?.models?.find((m) => m.id === nextModel);
+      const opt = configRef.current?.models?.find((m) => m.id === nextModel);
       const win = opt?.context_window || DEFAULT_CONTEXT_WINDOW;
       setContextWindow(win);
       setCtxInput(String(win));
@@ -266,10 +269,12 @@ export default function App() {
         setItems((prev) => [...prev, { id: makeId('err'), kind: 'error', text: message }]);
       }
     },
-    [config?.models, refreshSessions],
+    [refreshSessions],
   );
 
   useEffect(() => {
+    if (initializedRef.current) return;
+    initializedRef.current = true;
     (async () => {
       let loadedCfg: Config | null = null;
       try {
@@ -798,7 +803,11 @@ export default function App() {
                     </div>
                   )}
                 </div>
-                {config.workdir && <span className="badge">{config.workdir}</span>}
+                {config.workdir && (
+                  <span className="badge workdir" title={config.workdir}>
+                    {config.workdir}
+                  </span>
+                )}
                 {(config.tools || []).map((t) => (
                   <span key={t} className="badge tool">
                     {t}

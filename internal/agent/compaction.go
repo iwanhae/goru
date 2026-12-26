@@ -349,25 +349,30 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 		if trigger == "auto" {
 			return CompactionResult{}, ErrNothingToCompact
 		}
-		// For manual/overflow compaction, fall back to summarizing everything except
-		// the trailing valid turn boundary (or all messages if only one exists).
-		fallbackCut := 0
-		for j := len(req.Messages) - 1; j > 0; j-- {
-			if isValidCutPoint(req.Messages[j].Role) {
-				fallbackCut = j
-				break
-			}
-		}
-		if fallbackCut == 0 {
-			fallbackCut = len(req.Messages)
-		}
-		cut = CutResult{CutIndex: fallbackCut}
-		if fallbackCut < len(req.Messages) && req.Messages[fallbackCut].Role == llm.RoleAssistant {
-			for j := fallbackCut - 1; j >= 0; j-- {
-				if req.Messages[j].Role == llm.RoleUser {
-					cut.IsSplitTurn = true
-					cut.TurnStartIndex = j
+		if trigger == "manual" {
+			// Summarize the entire conversation rather than splitting the final completed turn.
+			cut = CutResult{CutIndex: len(req.Messages)}
+		} else {
+			// For overflow compaction, fall back to summarizing everything except
+			// the trailing valid turn boundary (or all messages if only one exists).
+			fallbackCut := 0
+			for j := len(req.Messages) - 1; j > 0; j-- {
+				if isValidCutPoint(req.Messages[j].Role) {
+					fallbackCut = j
 					break
+				}
+			}
+			if fallbackCut == 0 {
+				fallbackCut = len(req.Messages)
+			}
+			cut = CutResult{CutIndex: fallbackCut}
+			if fallbackCut < len(req.Messages) && req.Messages[fallbackCut].Role == llm.RoleAssistant {
+				for j := fallbackCut - 1; j >= 0; j-- {
+					if req.Messages[j].Role == llm.RoleUser {
+						cut.IsSplitTurn = true
+						cut.TurnStartIndex = j
+						break
+					}
 				}
 			}
 		}

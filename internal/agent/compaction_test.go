@@ -112,6 +112,48 @@ func TestCompactIterativeAndSplitTurn(t *testing.T) {
 	}
 }
 
+func TestCompactManualShortSessionSummarizesWholeConversation(t *testing.T) {
+	var calls int
+	var seenPrompt string
+	p := &mockProvider{
+		fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			calls++
+			seenPrompt = req.Messages[len(req.Messages)-1].Content
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "## Goal\nFull turn summary"}}, nil
+		},
+	}
+
+	msgs := []llm.Message{
+		{Role: llm.RoleUser, Content: "What are the principles?"},
+		{Role: llm.RoleAssistant, Content: "Here are the 4 principles."},
+	}
+
+	res, err := Compact(context.Background(), CompactRequest{
+		Provider:             p,
+		Model:                "m",
+		Messages:             msgs,
+		BaseMessageIndex:     0,
+		TotalSessionMessages: 2,
+		KeepRecentTokens:     20000,
+		Trigger:              "manual",
+	})
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 summarization call (no split turn), got %d", calls)
+	}
+	if !strings.Contains(seenPrompt, "What are the principles?") || !strings.Contains(seenPrompt, "Here are the 4 principles.") {
+		t.Fatalf("expected both user and assistant messages summarized, got:\n%s", seenPrompt)
+	}
+	if res.FirstKeptIndex != 2 || res.CutOffset != 2 || res.AtMessageIndex != 2 {
+		t.Fatalf("unexpected indices: %+v", res)
+	}
+	if strings.Contains(res.Summary, "Turn Context (split turn)") {
+		t.Fatalf("did not expect split-turn wrapper, got:\n%s", res.Summary)
+	}
+}
+
 func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 	t.Run("auto compaction before step", func(t *testing.T) {
 		var sawCompacted bool
