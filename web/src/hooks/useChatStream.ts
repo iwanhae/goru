@@ -21,6 +21,11 @@ export interface SendChatContext {
   onComplete: () => Promise<void>;
 }
 
+interface ActiveStream {
+  controller: AbortController;
+  cancelRequested: boolean;
+}
+
 const COMPACT_COMMAND = /^\/compact(?:\s+([\s\S]*))?$/i;
 
 export function useChatStream() {
@@ -29,8 +34,7 @@ export function useChatStream() {
   const timelineRef = useRef(timeline);
   const streamingRef = useRef(false);
   const [streaming, setStreamingState] = useState(false);
-  const abortRef = useRef<AbortController | null>(null);
-  const cancelRequestedRef = useRef(false);
+  const activeStreamRef = useRef<ActiveStream | null>(null);
 
   const commit = useCallback((next: TimelineState) => {
     timelineRef.current = next;
@@ -45,7 +49,7 @@ export function useChatStream() {
     setStreamingState(next);
   }, []);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => () => activeStreamRef.current?.controller.abort(), []);
 
   const loadSession = useCallback(
     (detail: SessionDetail) => {
@@ -126,15 +130,14 @@ export function useChatStream() {
       ctx.onBeforeSend?.();
       update((prev) => appendUserMessage(prev, text, ctx.maxSteps, Date.now()));
 
-      const controller = new AbortController();
-      abortRef.current = controller;
-      cancelRequestedRef.current = false;
+      const stream: ActiveStream = { controller: new AbortController(), cancelRequested: false };
+      activeStreamRef.current = stream;
       try {
         await streamChat(
           sid,
           text,
           (ev) => {
-            if (ev.type === 'error' && cancelRequestedRef.current) {
+            if (ev.type === 'error' && stream.cancelRequested) {
               update((prev) => finalizeStream(prev, Date.now()));
               return;
             }
@@ -147,18 +150,17 @@ export function useChatStream() {
               ctx.onContextWindow(result.contextWindowUpdate);
             }
           },
-          controller.signal,
+          stream.controller.signal,
         );
       } catch (err) {
-        if (cancelRequestedRef.current) {
+        if (stream.cancelRequested) {
           update((prev) => finalizeStream(prev, Date.now()));
         } else {
           const message = err instanceof Error ? err.message : String(err);
           update((prev) => appendErrorMessage(finalizeStream(prev, Date.now()), message));
         }
       } finally {
-        abortRef.current = null;
-        cancelRequestedRef.current = false;
+        activeStreamRef.current = null;
         update((prev) => setRunStatus(finalizeStream(prev, Date.now()), null));
         setStreaming(false);
         await ctx.onComplete();
@@ -168,12 +170,13 @@ export function useChatStream() {
   );
 
   const cancel = useCallback(async (sessionId: string | null) => {
-    if (!sessionId || !streamingRef.current) return;
+    const stream = activeStreamRef.current;
+    if (!sessionId || !stream) return;
+    stream.cancelRequested = true;
     try {
       await cancelSession(sessionId);
-      cancelRequestedRef.current = true;
     } catch {
-      return;
+      stream.cancelRequested = false;
     }
   }, []);
 

@@ -9,11 +9,17 @@ import {
   updateModelContextWindow,
 } from '../api/client';
 import {
+  clearActiveSessionId,
   persistActiveSessionId,
   readHashSessionId,
   readLastSessionId,
 } from '../state/storage';
 import { DEFAULT_CONTEXT_WINDOW } from '../state/timeline';
+import {
+  createRequestSequence,
+  deriveContextWindow,
+  isSameSessionModel,
+} from '../state/workspace';
 import type {
   Config,
   ContextWindowUpdate,
@@ -28,9 +34,15 @@ export interface UseWorkspaceCallbacks {
   onMobileCloseSidebar: () => void;
 }
 
+const ACTIVATION_SUPERSEDED =
+  'The active session changed while a new one was being created. Send the message again.';
+const SESSION_LIST_REFRESH_FAILED =
+  'The session was deleted, but the session list could not be refreshed. Reload the page to see the remaining sessions.';
+
 export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   const [config, setConfig] = useState<Config | null>(null);
-  const [initError, setInitError] = useState<string | null>(null);
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionModel, setSessionModel] = useState<string>('');
@@ -39,6 +51,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   const [contextWindowDefault, setContextWindowDefault] = useState<boolean>(true);
   const [savingCtxWindow, setSavingCtxWindow] = useState<boolean>(false);
   const [pending, setPending] = useState(1);
+  const [activations] = useState(createRequestSequence);
   const busy = pending > 0;
 
   const callbacksRef = useRef(callbacks);
@@ -47,8 +60,14 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   const sessionIdRef = useRef<string | null>(null);
   sessionIdRef.current = sessionId;
 
-  const sessionModelRef = useRef<string>('');
+  const sessionModelRef = useRef('');
   sessionModelRef.current = sessionModel;
+
+  const contextWindowRef = useRef(DEFAULT_CONTEXT_WINDOW);
+  contextWindowRef.current = contextWindow;
+
+  const contextWindowDefaultRef = useRef(true);
+  contextWindowDefaultRef.current = contextWindowDefault;
 
   const configRef = useRef<Config | null>(null);
   configRef.current = config;
@@ -62,6 +81,52 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   const beginWork = useCallback(() => setPending((count) => count + 1), []);
   const endWork = useCallback(() => setPending((count) => Math.max(0, count - 1)), []);
 
+  const applyConfig = useCallback((next: Config) => {
+    setConfig(next);
+    setConfigError(null);
+  }, []);
+
+  const applyContextWindow = useCallback((update: ContextWindowUpdate) => {
+    contextWindowRef.current = update.contextWindow;
+    contextWindowDefaultRef.current = update.isDefault;
+    setContextWindow(update.contextWindow);
+    setContextWindowDefault(update.isDefault);
+  }, []);
+
+  const applyDetail = useCallback(
+    (detail: SessionDetail) => {
+      sessionIdRef.current = detail.id;
+      sessionModelRef.current = detail.model || '';
+      setSessionId(detail.id);
+      setSessionModel(detail.model || '');
+      applyContextWindow(deriveContextWindow(detail));
+      persistActiveSessionId(detail.id);
+      setSessionError(null);
+    },
+    [applyContextWindow],
+  );
+
+  const clearActiveSession = useCallback(() => {
+    sessionIdRef.current = null;
+    setSessionId(null);
+    clearActiveSessionId();
+    callbacksRef.current.onSessionReset();
+  }, []);
+
+  const activeModelTarget = useCallback(
+    () => ({
+      sessionId: sessionIdRef.current,
+      model: sessionModelRef.current || configRef.current?.default_model || '',
+    }),
+    [],
+  );
+
+  const closeMobileSidebar = useCallback(() => {
+    if (window.innerWidth <= 720) {
+      callbacksRef.current.onMobileCloseSidebar();
+    }
+  }, []);
+
   const refreshSessions = useCallback(async () => {
     try {
       const list = await listSessions();
@@ -74,69 +139,58 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
 
   const openSession = useCallback(
     async (id: string) => {
+      const ticket = activations.next();
       beginWork();
       try {
         const detail = await getSession(id);
-        sessionIdRef.current = detail.id;
-        setSessionId(detail.id);
-        setSessionModel(detail.model || '');
-        persistActiveSessionId(detail.id);
-        if (typeof detail.context_window === 'number' && detail.context_window > 0) {
-          setContextWindow(detail.context_window);
-          setContextWindowDefault(Boolean(detail.context_window_default));
-        } else {
-          setContextWindow(DEFAULT_CONTEXT_WINDOW);
-          setContextWindowDefault(true);
-        }
-        setInitError(null);
+        if (!activations.isCurrent(ticket)) return;
+        applyDetail(detail);
         callbacksRef.current.onSessionLoaded(detail);
-        if (window.innerWidth <= 720) {
-          callbacksRef.current.onMobileCloseSidebar();
-        }
+        closeMobileSidebar();
+      } catch (err) {
+        if (activations.isCurrent(ticket)) throw err;
       } finally {
         endWork();
       }
     },
-    [beginWork, endWork],
+    [activations, applyDetail, beginWork, closeMobileSidebar, endWork],
   );
 
   const startNewSession = useCallback(
     async (preferredModel?: string) => {
+      const ticket = activations.next();
       beginWork();
       try {
         const created = await createSession(preferredModel);
-        sessionIdRef.current = created.id;
-        setSessionId(created.id);
-        const nextModel = created.model || preferredModel || '';
-        setSessionModel(nextModel);
-        persistActiveSessionId(created.id);
-        const opt = configRef.current?.models?.find((m) => m.id === nextModel);
-        setContextWindow(opt?.context_window || DEFAULT_CONTEXT_WINDOW);
-        setContextWindowDefault(opt ? Boolean(opt.context_window_default) : true);
-        setInitError(null);
+        if (!activations.isCurrent(ticket)) return;
+        applyDetail(created);
         callbacksRef.current.onSessionReset();
         await refreshSessions();
-        if (window.innerWidth <= 720) {
-          callbacksRef.current.onMobileCloseSidebar();
-        }
+        if (!activations.isCurrent(ticket)) return;
+        closeMobileSidebar();
+      } catch (err) {
+        if (activations.isCurrent(ticket)) throw err;
       } finally {
         endWork();
       }
     },
-    [beginWork, endWork, refreshSessions],
+    [activations, applyDetail, beginWork, closeMobileSidebar, endWork, refreshSessions],
   );
 
   const ensureSession = useCallback(async () => {
-    if (sessionIdRef.current) {
-      return sessionIdRef.current;
+    const active = sessionIdRef.current;
+    if (active) return active;
+    const ticket = activations.next();
+    beginWork();
+    try {
+      const created = await createSession(sessionModelRef.current || undefined);
+      if (!activations.isCurrent(ticket)) throw new Error(ACTIVATION_SUPERSEDED);
+      applyDetail(created);
+      return created.id;
+    } finally {
+      endWork();
     }
-    const created = await createSession(sessionModelRef.current || undefined);
-    sessionIdRef.current = created.id;
-    setSessionId(created.id);
-    setSessionModel(created.model || sessionModelRef.current);
-    persistActiveSessionId(created.id);
-    return created.id;
-  }, []);
+  }, [activations, applyDetail, beginWork, endWork]);
 
   const renameSession = useCallback(
     async (id: string, title: string) => {
@@ -153,67 +207,95 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
 
   const deleteSession = useCallback(
     async (id: string) => {
+      const ticket = activations.next();
+      beginWork();
       try {
         await deleteSessionApi(id);
-        const list = (await refreshSessions()) ?? [];
-        if (sessionIdRef.current === id) {
-          if (list.length > 0) {
-            await openSession(list[0].id);
-          } else {
-            await startNewSession();
-          }
+        const list = await refreshSessions();
+        if (sessionIdRef.current !== id || !activations.isCurrent(ticket)) return;
+        if (list === null) {
+          clearActiveSession();
+          callbacksRef.current.onError(SESSION_LIST_REFRESH_FAILED);
+          return;
+        }
+        if (list.length > 0) {
+          await openSession(list[0].id);
+        } else {
+          await startNewSession();
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         callbacksRef.current.onError(message);
+      } finally {
+        endWork();
       }
     },
-    [openSession, refreshSessions, startNewSession],
+    [
+      activations,
+      beginWork,
+      clearActiveSession,
+      endWork,
+      openSession,
+      refreshSessions,
+      startNewSession,
+    ],
   );
 
   const refreshModels = useCallback(async () => {
     setRefreshingModels(true);
     try {
-      const cfg = await fetchConfig(true);
-      setConfig(cfg);
+      applyConfig(await fetchConfig(true));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       callbacksRef.current.onError(message);
     } finally {
       setRefreshingModels(false);
     }
-  }, []);
+  }, [applyConfig]);
 
   const changeModel = useCallback(
     async (nextModel: string) => {
-      setSessionModel(nextModel);
-      const opt = configRef.current?.models?.find((m) => m.id === nextModel);
-      setContextWindow(opt?.context_window || DEFAULT_CONTEXT_WINDOW);
-      setContextWindowDefault(opt ? Boolean(opt.context_window_default) : true);
       const sid = sessionIdRef.current;
+      const previousModel = sessionModelRef.current;
+      const previousWindow: ContextWindowUpdate = {
+        contextWindow: contextWindowRef.current,
+        isDefault: contextWindowDefaultRef.current,
+      };
+      const option = configRef.current?.models?.find((m) => m.id === nextModel);
+      sessionModelRef.current = nextModel;
+      setSessionModel(nextModel);
+      applyContextWindow(deriveContextWindow(option));
       if (!sid) return;
       try {
         await patchSession(sid, { model: nextModel });
         await refreshSessions();
       } catch (err) {
+        if (isSameSessionModel({ sessionId: sid, model: nextModel }, activeModelTarget())) {
+          sessionModelRef.current = previousModel;
+          setSessionModel(previousModel);
+          applyContextWindow(previousWindow);
+        }
         const message = err instanceof Error ? err.message : String(err);
         callbacksRef.current.onError(message);
       }
     },
-    [refreshSessions],
+    [activeModelTarget, applyContextWindow, refreshSessions],
   );
 
   const saveContextWindow = useCallback(
     async (value: number) => {
-      const modelKey = sessionModel || config?.default_model;
-      if (!modelKey || !Number.isFinite(value) || value <= 0) return;
+      const target = activeModelTarget();
+      if (!target.model || !Number.isFinite(value) || value <= 0) return;
       setSavingCtxWindow(true);
       try {
-        const updated = await updateModelContextWindow(modelKey, Math.round(value));
-        setContextWindow(updated.context_window);
-        setContextWindowDefault(updated.context_window_default);
-        const refreshed = await fetchConfig();
-        setConfig(refreshed);
+        const updated = await updateModelContextWindow(target.model, Math.round(value));
+        if (isSameSessionModel(target, activeModelTarget())) {
+          applyContextWindow({
+            contextWindow: updated.context_window,
+            isDefault: updated.context_window_default,
+          });
+        }
+        applyConfig(await fetchConfig());
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         callbacksRef.current.onError(message);
@@ -221,13 +303,8 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
         setSavingCtxWindow(false);
       }
     },
-    [config?.default_model, sessionModel],
+    [activeModelTarget, applyConfig, applyContextWindow],
   );
-
-  const applyContextWindow = useCallback((update: ContextWindowUpdate) => {
-    setContextWindow(update.contextWindow);
-    setContextWindowDefault(update.isDefault);
-  }, []);
 
   openSessionRef.current = openSession;
   startNewSessionRef.current = startNewSession;
@@ -242,7 +319,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
         setConfig(loadedCfg);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        setInitError(message);
+        setConfigError(message);
       }
 
       try {
@@ -264,7 +341,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        setInitError(message);
+        setSessionError(message);
       } finally {
         setPending((count) => Math.max(0, count - 1));
       }
@@ -276,7 +353,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
 
   return {
     config,
-    initError,
+    initError: configError ?? sessionError,
     busy,
     sessions,
     sessionId,

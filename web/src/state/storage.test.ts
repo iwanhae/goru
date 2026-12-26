@@ -4,6 +4,7 @@ import {
   DEFAULT_SIDEBAR_WIDTH,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
+  clearActiveSessionId,
   persistActiveSessionId,
   readHashSessionId,
   readLastSessionId,
@@ -22,6 +23,9 @@ function installBrowser(storage: StorageStub, hash: string): { replacedUrls: str
     getItem: (key: string) => (key in storage ? storage[key] : null),
     setItem: (key: string, value: string) => {
       storage[key] = value;
+    },
+    removeItem: (key: string) => {
+      delete storage[key];
     },
   };
   const fakeWindow = {
@@ -76,4 +80,19 @@ test('theme, last session, and sidebar width round-trip through storage with saf
   persistActiveSessionId('0123456789abcdef');
   assert.equal(readLastSessionId(), '0123456789abcdef');
   assert.deepEqual(browser.replacedUrls, ['#session=0123456789abcdef']);
+
+  writeThemeMode('dark');
+  clearActiveSessionId();
+  assert.equal(readLastSessionId(), null);
+  assert.equal(storage['goru.lastSessionId'], undefined);
+  assert.equal(readThemeMode(), 'dark');
+  assert.deepEqual(browser.replacedUrls, ['#session=0123456789abcdef', '/']);
+});
+
+test('clearActiveSessionId keeps the path and query of the current URL', () => {
+  const browser = installBrowser({}, '#session=0123456789abcdef');
+  (window.location as unknown as { pathname: string }).pathname = '/app/index.html';
+  (window.location as unknown as { search: string }).search = '?x=1';
+  clearActiveSessionId();
+  assert.deepEqual(browser.replacedUrls, ['/app/index.html?x=1']);
 });

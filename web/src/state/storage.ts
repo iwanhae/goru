@@ -30,6 +30,15 @@ export function persistActiveSessionId(id: string): void {
   }
 }
 
+export function clearActiveSessionId(): void {
+  window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  try {
+    localStorage.removeItem(LAST_SESSION_KEY);
+  } catch {
+    return;
+  }
+}
+
 export function readThemeMode(): ThemeMode {
   try {
     const saved = localStorage.getItem(THEME_KEY);
