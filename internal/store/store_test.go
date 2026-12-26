@@ -33,6 +33,22 @@ func TestStoreOpenAndEnsureConfig(t *testing.T) {
 	if !created {
 		t.Fatalf("expected created=true on first EnsureConfig")
 	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal default config: %v", err)
+	}
+	golden, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatalf("read README for the default config block: %v", err)
+	}
+	start := strings.Index(string(golden), "```json\n{\n  \"version\": 1,")
+	if start < 0 {
+		t.Fatal("could not locate the default config.json block in README.md")
+	}
+	block, _, _ := strings.Cut(string(golden)[start+len("```json\n"):], "```")
+	if strings.TrimSpace(block) != strings.TrimSpace(string(raw)) {
+		t.Fatalf("README default config.json drifted from store.DefaultConfig():\nREADME:\n%s\ncode:\n%s", block, raw)
+	}
 	if cfg.Server.Addr != "127.0.0.1:8080" || cfg.Providers["ollama"].BaseURL != "http://localhost:11434/v1" {
 		t.Fatalf("unexpected default config: %+v", cfg)
 	}
