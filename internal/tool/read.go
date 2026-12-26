@@ -1,0 +1,169 @@
+package tool
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+
+	"goru/internal/llm"
+)
+
+type readTool struct {
+	workdir string
+}
+
+// NewReadTool creates a tool that reads files (with line numbers and pagination)
+// or lists directory contents.
+func NewReadTool(workdir string) Tool {
+	return &readTool{workdir: workdir}
+}
+
+func (t *readTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "read",
+		Description: "Read a text file (with 1-based line numbers) or list a directory's contents. Directories show subdirectories with a trailing '/'.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"path": map[string]any{
+					"type":        "string",
+					"description": "Path to the file or directory (relative to workdir or absolute; ~ is supported).",
+				},
+				"offset": map[string]any{
+					"type":        "integer",
+					"description": "1-based starting line or entry number (default: 1).",
+				},
+				"limit": map[string]any{
+					"type":        "integer",
+					"description": "Maximum number of lines or entries to return (default: 2000, max: 2000).",
+				},
+			},
+			"required": []string{"path"},
+		},
+	}
+}
+
+type readArgs struct {
+	Path   string `json:"path"`
+	Offset int    `json:"offset"`
+	Limit  int    `json:"limit"`
+}
+
+func (t *readTool) Execute(_ context.Context, raw json.RawMessage) Result {
+	var args readArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return Result{Output: fmt.Sprintf("invalid arguments: %v", err), IsError: true}
+	}
+	if strings.TrimSpace(args.Path) == "" {
+		return Result{Output: "path is required", IsError: true}
+	}
+
+	offset := args.Offset
+	if offset < 1 {
+		offset = 1
+	}
+	limit := args.Limit
+	if limit <= 0 || limit > DefaultMaxLines {
+		limit = DefaultMaxLines
+	}
+
+	resolved := ResolvePath(t.workdir, args.Path)
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return Result{Output: fmt.Sprintf("stat %s: %v", resolved, err), IsError: true}
+	}
+
+	if info.IsDir() {
+		return readDirectory(resolved, offset, limit)
+	}
+	return readFile(resolved, offset, limit)
+}
+
+func readDirectory(path string, offset, limit int) Result {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return Result{Output: fmt.Sprintf("read dir %s: %v", path, err), IsError: true}
+	}
+	if len(entries) == 0 {
+		return Result{Output: "(empty directory)"}
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() {
+			name += "/"
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	total := len(names)
+	startIdx := offset - 1
+	if startIdx >= total {
+		return Result{Output: fmt.Sprintf("offset %d exceeds total entries (%d)", offset, total)}
+	}
+	endIdx := startIdx + limit
+	if endIdx > total {
+		endIdx = total
+	}
+
+	sliced := strings.Join(names[startIdx:endIdx], "\n")
+	out, truncated, shown, _ := TruncateHead(sliced, DefaultMaxLines, DefaultMaxBytes)
+	lastShown := startIdx + shown
+	if truncated || endIdx < total {
+		out += fmt.Sprintf("\n[Showing entries %d-%d of %d. Use offset=%d to continue.]", offset, lastShown, total, lastShown+1)
+	}
+	return Result{Output: out}
+}
+
+func readFile(path string, offset, limit int) Result {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Result{Output: fmt.Sprintf("read file %s: %v", path, err), IsError: true}
+	}
+
+	checkLen := len(data)
+	if checkLen > 8192 {
+		checkLen = 8192
+	}
+	if bytes.IndexByte(data[:checkLen], 0) >= 0 {
+		return Result{Output: fmt.Sprintf("cannot display binary file: %s (%d bytes)", path, len(data)), IsError: true}
+	}
+
+	if len(data) == 0 {
+		return Result{Output: "(empty file)"}
+	}
+
+	content := strings.ReplaceAll(string(data), "\r\n", "\n")
+	lines := splitLines(content)
+	total := len(lines)
+
+	startIdx := offset - 1
+	if startIdx >= total {
+		return Result{Output: fmt.Sprintf("offset %d exceeds total lines (%d)", offset, total), IsError: true}
+	}
+	endIdx := startIdx + limit
+	if endIdx > total {
+		endIdx = total
+	}
+
+	var b strings.Builder
+	for i := startIdx; i < endIdx; i++ {
+		if i > startIdx {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintf(&b, "%d: %s", i+1, lines[i])
+	}
+
+	out, truncated, shown, _ := TruncateHead(b.String(), DefaultMaxLines, DefaultMaxBytes)
+	lastShown := startIdx + shown
+	if truncated || endIdx < total {
+		out += fmt.Sprintf("\n[Showing lines %d-%d of %d. Use offset=%d to continue.]", offset, lastShown, total, lastShown+1)
+	}
+	return Result{Output: out}
+}

@@ -1,0 +1,153 @@
+package tool
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+
+	"goru/internal/llm"
+)
+
+const (
+	defaultRGLimit = 100
+	maxRGLimit     = 1000
+	rgTimeout      = 30 * time.Second
+)
+
+type rgTool struct {
+	workdir string
+	rgPath  string
+}
+
+// NewRGTool creates a tool that searches files using ripgrep (rg).
+func NewRGTool(workdir, rgPath string) Tool {
+	if rgPath == "" {
+		rgPath = "rg"
+	}
+	return &rgTool{workdir: workdir, rgPath: rgPath}
+}
+
+func (t *rgTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "rg",
+		Description: "Search file contents using ripgrep (rg). Respects .gitignore and skips binaries by default.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"pattern": map[string]any{
+					"type":        "string",
+					"description": "Regex pattern (or literal string when literal=true) to search for.",
+				},
+				"path": map[string]any{
+					"type":        "string",
+					"description": "File or directory to search (default: '.').",
+				},
+				"glob": map[string]any{
+					"type":        "string",
+					"description": "Optional glob pattern to filter files (e.g. '*.go').",
+				},
+				"ignore_case": map[string]any{
+					"type":        "boolean",
+					"description": "Perform case-insensitive matching (-i).",
+				},
+				"literal": map[string]any{
+					"type":        "boolean",
+					"description": "Treat pattern as a literal string (-F).",
+				},
+				"limit": map[string]any{
+					"type":        "integer",
+					"description": "Maximum number of match lines to return (default: 100, max: 1000).",
+				},
+			},
+			"required": []string{"pattern"},
+		},
+	}
+}
+
+type rgArgs struct {
+	Pattern    string `json:"pattern"`
+	Path       string `json:"path"`
+	Glob       string `json:"glob"`
+	IgnoreCase bool   `json:"ignore_case"`
+	Literal    bool   `json:"literal"`
+	Limit      int    `json:"limit"`
+}
+
+func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
+	var args rgArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return Result{Output: fmt.Sprintf("invalid arguments: %v", err), IsError: true}
+	}
+	if args.Pattern == "" {
+		return Result{Output: "pattern is required", IsError: true}
+	}
+
+	limit := args.Limit
+	if limit <= 0 {
+		limit = defaultRGLimit
+	}
+	if limit > maxRGLimit {
+		limit = maxRGLimit
+	}
+
+	targetPath := "."
+	if strings.TrimSpace(args.Path) != "" {
+		targetPath = ResolvePath(t.workdir, args.Path)
+	}
+
+	cmdArgs := []string{"--no-heading", "--line-number", "--color=never"}
+	if args.IgnoreCase {
+		cmdArgs = append(cmdArgs, "-i")
+	}
+	if args.Literal {
+		cmdArgs = append(cmdArgs, "-F")
+	}
+	if strings.TrimSpace(args.Glob) != "" {
+		cmdArgs = append(cmdArgs, "-g", args.Glob)
+	}
+	cmdArgs = append(cmdArgs, "--", args.Pattern, targetPath)
+
+	cmdCtx, cancel := context.WithTimeout(ctx, rgTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(cmdCtx, t.rgPath, cmdArgs...)
+	if t.workdir != "" {
+		cmd.Dir = t.workdir
+	}
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if err != nil {
+		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
+			return Result{Output: "rg timed out after 30s", IsError: true}
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return Result{Output: "No matches found"}
+		}
+		errMsg := strings.TrimSpace(stderr.String())
+		if errMsg == "" {
+			errMsg = err.Error()
+		}
+		return Result{Output: fmt.Sprintf("rg error: %s", errMsg), IsError: true}
+	}
+
+	output := stdout.String()
+	if strings.TrimSpace(output) == "" {
+		return Result{Output: "No matches found"}
+	}
+
+	out, truncated, shown, total := TruncateHead(output, limit, DefaultMaxBytes)
+	if truncated {
+		out += fmt.Sprintf("\n[Output truncated; showing first %d of %d lines.]", shown, total)
+	}
+	return Result{Output: out}
+}

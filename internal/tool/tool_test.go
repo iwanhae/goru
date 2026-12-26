@@ -1,0 +1,205 @@
+package tool
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+func TestTruncateHeadAndTail(t *testing.T) {
+	lines := make([]string, 10)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line-%d", i+1)
+	}
+	input := strings.Join(lines, "\n") + "\n"
+
+	out, trunc, shown, total := TruncateHead(input, 3, 1024)
+	if !trunc || shown != 3 || total != 10 {
+		t.Fatalf("TruncateHead lines: trunc=%v shown=%d total=%d", trunc, shown, total)
+	}
+	if out != "line-1\nline-2\nline-3" {
+		t.Fatalf("unexpected head output: %q", out)
+	}
+
+	out, trunc, kept, total := TruncateTail(input, 3, 1024)
+	if !trunc || kept != 3 || total != 10 {
+		t.Fatalf("TruncateTail lines: trunc=%v kept=%d total=%d", trunc, kept, total)
+	}
+	if out != "line-8\nline-9\nline-10" {
+		t.Fatalf("unexpected tail output: %q", out)
+	}
+
+	// UTF-8 boundary safety on single oversized line.
+	korean := strings.Repeat("가나다라마", 10)
+	head, trunc, _, _ := TruncateHead(korean, 10, 10)
+	if !trunc || !utf8.ValidString(head) {
+		t.Fatalf("TruncateHead produced invalid UTF-8: %q", head)
+	}
+	tail, trunc, _, _ := TruncateTail(korean, 10, 10)
+	if !trunc || !utf8.ValidString(tail) {
+		t.Fatalf("TruncateTail produced invalid UTF-8: %q", tail)
+	}
+}
+
+func TestReadTool(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "sample.txt")
+	if err := os.WriteFile(filePath, []byte("a\nb\nc\nd\ne\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := NewReadTool(dir)
+
+	// Paginated file read.
+	res := rt.Execute(context.Background(), json.RawMessage(`{"path":"sample.txt","offset":2,"limit":2}`))
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.Output)
+	}
+	if !strings.Contains(res.Output, "2: b\n3: c") || !strings.Contains(res.Output, "Use offset=4 to continue") {
+		t.Fatalf("unexpected read output:\n%s", res.Output)
+	}
+
+	// Directory listing.
+	dirRes := rt.Execute(context.Background(), json.RawMessage(`{"path":"."}`))
+	if dirRes.IsError {
+		t.Fatalf("unexpected dir error: %s", dirRes.Output)
+	}
+	if !strings.Contains(dirRes.Output, "sample.txt") || !strings.Contains(dirRes.Output, "subdir/") {
+		t.Fatalf("unexpected dir listing:\n%s", dirRes.Output)
+	}
+
+	// Missing file.
+	miss := rt.Execute(context.Background(), json.RawMessage(`{"path":"missing.txt"}`))
+	if !miss.IsError {
+		t.Fatalf("expected error for missing file")
+	}
+}
+
+func TestWriteAndEditTools(t *testing.T) {
+	dir := t.TempDir()
+	wt := NewWriteTool(dir)
+	et := NewEditTool(dir)
+
+	// Auto-create parent directory.
+	res := wt.Execute(context.Background(), json.RawMessage(`{"path":"nested/dir/hello.txt","content":"foo bar foo"}`))
+	if res.IsError {
+		t.Fatalf("write failed: %s", res.Output)
+	}
+
+	// Ambiguous match without replace_all.
+	res = et.Execute(context.Background(), json.RawMessage(`{"path":"nested/dir/hello.txt","old_text":"foo","new_text":"baz"}`))
+	if !res.IsError || !strings.Contains(res.Output, "matched 2 times") {
+		t.Fatalf("expected ambiguous match error, got: %+v", res)
+	}
+
+	// Not found error.
+	res = et.Execute(context.Background(), json.RawMessage(`{"path":"nested/dir/hello.txt","old_text":"nope","new_text":"baz"}`))
+	if !res.IsError {
+		t.Fatalf("expected not found error")
+	}
+
+	// replace_all: true.
+	res = et.Execute(context.Background(), json.RawMessage(`{"path":"nested/dir/hello.txt","old_text":"foo","new_text":"baz","replace_all":true}`))
+	if res.IsError {
+		t.Fatalf("edit replace_all failed: %s", res.Output)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "nested/dir/hello.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "baz bar baz" {
+		t.Fatalf("unexpected file content: %q", string(got))
+	}
+
+	// Unique single replacement.
+	res = et.Execute(context.Background(), json.RawMessage(`{"path":"nested/dir/hello.txt","old_text":"bar","new_text":"qux"}`))
+	if res.IsError {
+		t.Fatalf("single edit failed: %s", res.Output)
+	}
+	got, _ = os.ReadFile(filepath.Join(dir, "nested/dir/hello.txt"))
+	if string(got) != "baz qux baz" {
+		t.Fatalf("unexpected file content: %q", string(got))
+	}
+}
+
+func TestBashTool(t *testing.T) {
+	dir := t.TempDir()
+	bt := NewBashTool(dir)
+
+	// Combined stdout + stderr.
+	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"echo out; echo err >&2"}`))
+	if res.IsError {
+		t.Fatalf("unexpected bash error: %s", res.Output)
+	}
+	if !strings.Contains(res.Output, "out") || !strings.Contains(res.Output, "err") {
+		t.Fatalf("unexpected bash output: %q", res.Output)
+	}
+
+	// Non-zero exit code.
+	res = bt.Execute(context.Background(), json.RawMessage(`{"command":"echo boom; exit 7"}`))
+	if !res.IsError || !strings.Contains(res.Output, "Exit code: 7") {
+		t.Fatalf("expected exit code 7 error, got: %+v", res)
+	}
+
+	// Timeout kills child process group promptly.
+	start := time.Now()
+	res = bt.Execute(context.Background(), json.RawMessage(`{"command":"sleep 30","timeout":1}`))
+	elapsed := time.Since(start)
+	if !res.IsError || !strings.Contains(res.Output, "timed out") {
+		t.Fatalf("expected timeout error, got: %+v", res)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("bash timeout took too long to clean up: %v", elapsed)
+	}
+}
+
+func TestRGTool(t *testing.T) {
+	rgPath, err := exec.LookPath("rg")
+	if err != nil {
+		t.Skip("rg not installed on PATH")
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package main\n// HelloWorld\nfunc f() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("helloworld (literal [test])\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := NewRGTool(dir, rgPath)
+
+	// Basic match with glob.
+	res := rt.Execute(context.Background(), json.RawMessage(`{"pattern":"HelloWorld","glob":"*.go"}`))
+	if res.IsError || !strings.Contains(res.Output, "a.go") || strings.Contains(res.Output, "b.txt") {
+		t.Fatalf("unexpected rg glob result: %+v", res)
+	}
+
+	// Case-insensitive match.
+	res = rt.Execute(context.Background(), json.RawMessage(`{"pattern":"helloworld","ignore_case":true}`))
+	if res.IsError || !strings.Contains(res.Output, "a.go") || !strings.Contains(res.Output, "b.txt") {
+		t.Fatalf("unexpected rg -i result: %+v", res)
+	}
+
+	// Literal match with regex metacharacters.
+	res = rt.Execute(context.Background(), json.RawMessage(`{"pattern":"[test]","literal":true}`))
+	if res.IsError || !strings.Contains(res.Output, "b.txt") {
+		t.Fatalf("unexpected rg -F result: %+v", res)
+	}
+
+	// No match is NOT an error.
+	res = rt.Execute(context.Background(), json.RawMessage(`{"pattern":"definitely_not_here_xyz"}`))
+	if res.IsError || res.Output != "No matches found" {
+		t.Fatalf("expected non-error No matches found, got: %+v", res)
+	}
+}
