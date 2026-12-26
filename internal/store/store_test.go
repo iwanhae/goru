@@ -159,7 +159,7 @@ func TestConfigManagerHotReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initialGen := mgr.Generation()
+	_, initialGen := mgr.CurrentWithGeneration()
 
 	updated := `{
   "version": 1,
@@ -654,5 +654,69 @@ func TestDeleteSessionConcurrentAccess(t *testing.T) {
 		if hasLock("ffff6666") {
 			t.Fatalf("expected session lock cleaned up after concurrent round")
 		}
+	}
+}
+
+func TestNormalizeAndValidateRejectsCredentialBearingBaseURLs(t *testing.T) {
+	const placeholder = "placeholder"
+	for name, baseURL := range map[string]string{
+		"userinfo":     "http://user:" + placeholder + "@127.0.0.1:11434/v1",
+		"query":        "http://127.0.0.1:11434/v1?api_key=" + placeholder,
+		"empty query":  "http://127.0.0.1:11434/v1?",
+		"fragment":     "http://127.0.0.1:11434/v1#frag",
+		"other scheme": "ftp://127.0.0.1/v1",
+		"missing host": "http:///v1",
+		"not a url":    "127.0.0.1:11434/v1",
+	} {
+		cfg := DefaultConfig()
+		cfg.Providers = map[string]ProviderConfig{"p": {Type: "openai", BaseURL: baseURL}}
+		if err := NormalizeAndValidate(&cfg); err == nil {
+			t.Errorf("%s: expected base_url %q to be rejected", name, baseURL)
+		}
+	}
+	for _, baseURL := range []string{"http://localhost:11434/v1", "https://api.example.com/v1", "http://127.0.0.1:11434"} {
+		cfg := DefaultConfig()
+		cfg.Providers = map[string]ProviderConfig{"p": {Type: "openai", BaseURL: baseURL}}
+		if err := NormalizeAndValidate(&cfg); err != nil {
+			t.Errorf("expected base_url %q to be accepted, got %v", baseURL, err)
+		}
+	}
+}
+
+func TestAppendRecordsKeepsATornTailFromFusingWithNewRecords(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(SessionMeta{ID: "dddd4444"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendMessages("dddd4444", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}}); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(st.SessionsDir(), "dddd4444.jsonl")
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"type":"message","message":{"role":"assistant","con`)
+	_ = f.Close()
+
+	if err := st.AppendMessages("dddd4444", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "after the tear"}}); err != nil {
+		t.Fatalf("append after a torn tail: %v", err)
+	}
+	if err := st.AppendCompaction("dddd4444", CompactionEntry{ID: "cmp1", Trigger: "manual", Summary: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateSessionMeta("dddd4444", SessionMeta{ID: "dddd4444", Title: "renamed"}); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := st.LoadSession("dddd4444")
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if loaded.Meta.Title != "renamed" || len(loaded.Messages) != 2 || loaded.Messages[1].Content != "after the tear" || len(loaded.Compactions) != 1 {
+		t.Fatalf("records appended after a torn tail must stay readable: %+v", loaded)
 	}
 }

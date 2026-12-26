@@ -82,10 +82,11 @@ func TestChatFailsTheRunWhenStepMessagesCannotBePersisted(t *testing.T) {
 		t.Skip("permission-based failures are not observable as root")
 	}
 
-	var events []Event
-	if err := h.rt.Chat(context.Background(), detail.ID, "hello", func() {}, func(ev Event) { events = append(events, ev) }); err != nil {
-		t.Fatalf("a failure after the stream started is reported through events, got %v", err)
+	res := h.chatRun(t, detail.ID, "hello")
+	if res.err == nil || !strings.Contains(res.err.Error(), "permission denied") {
+		t.Fatalf("expected the persistence failure to fail the run, got %v", res.err)
 	}
+	events := res.events
 	if got, want := strings.Join(eventTypes(events), ","), "step_start,assistant_delta,error"; got != want {
 		t.Fatalf("event stream mismatch: got %s want %s", got, want)
 	}
@@ -283,11 +284,11 @@ func TestUsageBaselineIndexIsRelativeToTheActiveWindow(t *testing.T) {
 func TestPatchSessionRejectsOverlongTitle(t *testing.T) {
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	detail := h.createSession(t, "local")
-	title := strings.Repeat("t", maxTitleRunes+1)
+	title := strings.Repeat("t", userTitleMaxRunes+1)
 	if _, err := h.rt.PatchSession(context.Background(), detail.ID, PatchSessionInput{Title: &title}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for an overlong title, got %v", err)
 	}
-	title = strings.Repeat("t", maxTitleRunes)
+	title = strings.Repeat("t", userTitleMaxRunes)
 	if _, err := h.rt.PatchSession(context.Background(), detail.ID, PatchSessionInput{Title: &title}); err != nil {
 		t.Fatalf("a title at the cap must be accepted: %v", err)
 	}

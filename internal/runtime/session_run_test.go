@@ -162,15 +162,18 @@ func TestChatSurfacesProviderErrorsAsEventsAndReleasesSession(t *testing.T) {
 	)
 	detail := h.createSession(t, "")
 
-	events := h.chat(t, detail.ID, "trigger 500")
-	if got, want := strings.Join(eventTypes(events), ","), "step_start,error"; got != want {
+	failed := h.chatRun(t, detail.ID, "trigger 500")
+	if failed.err == nil || !strings.Contains(failed.err.Error(), "500") {
+		t.Fatalf("expected the run error to be returned after the terminal event, got %v", failed.err)
+	}
+	if got, want := strings.Join(eventTypes(failed.events), ","), "step_start,error"; got != want {
 		t.Fatalf("event stream mismatch: got %s want %s", got, want)
 	}
-	if !strings.Contains(events[1].Error, "500") {
-		t.Fatalf("expected provider error text in error event, got %+v", events[1])
+	if !strings.Contains(failed.events[1].Error, "500") {
+		t.Fatalf("expected provider error text in error event, got %+v", failed.events[1])
 	}
 
-	events = h.chat(t, detail.ID, "follow up")
+	events := h.chat(t, detail.ID, "follow up")
 	if !hasEventType(events, agent.EventDone) {
 		t.Fatalf("expected follow-up turn to complete after provider error, got %v", eventTypes(events))
 	}
@@ -196,8 +199,8 @@ func TestConcurrentChatAndCompactRejectedWhileRunning(t *testing.T) {
 		t.Fatalf("expected cancelled=true while running, got %v err=%v", cancelled, err)
 	}
 	first := <-held
-	if first.err != nil {
-		t.Fatalf("held chat returned error: %v", first.err)
+	if !errors.Is(first.err, context.Canceled) {
+		t.Fatalf("expected the cancelled run to return its error, got %v", first.err)
 	}
 	if !hasEventType(first.events, agent.EventError) || hasEventType(first.events, agent.EventDone) {
 		t.Fatalf("expected cancelled run to end with an error event, got %v", eventTypes(first.events))
@@ -219,8 +222,8 @@ func TestDeleteWhileRunningCancelsAndRemovesSession(t *testing.T) {
 		t.Fatalf("delete running session: %v", err)
 	}
 	first := <-held
-	if first.err != nil {
-		t.Fatalf("deleted running chat returned error: %v", first.err)
+	if !errors.Is(first.err, context.Canceled) {
+		t.Fatalf("expected the deleted session's run to return its cancellation, got %v", first.err)
 	}
 	if _, err := os.Stat(filepath.Join(h.st.SessionsDir(), detail.ID+".jsonl")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected JSONL removed, got %v", err)

@@ -36,7 +36,7 @@ type Store struct {
 
 func Open(homeDir string) (*Store, error) {
 	if strings.TrimSpace(homeDir) == "" {
-		return nil, fmt.Errorf("store home directory is required")
+		return nil, fmt.Errorf("store: home directory is required")
 	}
 	absHome, err := filepath.Abs(homeDir)
 	if err != nil {

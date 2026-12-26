@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	maxSessionTitleRunes = 60
-	maxTitleRunes        = 200
+	derivedTitleMaxRunes = 60
+	userTitleMaxRunes    = 200
 )
 
 type session struct {
@@ -103,8 +103,8 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 		return SessionSummary{}, err
 	}
 	if patch.Title != nil {
-		if utf8.RuneCountInString(strings.TrimSpace(*patch.Title)) > maxTitleRunes {
-			return SessionSummary{}, fmt.Errorf("%w: title must be at most %d runes", ErrInvalidInput, maxTitleRunes)
+		if utf8.RuneCountInString(strings.TrimSpace(*patch.Title)) > userTitleMaxRunes {
+			return SessionSummary{}, fmt.Errorf("%w: title must be at most %d runes", ErrInvalidInput, userTitleMaxRunes)
 		}
 	}
 	if patch.Model != nil {
@@ -237,8 +237,8 @@ func sessionRunning(id string) error {
 func deriveSessionTitle(message string) string {
 	single := strings.Join(strings.Fields(message), " ")
 	runes := []rune(single)
-	if len(runes) > maxSessionTitleRunes {
-		return string(runes[:maxSessionTitleRunes]) + "..."
+	if len(runes) > derivedTitleMaxRunes {
+		return string(runes[:derivedTitleMaxRunes]) + "..."
 	}
 	return single
 }

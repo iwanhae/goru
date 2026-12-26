@@ -27,7 +27,7 @@ type provider interface {
 
 type ProviderFactory func(name string, cfg store.ProviderConfig) provider
 
-func openAIProviderFactory(name string, cfg store.ProviderConfig) provider {
+func OpenAIProviderFactory(name string, cfg store.ProviderConfig) provider {
 	apiKey := store.ResolveAPIKey(cfg.APIKey)
 	warnInsecureProvider(name, cfg.BaseURL, apiKey)
 	return llm.NewOpenAIProvider(llm.OpenAIConfig{
@@ -43,26 +43,14 @@ func warnInsecureProvider(name, baseURL, apiKey string) {
 		return
 	}
 	u, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || u.Scheme != "http" || isLoopbackHost(u.Hostname()) {
+	if err != nil || u.Scheme != "http" || IsLoopbackHost(u.Hostname()) {
 		return
 	}
 	log.Printf("warning: provider %q sends its API key in cleartext to %s; use https or keep the endpoint on loopback", name, u.Host)
 }
 
-func isLoopbackHost(host string) bool {
+func IsLoopbackHost(host string) bool {
 	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
-}
-
-func publicBaseURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return raw
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.ForceQuery = false
-	u.Fragment = ""
-	return u.String()
 }
 
 type resolvedModel struct {
@@ -88,9 +76,6 @@ type ModelCatalog struct {
 }
 
 func NewModelCatalog(factory ProviderFactory) *ModelCatalog {
-	if factory == nil {
-		factory = openAIProviderFactory
-	}
 	return &ModelCatalog{
 		factory: factory,
 		now:     time.Now,
@@ -214,34 +199,16 @@ func (c *ModelCatalog) Resolve(ctx context.Context, cfg store.Config, gen uint64
 		return resolvedModel{}, fmt.Errorf("%w: no model configured or discovered; define models in config.json or start a provider with auto_discover enabled", ErrInvalidModel)
 	}
 
-	if mc, ok := cfg.Models[key]; ok {
-		prov, exists := providers[mc.Provider]
-		if !exists {
-			return resolvedModel{}, fmt.Errorf("%w: model %q references unknown provider %q", ErrInvalidModel, key, mc.Provider)
-		}
-		return resolvedModel{
-			Key:      key,
-			Provider: prov,
-			ModelID:  mc.Model,
-			BaseURL:  publicBaseURL(cfg.Providers[mc.Provider].BaseURL),
-		}, nil
+	ref, err := store.ResolveModelRef(cfg, key)
+	if err != nil {
+		return resolvedModel{}, fmt.Errorf("%w: %w", ErrInvalidModel, err)
 	}
-
-	provName, modelID, hasSlash := strings.Cut(key, "/")
-	if hasSlash && modelID != "" {
-		prov, exists := providers[provName]
-		if !exists {
-			return resolvedModel{}, fmt.Errorf("%w: unknown provider %q in model %q", ErrInvalidModel, provName, key)
-		}
-		return resolvedModel{
-			Key:      key,
-			Provider: prov,
-			ModelID:  modelID,
-			BaseURL:  publicBaseURL(cfg.Providers[provName].BaseURL),
-		}, nil
-	}
-
-	return resolvedModel{}, fmt.Errorf("%w: unknown model %q", ErrInvalidModel, key)
+	return resolvedModel{
+		Key:      key,
+		Provider: providers[ref.Provider],
+		ModelID:  ref.Model,
+		BaseURL:  cfg.Providers[ref.Provider].BaseURL,
+	}, nil
 }
 
 func resolveContextWindow(cfg store.Config, key string) (int, bool) {

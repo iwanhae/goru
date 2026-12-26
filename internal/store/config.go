@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,15 +14,44 @@ import (
 )
 
 const (
-	defaultServerAddr               = "127.0.0.1:8080"
-	defaultBashTimeoutSec           = 120
-	defaultBashMaxTimeoutSec        = 600
-	defaultSpillRetentionDays       = 7
-	defaultOllamaBaseURL            = "http://localhost:11434/v1"
-	DefaultContextWindow            = 128000
-	DefaultCompactionReserveTokens  = 16384
-	DefaultCompactionKeepRecentToks = 20000
+	defaultServerAddr                 = "127.0.0.1:8080"
+	defaultBashTimeoutSec             = 120
+	defaultBashMaxTimeoutSec          = 600
+	defaultSpillRetentionDays         = 7
+	defaultOllamaBaseURL              = "http://localhost:11434/v1"
+	DefaultContextWindow              = 128000
+	defaultCompactionReserveTokens    = 16384
+	defaultCompactionKeepRecentTokens = 20000
 )
+
+var (
+	ErrUnknownModel    = errors.New("unknown model")
+	ErrUnknownProvider = errors.New("unknown provider")
+)
+
+type ModelRef struct {
+	Provider      string
+	Model         string
+	Alias         bool
+	ContextWindow int
+}
+
+func ResolveModelRef(cfg Config, ref string) (ModelRef, error) {
+	if mc, ok := cfg.Models[ref]; ok {
+		if _, exists := cfg.Providers[mc.Provider]; !exists {
+			return ModelRef{}, fmt.Errorf("%w %q: model %q references it", ErrUnknownProvider, mc.Provider, ref)
+		}
+		return ModelRef{Provider: mc.Provider, Model: mc.Model, Alias: true, ContextWindow: mc.ContextWindow}, nil
+	}
+	prov, modelID, hasSlash := strings.Cut(ref, "/")
+	if !hasSlash || modelID == "" {
+		return ModelRef{}, fmt.Errorf("%w %q (define it under models or write it as <provider>/<model>)", ErrUnknownModel, ref)
+	}
+	if _, exists := cfg.Providers[prov]; !exists {
+		return ModelRef{}, fmt.Errorf("%w %q in model %q", ErrUnknownProvider, prov, ref)
+	}
+	return ModelRef{Provider: prov, Model: modelID}, nil
+}
 
 type Config struct {
 	Version   int                       `json:"version"`
@@ -96,8 +126,8 @@ func DefaultConfig() Config {
 			MaxSteps:     0,
 			Compaction: CompactionConfig{
 				Enabled:          &enabled,
-				ReserveTokens:    DefaultCompactionReserveTokens,
-				KeepRecentTokens: DefaultCompactionKeepRecentToks,
+				ReserveTokens:    defaultCompactionReserveTokens,
+				KeepRecentTokens: defaultCompactionKeepRecentTokens,
 			},
 		},
 		Providers: map[string]ProviderConfig{
@@ -137,13 +167,13 @@ func NormalizeAndValidate(cfg *Config) error {
 		return fmt.Errorf("agent.compaction.reserve_tokens must be >= 0")
 	}
 	if cfg.Agent.Compaction.ReserveTokens == 0 {
-		cfg.Agent.Compaction.ReserveTokens = DefaultCompactionReserveTokens
+		cfg.Agent.Compaction.ReserveTokens = defaultCompactionReserveTokens
 	}
 	if cfg.Agent.Compaction.KeepRecentTokens < 0 {
 		return fmt.Errorf("agent.compaction.keep_recent_tokens must be >= 0")
 	}
 	if cfg.Agent.Compaction.KeepRecentTokens == 0 {
-		cfg.Agent.Compaction.KeepRecentTokens = DefaultCompactionKeepRecentToks
+		cfg.Agent.Compaction.KeepRecentTokens = defaultCompactionKeepRecentTokens
 	}
 	if cfg.Tools.Bash.DefaultTimeoutSec <= 0 {
 		cfg.Tools.Bash.DefaultTimeoutSec = defaultBashTimeoutSec
@@ -176,6 +206,9 @@ func NormalizeAndValidate(cfg *Config) error {
 		if p.BaseURL == "" {
 			return fmt.Errorf("provider %q is missing base_url", name)
 		}
+		if err := validateBaseURL(p.BaseURL); err != nil {
+			return fmt.Errorf("provider %q has an invalid base_url: %w", name, err)
+		}
 		cfg.Providers[name] = p
 	}
 
@@ -197,15 +230,8 @@ func NormalizeAndValidate(cfg *Config) error {
 	}
 
 	validateModelRef := func(field, ref string) error {
-		if _, ok := cfg.Models[ref]; ok {
-			return nil
-		}
-		prov, modelID, hasSlash := strings.Cut(ref, "/")
-		if !hasSlash || modelID == "" {
-			return fmt.Errorf("%s %q is not defined in models and is not in <provider>/<model> format", field, ref)
-		}
-		if _, ok := cfg.Providers[prov]; !ok {
-			return fmt.Errorf("%s %q references unknown provider %q", field, ref, prov)
+		if _, err := ResolveModelRef(*cfg, ref); err != nil {
+			return fmt.Errorf("%s: %w", field, err)
 		}
 		return nil
 	}
@@ -223,6 +249,26 @@ func NormalizeAndValidate(cfg *Config) error {
 		}
 	}
 
+	return nil
+}
+
+func validateBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("only http and https base URLs are supported")
+	}
+	if u.Host == "" {
+		return errors.New("the base URL must include a host")
+	}
+	if u.User != nil {
+		return errors.New("credentials belong in api_key, not in base_url")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+		return errors.New("query strings and fragments are not supported in base_url")
+	}
 	return nil
 }
 
@@ -418,12 +464,6 @@ func (m *ConfigManager) reloadIfChanged() {
 	m.gen++
 }
 
-func (m *ConfigManager) Generation() uint64 {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.gen
-}
-
 func (m *ConfigManager) CurrentWithGeneration() (Config, uint64) {
 	return m.current()
 }
@@ -441,25 +481,20 @@ func (m *ConfigManager) UpdateModelContextWindow(modelKey string, contextWindow 
 	defer m.mu.Unlock()
 
 	m.reloadIfChanged()
+	ref, err := ResolveModelRef(m.cfg, key)
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := cloneConfig(m.cfg)
 	if cfg.Models == nil {
 		cfg.Models = map[string]ModelConfig{}
 	}
-
-	if mc, ok := cfg.Models[key]; ok {
+	if ref.Alias {
+		mc := cfg.Models[key]
 		mc.ContextWindow = contextWindow
 		cfg.Models[key] = mc
-	} else if prov, modelID, hasSlash := strings.Cut(key, "/"); hasSlash && modelID != "" {
-		if _, exists := cfg.Providers[prov]; !exists {
-			return Config{}, fmt.Errorf("unknown provider %q in model %q", prov, key)
-		}
-		cfg.Models[key] = ModelConfig{
-			Provider:      prov,
-			Model:         modelID,
-			ContextWindow: contextWindow,
-		}
 	} else {
-		return Config{}, fmt.Errorf("unknown model %q", key)
+		cfg.Models[key] = ModelConfig{Provider: ref.Provider, Model: ref.Model, ContextWindow: contextWindow}
 	}
 
 	if err := NormalizeAndValidate(&cfg); err != nil {

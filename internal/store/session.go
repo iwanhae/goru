@@ -47,6 +47,8 @@ type CompactionEntry struct {
 	Timestamp      time.Time `json:"ts"`
 }
 
+const tailRepairWindowBytes = 4 << 20
+
 type StoredSession struct {
 	Meta        SessionMeta
 	Messages    []MessageEntry
@@ -147,9 +149,13 @@ func (s *Store) appendRecords(id string, records ...jsonlRecord) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open session file %s: %w", p, err)
+	}
+	if err := repairTornTail(f); err != nil {
+		_ = f.Close()
+		return err
 	}
 	if _, err := f.Write(buf.Bytes()); err != nil {
 		_ = f.Close()
@@ -158,6 +164,36 @@ func (s *Store) appendRecords(id string, records ...jsonlRecord) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close session file %s: %w", p, err)
 	}
+	return nil
+}
+
+func repairTornTail(f *os.File) error {
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat session file %s: %w", f.Name(), err)
+	}
+	if info.Size() == 0 {
+		return nil
+	}
+	window := min(info.Size(), int64(tailRepairWindowBytes))
+	buf := make([]byte, window)
+	if _, err := f.ReadAt(buf, info.Size()-window); err != nil {
+		return fmt.Errorf("inspect tail of session file %s: %w", f.Name(), err)
+	}
+	lastNewline := bytes.LastIndexByte(buf, '\n')
+	if lastNewline == int(window)-1 {
+		return nil
+	}
+	if lastNewline < 0 {
+		if _, err := f.Write([]byte{'\n'}); err != nil {
+			return fmt.Errorf("isolate torn record in %s: %w", f.Name(), err)
+		}
+		return nil
+	}
+	if err := f.Truncate(info.Size() - window + int64(lastNewline) + 1); err != nil {
+		return fmt.Errorf("drop torn record from %s: %w", f.Name(), err)
+	}
+	log.Printf("warning: dropped a torn trailing record from session file %s", f.Name())
 	return nil
 }
 

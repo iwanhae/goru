@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -45,6 +46,8 @@ func New(cfg Config) (*Runtime, error) {
 		return nil, fmt.Errorf("runtime: tool registry is required")
 	case strings.TrimSpace(cfg.Workdir) == "":
 		return nil, fmt.Errorf("runtime: workdir is required")
+	case cfg.ProviderFactory == nil:
+		return nil, fmt.Errorf("runtime: provider factory is required")
 	}
 
 	metas, err := cfg.Store.ListSessions()
@@ -99,12 +102,11 @@ func (r *Runtime) UpdateModelContextWindow(modelKey string, contextWindow int) (
 	if contextWindow < 0 {
 		return ModelContextUpdate{}, fmt.Errorf("%w: context_window must be >= 0", ErrInvalidInput)
 	}
-	cfg, gen := r.config.CurrentWithGeneration()
-	if _, err := r.catalog.Resolve(context.Background(), cfg, gen, key); err != nil {
-		return ModelContextUpdate{}, err
-	}
 	updatedCfg, err := r.config.UpdateModelContextWindow(key, contextWindow)
 	if err != nil {
+		if errors.Is(err, store.ErrUnknownModel) || errors.Is(err, store.ErrUnknownProvider) {
+			return ModelContextUpdate{}, fmt.Errorf("%w: %w", ErrInvalidModel, err)
+		}
 		return ModelContextUpdate{}, fmt.Errorf("update model context window: %w", err)
 	}
 	ctxWindow, isDefault := resolveContextWindow(updatedCfg, key)

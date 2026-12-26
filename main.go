@@ -74,11 +74,12 @@ func run() error {
 	}
 
 	rt, err := runtime.New(runtime.Config{
-		Store:         st,
-		ConfigManager: cfgMgr,
-		Agent:         ag,
-		Registry:      registry,
-		Workdir:       absWorkdir,
+		Store:           st,
+		ConfigManager:   cfgMgr,
+		Agent:           ag,
+		Registry:        registry,
+		Workdir:         absWorkdir,
+		ProviderFactory: runtime.OpenAIProviderFactory,
 	})
 	if err != nil {
 		return err

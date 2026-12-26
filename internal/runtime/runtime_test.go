@@ -290,14 +290,25 @@ func (h *harness) createSession(t *testing.T, model string) SessionDetail {
 	return detail
 }
 
-func (h *harness) chat(t *testing.T, id, message string) []Event {
+type chatResult struct {
+	events []Event
+	err    error
+}
+
+func (h *harness) chatRun(t *testing.T, id, message string) chatResult {
 	t.Helper()
 	var events []Event
 	err := h.rt.Chat(context.Background(), id, message, func() {}, func(ev Event) { events = append(events, ev) })
-	if err != nil {
-		t.Fatalf("chat %q: %v", message, err)
+	return chatResult{events: events, err: err}
+}
+
+func (h *harness) chat(t *testing.T, id, message string) []Event {
+	t.Helper()
+	res := h.chatRun(t, id, message)
+	if res.err != nil {
+		t.Fatalf("chat %q: %v", message, res.err)
 	}
-	return events
+	return res.events
 }
 
 func (h *harness) mustConfig(t *testing.T, forceRefresh bool) ConfigSnapshot {
@@ -337,6 +348,7 @@ func TestNewRejectsMissingDependencies(t *testing.T) {
 		{name: "agent", mutate: func(cfg *Config) { cfg.Agent = nil }},
 		{name: "registry", mutate: func(cfg *Config) { cfg.Registry = nil }},
 		{name: "workdir", mutate: func(cfg *Config) { cfg.Workdir = " " }},
+		{name: "provider factory", mutate: func(cfg *Config) { cfg.ProviderFactory = nil }},
 	} {
 		cfg := deps.runtimeConfig()
 		tc.mutate(&cfg)

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -28,15 +28,9 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
-	sess.mu.Lock()
-	if sess.running {
-		sess.mu.Unlock()
-		return sessionRunning(id)
+	if err := beginRun(sess, cancel); err != nil {
+		return err
 	}
-	sess.running = true
-	sess.cancel = cancel
-	sess.mu.Unlock()
 	defer releaseRun(sess)
 
 	cfg, gen := r.config.CurrentWithGeneration()
@@ -46,11 +40,11 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 
 	rm, err := r.catalog.Resolve(runCtx, cfg, gen, sessionModel)
 	if err != nil {
-		return r.runStartError(id, sess, err)
+		return r.runStartError(runCtx, id, sess, err)
 	}
 	req, err := r.newRunRequest(runCtx, cfg, gen, rm)
 	if err != nil {
-		return r.runStartError(id, sess, err)
+		return r.runStartError(runCtx, id, sess, err)
 	}
 	req.OnStepMessages = func(records []agent.MessageRecord) error {
 		return r.appendStepMessages(id, sess, records)
@@ -63,17 +57,17 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 		return sessionNotFound(id)
 	}
 	sess.mu.Lock()
-	err = r.openTurn(id, sess, message, &req)
+	err = r.openTurnLocked(id, sess, message, &req)
 	sess.mu.Unlock()
 	if err != nil {
-		return err
+		return r.runStartError(runCtx, id, sess, err)
 	}
 
 	if onStart != nil {
 		onStart()
 	}
 	if err := r.agent.Run(runCtx, req, onEvent); err != nil {
-		log.Printf("chat run failed for session %s: %v", id, err)
+		return fmt.Errorf("run agent: %w", err)
 	}
 	return nil
 }
@@ -83,14 +77,17 @@ func (r *Runtime) registered(id string, sess *session) bool {
 	return err == nil && current == sess
 }
 
-func (r *Runtime) runStartError(id string, sess *session, err error) error {
-	if !r.registered(id, sess) {
+func (r *Runtime) runStartError(ctx context.Context, id string, sess *session, err error) error {
+	if !r.registered(id, sess) || errors.Is(err, fs.ErrNotExist) {
 		return sessionNotFound(id)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	return err
 }
 
-func (r *Runtime) openTurn(id string, sess *session, message string, req *agent.RunRequest) error {
+func (r *Runtime) openTurnLocked(id string, sess *session, message string, req *agent.RunRequest) error {
 	now := time.Now().UTC()
 	userEntry := store.MessageEntry{
 		Message:   llm.Message{Role: llm.RoleUser, Content: message},
@@ -140,28 +137,25 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if err := beginRun(sess, cancel); err != nil {
+		return Compaction{}, err
+	}
+	defer releaseRun(sess)
 
 	sess.mu.Lock()
-	if sess.running {
-		sess.mu.Unlock()
-		return Compaction{}, sessionRunning(id)
-	}
-	sess.running = true
-	sess.cancel = cancel
 	sessionModel := sess.meta.Model
 	raw, latest, offset := activeWindow(sess.entries, sess.compactions)
 	totalMessages := len(sess.entries)
 	sess.mu.Unlock()
-	defer releaseRun(sess)
 
 	cfg, gen := r.config.CurrentWithGeneration()
 	rm, err := r.catalog.Resolve(runCtx, cfg, gen, sessionModel)
 	if err != nil {
-		return Compaction{}, err
+		return Compaction{}, r.runStartError(runCtx, id, sess, err)
 	}
 	compactionModel, err := r.resolveCompactionModel(runCtx, cfg, gen, rm)
 	if err != nil {
-		return Compaction{}, err
+		return Compaction{}, r.runStartError(runCtx, id, sess, err)
 	}
 
 	var previous agent.CompactionState
@@ -186,18 +180,13 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 		if errors.Is(err, ErrNothingToCompact) {
 			return Compaction{}, err
 		}
-		return Compaction{}, fmt.Errorf("compaction failed: %w", err)
+		return Compaction{}, r.runStartError(runCtx, id, sess, fmt.Errorf("compaction failed: %w", err))
 	}
 
 	entry := compactionEntry(res)
-	sess.mu.Lock()
-	if err := r.store.AppendCompaction(id, entry); err != nil {
-		sess.mu.Unlock()
-		return Compaction{}, fmt.Errorf("persist compaction: %w", err)
+	if err := r.appendCompaction(id, sess, res); err != nil {
+		return Compaction{}, r.runStartError(runCtx, id, sess, err)
 	}
-	sess.compactions = append(sess.compactions, entry)
-	sess.meta.UpdatedAt = entry.Timestamp
-	sess.mu.Unlock()
 	return entry, nil
 }
 
@@ -261,7 +250,7 @@ func (r *Runtime) appendStepMessages(id string, sess *session, records []agent.M
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	if err := r.store.AppendMessages(id, entries...); err != nil {
-		return fmt.Errorf("persist step messages: %w", err)
+		return err
 	}
 	sess.entries = append(sess.entries, entries...)
 	sess.meta.MessageCount = len(sess.entries)
@@ -278,6 +267,17 @@ func (r *Runtime) appendCompaction(id string, sess *session, res agent.Compactio
 	}
 	sess.compactions = append(sess.compactions, entry)
 	sess.meta.UpdatedAt = entry.Timestamp
+	return nil
+}
+
+func beginRun(sess *session, cancel context.CancelFunc) error {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.running {
+		return sessionRunning(sess.meta.ID)
+	}
+	sess.running = true
+	sess.cancel = cancel
 	return nil
 }
 

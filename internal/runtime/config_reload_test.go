@@ -283,28 +283,6 @@ func TestConfigReportsDiscoveryFailuresWithoutCachingThem(t *testing.T) {
 	}
 }
 
-func TestConfigStripsCredentialsFromProviderBaseURL(t *testing.T) {
-	cfg := testConfig()
-	urlToken := strings.Join([]string{"goru", "url", "token"}, "-")
-	cfg.Providers["p"] = store.ProviderConfig{
-		Type:    "openai",
-		BaseURL: "http://user:" + urlToken + "@127.0.0.1:11434/v1?api_key=" + urlToken + "#frag",
-	}
-	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
-
-	snapshot := h.mustConfig(t, false)
-	if snapshot.BaseURL != "http://127.0.0.1:11434/v1" {
-		t.Fatalf("expected userinfo, query, and fragment stripped from base_url, got %q", snapshot.BaseURL)
-	}
-	updated, err := h.rt.UpdateModelContextWindow("local", 4096)
-	if err != nil {
-		t.Fatalf("update context window: %v", err)
-	}
-	if updated.ContextWindow != 4096 {
-		t.Fatalf("unexpected update: %+v", updated)
-	}
-}
-
 func TestUpdateModelContextWindowReportsIOFailuresAsInternal(t *testing.T) {
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	if os.Geteuid() == 0 {
