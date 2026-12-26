@@ -222,3 +222,30 @@ func TestOpenAIProviderChunkIdleTimeoutResetsOnActivity(t *testing.T) {
 		t.Fatalf("unexpected content: %q", resp.Message.Content)
 	}
 }
+
+func TestOpenAIProviderListModels(t *testing.T) {
+	var gotPath, gotAuth string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"object":"list","data":[{"id":"gemma4:cloud"},{"id":"deepseek-v4.1-flash:cloud"},{"id":"gemma4:cloud"},{"id":""}]}`)
+	}))
+	defer ts.Close()
+
+	p := NewOpenAIProvider(OpenAIConfig{BaseURL: ts.URL + "/v1", APIKey: "tok"})
+	models, err := p.ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if gotPath != "/v1/models" {
+		t.Fatalf("path = %q, want /v1/models", gotPath)
+	}
+	if gotAuth != "Bearer tok" {
+		t.Fatalf("auth = %q, want Bearer tok", gotAuth)
+	}
+	want := "deepseek-v4.1-flash:cloud,gemma4:cloud"
+	if got := strings.Join(models, ","); got != want {
+		t.Fatalf("models = %q, want %q", got, want)
+	}
+}

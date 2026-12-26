@@ -26,13 +26,34 @@ const (
 	bashFlushThresholdByte = 4096
 )
 
+// BashOptions configures bash execution behavior.
+type BashOptions struct {
+	Workdir           string
+	SpillDir          string
+	DefaultTimeoutSec func() int
+	MaxTimeoutSec     func() int
+}
+
 type bashTool struct {
-	workdir string
+	workdir           string
+	spillDir          string
+	defaultTimeoutSec func() int
+	maxTimeoutSec     func() int
 }
 
 // NewBashTool creates a tool that executes shell commands via sh -c with process-group cleanup.
 func NewBashTool(workdir string) Tool {
-	return &bashTool{workdir: workdir}
+	return NewBashToolWithOptions(BashOptions{Workdir: workdir})
+}
+
+// NewBashToolWithOptions creates a bash tool with customizable spill dir and timeout providers.
+func NewBashToolWithOptions(opts BashOptions) Tool {
+	return &bashTool{
+		workdir:           opts.Workdir,
+		spillDir:          opts.SpillDir,
+		defaultTimeoutSec: opts.DefaultTimeoutSec,
+		maxTimeoutSec:     opts.MaxTimeoutSec,
+	}
 }
 
 func (t *bashTool) Spec() llm.ToolSpec {
@@ -65,6 +86,7 @@ type bashArgs struct {
 // with throttled live output streaming and temp file spill when exceeding DefaultMaxBytes.
 type syncBuffer struct {
 	ctx          context.Context
+	spillDir     string
 	mu           sync.Mutex
 	tail         []byte
 	totalBytes   int
@@ -77,9 +99,10 @@ type syncBuffer struct {
 	lastFlush    time.Time
 }
 
-func newSyncBuffer(ctx context.Context) *syncBuffer {
+func newSyncBuffer(ctx context.Context, spillDir string) *syncBuffer {
 	return &syncBuffer{
 		ctx:       ctx,
+		spillDir:  spillDir,
 		lastFlush: time.Now(),
 	}
 }
@@ -92,7 +115,7 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	var chunk string
 	b.mu.Lock()
 	if b.spillFile == nil && b.spillErr == nil && b.totalBytes+len(p) > DefaultMaxBytes {
-		f, err := os.CreateTemp("", "goru-bash-*.log")
+		f, err := os.CreateTemp(b.spillDir, "goru-bash-*.log")
 		if err != nil {
 			b.spillErr = err
 		} else {
@@ -223,12 +246,23 @@ func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	}
 
 	timeoutSec := defaultBashTimeoutSec
+	if t.defaultTimeoutSec != nil {
+		if v := t.defaultTimeoutSec(); v > 0 {
+			timeoutSec = v
+		}
+	}
+	maxTimeoutSec := maxBashTimeoutSec
+	if t.maxTimeoutSec != nil {
+		if v := t.maxTimeoutSec(); v > 0 {
+			maxTimeoutSec = v
+		}
+	}
 	hasTimeout := true
 	if args.Timeout != nil {
 		if *args.Timeout <= 0 {
 			hasTimeout = false
-		} else if *args.Timeout > maxBashTimeoutSec {
-			timeoutSec = maxBashTimeoutSec
+		} else if *args.Timeout > maxTimeoutSec {
+			timeoutSec = maxTimeoutSec
 		} else {
 			timeoutSec = *args.Timeout
 		}
@@ -247,7 +281,7 @@ func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	buf := newSyncBuffer(ctx)
+	buf := newSyncBuffer(ctx, t.spillDir)
 	cmd.Stdout = buf
 	cmd.Stderr = buf
 
@@ -295,7 +329,7 @@ loop:
 	}
 	if truncated || spillPath != "" {
 		if spillPath == "" {
-			if f, err := os.CreateTemp("", "goru-bash-*.log"); err == nil {
+			if f, err := os.CreateTemp(t.spillDir, "goru-bash-*.log"); err == nil {
 				_, werr := f.WriteString(tailOut)
 				cerr := f.Close()
 				if werr == nil && cerr == nil {

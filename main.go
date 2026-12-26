@@ -3,88 +3,84 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"goru/internal/agent"
-	"goru/internal/llm"
 	"goru/internal/server"
+	"goru/internal/store"
 	"goru/internal/tool"
 )
 
-func envOr(key, fallback string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		return v
-	}
-	return fallback
-}
-
-func envIntOr(key string, fallback int) int {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			return n
-		}
-	}
-	return fallback
-}
-
 func main() {
-	addr := flag.String("addr", envOr("GORU_ADDR", ":8080"), "HTTP listen address")
-	workdir := flag.String("workdir", envOr("GORU_WORKDIR", "."), "Working directory for tools")
-	baseURL := flag.String("base-url", envOr("OPENAI_BASE_URL", "http://localhost:11434/v1"), "OpenAI-compatible API base URL")
-	apiKey := flag.String("api-key", os.Getenv("OPENAI_API_KEY"), "API key (optional for local servers)")
-	model := flag.String("model", envOr("GORU_MODEL", "qwen2.5-coder"), "Model name")
-	maxSteps := flag.Int("max-steps", envIntOr("GORU_MAX_STEPS", 0), "Maximum agent loop steps per turn (0 = unlimited)")
-	flag.Parse()
+	homeDir, err := store.DefaultHomeDir()
+	if err != nil {
+		log.Fatalf("resolve home dir: %v", err)
+	}
 
-	absWorkdir, err := filepath.Abs(*workdir)
+	st, err := store.Open(homeDir)
+	if err != nil {
+		log.Fatalf("open store: %v", err)
+	}
+
+	cfg, created, err := st.EnsureConfig()
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+
+	cfgMgr, err := store.NewConfigManager(st.ConfigPath(), cfg)
+	if err != nil {
+		log.Fatalf("init config manager: %v", err)
+	}
+
+	absWorkdir, err := os.Getwd()
 	if err != nil {
 		log.Fatalf("resolve workdir: %v", err)
 	}
 
-	provider := llm.NewOpenAIProvider(llm.OpenAIConfig{
-		BaseURL: *baseURL,
-		APIKey:  *apiKey,
-	})
+	if err := st.PruneBashSpills(time.Duration(cfg.Tools.Bash.SpillRetentionDays) * 24 * time.Hour); err != nil {
+		log.Printf("warning: failed to prune bash spill logs: %v", err)
+	}
 
 	registry := tool.NewRegistry(
 		tool.NewReadTool(absWorkdir),
 		tool.NewWriteTool(absWorkdir),
 		tool.NewEditTool(absWorkdir),
-		tool.NewBashTool(absWorkdir),
+		tool.NewBashToolWithOptions(tool.BashOptions{
+			Workdir:           absWorkdir,
+			SpillDir:          st.BashSpillDir(),
+			DefaultTimeoutSec: func() int { return cfgMgr.Current().Tools.Bash.DefaultTimeoutSec },
+			MaxTimeoutSec:     func() int { return cfgMgr.Current().Tools.Bash.MaxTimeoutSec },
+		}),
 	)
 	if rgPath, err := exec.LookPath("rg"); err == nil {
 		registry.Register(tool.NewRGTool(absWorkdir, rgPath))
 	}
 
 	ag := agent.New(agent.Config{
-		Provider: provider,
-		Registry: registry,
-		Model:    *model,
-		Workdir:  absWorkdir,
-		MaxSteps: *maxSteps,
+		Registry:     registry,
+		Workdir:      absWorkdir,
+		MaxSteps:     cfg.Agent.MaxSteps,
+		SystemPrompt: cfg.Agent.SystemPrompt,
 	})
 
 	handler := server.New(server.Config{
-		Agent:    ag,
-		Registry: registry,
-		Model:    *model,
-		BaseURL:  *baseURL,
-		Workdir:  absWorkdir,
-		MaxSteps: *maxSteps,
+		Agent:         ag,
+		Registry:      registry,
+		Store:         st,
+		ConfigManager: cfgMgr,
+		HomeDir:       st.HomeDir(),
+		Workdir:       absWorkdir,
 	})
 
 	httpServer := &http.Server{
-		Addr:    *addr,
+		Addr:    cfg.Server.Addr,
 		Handler: handler,
 	}
 
@@ -92,9 +88,13 @@ func main() {
 	defer stop()
 
 	go func() {
-		log.Printf("goru listening on %s", *addr)
-		log.Printf("  model:    %s", *model)
-		log.Printf("  base-url: %s", *baseURL)
+		log.Printf("goru listening on %s", cfg.Server.Addr)
+		log.Printf("  home:     %s", st.HomeDir())
+		if created {
+			log.Printf("  config:   %s (created default)", st.ConfigPath())
+		} else {
+			log.Printf("  config:   %s", st.ConfigPath())
+		}
 		log.Printf("  workdir:  %s", absWorkdir)
 		log.Printf("  tools:    %s", strings.Join(registry.Names(), ", "))
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

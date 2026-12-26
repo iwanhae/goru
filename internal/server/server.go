@@ -6,8 +6,11 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"path"
 	"sort"
@@ -17,37 +20,61 @@ import (
 
 	"goru/internal/agent"
 	"goru/internal/llm"
+	"goru/internal/store"
 	"goru/internal/tool"
 )
 
 //go:embed all:web/dist
 var webDist embed.FS
 
-// Config configures the HTTP server metadata exposed via /api/config.
+const (
+	modelDiscoverTimeout = 3 * time.Second
+	modelDiscoverTTL     = 30 * time.Second
+	maxSessionTitleRunes = 60
+)
+
+// Config configures the HTTP server metadata and persistence backends.
 type Config struct {
-	Agent    *agent.Agent
-	Registry *tool.Registry
-	Model    string
-	BaseURL  string
-	Workdir  string
-	MaxSteps int
+	Agent         *agent.Agent
+	Registry      *tool.Registry
+	Store         *store.Store
+	ConfigManager *store.ConfigManager
+	HomeDir       string
+	Model         string
+	BaseURL       string
+	Workdir       string
+	MaxSteps      int
 }
 
-// Session stores conversation history and runtime cancellation state.
-type Session struct {
-	ID        string        `json:"id"`
-	CreatedAt time.Time     `json:"created_at"`
-	Messages  []llm.Message `json:"messages"`
+// ModelOption describes a selectable model exposed via /api/config.
+type ModelOption struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Provider   string `json:"provider"`
+	Model      string `json:"model"`
+	Discovered bool   `json:"discovered,omitempty"`
+}
 
+// Session stores conversation history, metadata, and runtime cancellation state.
+type Session struct {
+	ID           string               `json:"id"`
+	Title        string               `json:"title"`
+	Workdir      string               `json:"workdir,omitempty"`
+	Model        string               `json:"model,omitempty"`
+	CreatedAt    time.Time            `json:"created_at"`
+	UpdatedAt    time.Time            `json:"updated_at"`
+	MessageCount int                  `json:"message_count"`
+	Entries      []store.MessageEntry `json:"messages"`
+
+	loaded  bool
 	mu      sync.Mutex
 	running bool
 	cancel  context.CancelFunc
 }
 
-type sessionSummary struct {
-	ID           string    `json:"id"`
-	CreatedAt    time.Time `json:"created_at"`
-	MessageCount int       `json:"message_count"`
+type discoveredCacheEntry struct {
+	models    []string
+	fetchedAt time.Time
 }
 
 // Server exposes REST and SSE endpoints for interacting with the agent.
@@ -56,8 +83,14 @@ type Server struct {
 	mux        *http.ServeMux
 	staticFS   fs.FS
 	fileServer http.Handler
-	mu         sync.RWMutex
-	sessions   map[string]*Session
+
+	mu       sync.RWMutex
+	sessions map[string]*Session
+
+	provMu          sync.Mutex
+	providerGen     uint64
+	providers       map[string]llm.Provider
+	discoveredCache map[string]discoveredCacheEntry
 }
 
 // New creates a configured Server implementing http.Handler.
@@ -67,12 +100,35 @@ func New(cfg Config) *Server {
 		panic(fmt.Sprintf("embed web/dist: %v", err))
 	}
 	s := &Server{
-		cfg:        cfg,
-		mux:        http.NewServeMux(),
-		staticFS:   sub,
-		fileServer: http.FileServer(http.FS(sub)),
-		sessions:   make(map[string]*Session),
+		cfg:             cfg,
+		mux:             http.NewServeMux(),
+		staticFS:        sub,
+		fileServer:      http.FileServer(http.FS(sub)),
+		sessions:        make(map[string]*Session),
+		providers:       make(map[string]llm.Provider),
+		discoveredCache: make(map[string]discoveredCacheEntry),
 	}
+
+	if cfg.Store != nil {
+		if metas, err := cfg.Store.ListSessions(); err != nil {
+			log.Printf("warning: failed to list persisted sessions: %v", err)
+		} else {
+			for _, m := range metas {
+				s.sessions[m.ID] = &Session{
+					ID:           m.ID,
+					Title:        m.Title,
+					Workdir:      m.Workdir,
+					Model:        m.Model,
+					CreatedAt:    m.CreatedAt,
+					UpdatedAt:    m.UpdatedAt,
+					MessageCount: m.MessageCount,
+					Entries:      []store.MessageEntry{},
+					loaded:       false,
+				}
+			}
+		}
+	}
+
 	s.routes()
 	return s
 }
@@ -86,6 +142,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	s.mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
 	s.mux.HandleFunc("GET /api/sessions/{id}", s.handleGetSession)
+	s.mux.HandleFunc("PATCH /api/sessions/{id}", s.handlePatchSession)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
 	s.mux.HandleFunc("POST /api/sessions/{id}/chat", s.handleChat)
 	s.mux.HandleFunc("POST /api/sessions/{id}/cancel", s.handleCancel)
@@ -122,49 +179,296 @@ func (s *Server) serveIndexHTML(w http.ResponseWriter) {
 	_, _ = w.Write(data)
 }
 
-func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
-	var tools []string
+func (s *Server) currentConfigAndProviders() (store.Config, map[string]llm.Provider, uint64, bool) {
+	if s.cfg.ConfigManager == nil {
+		return store.Config{}, nil, 0, false
+	}
+	cfg, gen := s.cfg.ConfigManager.CurrentWithGeneration()
+
+	s.provMu.Lock()
+	defer s.provMu.Unlock()
+	if s.providerGen != gen {
+		next := make(map[string]llm.Provider, len(cfg.Providers))
+		for name, pcfg := range cfg.Providers {
+			next[name] = llm.NewOpenAIProvider(llm.OpenAIConfig{
+				BaseURL:          pcfg.BaseURL,
+				APIKey:           store.ResolveAPIKey(pcfg.APIKey),
+				HeaderTimeout:    time.Duration(pcfg.HeaderTimeoutSec) * time.Second,
+				ChunkIdleTimeout: time.Duration(pcfg.ChunkIdleTimeoutSec) * time.Second,
+			})
+		}
+		s.providers = next
+		s.providerGen = gen
+		s.discoveredCache = make(map[string]discoveredCacheEntry)
+	}
+	out := make(map[string]llm.Provider, len(s.providers))
+	for k, v := range s.providers {
+		out[k] = v
+	}
+	return cfg, out, gen, true
+}
+
+func (s *Server) listModelOptions(ctx context.Context, cfg store.Config, providers map[string]llm.Provider, forceRefresh bool) []ModelOption {
+	options := make([]ModelOption, 0, len(cfg.Models))
+	seen := make(map[string]struct{}, len(cfg.Models))
+
+	aliases := make([]string, 0, len(cfg.Models))
+	for alias := range cfg.Models {
+		aliases = append(aliases, alias)
+	}
+	sort.Strings(aliases)
+
+	for _, alias := range aliases {
+		mc := cfg.Models[alias]
+		display := strings.TrimSpace(mc.Name)
+		if display == "" {
+			display = alias
+		}
+		options = append(options, ModelOption{
+			ID:       alias,
+			Name:     display,
+			Provider: mc.Provider,
+			Model:    mc.Model,
+		})
+		seen[alias] = struct{}{}
+	}
+
+	provNames := make([]string, 0, len(cfg.Providers))
+	for name := range cfg.Providers {
+		provNames = append(provNames, name)
+	}
+	sort.Strings(provNames)
+
+	now := time.Now()
+	for _, provName := range provNames {
+		pcfg := cfg.Providers[provName]
+		if !pcfg.AutoDiscover {
+			continue
+		}
+		prov := providers[provName]
+		lister, ok := prov.(llm.ModelLister)
+		if !ok {
+			continue
+		}
+
+		var ids []string
+		var useCache bool
+		if !forceRefresh {
+			s.provMu.Lock()
+			if entry, exists := s.discoveredCache[provName]; exists && now.Sub(entry.fetchedAt) < modelDiscoverTTL {
+				ids = entry.models
+				useCache = true
+			}
+			s.provMu.Unlock()
+		}
+
+		if !useCache {
+			dctx, cancel := context.WithTimeout(ctx, modelDiscoverTimeout)
+			fetched, err := lister.ListModels(dctx)
+			cancel()
+			if err != nil {
+				log.Printf("warning: model auto-discovery failed for provider %q (%s): %v", provName, pcfg.BaseURL, err)
+				// Cache empty briefly on failure unless explicitly refreshed? Don't permanently hide once server starts.
+				continue
+			}
+			ids = fetched
+			s.provMu.Lock()
+			s.discoveredCache[provName] = discoveredCacheEntry{
+				models:    fetched,
+				fetchedAt: time.Now(),
+			}
+			s.provMu.Unlock()
+		}
+
+		for _, mid := range ids {
+			key := provName + "/" + mid
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			options = append(options, ModelOption{
+				ID:         key,
+				Name:       mid + " (" + provName + ")",
+				Provider:   provName,
+				Model:      mid,
+				Discovered: true,
+			})
+		}
+	}
+
+	return options
+}
+
+func (s *Server) effectiveDefaultModel(ctx context.Context, cfg store.Config, providers map[string]llm.Provider, models []ModelOption) string {
+	if dm := strings.TrimSpace(cfg.Agent.DefaultModel); dm != "" {
+		return dm
+	}
+	if len(models) > 0 {
+		return models[0].ID
+	}
+	_ = ctx
+	_ = providers
+	return ""
+}
+
+type resolvedModel struct {
+	Key      string
+	Provider llm.Provider
+	ModelID  string
+	BaseURL  string
+}
+
+func (s *Server) resolveModel(ctx context.Context, cfg store.Config, providers map[string]llm.Provider, requestedKey string) (resolvedModel, error) {
+	key := strings.TrimSpace(requestedKey)
+	if key == "" {
+		models := s.listModelOptions(ctx, cfg, providers, false)
+		key = s.effectiveDefaultModel(ctx, cfg, providers, models)
+	}
+	if key == "" {
+		return resolvedModel{}, fmt.Errorf("no model configured or discovered; define models in config.json or start a provider with auto_discover enabled")
+	}
+
+	if mc, ok := cfg.Models[key]; ok {
+		prov, exists := providers[mc.Provider]
+		if !exists {
+			return resolvedModel{}, fmt.Errorf("model %q references unknown provider %q", key, mc.Provider)
+		}
+		return resolvedModel{
+			Key:      key,
+			Provider: prov,
+			ModelID:  mc.Model,
+			BaseURL:  cfg.Providers[mc.Provider].BaseURL,
+		}, nil
+	}
+
+	provName, modelID, hasSlash := strings.Cut(key, "/")
+	if hasSlash && modelID != "" {
+		prov, exists := providers[provName]
+		if !exists {
+			return resolvedModel{}, fmt.Errorf("unknown provider %q in model %q", provName, key)
+		}
+		return resolvedModel{
+			Key:      key,
+			Provider: prov,
+			ModelID:  modelID,
+			BaseURL:  cfg.Providers[provName].BaseURL,
+		}, nil
+	}
+
+	return resolvedModel{}, fmt.Errorf("unknown model %q", key)
+}
+
+func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
+	tools := []string{}
 	if s.cfg.Registry != nil {
 		tools = s.cfg.Registry.Names()
-	} else {
-		tools = []string{}
 	}
+
+	homeDir := s.cfg.HomeDir
+	if homeDir == "" && s.cfg.Store != nil {
+		homeDir = s.cfg.Store.HomeDir()
+	}
+
+	cfg, providers, _, managed := s.currentConfigAndProviders()
+	if !managed {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"model":         s.cfg.Model,
+			"default_model": s.cfg.Model,
+			"base_url":      s.cfg.BaseURL,
+			"workdir":       s.cfg.Workdir,
+			"home_dir":      homeDir,
+			"tools":         tools,
+			"max_steps":     s.cfg.MaxSteps,
+			"models":        []ModelOption{},
+		})
+		return
+	}
+
+	refresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+	models := s.listModelOptions(r.Context(), cfg, providers, refresh)
+	defaultModel := s.effectiveDefaultModel(r.Context(), cfg, providers, models)
+	baseURL := ""
+	if defaultModel != "" {
+		if rm, err := s.resolveModel(r.Context(), cfg, providers, defaultModel); err == nil {
+			baseURL = rm.BaseURL
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"model":     s.cfg.Model,
-		"base_url":  s.cfg.BaseURL,
-		"workdir":   s.cfg.Workdir,
-		"tools":     tools,
-		"max_steps": s.cfg.MaxSteps,
+		"model":         defaultModel,
+		"default_model": defaultModel,
+		"base_url":      baseURL,
+		"workdir":       s.cfg.Workdir,
+		"home_dir":      homeDir,
+		"tools":         tools,
+		"max_steps":     cfg.Agent.MaxSteps,
+		"models":        models,
 	})
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, _ *http.Request) {
 	s.mu.RLock()
-	list := make([]sessionSummary, 0, len(s.sessions))
+	list := make([]store.SessionMeta, 0, len(s.sessions))
 	for _, sess := range s.sessions {
 		sess.mu.Lock()
-		list = append(list, sessionSummary{
-			ID:           sess.ID,
-			CreatedAt:    sess.CreatedAt,
-			MessageCount: len(sess.Messages),
-		})
+		list = append(list, sess.metaLocked())
 		sess.mu.Unlock()
 	}
 	s.mu.RUnlock()
 
 	sort.Slice(list, func(i, j int) bool {
-		return list[i].CreatedAt.After(list[j].CreatedAt)
+		if list[i].UpdatedAt.Equal(list[j].UpdatedAt) {
+			return list[i].CreatedAt.After(list[j].CreatedAt)
+		}
+		return list[i].UpdatedAt.After(list[j].UpdatedAt)
 	})
 	writeJSON(w, http.StatusOK, list)
 }
 
-func (s *Server) handleCreateSession(w http.ResponseWriter, _ *http.Request) {
+type createSessionRequest struct {
+	Model string `json:"model"`
+}
+
+func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
+	var req createSessionRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			http.Error(w, "invalid JSON body", http.StatusBadRequest)
+			return
+		}
+	}
+
+	modelKey := strings.TrimSpace(req.Model)
+	if cfg, providers, _, managed := s.currentConfigAndProviders(); managed {
+		if modelKey == "" {
+			models := s.listModelOptions(r.Context(), cfg, providers, false)
+			modelKey = s.effectiveDefaultModel(r.Context(), cfg, providers, models)
+		} else if _, err := s.resolveModel(r.Context(), cfg, providers, modelKey); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
+	now := time.Now().UTC()
 	id := newSessionID()
 	sess := &Session{
 		ID:        id,
-		CreatedAt: time.Now().UTC(),
-		Messages:  []llm.Message{},
+		Title:     "",
+		Workdir:   s.cfg.Workdir,
+		Model:     modelKey,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Entries:   []store.MessageEntry{},
+		loaded:    true,
 	}
+
+	if s.cfg.Store != nil {
+		if err := s.cfg.Store.CreateSession(sess.metaLocked()); err != nil {
+			http.Error(w, fmt.Sprintf("failed to persist session: %v", err), http.StatusInternalServerError)
+			return
+		}
+	}
+
 	s.mu.Lock()
 	s.sessions[id] = sess
 	s.mu.Unlock()
@@ -179,28 +483,116 @@ func (s *Server) getSession(id string) (*Session, bool) {
 	return sess, ok
 }
 
+func (s *Server) ensureLoaded(sess *Session) error {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.loaded || s.cfg.Store == nil {
+		sess.loaded = true
+		return nil
+	}
+	loaded, err := s.cfg.Store.LoadSession(sess.ID)
+	if err != nil {
+		return err
+	}
+	sess.Title = loaded.Meta.Title
+	sess.Workdir = loaded.Meta.Workdir
+	sess.Model = loaded.Meta.Model
+	if !loaded.Meta.CreatedAt.IsZero() {
+		sess.CreatedAt = loaded.Meta.CreatedAt
+	}
+	if !loaded.Meta.UpdatedAt.IsZero() {
+		sess.UpdatedAt = loaded.Meta.UpdatedAt
+	}
+	sess.Entries = loaded.Messages
+	sess.MessageCount = len(loaded.Messages)
+	sess.loaded = true
+	return nil
+}
+
 func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.getSession(r.PathValue("id"))
 	if !ok {
 		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
+	if err := s.ensureLoaded(sess); err != nil {
+		http.Error(w, fmt.Sprintf("failed to load session: %v", err), http.StatusInternalServerError)
+		return
+	}
 
 	sess.mu.Lock()
-	msgs := make([]llm.Message, len(sess.Messages))
-	copy(msgs, sess.Messages)
+	entries := make([]store.MessageEntry, len(sess.Entries))
+	copy(entries, sess.Entries)
 	resp := struct {
-		ID        string        `json:"id"`
-		CreatedAt time.Time     `json:"created_at"`
-		Messages  []llm.Message `json:"messages"`
+		ID        string               `json:"id"`
+		Title     string               `json:"title"`
+		Workdir   string               `json:"workdir,omitempty"`
+		Model     string               `json:"model,omitempty"`
+		CreatedAt time.Time            `json:"created_at"`
+		UpdatedAt time.Time            `json:"updated_at"`
+		Messages  []store.MessageEntry `json:"messages"`
 	}{
 		ID:        sess.ID,
+		Title:     sess.Title,
+		Workdir:   sess.Workdir,
+		Model:     sess.Model,
 		CreatedAt: sess.CreatedAt,
-		Messages:  msgs,
+		UpdatedAt: sess.UpdatedAt,
+		Messages:  entries,
 	}
 	sess.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+type patchSessionRequest struct {
+	Title *string `json:"title"`
+	Model *string `json:"model"`
+}
+
+func (s *Server) handlePatchSession(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.getSession(r.PathValue("id"))
+	if !ok {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+
+	var req patchSessionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+
+	if req.Model != nil {
+		modelKey := strings.TrimSpace(*req.Model)
+		if cfg, providers, _, managed := s.currentConfigAndProviders(); managed && modelKey != "" {
+			if _, err := s.resolveModel(r.Context(), cfg, providers, modelKey); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		req.Model = &modelKey
+	}
+
+	sess.mu.Lock()
+	if req.Title != nil {
+		sess.Title = strings.TrimSpace(*req.Title)
+	}
+	if req.Model != nil {
+		sess.Model = *req.Model
+	}
+	sess.UpdatedAt = time.Now().UTC()
+	meta := sess.metaLocked()
+	sess.mu.Unlock()
+
+	if s.cfg.Store != nil {
+		if err := s.cfg.Store.UpdateSessionMeta(sess.ID, meta); err != nil {
+			http.Error(w, fmt.Sprintf("failed to update session: %v", err), http.StatusInternalServerError)
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusOK, meta)
 }
 
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
@@ -224,6 +616,12 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		cancel()
 	}
 
+	if s.cfg.Store != nil {
+		if err := s.cfg.Store.DeleteSession(id); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("warning: failed to delete session file %s: %v", id, err)
+		}
+	}
+
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -235,6 +633,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.getSession(r.PathValue("id"))
 	if !ok {
 		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	if err := s.ensureLoaded(sess); err != nil {
+		http.Error(w, fmt.Sprintf("failed to load session: %v", err), http.StatusInternalServerError)
 		return
 	}
 
@@ -254,7 +656,35 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sess.mu.Lock()
+	sessionModel := sess.Model
+	sess.mu.Unlock()
+
+	var runOpts agent.RunOptions
+	cfg, providers, _, managed := s.currentConfigAndProviders()
+	if managed {
+		rm, err := s.resolveModel(r.Context(), cfg, providers, sessionModel)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		maxSteps := cfg.Agent.MaxSteps
+		sysPrompt := cfg.Agent.SystemPrompt
+		runOpts.Provider = rm.Provider
+		runOpts.Model = rm.ModelID
+		runOpts.MaxSteps = &maxSteps
+		runOpts.SystemPrompt = &sysPrompt
+	}
+
 	runCtx, cancel := context.WithCancel(r.Context())
+	now := time.Now().UTC()
+	userEntry := store.MessageEntry{
+		Message: llm.Message{
+			Role:    llm.RoleUser,
+			Content: req.Message,
+		},
+		Timestamp: now,
+	}
 
 	sess.mu.Lock()
 	if sess.running {
@@ -265,14 +695,31 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	sess.running = true
 	sess.cancel = cancel
-	history := make([]llm.Message, len(sess.Messages)+1)
-	copy(history, sess.Messages)
-	history[len(sess.Messages)] = llm.Message{
-		Role:    llm.RoleUser,
-		Content: req.Message,
+	sess.Entries = append(sess.Entries, userEntry)
+	sess.MessageCount = len(sess.Entries)
+	sess.UpdatedAt = now
+	titleUpdated := false
+	if sess.Title == "" {
+		sess.Title = deriveSessionTitle(req.Message)
+		titleUpdated = true
 	}
-	sess.Messages = history
+	metaSnapshot := sess.metaLocked()
+	history := make([]llm.Message, len(sess.Entries))
+	for i, e := range sess.Entries {
+		history[i] = e.Message
+	}
 	sess.mu.Unlock()
+
+	if s.cfg.Store != nil {
+		if err := s.cfg.Store.AppendMessages(sess.ID, userEntry); err != nil {
+			log.Printf("warning: failed to persist user message for %s: %v", sess.ID, err)
+		}
+		if titleUpdated {
+			if err := s.cfg.Store.UpdateSessionMeta(sess.ID, metaSnapshot); err != nil {
+				log.Printf("warning: failed to persist session title for %s: %v", sess.ID, err)
+			}
+		}
+	}
 
 	defer func() {
 		cancel()
@@ -281,6 +728,39 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		sess.cancel = nil
 		sess.mu.Unlock()
 	}()
+
+	runOpts.OnStepMessages = func(recs []agent.MessageRecord) {
+		if len(recs) == 0 {
+			return
+		}
+		entries := make([]store.MessageEntry, len(recs))
+		lastTS := time.Now().UTC()
+		for i, rec := range recs {
+			ts := rec.Timestamp
+			if ts.IsZero() {
+				ts = lastTS
+			} else {
+				lastTS = ts
+			}
+			entries[i] = store.MessageEntry{
+				Message:    rec.Message,
+				IsError:    rec.IsError,
+				DurationMs: rec.DurationMs,
+				Timestamp:  ts,
+			}
+		}
+		sess.mu.Lock()
+		sess.Entries = append(sess.Entries, entries...)
+		sess.MessageCount = len(sess.Entries)
+		sess.UpdatedAt = lastTS
+		sess.mu.Unlock()
+
+		if s.cfg.Store != nil {
+			if err := s.cfg.Store.AppendMessages(sess.ID, entries...); err != nil {
+				log.Printf("warning: failed to persist step messages for %s: %v", sess.ID, err)
+			}
+		}
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -300,11 +780,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeMu.Unlock()
 	}
 
-	updated, _ := s.cfg.Agent.Run(runCtx, history, onEvent)
-
-	sess.mu.Lock()
-	sess.Messages = updated
-	sess.mu.Unlock()
+	_, _ = s.cfg.Agent.RunWithOptions(runCtx, history, runOpts, onEvent)
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
@@ -323,6 +799,27 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		cancel()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": running})
+}
+
+func (s *Session) metaLocked() store.SessionMeta {
+	return store.SessionMeta{
+		ID:           s.ID,
+		Title:        s.Title,
+		Workdir:      s.Workdir,
+		Model:        s.Model,
+		CreatedAt:    s.CreatedAt,
+		UpdatedAt:    s.UpdatedAt,
+		MessageCount: s.MessageCount,
+	}
+}
+
+func deriveSessionTitle(message string) string {
+	single := strings.Join(strings.Fields(message), " ")
+	runes := []rune(single)
+	if len(runes) > maxSessionTitleRunes {
+		return string(runes[:maxSessionTitleRunes]) + "..."
+	}
+	return single
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

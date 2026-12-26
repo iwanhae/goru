@@ -1,9 +1,58 @@
+export interface ModelOption {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+  discovered?: boolean;
+}
+
 export interface Config {
   model: string;
+  default_model?: string;
   base_url: string;
   workdir: string;
+  home_dir?: string;
   tools: string[];
   max_steps: number;
+  models?: ModelOption[];
+}
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  workdir?: string;
+  model?: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+}
+
+export interface StoredToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export interface StoredMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content?: string;
+  reasoning?: string;
+  tool_calls?: StoredToolCall[];
+  tool_call_id?: string;
+  tool_name?: string;
+  is_error?: boolean;
+  duration_ms?: number;
+  ts?: string;
+}
+
+export interface SessionDetail {
+  id: string;
+  title: string;
+  workdir?: string;
+  model?: string;
+  created_at: string;
+  updated_at: string;
+  messages: StoredMessage[];
 }
 
 export interface AgentEvent {

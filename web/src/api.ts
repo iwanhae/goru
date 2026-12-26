@@ -1,19 +1,66 @@
-import type { AgentEvent, Config } from './types';
+import type { AgentEvent, Config, SessionDetail, SessionSummary } from './types';
 
-export async function fetchConfig(): Promise<Config> {
-  const res = await fetch('/api/config');
+export async function fetchConfig(refresh = false): Promise<Config> {
+  const url = refresh ? '/api/config?refresh=1' : '/api/config';
+  const res = await fetch(url);
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}: failed to load config`);
   }
   return res.json();
 }
 
-export async function createSession(): Promise<{ id: string }> {
-  const res = await fetch('/api/sessions', { method: 'POST' });
+export async function listSessions(): Promise<SessionSummary[]> {
+  const res = await fetch('/api/sessions');
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: failed to create session`);
+    throw new Error(`HTTP ${res.status}: failed to load sessions`);
   }
   return res.json();
+}
+
+export async function createSession(model?: string): Promise<SessionDetail> {
+  const res = await fetch('/api/sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(model ? { model } : {}),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`HTTP ${res.status}: ${text || 'failed to create session'}`);
+  }
+  return res.json();
+}
+
+export async function getSession(sessionId: string): Promise<SessionDetail> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: failed to load session`);
+  }
+  return res.json();
+}
+
+export async function patchSession(
+  sessionId: string,
+  patch: { title?: string; model?: string },
+): Promise<SessionSummary> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`HTTP ${res.status}: ${text || 'failed to update session'}`);
+  }
+  return res.json();
+}
+
+export async function deleteSession(sessionId: string): Promise<void> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok && res.status !== 404) {
+    throw new Error(`HTTP ${res.status}: failed to delete session`);
+  }
 }
 
 export async function cancelSession(sessionId: string): Promise<void> {

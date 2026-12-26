@@ -58,3 +58,8 @@ type ChatResponse struct {
 type Provider interface {
 	Chat(ctx context.Context, req ChatRequest, onDelta func(StreamDelta)) (ChatResponse, error)
 }
+
+// ModelLister is optionally implemented by providers that expose model discovery.
+type ModelLister interface {
+	ListModels(ctx context.Context) ([]string, error)
+}

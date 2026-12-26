@@ -97,13 +97,59 @@ func buildDefaultSystemPrompt(workdir string, tools []string) string {
 	return b.String()
 }
 
+// MessageRecord captures a persisted conversation message and optional tool metadata.
+type MessageRecord struct {
+	Message    llm.Message
+	IsError    bool
+	DurationMs int64
+	Timestamp  time.Time
+}
+
+// RunOptions allows per-turn overrides and incremental persistence callbacks.
+type RunOptions struct {
+	Provider       llm.Provider
+	Model          string
+	MaxSteps       *int
+	SystemPrompt   *string
+	OnStepMessages func([]MessageRecord)
+}
+
 // Run executes the agent loop starting from history and emits events via onEvent.
 // It returns the updated conversation history (excluding the injected system prompt).
 func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Event)) ([]llm.Message, error) {
+	return a.RunWithOptions(ctx, history, RunOptions{}, onEvent)
+}
+
+// RunWithOptions executes the agent loop with optional per-turn overrides and persistence hooks.
+func (a *Agent) RunWithOptions(ctx context.Context, history []llm.Message, opts RunOptions, onEvent func(Event)) ([]llm.Message, error) {
 	emit := func(ev Event) {
 		if onEvent != nil {
 			onEvent(ev)
 		}
+	}
+
+	provider := opts.Provider
+	if provider == nil {
+		provider = a.provider
+	}
+	model := opts.Model
+	if model == "" {
+		model = a.model
+	}
+	maxSteps := a.maxSteps
+	if opts.MaxSteps != nil {
+		maxSteps = *opts.MaxSteps
+		if maxSteps < 0 {
+			maxSteps = 0
+		}
+	}
+	systemPrompt := a.systemPrompt
+	if opts.SystemPrompt != nil {
+		p := strings.TrimSpace(*opts.SystemPrompt)
+		if p == "" {
+			p = buildDefaultSystemPrompt(a.workdir, a.registry.Names())
+		}
+		systemPrompt = p
 	}
 
 	messages := make([]llm.Message, len(history))
@@ -119,17 +165,17 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 			return messages, err
 		}
 
-		isLastStep := a.maxSteps > 0 && step == a.maxSteps
+		isLastStep := maxSteps > 0 && step == maxSteps
 
 		emit(Event{
 			Type:     EventStepStart,
 			Step:     step,
-			MaxSteps: a.maxSteps,
+			MaxSteps: maxSteps,
 		})
 
 		reqMsgs := make([]llm.Message, 0, len(messages)+2)
-		if a.systemPrompt != "" {
-			reqMsgs = append(reqMsgs, llm.Message{Role: llm.RoleSystem, Content: a.systemPrompt})
+		if systemPrompt != "" {
+			reqMsgs = append(reqMsgs, llm.Message{Role: llm.RoleSystem, Content: systemPrompt})
 		}
 		reqMsgs = append(reqMsgs, messages...)
 		if isLastStep && step > 1 {
@@ -141,8 +187,8 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 			callTools = nil
 		}
 
-		resp, err := a.provider.Chat(ctx, llm.ChatRequest{
-			Model:    a.model,
+		resp, err := provider.Chat(ctx, llm.ChatRequest{
+			Model:    model,
 			Messages: reqMsgs,
 			Tools:    callTools,
 		}, func(d llm.StreamDelta) {
@@ -172,12 +218,24 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 		if isLastStep {
 			assistantMsg.ToolCalls = nil
 			messages = append(messages, assistantMsg)
+			if opts.OnStepMessages != nil {
+				opts.OnStepMessages([]MessageRecord{{
+					Message:   assistantMsg,
+					Timestamp: time.Now().UTC(),
+				}})
+			}
 			emit(Event{Type: EventDone})
 			return messages, nil
 		}
 
 		if len(assistantMsg.ToolCalls) == 0 {
 			messages = append(messages, assistantMsg)
+			if opts.OnStepMessages != nil {
+				opts.OnStepMessages([]MessageRecord{{
+					Message:   assistantMsg,
+					Timestamp: time.Now().UTC(),
+				}})
+			}
 			emit(Event{Type: EventDone})
 			return messages, nil
 		}
@@ -200,6 +258,11 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 		}
 
 		messages = append(messages, assistantMsg)
+		stepRecords := make([]MessageRecord, 0, len(assistantMsg.ToolCalls)+1)
+		stepRecords = append(stepRecords, MessageRecord{
+			Message:   assistantMsg,
+			Timestamp: time.Now().UTC(),
+		})
 
 		for i, tc := range assistantMsg.ToolCalls {
 			if err := ctx.Err(); err != nil {
@@ -245,12 +308,23 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 				DurationMs: durationMs,
 			})
 
-			messages = append(messages, llm.Message{
+			toolMsg := llm.Message{
 				Role:       llm.RoleTool,
 				ToolCallID: callID,
 				ToolName:   tc.Name,
 				Content:    res.Output,
+			}
+			messages = append(messages, toolMsg)
+			stepRecords = append(stepRecords, MessageRecord{
+				Message:    toolMsg,
+				IsError:    res.IsError,
+				DurationMs: durationMs,
+				Timestamp:  time.Now().UTC(),
 			})
+		}
+
+		if opts.OnStepMessages != nil {
+			opts.OnStepMessages(stepRecords)
 		}
 	}
 }

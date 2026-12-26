@@ -6,25 +6,70 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { ArrowDown, ChevronsDownUp, ChevronsUpDown } from 'lucide-react';
-import { cancelSession, createSession, fetchConfig, streamChat } from './api';
+import { ArrowDown, ChevronsDownUp, ChevronsUpDown, PanelLeft, RefreshCw } from 'lucide-react';
+import {
+  cancelSession,
+  createSession,
+  deleteSession,
+  fetchConfig,
+  getSession,
+  listSessions,
+  patchSession,
+  streamChat,
+} from './api';
 import { MarkdownView } from './components/MarkdownView';
+import { SessionSidebar } from './components/SessionSidebar';
 import { StatusBar } from './components/StatusBar';
 import { ThinkingCard } from './components/ThinkingCard';
 import { ToolCard } from './components/ToolCard';
-import type { AgentEvent, Config, RunStatus, TimelineItem } from './types';
+import { messagesToTimeline } from './sessionRestore';
+import type {
+  AgentEvent,
+  Config,
+  RunStatus,
+  SessionSummary,
+  TimelineItem,
+} from './types';
 
 const STICKY_THRESHOLD_PX = 48;
 const MAX_LIVE_TOOL_OUTPUT = 50 * 1024;
+const LAST_SESSION_KEY = 'goru.lastSessionId';
 
 let nextItemSeq = 1;
 function makeId(prefix: string): string {
   return `${prefix}-${nextItemSeq++}`;
 }
 
+function readHashSessionId(): string | null {
+  const m = window.location.hash.match(/^#session=([a-f0-9]+)$/);
+  return m ? m[1] : null;
+}
+
+function persistActiveSessionId(id: string | null) {
+  if (id) {
+    window.history.replaceState(null, '', `#session=${id}`);
+    try {
+      localStorage.setItem(LAST_SESSION_KEY, id);
+    } catch {
+      // Ignore storage quota/access errors.
+    }
+  } else {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    try {
+      localStorage.removeItem(LAST_SESSION_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+}
+
 export default function App() {
   const [config, setConfig] = useState<Config | null>(null);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionModel, setSessionModel] = useState<string>('');
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+  const [refreshingModels, setRefreshingModels] = useState<boolean>(false);
   const [items, setItems] = useState<TimelineItem[]>([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
@@ -47,6 +92,7 @@ export default function App() {
   streamingRef.current = streaming;
 
   const hasToolItems = items.some((it) => it.kind === 'tool');
+  const modelOptions = config?.models ?? [];
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
     const el = chatRef.current;
@@ -74,10 +120,7 @@ export default function App() {
     }
   }, [items, runStatus]);
 
-  const startNewSession = useCallback(async () => {
-    const created = await createSession();
-    setSessionId(created.id);
-    setItems([]);
+  const resetViewRefs = useCallback(() => {
     setRunStatus(null);
     setGlobalExpand({ version: 0, open: false });
     activeThinkingIdRef.current = null;
@@ -85,26 +128,127 @@ export default function App() {
     toolItemIdByCallIdRef.current.clear();
     pinnedRef.current = true;
     setShowJumpToBottom(false);
-    textareaRef.current?.focus();
   }, []);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const list = await listSessions();
+      setSessions(list);
+      return list;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const openSession = useCallback(
+    async (id: string) => {
+      const detail = await getSession(id);
+      setSessionId(detail.id);
+      setSessionModel(detail.model || '');
+      persistActiveSessionId(detail.id);
+      setItems(messagesToTimeline(detail.messages || []));
+      resetViewRefs();
+      textareaRef.current?.focus();
+    },
+    [resetViewRefs],
+  );
+
+  const startNewSession = useCallback(
+    async (preferredModel?: string) => {
+      const created = await createSession(preferredModel);
+      setSessionId(created.id);
+      setSessionModel(created.model || preferredModel || '');
+      persistActiveSessionId(created.id);
+      setItems([]);
+      resetViewRefs();
+      await refreshSessions();
+      textareaRef.current?.focus();
+    },
+    [refreshSessions, resetViewRefs],
+  );
+
+  const handleDeleteSession = useCallback(
+    async (id: string) => {
+      await deleteSession(id);
+      const list = (await refreshSessions()) ?? [];
+      if (sessionIdRef.current === id) {
+        if (list.length > 0) {
+          await openSession(list[0].id);
+        } else {
+          await startNewSession();
+        }
+      }
+    },
+    [openSession, refreshSessions, startNewSession],
+  );
+
+  const handleRefreshModels = useCallback(async () => {
+    setRefreshingModels(true);
+    try {
+      const cfg = await fetchConfig(true);
+      setConfig(cfg);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setItems((prev) => [...prev, { id: makeId('err'), kind: 'error', text: message }]);
+    } finally {
+      setRefreshingModels(false);
+    }
+  }, []);
+
+  const handleModelChange = useCallback(
+    async (nextModel: string) => {
+      setSessionModel(nextModel);
+      const sid = sessionIdRef.current;
+      if (!sid) return;
+      try {
+        await patchSession(sid, { model: nextModel });
+        await refreshSessions();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setItems((prev) => [...prev, { id: makeId('err'), kind: 'error', text: message }]);
+      }
+    },
+    [refreshSessions],
+  );
 
   useEffect(() => {
     (async () => {
+      let loadedCfg: Config | null = null;
       try {
-        const cfg = await fetchConfig();
-        setConfig(cfg);
+        loadedCfg = await fetchConfig();
+        setConfig(loadedCfg);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         setItems([{ id: makeId('err'), kind: 'error', text: message }]);
       }
+
       try {
-        await startNewSession();
+        const list = await listSessions();
+        setSessions(list);
+
+        const hashId = readHashSessionId();
+        let storedId: string | null = null;
+        try {
+          storedId = localStorage.getItem(LAST_SESSION_KEY);
+        } catch {
+          storedId = null;
+        }
+        const preferred =
+          (hashId && list.some((s) => s.id === hashId) ? hashId : null) ||
+          (storedId && list.some((s) => s.id === storedId) ? storedId : null) ||
+          (list.length > 0 ? list[0].id : null);
+
+        if (preferred) {
+          await openSession(preferred);
+        } else {
+          await startNewSession(loadedCfg?.default_model || loadedCfg?.model || undefined);
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         setItems((prev) => [...prev, { id: makeId('err'), kind: 'error', text: message }]);
       }
     })();
-  }, [startNewSession]);
+  }, [openSession, startNewSession]);
 
   const toggleAllTools = useCallback(() => {
     setGlobalExpand((prev) => ({
@@ -318,9 +462,11 @@ export default function App() {
   const sendMessage = async (text: string) => {
     let sid = sessionIdRef.current;
     if (!sid) {
-      const created = await createSession();
+      const created = await createSession(sessionModel || undefined);
       sid = created.id;
       setSessionId(sid);
+      setSessionModel(created.model || sessionModel);
+      persistActiveSessionId(sid);
     }
 
     pinnedRef.current = true;
@@ -344,6 +490,7 @@ export default function App() {
       finalizeActiveStreamBlocks(Date.now());
       setStreaming(false);
       setRunStatus(null);
+      await refreshSessions();
       window.setTimeout(() => textareaRef.current?.focus(), 0);
     }
   };
@@ -373,15 +520,56 @@ export default function App() {
     }
   };
 
+  const activeModelValue = sessionModel || config?.default_model || config?.model || '';
+  const activeModelInOptions = modelOptions.some((m) => m.id === activeModelValue);
+
   return (
     <div className="app">
       <header>
         <div className="brand">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setSidebarOpen((prev) => !prev)}
+            title={sidebarOpen ? 'Hide sessions' : 'Show sessions'}
+          >
+            <PanelLeft size={15} />
+          </button>
           <h1>goru</h1>
           <div className="meta">
             {config ? (
               <>
-                <span className="badge">{config.model || 'default'}</span>
+                <div className="model-picker">
+                  <select
+                    value={activeModelValue}
+                    disabled={streaming || (modelOptions.length === 0 && !activeModelValue)}
+                    onChange={(e) => void handleModelChange(e.target.value)}
+                    title="Select model for this session"
+                  >
+                    {modelOptions.length === 0 && (
+                      <option value={activeModelValue}>
+                        {activeModelValue || 'No models found'}
+                      </option>
+                    )}
+                    {activeModelValue && !activeModelInOptions && modelOptions.length > 0 && (
+                      <option value={activeModelValue}>{activeModelValue}</option>
+                    )}
+                    {modelOptions.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="icon-btn model-refresh-btn"
+                    onClick={() => void handleRefreshModels()}
+                    disabled={refreshingModels || streaming}
+                    title="Refresh models (/v1/models & config.json)"
+                  >
+                    <RefreshCw size={13} className={refreshingModels ? 'spin' : undefined} />
+                  </button>
+                </div>
                 {config.workdir && <span className="badge">{config.workdir}</span>}
                 {(config.tools || []).map((t) => (
                   <span key={t} className="badge tool">
@@ -407,7 +595,7 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => void startNewSession()}
+            onClick={() => void startNewSession(config?.default_model || config?.model || undefined)}
             disabled={streaming}
           >
             New Session
@@ -415,88 +603,102 @@ export default function App() {
         </div>
       </header>
 
-      <div className="chat-wrap">
-        <main ref={chatRef} onScroll={handleScroll}>
-          {items.length === 0 ? (
-            <div className="empty">
-              Local AI agent harness ready.
-              <br />
-              Tools execute automatically without approval prompts.
-            </div>
-          ) : (
-            items.map((item) => {
-              switch (item.kind) {
-                case 'user':
-                  return (
-                    <div key={item.id} className="msg user">
-                      {item.text}
-                    </div>
-                  );
-                case 'thinking':
-                  return <ThinkingCard key={item.id} item={item} />;
-                case 'assistant':
-                  return (
-                    <div
-                      key={item.id}
-                      className={`msg assistant${item.streaming ? ' streaming' : ''}`}
-                    >
-                      <MarkdownView content={item.text} />
-                    </div>
-                  );
-                case 'tool':
-                  return <ToolCard key={item.id} item={item} globalExpand={globalExpand} />;
-                case 'error':
-                  return (
-                    <div key={item.id} className="msg error">
-                      {item.text}
-                    </div>
-                  );
-              }
-            })
-          )}
-        </main>
+      <div className="workspace">
+        <SessionSidebar
+          open={sidebarOpen}
+          sessions={sessions}
+          activeId={sessionId}
+          disabled={streaming}
+          onSelect={(id) => void openSession(id)}
+          onCreate={() => void startNewSession(config?.default_model || config?.model || undefined)}
+          onDelete={(id) => void handleDeleteSession(id)}
+        />
 
-        {showJumpToBottom && (
-          <button
-            type="button"
-            className="jump-latest-btn"
-            onClick={() => scrollToBottom('smooth')}
-          >
-            <ArrowDown size={14} />
-            <span>Latest</span>
-          </button>
-        )}
-      </div>
+        <div className="main-column">
+          <div className="chat-wrap">
+            <main ref={chatRef} onScroll={handleScroll}>
+              {items.length === 0 ? (
+                <div className="empty">
+                  Local AI agent harness ready.
+                  <br />
+                  Tools execute automatically without approval prompts.
+                </div>
+              ) : (
+                items.map((item) => {
+                  switch (item.kind) {
+                    case 'user':
+                      return (
+                        <div key={item.id} className="msg user">
+                          {item.text}
+                        </div>
+                      );
+                    case 'thinking':
+                      return <ThinkingCard key={item.id} item={item} />;
+                    case 'assistant':
+                      return (
+                        <div
+                          key={item.id}
+                          className={`msg assistant${item.streaming ? ' streaming' : ''}`}
+                        >
+                          <MarkdownView content={item.text} />
+                        </div>
+                      );
+                    case 'tool':
+                      return <ToolCard key={item.id} item={item} globalExpand={globalExpand} />;
+                    case 'error':
+                      return (
+                        <div key={item.id} className="msg error">
+                          {item.text}
+                        </div>
+                      );
+                  }
+                })
+              )}
+            </main>
 
-      <footer>
-        <div className="footer-inner">
-          {runStatus && <StatusBar status={runStatus} />}
-          <form className="composer" onSubmit={handleSubmit}>
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={input}
-              disabled={streaming}
-              placeholder="Ask goru to inspect, edit, or run something... (Enter to send, Shift+Enter for newline)"
-              onChange={(e) => {
-                setInput(e.target.value);
-                e.target.style.height = 'auto';
-                e.target.style.height = `${Math.min(e.target.scrollHeight, 180)}px`;
-              }}
-              onKeyDown={handleInputKeyDown}
-            />
-            {streaming ? (
-              <button type="button" className="danger" onClick={() => void handleCancel()}>
-                Stop
-              </button>
-            ) : (
-              <button type="submit" className="primary">
-                Send
+            {showJumpToBottom && (
+              <button
+                type="button"
+                className="jump-latest-btn"
+                onClick={() => scrollToBottom('smooth')}
+              >
+                <ArrowDown size={14} />
+                <span>Latest</span>
               </button>
             )}
-          </form>
+          </div>
+
+          <footer>
+            <div className="footer-inner">
+              {runStatus && <StatusBar status={runStatus} />}
+              <form className="composer" onSubmit={handleSubmit}>
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={input}
+                  disabled={streaming}
+                  placeholder="Ask goru to inspect, edit, or run something... (Enter to send, Shift+Enter for newline)"
+                  onChange={(e) => {
+                    setInput(e.target.value);
+                    e.target.style.height = 'auto';
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 180)}px`;
+                  }}
+                  onKeyDown={handleInputKeyDown}
+                />
+                {streaming ? (
+                  <button type="button" className="danger" onClick={() => void handleCancel()}>
+                    Stop
+                  </button>
+                ) : (
+                  <button type="submit" className="primary">
+                    Send
+                  </button>
+                )}
+              </form>
+            </div>
+          </footer>
         </div>
-      </footer>
+      </div>
     </div>
   );
 }

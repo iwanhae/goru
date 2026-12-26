@@ -513,3 +513,65 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 
 	return ChatResponse{Message: out}, nil
 }
+
+type openAIModelsResponse struct {
+	Data []struct {
+		ID string `json:"id"`
+	} `json:"data"`
+}
+
+// ListModels fetches available model IDs from <BaseURL>/models.
+func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
+	if p.baseURL == "" {
+		return nil, fmt.Errorf("openai provider: base URL is empty")
+	}
+
+	endpoint := p.baseURL + "/models"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("openai provider: create models request: %w", err)
+	}
+	httpReq.Header.Set("Accept", "application/json")
+	if p.apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
+	}
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("openai provider: list models failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if readErr != nil {
+			return nil, fmt.Errorf("openai provider: list models HTTP %d (read body failed: %v)", resp.StatusCode, readErr)
+		}
+		snippet := strings.TrimSpace(string(respBody))
+		if len(snippet) > 512 {
+			snippet = snippet[:512] + "..."
+		}
+		return nil, fmt.Errorf("openai provider: list models HTTP %d: %s", resp.StatusCode, snippet)
+	}
+
+	var parsed openAIModelsResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 10<<20)).Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("openai provider: decode models response: %w", err)
+	}
+
+	seen := make(map[string]struct{}, len(parsed.Data))
+	ids := make([]string, 0, len(parsed.Data))
+	for _, m := range parsed.Data {
+		id := strings.TrimSpace(m.ID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids, nil
+}

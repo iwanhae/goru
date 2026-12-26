@@ -317,3 +317,37 @@ func TestRGToolLongLineTruncation(t *testing.T) {
 		t.Fatalf("expected second match line to be preserved, got:\n%s", res.Output)
 	}
 }
+
+func TestBashSpillToCustomDir(t *testing.T) {
+	dir := t.TempDir()
+	spillDir := t.TempDir()
+	bt := NewBashToolWithOptions(BashOptions{
+		Workdir:  dir,
+		SpillDir: spillDir,
+	})
+
+	cmd := `awk 'BEGIN{for(i=1;i<=2500;i++) printf "line-%04d-0123456789abcdef0123456789\n", i}'`
+	raw, _ := json.Marshal(map[string]any{"command": cmd})
+	res := bt.Execute(context.Background(), raw)
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.Output)
+	}
+
+	const marker = "Full output saved to "
+	idx := strings.Index(res.Output, marker)
+	if idx < 0 {
+		t.Fatalf("expected spill notice in output")
+	}
+	rest := res.Output[idx+len(marker):]
+	endIdx := strings.Index(rest, "]")
+	if endIdx < 0 {
+		t.Fatalf("could not parse spill path from %q", rest)
+	}
+	spillPath := rest[:endIdx]
+	if filepath.Dir(spillPath) != spillDir {
+		t.Fatalf("spill dir = %q, want %q", filepath.Dir(spillPath), spillDir)
+	}
+	if _, err := os.Stat(spillPath); err != nil {
+		t.Fatalf("expected spill file to exist: %v", err)
+	}
+}
