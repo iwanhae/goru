@@ -244,3 +244,46 @@ func TestBashLiveOutputStreaming(t *testing.T) {
 		t.Fatalf("expected first chunk before command exit (firstAt=%v, end=%v)", firstAt.Sub(start), end.Sub(start))
 	}
 }
+
+func TestBashSpillToTempFile(t *testing.T) {
+	dir := t.TempDir()
+	bt := NewBashTool(dir)
+
+	cmd := `awk 'BEGIN{for(i=1;i<=2500;i++) printf "line-%04d-0123456789abcdef0123456789\n", i}'`
+	raw, _ := json.Marshal(map[string]any{"command": cmd})
+	res := bt.Execute(context.Background(), raw)
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.Output)
+	}
+
+	const marker = "Full output saved to "
+	idx := strings.Index(res.Output, marker)
+	if idx < 0 {
+		t.Fatalf("expected spill notice %q in output:\n%s", marker, res.Output[:min(len(res.Output), 200)])
+	}
+	rest := res.Output[idx+len(marker):]
+	endIdx := strings.Index(rest, "]")
+	if endIdx < 0 {
+		t.Fatalf("could not parse spill path from %q", rest)
+	}
+	spillPath := rest[:endIdx]
+	defer os.Remove(spillPath)
+
+	info, err := os.Stat(spillPath)
+	if err != nil {
+		t.Fatalf("stat spill file %s: %v", spillPath, err)
+	}
+	if info.Size() <= 60*1024 {
+		t.Fatalf("expected spill file > 60KB, got %d bytes", info.Size())
+	}
+}
+
+func TestBashUnlimitedTimeoutZero(t *testing.T) {
+	dir := t.TempDir()
+	bt := NewBashTool(dir)
+
+	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"echo zero-ok","timeout":0}`))
+	if res.IsError || !strings.Contains(res.Output, "zero-ok") {
+		t.Fatalf("expected timeout=0 command to succeed, got: %+v", res)
+	}
+}
