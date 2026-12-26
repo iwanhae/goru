@@ -37,6 +37,8 @@ interface SessionSidebarProps {
   theme: SidebarThemeProps;
 }
 
+const NEW_SESSION_TITLE = 'New session';
+
 function clampWidth(w: number): number {
   return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(w)));
 }
@@ -59,16 +61,23 @@ export const SessionSidebar = memo(function SessionSidebar({
 
   const editInputRef = useRef<HTMLInputElement | null>(null);
   const editingIdRef = useRef<string | null>(null);
+  const refocusAfterRenameRef = useRef<string | null>(null);
+  const [titleButtons] = useState(() => new Map<string, HTMLButtonElement>());
   const dragStartRef = useRef<{ x: number; startWidth: number } | null>(null);
   const onWidthChangeRef = useRef(layout.onWidthChange);
   onWidthChangeRef.current = layout.onWidthChange;
 
   useEffect(() => {
-    if (editingId && editInputRef.current) {
-      editInputRef.current.focus();
-      editInputRef.current.select();
+    if (editingId) {
+      editInputRef.current?.focus();
+      editInputRef.current?.select();
+      return;
     }
-  }, [editingId]);
+    const refocusId = refocusAfterRenameRef.current;
+    if (!refocusId) return;
+    refocusAfterRenameRef.current = null;
+    titleButtons.get(refocusId)?.focus();
+  }, [editingId, titleButtons]);
 
   useEffect(() => {
     if (!dragging) return;
@@ -104,18 +113,19 @@ export const SessionSidebar = memo(function SessionSidebar({
     if (sessions.disabled) return;
     editingIdRef.current = sess.id;
     setEditingId(sess.id);
-    setEditingTitle(sess.title || 'New session');
+    setEditingTitle(sess.title || NEW_SESSION_TITLE);
   };
 
-  const endRename = () => {
+  const finishRename = (refocusTitle: boolean) => {
+    refocusAfterRenameRef.current = refocusTitle ? editingIdRef.current : null;
     editingIdRef.current = null;
     setEditingId(null);
   };
 
-  const commitRename = async (sess: SessionSummary) => {
+  const commitRename = async (sess: SessionSummary, refocusTitle: boolean) => {
     if (editingIdRef.current !== sess.id) return;
     const trimmed = editingTitle.trim();
-    endRename();
+    finishRename(refocusTitle);
     if (!trimmed || trimmed === (sess.title || '')) return;
     await sessions.onRename(sess.id, trimmed);
   };
@@ -138,7 +148,7 @@ export const SessionSidebar = memo(function SessionSidebar({
           <span className="sidebar-brand">goru</span>
           <button
             type="button"
-            className="ghost-icon-btn"
+            className="icon-btn ghost-icon-btn"
             onClick={layout.onClose}
             title="Hide sidebar (Ctrl+B)"
             aria-label="Hide sidebar"
@@ -168,7 +178,7 @@ export const SessionSidebar = memo(function SessionSidebar({
             sessions.items.map((sess) => {
               const active = sess.id === sessions.activeId;
               const isEditing = sess.id === editingId;
-              const displayTitle = sess.title || 'New session';
+              const displayTitle = sess.title || NEW_SESSION_TITLE;
               return (
                 <div
                   key={sess.id}
@@ -182,17 +192,17 @@ export const SessionSidebar = memo(function SessionSidebar({
                       value={editingTitle}
                       onChange={(e) => setEditingTitle(e.target.value)}
                       onBlur={() => {
-                        void commitRename(sess);
+                        void commitRename(sess, false);
                       }}
                       onKeyDown={(e) => {
                         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === 'Enter') {
                           e.preventDefault();
-                          void commitRename(sess);
+                          void commitRename(sess, true);
                         } else if (e.key === 'Escape') {
                           e.preventDefault();
                           e.stopPropagation();
-                          endRename();
+                          finishRename(true);
                         }
                       }}
                       aria-label="Rename session"
@@ -200,19 +210,26 @@ export const SessionSidebar = memo(function SessionSidebar({
                   ) : (
                     <>
                       <button
+                        ref={(el) => {
+                          if (el) {
+                            titleButtons.set(sess.id, el);
+                          } else {
+                            titleButtons.delete(sess.id);
+                          }
+                        }}
                         type="button"
                         className="session-title-btn"
                         title={displayTitle}
                         aria-current={active ? 'true' : undefined}
                         disabled={sessions.disabled}
                         onClick={() => {
-                          if (!sessions.disabled && !active) {
+                          if (!active) {
                             sessions.onSelect(sess.id);
                           }
                         }}
                         onDoubleClick={() => beginRename(sess)}
                       >
-                        <span className="session-title">{displayTitle}</span>
+                        <span className="session-title ellipsis">{displayTitle}</span>
                       </button>
                       <div className="session-item-actions">
                         <button
@@ -231,11 +248,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                           title="Delete session"
                           aria-label="Delete session"
                           disabled={sessions.disabled}
-                          onClick={() => {
-                            if (!sessions.disabled) {
-                              sessions.onDelete(sess.id);
-                            }
-                          }}
+                          onClick={() => sessions.onDelete(sess.id)}
                         >
                           <Trash2 size={13} />
                         </button>
@@ -251,7 +264,7 @@ export const SessionSidebar = memo(function SessionSidebar({
         <div className="sidebar-footer">
           {env.workdir && (
             <div className="sidebar-env">
-              <span className="sidebar-workdir" title={env.workdir}>
+              <span className="sidebar-workdir ellipsis" title={env.workdir}>
                 {shortenPath(env.workdir)}
               </span>
               {env.tools.length > 0 && (

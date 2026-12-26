@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Minimize2 } from 'lucide-react';
-import { formatTokensCompact } from '../state/timeline';
+import { DEFAULT_CONTEXT_WINDOW, formatTokensCompact } from '../state/timeline';
+import { usePopoverDismiss } from './usePopoverDismiss';
 
 const CONTEXT_PRESETS = [32000, 64000, 128000, 200000, 1000000];
+const DEFAULT_WINDOW_LABEL = formatTokensCompact(DEFAULT_CONTEXT_WINDOW);
 
 export interface ContextMeterProps {
   tokens: number;
@@ -32,13 +34,7 @@ export function ContextMeterPopover({
   const [ctxInput, setCtxInput] = useState(() => String(context.window));
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const onOpenChangeRef = useRef(onOpenChange);
-  onOpenChangeRef.current = onOpenChange;
-
-  const close = () => {
-    triggerRef.current?.focus();
-    onOpenChange(false);
-  };
+  const close = usePopoverDismiss({ open, anchorRef, triggerRef, onOpenChange });
 
   const saveCustomWindow = () => {
     const n = Number(ctxInput);
@@ -51,32 +47,6 @@ export function ContextMeterPopover({
   useEffect(() => {
     setCtxInput(String(context.window));
   }, [context.window]);
-
-  useEffect(() => {
-    if (!open) return;
-
-    const handleMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (anchorRef.current && !anchorRef.current.contains(target)) {
-        onOpenChangeRef.current(false);
-      }
-    };
-
-    const handleKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        triggerRef.current?.focus();
-        onOpenChangeRef.current(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleMouseDown);
-    document.addEventListener('keydown', handleKeyDown, true);
-    return () => {
-      document.removeEventListener('mousedown', handleMouseDown);
-      document.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [open]);
 
   const pct =
     context.window > 0 && context.tokens > 0
@@ -93,7 +63,7 @@ export function ContextMeterPopover({
         aria-expanded={open}
         title={
           context.isDefault
-            ? 'Using default 128k context window — click to configure or compact'
+            ? `Using default ${DEFAULT_WINDOW_LABEL} context window — click to configure or compact`
             : `Context: ${context.tokens.toLocaleString()} / ${context.window.toLocaleString()} tokens`
         }
         onClick={() => {
@@ -126,7 +96,8 @@ export function ContextMeterPopover({
 
             {context.isDefault && (
               <div className="ctx-popover-warn">
-                Default 128k is active. Set an explicit value for accurate auto-compaction.
+                Default {DEFAULT_WINDOW_LABEL} is active. Set an explicit value for accurate
+                auto-compaction.
               </div>
             )}
 
@@ -151,6 +122,7 @@ export function ContextMeterPopover({
             <div className="ctx-custom-form">
               <input
                 type="number"
+                className="popover-input ctx-custom-input"
                 min={1}
                 step={1}
                 value={ctxInput}

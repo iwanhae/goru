@@ -124,13 +124,6 @@
   right: 24px;
   bottom: 136px;
   z-index: 20;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border-radius: var(--radius-full);
   border: 1px solid var(--border-l1);
   background: var(--surface-elevated);
   color: var(--fg-secondary);

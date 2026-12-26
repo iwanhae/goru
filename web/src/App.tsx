@@ -7,15 +7,19 @@ import { SessionSidebar } from './components/SessionSidebar';
 import { useChatStream } from './hooks/useChatStream';
 import { useTheme } from './hooks/useTheme';
 import { useWorkspace } from './hooks/useWorkspace';
+import { errorMessage } from './state/errors';
 import { readSidebarWidth, writeSidebarWidth } from './state/storage';
+import { isMobileViewport, toggleGlobalExpand } from './state/workspace';
 import type { GlobalExpandState, SessionDetail } from './state/types';
 
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+function runAndReport(action: Promise<unknown>, onError: (message: string) => void): void {
+  void action.catch((err: unknown) => onError(errorMessage(err)));
 }
 
 export default function App() {
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => window.innerWidth > 720);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(
+    () => !isMobileViewport(window.innerWidth),
+  );
   const [sidebarWidth, setSidebarWidth] = useState<number>(readSidebarWidth);
   const [input, setInput] = useState('');
   const [globalExpand, setGlobalExpand] = useState<GlobalExpandState>({
@@ -30,16 +34,19 @@ export default function App() {
   const chat = useChatStream();
   const { appendError, streaming, items, runStatus, contextTokens } = chat;
 
+  const resetConversationView = () => {
+    setGlobalExpand({ version: 0, open: false });
+    setResetScrollKey((k) => k + 1);
+  };
+
   const workspace = useWorkspace({
     onSessionLoaded: (detail: SessionDetail) => {
       chat.loadSession(detail);
-      setGlobalExpand({ version: 0, open: false });
-      setResetScrollKey((k) => k + 1);
+      resetConversationView();
     },
     onSessionReset: () => {
       chat.reset();
-      setGlobalExpand({ version: 0, open: false });
-      setResetScrollKey((k) => k + 1);
+      resetConversationView();
     },
     onError: appendError,
     onMobileCloseSidebar: () => setSidebarOpen(false),
@@ -85,12 +92,7 @@ export default function App() {
     writeSidebarWidth(w);
   }, []);
 
-  const toggleAllTools = useCallback(() => {
-    setGlobalExpand((prev) => ({
-      version: prev.version + 1,
-      open: !prev.open,
-    }));
-  }, []);
+  const toggleAllTools = useCallback(() => setGlobalExpand(toggleGlobalExpand), []);
 
   const keyCancelRef = useRef({ streaming, sessionId, cancel: chat.cancel });
   keyCancelRef.current = { streaming, sessionId, cancel: chat.cancel };
@@ -105,10 +107,7 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
         if (e.code === 'KeyO') {
           e.preventDefault();
-          setGlobalExpand((prev) => ({
-            version: prev.version + 1,
-            open: !prev.open,
-          }));
+          setGlobalExpand(toggleGlobalExpand);
         } else if (e.code === 'KeyB') {
           e.preventDefault();
           setSidebarOpen((prev) => !prev);
@@ -151,16 +150,9 @@ export default function App() {
         items: sessions,
         activeId: sessionId,
         disabled: locked,
-        onSelect: (id: string) => {
-          void openSession(id).catch((err: unknown) => {
-            appendError(errorMessage(err));
-          });
-        },
-        onCreate: () => {
-          void startNewSession(config?.default_model || undefined).catch((err: unknown) => {
-            appendError(errorMessage(err));
-          });
-        },
+        onSelect: (id: string) => runAndReport(openSession(id), appendError),
+        onCreate: () =>
+          runAndReport(startNewSession(config?.default_model || undefined), appendError),
         onRename: renameSession,
         onDelete: (id: string) => void deleteSession(id),
       },
@@ -237,7 +229,7 @@ export default function App() {
         {!sidebarOpen && (
           <button
             type="button"
-            className="ghost-icon-btn sidebar-reopen-btn"
+            className="icon-btn ghost-icon-btn sidebar-reopen-btn"
             onClick={() => setSidebarOpen(true)}
             title="Show sidebar (Ctrl+B)"
             aria-label="Show sidebar"

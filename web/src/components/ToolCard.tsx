@@ -10,6 +10,7 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
+import { LoadingDots } from './LoadingDots';
 import type { GlobalExpandState, ToolItem } from '../state/types';
 
 interface ToolCardProps {
@@ -156,10 +157,11 @@ export const ToolCard = memo(function ToolCard({ item, globalExpand }: ToolCardP
   }, [item.status, item.durationMs]);
 
   const Icon = getToolIcon(item.toolName);
+  const statusModifier = item.status === 'ok' ? '' : ` ${item.status}`;
 
   return (
     <details
-      className={`tool-card${item.status === 'error' ? ' error' : ''}${item.status === 'running' ? ' running' : ''}`}
+      className={`detail-card tool-card${statusModifier}`}
       open={open}
       onToggle={(e) => {
         setOpen((e.currentTarget as HTMLDetailsElement).open);
@@ -169,18 +171,12 @@ export const ToolCard = memo(function ToolCard({ item, globalExpand }: ToolCardP
         <span className="tool-title">
           <ChevronRight size={14} className="chevron" />
           <Icon size={14} className="tool-icon" />
-          <span className="tool-summary-text">{summaryText}</span>
+          <span className="ellipsis">{summaryText}</span>
         </span>
         <span
           className={`tool-status ${item.status === 'ok' ? 'ok' : item.status === 'error' ? 'err' : 'running'}`}
         >
-          {item.status === 'running' && (
-            <span className="loading-dots" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
-          )}
+          {item.status === 'running' && <LoadingDots />}
           <span>{statusText}</span>
         </span>
       </summary>
@@ -200,7 +196,7 @@ export const ToolCard = memo(function ToolCard({ item, globalExpand }: ToolCardP
         </div>
 
         {editDiff && !showRawArgs ? (
-          <div className="diff-view" role="region" aria-label="Edit diff">
+          <div className="code-panel" role="region" aria-label="Edit diff">
             {editDiff.map((line, i) => (
               <div key={i} className={`diff-line ${line.kind}`}>
                 <span className="diff-marker">
@@ -211,7 +207,7 @@ export const ToolCard = memo(function ToolCard({ item, globalExpand }: ToolCardP
             ))}
           </div>
         ) : (
-          <pre className="tool-code">{prettyJSON(item.arguments)}</pre>
+          <pre className="code-panel tool-code">{prettyJSON(item.arguments)}</pre>
         )}
 
         <div className="tool-section-header">
@@ -219,7 +215,7 @@ export const ToolCard = memo(function ToolCard({ item, globalExpand }: ToolCardP
             Output{item.status === 'running' && item.output ? ' (live)' : ''}
           </span>
         </div>
-        <pre className="tool-code">
+        <pre className="code-panel tool-code">
           {item.output
             ? item.output
             : item.status === 'running'

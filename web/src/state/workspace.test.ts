@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_CONTEXT_WINDOW } from './timeline.ts';
-import { createRequestSequence, deriveContextWindow, isSameSessionModel } from './workspace.ts';
+import {
+  MOBILE_BREAKPOINT_PX,
+  createRequestSequence,
+  deriveContextWindow,
+  isMobileViewport,
+  isSameSessionModel,
+  toggleGlobalExpand,
+} from './workspace.ts';
 import type { ModelOption, SessionDetail } from './types.ts';
 
 interface Deferred<T> {
@@ -129,4 +136,22 @@ test('isSameSessionModel requires both the session and the model to match', () =
     isSameSessionModel({ sessionId: null, model: 'm1' }, { sessionId: 's1', model: 'm1' }),
     false,
   );
+});
+
+test('isMobileViewport treats the breakpoint itself and everything narrower as mobile', () => {
+  assert.equal(MOBILE_BREAKPOINT_PX, 720);
+  assert.equal(isMobileViewport(MOBILE_BREAKPOINT_PX), true);
+  assert.equal(isMobileViewport(MOBILE_BREAKPOINT_PX - 1), true);
+  assert.equal(isMobileViewport(0), true);
+  assert.equal(isMobileViewport(MOBILE_BREAKPOINT_PX + 1), false);
+  assert.equal(isMobileViewport(1920), false);
+});
+
+test('toggleGlobalExpand bumps the version, flips the open flag, and never mutates its input', () => {
+  const initial = { version: 0, open: false };
+  const expanded = toggleGlobalExpand(initial);
+  assert.deepEqual(expanded, { version: 1, open: true });
+  assert.deepEqual(initial, { version: 0, open: false });
+  assert.deepEqual(toggleGlobalExpand(expanded), { version: 2, open: false });
+  assert.deepEqual(toggleGlobalExpand({ version: 9, open: true }), { version: 10, open: false });
 });

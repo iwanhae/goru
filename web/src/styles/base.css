@@ -123,20 +123,29 @@ button:disabled {
   animation-delay: 0.32s;
 }
 
-.ghost-icon-btn {
-  position: relative;
+.ellipsis {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 32px;
   height: 32px;
   padding: 0;
-  border: 0;
   border-radius: var(--radius-full);
+  flex-shrink: 0;
+}
+
+.ghost-icon-btn {
+  position: relative;
+  border: 0;
   background: transparent;
   color: var(--fg-secondary);
   transition: background-color 150ms ease, color 150ms ease;
-  flex-shrink: 0;
 }
 
 .ghost-icon-btn:disabled {

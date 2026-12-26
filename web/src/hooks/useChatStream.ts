@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { cancelSession, compactSession, streamChat } from '../api/client';
+import { errorMessage } from '../state/errors';
 import {
   appendCompactionEntry,
   appendErrorMessage,
@@ -89,8 +90,7 @@ export function useChatStream() {
         const entry = await compactSession(sessionId, instructions);
         update((prev) => ({ ...appendCompactionEntry(prev, entry), contextTokens: 0 }));
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        update((prev) => appendErrorMessage(prev, message));
+        update((prev) => appendErrorMessage(prev, errorMessage(err)));
       } finally {
         update((prev) => setRunStatus(finalizeStream(prev, Date.now()), null));
         setStreaming(false);
@@ -121,8 +121,7 @@ export function useChatStream() {
           sid = await ctx.ensureSession();
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        update((prev) => appendErrorMessage(prev, message));
+        update((prev) => appendErrorMessage(prev, errorMessage(err)));
         setStreaming(false);
         return;
       }
@@ -156,8 +155,9 @@ export function useChatStream() {
         if (stream.cancelRequested) {
           update((prev) => finalizeStream(prev, Date.now()));
         } else {
-          const message = err instanceof Error ? err.message : String(err);
-          update((prev) => appendErrorMessage(finalizeStream(prev, Date.now()), message));
+          update((prev) =>
+            appendErrorMessage(finalizeStream(prev, Date.now()), errorMessage(err)),
+          );
         }
       } finally {
         activeStreamRef.current = null;

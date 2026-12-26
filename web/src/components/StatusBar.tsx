@@ -1,4 +1,6 @@
-import { memo, useEffect, useState } from 'react';
+import { memo } from 'react';
+import { LoadingDots } from './LoadingDots';
+import { useTicker } from './useTicker';
 import type { RunStatus } from '../state/types';
 
 interface StatusBarProps {
@@ -6,12 +8,7 @@ interface StatusBarProps {
 }
 
 export const StatusBar = memo(function StatusBar({ status }: StatusBarProps) {
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 100);
-    return () => window.clearInterval(timer);
-  }, []);
+  const now = useTicker(true);
 
   const elapsed = ((now - status.startedAt) / 1000).toFixed(1);
   const stepLabel =
@@ -25,11 +22,7 @@ export const StatusBar = memo(function StatusBar({ status }: StatusBarProps) {
 
   return (
     <div className="status-bar">
-      <span className="loading-dots" aria-hidden="true">
-        <span />
-        <span />
-        <span />
-      </span>
+      <LoadingDots />
       <span className="status-live" role="status" aria-live="polite">
         <span className="status-step">{stepLabel}</span>
         <span className="status-sep">·</span>

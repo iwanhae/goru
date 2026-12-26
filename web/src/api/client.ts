@@ -1,107 +1,115 @@
-import type { AgentEvent, CompactionEntry, Config, SessionDetail, SessionSummary } from '../state/types';
+import type {
+  AgentEvent,
+  CompactionEntry,
+  Config,
+  SessionDetail,
+  SessionSummary,
+} from '../state/types';
 
-export async function fetchConfig(refresh = false): Promise<Config> {
+type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+
+interface RequestOptions {
+  method?: HttpMethod;
+  body?: unknown;
+  signal?: AbortSignal;
+  toleratedStatus?: number;
+}
+
+interface ModelContextWindow {
+  model: string;
+  context_window: number;
+  context_window_default: boolean;
+}
+
+interface SessionPatch {
+  title?: string;
+  model?: string;
+}
+
+async function request(
+  url: string,
+  failure: string,
+  options: RequestOptions = {},
+): Promise<Response> {
+  const { method = 'GET', body, signal, toleratedStatus } = options;
+  const res = await fetch(url, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+  });
+  if (res.ok || res.status === toleratedStatus) return res;
+  const detail = (await res.text()).trim();
+  throw new Error(`HTTP ${res.status}: ${detail || failure}`);
+}
+
+async function requestJson<T>(url: string, failure: string, options?: RequestOptions): Promise<T> {
+  const res = await request(url, failure, options);
+  return res.json() as Promise<T>;
+}
+
+function sessionUrl(sessionId: string, suffix = ''): string {
+  return `/api/sessions/${encodeURIComponent(sessionId)}${suffix}`;
+}
+
+export function fetchConfig(refresh = false): Promise<Config> {
   const url = refresh ? '/api/config?refresh=1' : '/api/config';
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: failed to load config`);
-  }
-  return res.json();
+  return requestJson<Config>(url, 'failed to load config');
 }
 
-export async function listSessions(): Promise<SessionSummary[]> {
-  const res = await fetch('/api/sessions');
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: failed to load sessions`);
-  }
-  return res.json();
+export function listSessions(): Promise<SessionSummary[]> {
+  return requestJson<SessionSummary[]>('/api/sessions', 'failed to load sessions');
 }
 
-export async function createSession(model?: string): Promise<SessionDetail> {
-  const res = await fetch('/api/sessions', {
+export function createSession(model?: string): Promise<SessionDetail> {
+  return requestJson<SessionDetail>('/api/sessions', 'failed to create session', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(model ? { model } : {}),
+    body: model ? { model } : {},
   });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`HTTP ${res.status}: ${text || 'failed to create session'}`);
-  }
-  return res.json();
 }
 
-export async function getSession(sessionId: string): Promise<SessionDetail> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: failed to load session`);
-  }
-  return res.json();
+export function getSession(sessionId: string): Promise<SessionDetail> {
+  return requestJson<SessionDetail>(sessionUrl(sessionId), 'failed to load session');
 }
 
-export async function patchSession(
-  sessionId: string,
-  patch: { title?: string; model?: string },
-): Promise<SessionSummary> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+export function patchSession(sessionId: string, patch: SessionPatch): Promise<SessionSummary> {
+  return requestJson<SessionSummary>(sessionUrl(sessionId), 'failed to update session', {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
+    body: patch,
   });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`HTTP ${res.status}: ${text || 'failed to update session'}`);
-  }
-  return res.json();
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+  await request(sessionUrl(sessionId), 'failed to delete session', {
     method: 'DELETE',
+    toleratedStatus: 404,
   });
-  if (!res.ok && res.status !== 404) {
-    throw new Error(`HTTP ${res.status}: failed to delete session`);
-  }
 }
 
 export async function cancelSession(sessionId: string): Promise<void> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, {
-    method: 'POST',
-  });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: failed to cancel the run`);
-  }
+  await request(sessionUrl(sessionId, '/cancel'), 'failed to cancel the run', { method: 'POST' });
 }
 
-export async function compactSession(
+export function compactSession(
   sessionId: string,
   instructions?: string,
 ): Promise<CompactionEntry> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/compact`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(instructions ? { instructions } : {}),
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`HTTP ${res.status}: ${text || 'failed to compact session'}`);
-  }
-  return res.json();
+  return requestJson<CompactionEntry>(
+    sessionUrl(sessionId, '/compact'),
+    'failed to compact session',
+    { method: 'POST', body: instructions ? { instructions } : {} },
+  );
 }
 
-export async function updateModelContextWindow(
+export function updateModelContextWindow(
   model: string,
   contextWindow: number,
-): Promise<{ model: string; context_window: number; context_window_default: boolean }> {
-  const res = await fetch('/api/config/models', {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, context_window: contextWindow }),
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`HTTP ${res.status}: ${text || 'failed to update model config'}`);
-  }
-  return res.json();
+): Promise<ModelContextWindow> {
+  return requestJson<ModelContextWindow>(
+    '/api/config/models',
+    'failed to update model config',
+    { method: 'PATCH', body: { model, context_window: contextWindow } },
+  );
 }
 
 export async function streamChat(
@@ -110,17 +118,11 @@ export async function streamChat(
   onEvent: (ev: AgentEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/chat`, {
+  const res = await request(sessionUrl(sessionId, '/chat'), 'failed to send the message', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message }),
+    body: { message },
     signal,
   });
-
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
-  }
   if (!res.body) {
     throw new Error('Response body is empty');
   }

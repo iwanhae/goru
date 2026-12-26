@@ -36,13 +36,12 @@ export function extractLatestUsageTokens(
   return 0;
 }
 
-let restoreSeq = 1;
-
 export function messagesToTimeline(
   messages: StoredMessage[],
   compactions: CompactionEntry[] = [],
   now: number = Date.now(),
 ): TimelineItem[] {
+  let restoreSeq = 1;
   const makeRestoreId = (prefix: string): string => `${prefix}-r-${restoreSeq++}`;
   const items: TimelineItem[] = [];
   const toolByCallId = new Map<string, ToolItem>();

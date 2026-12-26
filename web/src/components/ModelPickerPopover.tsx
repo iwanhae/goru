@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, ChevronDown, RefreshCw } from 'lucide-react';
 import { formatTokensCompact } from '../state/timeline';
 import type { DiscoveryError, ModelOption } from '../state/types';
+import { usePopoverDismiss } from './usePopoverDismiss';
 
 export interface ModelPickerProps {
   models: ModelOption[];
@@ -30,39 +31,7 @@ export function ModelPickerPopover({
   const [query, setQuery] = useState('');
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const onOpenChangeRef = useRef(onOpenChange);
-  onOpenChangeRef.current = onOpenChange;
-
-  const close = () => {
-    triggerRef.current?.focus();
-    onOpenChange(false);
-  };
-
-  useEffect(() => {
-    if (!open) return;
-
-    const handleMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (anchorRef.current && !anchorRef.current.contains(target)) {
-        onOpenChangeRef.current(false);
-      }
-    };
-
-    const handleKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        triggerRef.current?.focus();
-        onOpenChangeRef.current(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleMouseDown);
-    document.addEventListener('keydown', handleKeyDown, true);
-    return () => {
-      document.removeEventListener('mousedown', handleMouseDown);
-      document.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [open]);
+  const close = usePopoverDismiss({ open, anchorRef, triggerRef, onOpenChange });
 
   const activeModelOption = useMemo(
     () => model.models.find((m) => m.id === model.activeModel),
@@ -111,7 +80,7 @@ export function ModelPickerPopover({
           onOpenChange(!open);
         }}
       >
-        <span className="composer-pill-label">{activeModelLabel}</span>
+        <span className="ellipsis">{activeModelLabel}</span>
         <ChevronDown size={14} />
       </button>
 
@@ -125,7 +94,7 @@ export function ModelPickerPopover({
             <span>Model</span>
             <button
               type="button"
-              className="ghost-icon-btn sm"
+              className="icon-btn ghost-icon-btn sm"
               disabled={model.refreshing || disabled}
               title="Refresh models (/v1/models & config.json)"
               onClick={model.onRefresh}
@@ -137,7 +106,7 @@ export function ModelPickerPopover({
           {model.models.length > 6 && (
             <input
               type="text"
-              className="popover-search"
+              className="popover-input popover-search"
               placeholder="Filter models..."
               aria-label="Filter models"
               value={query}
@@ -194,8 +163,10 @@ export function ModelPickerPopover({
                         }}
                       >
                         <span className="model-option-main">
-                          <span className="model-option-name">{m.name}</span>
-                          {m.name !== m.id && <span className="model-option-id">{m.id}</span>}
+                          <span className="model-option-name ellipsis">{m.name}</span>
+                          {m.name !== m.id && (
+                            <span className="model-option-id ellipsis">{m.id}</span>
+                          )}
                         </span>
                         {m.context_window && m.context_window > 0 && (
                           <span className="model-option-ctx">

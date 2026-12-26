@@ -63,21 +63,24 @@
   color: var(--fg-secondary);
 }
 
-.popover-search {
-  width: 100%;
+.popover-input {
   height: 32px;
-  margin-bottom: 6px;
   padding: 0 10px;
   border: 1px solid var(--border-l2);
   border-radius: var(--radius-md);
   background: var(--surface-inset);
   color: var(--fg-primary);
-  font-size: 13px;
   outline: none;
 }
 
-.popover-search:focus {
+.popover-input:focus {
   border-color: var(--input-border-focus);
+}
+
+.popover-search {
+  width: 100%;
+  margin-bottom: 6px;
+  font-size: 13px;
 }
 
 .model-popover-list {
@@ -135,9 +138,6 @@
   font-size: 13px;
   font-weight: 525;
   line-height: 18px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .model-option-id {
@@ -145,9 +145,6 @@
   font-size: 11px;
   line-height: 15px;
   color: var(--fg-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .model-option-ctx {
@@ -234,22 +231,11 @@
   align-items: center;
 }
 
-.ctx-custom-form input {
+.ctx-custom-input {
   flex: 1;
   min-width: 0;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-l2);
-  background: var(--surface-inset);
-  color: var(--fg-primary);
   font-family: var(--mono);
   font-size: 12px;
-  outline: none;
-}
-
-.ctx-custom-form input:focus {
-  border-color: var(--input-border-focus);
 }
 
 .ctx-save-btn {

@@ -34,13 +34,13 @@ export interface SessionSummary {
   message_count: number;
 }
 
-export interface StoredToolCall {
+interface StoredToolCall {
   id: string;
   name: string;
   arguments: string;
 }
 
-export interface Usage {
+interface Usage {
   prompt_tokens?: number;
   completion_tokens?: number;
   total_tokens?: number;
@@ -84,38 +84,41 @@ export interface SessionDetail {
   compactions?: CompactionEntry[];
 }
 
-export interface AgentEvent {
-  type:
-    | 'step_start'
-    | 'reasoning_delta'
-    | 'assistant_delta'
-    | 'tool_call'
-    | 'tool_output_delta'
-    | 'tool_result'
-    | 'usage'
-    | 'compaction_start'
-    | 'compaction_end'
-    | 'done'
-    | 'error';
+interface StepFields {
   step?: number;
   max_steps?: number;
-  text?: string;
+}
+
+interface ToolCallFields {
   tool_call_id?: string;
   tool_name?: string;
-  arguments?: string;
-  output?: string;
-  is_error?: boolean;
-  duration_ms?: number;
+}
+
+interface ContextUsageFields {
   usage?: Usage;
   context_tokens?: number;
   context_window?: number;
   context_window_default?: boolean;
-  trigger?: string;
-  compaction?: CompactionEntry;
-  error?: string;
 }
 
-export interface UserItem {
+export type AgentEvent =
+  | ({ type: 'step_start' } & StepFields)
+  | ({ type: 'reasoning_delta' | 'assistant_delta'; text?: string })
+  | ({ type: 'tool_call'; arguments?: string } & ToolCallFields)
+  | ({ type: 'tool_output_delta'; output?: string } & ToolCallFields)
+  | ({
+      type: 'tool_result';
+      output?: string;
+      is_error?: boolean;
+      duration_ms?: number;
+    } & ToolCallFields)
+  | ({ type: 'usage' } & ContextUsageFields)
+  | { type: 'compaction_start' }
+  | { type: 'compaction_end'; compaction?: CompactionEntry }
+  | { type: 'done' }
+  | { type: 'error'; error?: string };
+
+interface UserItem {
   id: string;
   kind: 'user';
   text: string;
@@ -130,7 +133,7 @@ export interface ThinkingItem {
   endedAt?: number;
 }
 
-export interface AssistantItem {
+interface AssistantItem {
   id: string;
   kind: 'assistant';
   text: string;
@@ -159,7 +162,7 @@ export interface CompactionItem {
   modifiedFiles?: string[];
 }
 
-export interface ErrorItem {
+interface ErrorItem {
   id: string;
   kind: 'error';
   text: string;

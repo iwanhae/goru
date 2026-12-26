@@ -1,8 +1,9 @@
-import { isValidElement, memo, useState, type ReactNode } from 'react';
+import { isValidElement, memo, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { Check, Copy } from 'lucide-react';
+import { useCopyFeedback } from './useCopyFeedback';
 
 function extractText(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') {
@@ -31,19 +32,9 @@ interface CodeBlockProps {
 }
 
 function CodeBlock({ children }: CodeBlockProps) {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback();
   const lang = extractLanguage(children);
   const rawText = extractText(children).replace(/\n$/, '');
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(rawText);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      return;
-    }
-  };
 
   return (
     <div className="code-block">
@@ -52,7 +43,7 @@ function CodeBlock({ children }: CodeBlockProps) {
         <button
           type="button"
           className="code-copy-btn"
-          onClick={handleCopy}
+          onClick={() => void copy(rawText)}
           title="Copy code"
         >
           {copied ? <Check size={13} /> : <Copy size={13} />}

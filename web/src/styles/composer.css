@@ -148,12 +148,6 @@
   color: var(--fg-primary);
 }
 
-.composer-pill-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .composer-pill.ctx-pill {
   font-family: var(--mono);
   font-size: 12px;
@@ -169,18 +163,10 @@
 }
 
 .composer-send-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
   border: 0;
-  border-radius: var(--radius-full);
   background: var(--surface-l2-active);
   color: var(--fg-tertiary);
   transition: background-color 150ms ease, color 150ms ease;
-  flex-shrink: 0;
 }
 
 .composer-send-btn:disabled {
@@ -202,18 +188,10 @@
 }
 
 .composer-stop-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
   border: 0;
-  border-radius: var(--radius-full);
   background: var(--fg-primary);
   color: var(--fg-invert);
   transition: opacity 150ms ease;
-  flex-shrink: 0;
 }
 
 .composer-stop-btn:hover {

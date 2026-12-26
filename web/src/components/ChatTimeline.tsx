@@ -119,7 +119,7 @@ export function ChatTimeline({
       {showJumpToBottom && (
         <button
           type="button"
-          className="jump-latest-btn"
+          className="icon-btn jump-latest-btn"
           onClick={() => scrollToBottom('smooth')}
           title="Jump to latest"
           aria-label="Jump to latest"

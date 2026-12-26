@@ -3,20 +3,22 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_CONTEXT_WINDOW,
   INTERRUPTED_TOOL_NOTE,
-  MAX_LIVE_TOOL_OUTPUT,
+  MAX_STREAMED_TOOL_OUTPUT_CHARS,
   appendCompactionEntry,
   appendErrorMessage,
   appendUserMessage,
-  compactionEntryToItem,
   createInitialTimelineState,
   createTimelineFromSession,
-  extractLatestUsageTokens,
   finalizeStream,
   formatTokensCompact,
-  messagesToTimeline,
   reduceAgentEvent,
   setRunStatus,
 } from './timeline.ts';
+import {
+  compactionEntryToItem,
+  extractLatestUsageTokens,
+  messagesToTimeline,
+} from './restore.ts';
 import type { AgentEvent, CompactionEntry, StoredMessage } from './types.ts';
 
 test('createInitialTimelineState and append helpers maintain immutability and monotonic IDs', () => {
@@ -201,7 +203,7 @@ test('finalizeStream keeps captured output when it interrupts a running tool', (
   assert.equal(toolItem.output, `partial output\n${INTERRUPTED_TOOL_NOTE}`);
 });
 
-test('tool_call, tool_output_delta (50KB tail cap + unknown/prototype keys), and tool_result', () => {
+test('tool_call, tool_output_delta (streamed tail cap in chars + unknown/prototype keys), and tool_result', () => {
   let state = createInitialTimelineState();
 
   state = reduceAgentEvent(state, { type: 'tool_call' }, { now: 100, defaultMaxSteps: 4 }).state;
@@ -242,7 +244,7 @@ test('tool_call, tool_output_delta (50KB tail cap + unknown/prototype keys), and
   );
   assert.equal(ignoredEmpty.state, state);
 
-  const chunkA = 'A'.repeat(MAX_LIVE_TOOL_OUTPUT - 10);
+  const chunkA = 'A'.repeat(MAX_STREAMED_TOOL_OUTPUT_CHARS - 10);
   const chunkB = 'B'.repeat(25);
   state = reduceAgentEvent(
     state,
@@ -258,14 +260,14 @@ test('tool_call, tool_output_delta (50KB tail cap + unknown/prototype keys), and
   const streamedTool = state.items[1];
   assert.equal(streamedTool.kind, 'tool');
   if (streamedTool.kind === 'tool') {
-    assert.equal(streamedTool.output.length, MAX_LIVE_TOOL_OUTPUT);
+    assert.equal(streamedTool.output.length, MAX_STREAMED_TOOL_OUTPUT_CHARS);
     assert.equal(
       streamedTool.output,
-      'A'.repeat(MAX_LIVE_TOOL_OUTPUT - 25) + 'B'.repeat(25),
+      'A'.repeat(MAX_STREAMED_TOOL_OUTPUT_CHARS - 25) + 'B'.repeat(25),
     );
   }
 
-  const fullResult = 'R'.repeat(MAX_LIVE_TOOL_OUTPUT + 100);
+  const fullResult = 'R'.repeat(MAX_STREAMED_TOOL_OUTPUT_CHARS + 100);
   state = reduceAgentEvent(
     state,
     {
@@ -282,7 +284,7 @@ test('tool_call, tool_output_delta (50KB tail cap + unknown/prototype keys), and
   assert.equal(completedTool.kind, 'tool');
   if (completedTool.kind === 'tool') {
     assert.equal(completedTool.status, 'ok');
-    assert.equal(completedTool.output.length, MAX_LIVE_TOOL_OUTPUT + 100);
+    assert.equal(completedTool.output.length, MAX_STREAMED_TOOL_OUTPUT_CHARS + 100);
     assert.equal(completedTool.durationMs, 42);
   }
 
@@ -509,10 +511,9 @@ test('messagesToTimeline and createTimelineFromSession restore order, clamping, 
 
   const first = messagesToTimeline(messages, compactions, 9999);
   const second = messagesToTimeline(messages, compactions, 9999);
-  const withoutIds = (items: typeof first) => items.map((it) => ({ ...it, id: '' }));
-  assert.deepEqual(withoutIds(first), withoutIds(second));
-  const firstIds = new Set(first.map((it) => it.id));
-  assert.equal(second.filter((it) => firstIds.has(it.id)).length, 0);
+  assert.deepEqual(first, second);
+  const firstIds = first.map((it) => it.id);
+  assert.equal(new Set(firstIds).size, firstIds.length);
 
   assert.deepEqual(
     first.map((it) => it.kind),
@@ -553,6 +554,16 @@ test('messagesToTimeline and createTimelineFromSession restore order, clamping, 
   assert.equal(new Set(ids).size, ids.length);
   assert.ok(restoredState.items.every((it) => it.id.includes('-r-')));
   assert.ok(afterLive.items.filter((it) => !it.id.includes('-r-')).length > 0);
+
+  assert.deepEqual(createTimelineFromSession(messages, compactions, 9999), restoredState);
+});
+
+test('an agent event type without a reducer case fails loudly instead of returning undefined', () => {
+  const state = createInitialTimelineState();
+  assert.throws(
+    () => reduceAgentEvent(state, { type: 'telemetry' } as unknown as AgentEvent),
+    /Unsupported agent event: {"type":"telemetry"}/,
+  );
 });
 
 test('events applied to a restored timeline ignore stale call ids and keep ids unique', () => {

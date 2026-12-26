@@ -5,6 +5,15 @@ import { ModelPickerPopover, type ModelPickerProps } from './ModelPickerPopover'
 import { StatusBar } from './StatusBar';
 import type { RunStatus } from '../state/types';
 
+const TEXTAREA_MAX_HEIGHT_PX = 240;
+
+type PopoverName = 'model' | 'context';
+
+function sizeTextarea(el: HTMLTextAreaElement): void {
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(el.scrollHeight, TEXTAREA_MAX_HEIGHT_PX)}px`;
+}
+
 export interface ComposerDraftProps {
   input: string;
   onInputChange: (value: string) => void;
@@ -40,10 +49,12 @@ export function Composer({
   disabled,
   runStatus,
 }: ComposerProps) {
-  const [openPopover, setOpenPopover] = useState<'model' | 'context' | null>(null);
+  const [openPopover, setOpenPopover] = useState<PopoverName | null>(null);
 
   const popoverPlacement = variant === 'docked' ? 'above' : 'below';
   const hasInput = draft.input.trim().length > 0;
+  const setPopoverOpen = (name: PopoverName) => (next: boolean) =>
+    setOpenPopover((prev) => (next ? name : prev === name ? null : prev));
 
   const locked = streaming || disabled;
 
@@ -80,8 +91,7 @@ export function Composer({
           placeholder="Ask goru to inspect, edit, or run something..."
           onChange={(e) => {
             draft.onInputChange(e.target.value);
-            e.target.style.height = 'auto';
-            e.target.style.height = `${Math.min(e.target.scrollHeight, 240)}px`;
+            sizeTextarea(e.target);
           }}
           onKeyDown={handleKeyDown}
         />
@@ -90,9 +100,7 @@ export function Composer({
           <div className="composer-toolbar-left">
             <ModelPickerPopover
               open={openPopover === 'model'}
-              onOpenChange={(next) =>
-                setOpenPopover((prev) => (next ? 'model' : prev === 'model' ? null : prev))
-              }
+              onOpenChange={setPopoverOpen('model')}
               placement={popoverPlacement}
               disabled={locked}
               model={model}
@@ -100,9 +108,7 @@ export function Composer({
 
             <ContextMeterPopover
               open={openPopover === 'context'}
-              onOpenChange={(next) =>
-                setOpenPopover((prev) => (next ? 'context' : prev === 'context' ? null : prev))
-              }
+              onOpenChange={setPopoverOpen('context')}
               placement={popoverPlacement}
               streaming={locked}
               context={context}
@@ -113,7 +119,7 @@ export function Composer({
             {tools.hasToolItems && (
               <button
                 type="button"
-                className="ghost-icon-btn"
+                className="icon-btn ghost-icon-btn"
                 onClick={tools.onToggleAll}
                 title={
                   tools.expanded ? 'Collapse all tools (Ctrl+O)' : 'Expand all tools (Ctrl+O)'
@@ -127,7 +133,7 @@ export function Composer({
             {streaming ? (
               <button
                 type="button"
-                className="composer-stop-btn"
+                className="icon-btn composer-stop-btn"
                 onClick={draft.onCancel}
                 title="Stop (Esc)"
                 aria-label="Stop generation"
@@ -137,7 +143,7 @@ export function Composer({
             ) : (
               <button
                 type="submit"
-                className={`composer-send-btn${hasInput ? ' active' : ''}`}
+                className={`icon-btn composer-send-btn${hasInput ? ' active' : ''}`}
                 disabled={!hasInput || disabled}
                 title="Send (Enter)"
                 aria-label="Send message"

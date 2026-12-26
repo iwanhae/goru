@@ -47,12 +47,46 @@
   animation: fade-in 0.18s var(--ease-frame);
 }
 
-details.tool-card {
+.detail-card {
   width: 100%;
   border-radius: var(--radius-lg);
   background: var(--surface-l1);
   border: 1px solid var(--border-l1);
   overflow: hidden;
+}
+
+.detail-card summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 38px;
+  padding: 0 12px;
+  font-size: 13px;
+  user-select: none;
+  transition: background-color 150ms ease;
+}
+
+details.compaction-card summary {
+  color: var(--fg-secondary);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.detail-card summary::-webkit-details-marker {
+  display: none;
+}
+
+.detail-card summary:hover {
+  background: var(--surface-l1-hover);
+}
+
+details.compaction-card summary:hover {
+  color: var(--fg-primary);
+}
+
+details.tool-card {
   transition: border-color 150ms ease;
 }
 
@@ -66,51 +100,6 @@ details.tool-card.error {
 
 details.tool-card.running {
   border-color: color-mix(in srgb, var(--fg-accent) 40%, transparent);
-}
-
-details.compaction-card {
-  width: 100%;
-  border-radius: var(--radius-lg);
-  background: var(--surface-l1);
-  border: 1px solid var(--border-l1);
-  overflow: hidden;
-}
-
-details.tool-card summary,
-details.compaction-card summary {
-  list-style: none;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  height: 38px;
-  padding: 0 12px;
-  font-size: 13px;
-  user-select: none;
-}
-
-details.tool-card summary {
-  transition: background-color 150ms ease;
-}
-
-details.compaction-card summary {
-  color: var(--fg-secondary);
-  transition: background-color 150ms ease, color 150ms ease;
-}
-
-details.tool-card summary::-webkit-details-marker,
-details.compaction-card summary::-webkit-details-marker {
-  display: none;
-}
-
-details.tool-card summary:hover {
-  background: var(--surface-l1-hover);
-}
-
-details.compaction-card summary:hover {
-  background: var(--surface-l1-hover);
-  color: var(--fg-primary);
 }
 
 details[open] > summary .chevron {
@@ -130,12 +119,6 @@ details[open] > summary .chevron {
 .tool-icon {
   flex-shrink: 0;
   color: var(--fg-secondary);
-}
-
-.tool-summary-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .tool-status {
@@ -202,31 +185,23 @@ details[open] > summary .chevron {
   color: var(--fg-primary);
 }
 
+.code-panel {
+  background: var(--surface-inset);
+  border: 1px solid var(--border-l1);
+  border-radius: var(--radius-md);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 360px;
+  overflow: auto;
+}
+
 pre.tool-code {
   margin: 0;
   padding: 10px 12px;
-  background: var(--surface-inset);
-  border: 1px solid var(--border-l1);
-  border-radius: var(--radius-md);
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1.5;
-  overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 360px;
   color: var(--fg-primary);
-}
-
-.diff-view {
-  background: var(--surface-inset);
-  border: 1px solid var(--border-l1);
-  border-radius: var(--radius-md);
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1.5;
-  max-height: 360px;
-  overflow: auto;
 }
 
 .diff-line {

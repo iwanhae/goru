@@ -1,5 +1,15 @@
 import { DEFAULT_CONTEXT_WINDOW } from './timeline.ts';
-import type { ContextWindowUpdate } from './types.ts';
+import type { ContextWindowUpdate, GlobalExpandState } from './types.ts';
+
+export const MOBILE_BREAKPOINT_PX = 720;
+
+export function isMobileViewport(width: number): boolean {
+  return width <= MOBILE_BREAKPOINT_PX;
+}
+
+export function toggleGlobalExpand(state: GlobalExpandState): GlobalExpandState {
+  return { version: state.version + 1, open: !state.open };
+}
 
 export interface RequestSequence {
   next(): number;

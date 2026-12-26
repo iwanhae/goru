@@ -1,28 +1,18 @@
-import { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { useCopyFeedback } from './useCopyFeedback';
 
 interface CopyButtonProps {
   text: string;
 }
 
 export function CopyButton({ text }: CopyButtonProps) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      return;
-    }
-  };
+  const { copied, copy } = useCopyFeedback();
 
   return (
     <button
       type="button"
-      className="ghost-icon-btn sm"
-      onClick={() => void handleCopy()}
+      className="icon-btn ghost-icon-btn sm"
+      onClick={() => void copy(text)}
       title={copied ? 'Copied' : 'Copy'}
       aria-label={copied ? 'Copied' : 'Copy message'}
     >

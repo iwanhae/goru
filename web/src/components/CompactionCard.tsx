@@ -7,12 +7,21 @@ interface CompactionCardProps {
   item: CompactionItem;
 }
 
+const FILE_GROUPS = [
+  { label: 'Modified', files: 'modifiedFiles' },
+  { label: 'Read', files: 'readFiles' },
+] as const;
+
 export function CompactionCard({ item }: CompactionCardProps) {
   const tokenLabel =
     item.tokensBefore > 0 ? `${formatTokensCompact(item.tokensBefore)} tok before` : '';
+  const fileGroups = FILE_GROUPS.flatMap(({ label, files }) => {
+    const paths = item[files];
+    return paths && paths.length > 0 ? [{ label, paths }] : [];
+  });
 
   return (
-    <details className="compaction-card">
+    <details className="detail-card compaction-card">
       <summary>
         <div className="compaction-title">
           <ChevronRight size={14} className="chevron" />
@@ -24,33 +33,20 @@ export function CompactionCard({ item }: CompactionCardProps) {
       </summary>
       <div className="compaction-body">
         <MarkdownView content={item.summary} />
-        {((item.modifiedFiles && item.modifiedFiles.length > 0) ||
-          (item.readFiles && item.readFiles.length > 0)) && (
+        {fileGroups.length > 0 && (
           <div className="compaction-files">
-            {item.modifiedFiles && item.modifiedFiles.length > 0 && (
-              <div className="compaction-file-group">
-                <span className="tool-label">Modified</span>
+            {fileGroups.map(({ label, paths }) => (
+              <div key={label} className="compaction-file-group">
+                <span className="tool-label">{label}</span>
                 <div className="compaction-chips">
-                  {item.modifiedFiles.map((f) => (
-                    <span key={f} className="file-chip">
-                      {f}
+                  {paths.map((path) => (
+                    <span key={path} className="file-chip">
+                      {path}
                     </span>
                   ))}
                 </div>
               </div>
-            )}
-            {item.readFiles && item.readFiles.length > 0 && (
-              <div className="compaction-file-group">
-                <span className="tool-label">Read</span>
-                <div className="compaction-chips">
-                  {item.readFiles.map((f) => (
-                    <span key={f} className="file-chip">
-                      {f}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
+            ))}
           </div>
         )}
       </div>

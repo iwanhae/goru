@@ -16,13 +16,15 @@ import type {
   ToolItem,
 } from './types.ts';
 
-export { compactionEntryToItem, extractLatestUsageTokens, messagesToTimeline };
-
-export const MAX_LIVE_TOOL_OUTPUT = 50 * 1024;
+export const MAX_STREAMED_TOOL_OUTPUT_CHARS = 50 * 1024;
 export const DEFAULT_CONTEXT_WINDOW = 128000;
 
 function allocId(nextSeq: number, prefix: string): [string, number] {
   return [`${prefix}-${nextSeq}`, nextSeq + 1];
+}
+
+function unhandledEvent(event: never): never {
+  throw new Error(`Unsupported agent event: ${JSON.stringify(event)}`);
 }
 
 function getToolItemId(map: Record<string, string>, callId: string): string | undefined {
@@ -267,8 +269,8 @@ export function reduceAgentEvent(
           items: updateToolItem(state.items, itemId, (it) => {
             const combined = it.output + chunk;
             const capped =
-              combined.length > MAX_LIVE_TOOL_OUTPUT
-                ? combined.slice(combined.length - MAX_LIVE_TOOL_OUTPUT)
+              combined.length > MAX_STREAMED_TOOL_OUTPUT_CHARS
+                ? combined.slice(combined.length - MAX_STREAMED_TOOL_OUTPUT_CHARS)
                 : combined;
             return { ...it, output: capped };
           }),
@@ -346,6 +348,9 @@ export function reduceAgentEvent(
 
     case 'done':
       return { state: finalizeStream(state, now) };
+
+    default:
+      return unhandledEvent(event);
   }
 }
 
