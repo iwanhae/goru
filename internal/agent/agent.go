@@ -326,8 +326,11 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 			active := buildActiveMessages()
 			ctxTokens := EstimateContextTokens(systemPrompt, active, lastUsage, lastUsageActiveIdx)
 			if req.ContextWindow > reserve && ctxTokens > req.ContextWindow-reserve {
-				if err := runCompaction("auto", ctxTokens); err != nil && !errors.Is(err, ErrNothingToCompact) {
-					return fail("auto compaction", err)
+				if err := runCompaction("auto", ctxTokens); err != nil {
+					if !errors.Is(err, ErrNothingToCompact) {
+						return fail("auto compaction", err)
+					}
+					emit(Event{Type: EventCompactionEnd, Trigger: "auto"})
 				}
 			}
 		}
@@ -368,7 +371,11 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 				active := buildActiveMessages()
 				tokensBefore := EstimateContextTokens(systemPrompt, active, lastUsage, lastUsageActiveIdx)
 				if cmpErr := runCompaction("overflow", tokensBefore); cmpErr != nil {
-					err = fmt.Errorf("%w; overflow recovery failed: %w", err, cmpErr)
+					if errors.Is(cmpErr, ErrNothingToCompact) {
+						err = fmt.Errorf("%w; overflow recovery found nothing to compact", err)
+					} else {
+						err = fmt.Errorf("%w; overflow recovery failed: %w", err, cmpErr)
+					}
 				} else {
 					continue
 				}
@@ -436,6 +443,11 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 
 		for i, tc := range assistantMsg.ToolCalls {
 			if err := ctx.Err(); err != nil {
+				if req.OnStepMessages != nil {
+					if perr := req.OnStepMessages(stepRecords); perr != nil {
+						return fail("persist step messages", perr)
+					}
+				}
 				emit(Event{Type: EventError, Error: err.Error()})
 				return err
 			}

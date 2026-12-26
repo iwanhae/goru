@@ -976,8 +976,11 @@ func TestRunContinuesWhenAutoCompactionHasNothingToCompact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected the run to proceed without a cut point, got %v", err)
 	}
-	if got, want := strings.Join(eventTypes(events), ","), "step_start,compaction_start,assistant_delta,usage,done"; got != want {
+	if got, want := strings.Join(eventTypes(events), ","), "step_start,compaction_start,compaction_end,assistant_delta,usage,done"; got != want {
 		t.Fatalf("event stream mismatch: got %s want %s", got, want)
+	}
+	if last := events[2]; last.Compaction != nil {
+		t.Fatalf("a skipped compaction must not carry a compaction payload: %+v", last)
 	}
 }
 
