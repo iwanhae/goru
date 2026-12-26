@@ -17,6 +17,29 @@ const (
 	DefaultMaxBytes = 50 * 1024
 )
 
+// OutputCallback receives incremental output chunks emitted while a tool runs.
+type OutputCallback func(chunk string)
+
+type outputCallbackKey struct{}
+
+// WithOutputCallback attaches an OutputCallback to ctx for streaming tool output.
+func WithOutputCallback(ctx context.Context, cb OutputCallback) context.Context {
+	if cb == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, outputCallbackKey{}, cb)
+}
+
+// EmitOutput delivers an incremental output chunk to the callback stored in ctx, if any.
+func EmitOutput(ctx context.Context, chunk string) {
+	if chunk == "" {
+		return
+	}
+	if cb, ok := ctx.Value(outputCallbackKey{}).(OutputCallback); ok && cb != nil {
+		cb(chunk)
+	}
+}
+
 // Result is the output returned by executing a tool.
 type Result struct {
 	Output  string

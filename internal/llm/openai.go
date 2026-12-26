@@ -1,12 +1,14 @@
 package llm
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 )
 
@@ -42,6 +44,7 @@ type openAIChatRequest struct {
 	Model    string          `json:"model"`
 	Messages []openAIMessage `json:"messages"`
 	Tools    []openAITool    `json:"tools,omitempty"`
+	Stream   bool            `json:"stream,omitempty"`
 }
 
 type openAIMessage struct {
@@ -77,9 +80,11 @@ type openAIToolCallFunction struct {
 type openAIChatResponse struct {
 	Choices []struct {
 		Message struct {
-			Role      string           `json:"role"`
-			Content   *string          `json:"content"`
-			ToolCalls []openAIToolCall `json:"tool_calls"`
+			Role             string           `json:"role"`
+			Content          *string          `json:"content"`
+			ReasoningContent *string          `json:"reasoning_content,omitempty"`
+			Reasoning        *string          `json:"reasoning,omitempty"`
+			ToolCalls        []openAIToolCall `json:"tool_calls"`
 		} `json:"message"`
 	} `json:"choices"`
 	Error *struct {
@@ -87,8 +92,30 @@ type openAIChatResponse struct {
 	} `json:"error,omitempty"`
 }
 
-// Chat sends a chat completion request to <BaseURL>/chat/completions.
-func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
+type openAIStreamChunk struct {
+	Choices []struct {
+		Delta struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
+			ToolCalls        []struct {
+				Index    int    `json:"index"`
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"delta"`
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+// Chat sends a streaming chat completion request to <BaseURL>/chat/completions.
+func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func(StreamDelta)) (ChatResponse, error) {
 	if p.baseURL == "" {
 		return ChatResponse{}, fmt.Errorf("openai provider: base URL is empty")
 	}
@@ -135,6 +162,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest) (ChatRespons
 	payload := openAIChatRequest{
 		Model:    req.Model,
 		Messages: msgs,
+		Stream:   true,
 	}
 	if len(req.Tools) > 0 {
 		payload.Tools = make([]openAITool, 0, len(req.Tools))
@@ -161,6 +189,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest) (ChatRespons
 		return ChatResponse{}, fmt.Errorf("openai provider: create request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
 	if p.apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
@@ -171,17 +200,30 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest) (ChatRespons
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
-	if err != nil {
-		return ChatResponse{}, fmt.Errorf("openai provider: read response: %w", err)
-	}
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+		if readErr != nil {
+			return ChatResponse{}, fmt.Errorf("openai provider: HTTP %d (read body failed: %v)", resp.StatusCode, readErr)
+		}
 		snippet := strings.TrimSpace(string(respBody))
 		if len(snippet) > 512 {
 			snippet = snippet[:512] + "..."
 		}
 		return ChatResponse{}, fmt.Errorf("openai provider: HTTP %d: %s", resp.StatusCode, snippet)
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "application/json") {
+		return p.decodeJSONResponse(resp.Body, onDelta)
+	}
+
+	return p.decodeSSEResponse(ctx, resp.Body, onDelta)
+}
+
+func (p *OpenAIProvider) decodeJSONResponse(r io.Reader, onDelta func(StreamDelta)) (ChatResponse, error) {
+	respBody, err := io.ReadAll(io.LimitReader(r, 10<<20))
+	if err != nil {
+		return ChatResponse{}, fmt.Errorf("openai provider: read response: %w", err)
 	}
 
 	var parsed openAIChatResponse
@@ -202,6 +244,17 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest) (ChatRespons
 	if choiceMsg.Content != nil {
 		out.Content = *choiceMsg.Content
 	}
+	if choiceMsg.ReasoningContent != nil && *choiceMsg.ReasoningContent != "" {
+		out.Reasoning = *choiceMsg.ReasoningContent
+	} else if choiceMsg.Reasoning != nil && *choiceMsg.Reasoning != "" {
+		out.Reasoning = *choiceMsg.Reasoning
+	}
+	if onDelta != nil && (out.Content != "" || out.Reasoning != "") {
+		onDelta(StreamDelta{
+			Content:   out.Content,
+			Reasoning: out.Reasoning,
+		})
+	}
 	if len(choiceMsg.ToolCalls) > 0 {
 		out.ToolCalls = make([]ToolCall, 0, len(choiceMsg.ToolCalls))
 		for i, tc := range choiceMsg.ToolCalls {
@@ -216,6 +269,128 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest) (ChatRespons
 			out.ToolCalls = append(out.ToolCalls, ToolCall{
 				ID:        id,
 				Name:      tc.Function.Name,
+				Arguments: args,
+			})
+		}
+	}
+
+	return ChatResponse{Message: out}, nil
+}
+
+func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, r io.Reader, onDelta func(StreamDelta)) (ChatResponse, error) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+
+	type toolCallAcc struct {
+		id   string
+		name string
+		args strings.Builder
+	}
+
+	var contentBuilder strings.Builder
+	var reasoningBuilder strings.Builder
+	toolCalls := make(map[int]*toolCallAcc)
+
+	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			return ChatResponse{}, fmt.Errorf("openai provider: %w", err)
+		}
+
+		line := scanner.Text()
+		if line == "" || !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimPrefix(line, "data:")
+		data = strings.TrimPrefix(data, " ")
+		if strings.TrimSpace(data) == "[DONE]" {
+			break
+		}
+		if strings.TrimSpace(data) == "" {
+			continue
+		}
+
+		var chunk openAIStreamChunk
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return ChatResponse{}, fmt.Errorf("openai provider: decode stream chunk: %w", err)
+		}
+		if chunk.Error != nil && chunk.Error.Message != "" {
+			return ChatResponse{}, fmt.Errorf("openai provider: API error: %s", chunk.Error.Message)
+		}
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+
+		delta := chunk.Choices[0].Delta
+		reasoning := delta.ReasoningContent
+		if reasoning == "" {
+			reasoning = delta.Reasoning
+		}
+		if delta.Content != "" || reasoning != "" {
+			contentBuilder.WriteString(delta.Content)
+			reasoningBuilder.WriteString(reasoning)
+			if onDelta != nil {
+				onDelta(StreamDelta{
+					Content:   delta.Content,
+					Reasoning: reasoning,
+				})
+			}
+		}
+
+		for _, tc := range delta.ToolCalls {
+			acc, ok := toolCalls[tc.Index]
+			if !ok {
+				acc = &toolCallAcc{}
+				toolCalls[tc.Index] = acc
+			}
+			if tc.ID != "" {
+				acc.id = tc.ID
+			}
+			if tc.Function.Name != "" {
+				acc.name += tc.Function.Name
+			}
+			if tc.Function.Arguments != "" {
+				acc.args.WriteString(tc.Function.Arguments)
+			}
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ChatResponse{}, fmt.Errorf("openai provider: %w", ctxErr)
+		}
+		return ChatResponse{}, fmt.Errorf("openai provider: read stream: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return ChatResponse{}, fmt.Errorf("openai provider: %w", err)
+	}
+
+	out := Message{
+		Role:      RoleAssistant,
+		Content:   contentBuilder.String(),
+		Reasoning: reasoningBuilder.String(),
+	}
+
+	if len(toolCalls) > 0 {
+		indices := make([]int, 0, len(toolCalls))
+		for idx := range toolCalls {
+			indices = append(indices, idx)
+		}
+		sort.Ints(indices)
+
+		out.ToolCalls = make([]ToolCall, 0, len(indices))
+		for i, idx := range indices {
+			acc := toolCalls[idx]
+			id := acc.id
+			if id == "" {
+				id = fmt.Sprintf("call_%d", i+1)
+			}
+			args := strings.TrimSpace(acc.args.String())
+			if args == "" {
+				args = "{}"
+			}
+			out.ToolCalls = append(out.ToolCalls, ToolCall{
+				ID:        id,
+				Name:      acc.name,
 				Arguments: args,
 			})
 		}

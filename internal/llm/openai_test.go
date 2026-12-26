@@ -1,0 +1,150 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestOpenAIProviderSSEStream(t *testing.T) {
+	var sawStreamTrue bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if s, ok := req["stream"].(bool); ok && s {
+			sawStreamTrue = true
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		chunks := []string{
+			`{"choices":[{"delta":{"reasoning_content":"Let me "}}]}`,
+			`{"choices":[{"delta":{"reasoning_content":"check."}}]}`,
+			`{"choices":[{"delta":{"content":"Hello "}}]}`,
+			`{"choices":[{"delta":{"content":"world!"}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_abc","type":"function","function":{"name":"bash","arguments":"{\"com"}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"mand\":\"ls\"}"}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_def","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.go\"}"}}]}}]}`,
+		}
+		for _, c := range chunks {
+			fmt.Fprintf(w, "data: %s\n\n", c)
+			flusher.Flush()
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer ts.Close()
+
+	p := NewOpenAIProvider(OpenAIConfig{BaseURL: ts.URL})
+	var gotReasoning, gotContent strings.Builder
+	resp, err := p.Chat(context.Background(), ChatRequest{
+		Model:    "test-model",
+		Messages: []Message{{Role: RoleUser, Content: "hi"}},
+	}, func(d StreamDelta) {
+		gotReasoning.WriteString(d.Reasoning)
+		gotContent.WriteString(d.Content)
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !sawStreamTrue {
+		t.Fatalf("expected request body to include stream=true")
+	}
+	if gotReasoning.String() != "Let me check." || resp.Message.Reasoning != "Let me check." {
+		t.Fatalf("reasoning mismatch: delta=%q msg=%q", gotReasoning.String(), resp.Message.Reasoning)
+	}
+	if gotContent.String() != "Hello world!" || resp.Message.Content != "Hello world!" {
+		t.Fatalf("content mismatch: delta=%q msg=%q", gotContent.String(), resp.Message.Content)
+	}
+	if len(resp.Message.ToolCalls) != 2 {
+		t.Fatalf("expected 2 tool calls, got %+v", resp.Message.ToolCalls)
+	}
+	if resp.Message.ToolCalls[0].ID != "call_abc" || resp.Message.ToolCalls[0].Name != "bash" || resp.Message.ToolCalls[0].Arguments != `{"command":"ls"}` {
+		t.Fatalf("unexpected first tool call: %+v", resp.Message.ToolCalls[0])
+	}
+	if resp.Message.ToolCalls[1].ID != "call_def" || resp.Message.ToolCalls[1].Name != "read" || resp.Message.ToolCalls[1].Arguments != `{"path":"a.go"}` {
+		t.Fatalf("unexpected second tool call: %+v", resp.Message.ToolCalls[1])
+	}
+}
+
+func TestOpenAIProviderReasoningField(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning\":\"thinking...\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer ts.Close()
+
+	p := NewOpenAIProvider(OpenAIConfig{BaseURL: ts.URL})
+	var reasoning, content string
+	resp, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, func(d StreamDelta) {
+		reasoning += d.Reasoning
+		content += d.Content
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if reasoning != "thinking..." || resp.Message.Reasoning != "thinking..." {
+		t.Fatalf("reasoning mismatch: %q / %q", reasoning, resp.Message.Reasoning)
+	}
+	if content != "done" || resp.Message.Content != "done" {
+		t.Fatalf("content mismatch: %q / %q", content, resp.Message.Content)
+	}
+}
+
+func TestOpenAIProviderJSONFallback(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fallback ok","reasoning_content":"why"}}]}`)
+	}))
+	defer ts.Close()
+
+	p := NewOpenAIProvider(OpenAIConfig{BaseURL: ts.URL})
+	var deltas []StreamDelta
+	resp, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, func(d StreamDelta) {
+		deltas = append(deltas, d)
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp.Message.Content != "fallback ok" || resp.Message.Reasoning != "why" {
+		t.Fatalf("unexpected message: %+v", resp.Message)
+	}
+	if len(deltas) != 1 || deltas[0].Content != "fallback ok" || deltas[0].Reasoning != "why" {
+		t.Fatalf("unexpected deltas: %+v", deltas)
+	}
+}
+
+func TestOpenAIProviderStreamCancel(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"part1\"}}]}\n\n")
+		flusher.Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer ts.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	p := NewOpenAIProvider(OpenAIConfig{BaseURL: ts.URL})
+	_, err := p.Chat(ctx, ChatRequest{Model: "m"}, func(d StreamDelta) {
+		if d.Content == "part1" {
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got: %v", err)
+	}
+}

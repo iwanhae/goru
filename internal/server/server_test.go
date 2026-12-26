@@ -19,7 +19,7 @@ type stubProvider struct {
 	calls int
 }
 
-func (p *stubProvider) Chat(_ context.Context, _ llm.ChatRequest) (llm.ChatResponse, error) {
+func (p *stubProvider) Chat(_ context.Context, _ llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
 	p.calls++
 	if p.calls == 1 {
 		return llm.ChatResponse{Message: llm.Message{
@@ -30,6 +30,9 @@ func (p *stubProvider) Chat(_ context.Context, _ llm.ChatRequest) (llm.ChatRespo
 				Arguments: `{"path":"hi.txt","content":"hello sse"}`,
 			}},
 		}}, nil
+	}
+	if onDelta != nil {
+		onDelta(llm.StreamDelta{Content: "all done"})
 	}
 	return llm.ChatResponse{Message: llm.Message{
 		Role:    llm.RoleAssistant,
@@ -125,9 +128,19 @@ func TestServerEndToEndSSE(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	want := "tool_call,tool_result,assistant_text,done"
+	want := "step_start,tool_call,tool_result,step_start,assistant_delta,done"
 	if got := strings.Join(eventTypes, ","); got != want {
 		t.Fatalf("SSE events mismatch:\ngot:  %s\nwant: %s", got, want)
+	}
+
+	// Unknown API path returns 404 rather than SPA index.html.
+	resp, err = http.Get(ts.URL + "/api/does-not-exist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /api/does-not-exist status = %d, want 404", resp.StatusCode)
 	}
 
 	// GET /api/sessions/{id} verifies persisted history.

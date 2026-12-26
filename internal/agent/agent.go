@@ -14,16 +14,21 @@ import (
 const (
 	defaultMaxSteps = 20
 
-	EventAssistantText = "assistant_text"
-	EventToolCall      = "tool_call"
-	EventToolResult    = "tool_result"
-	EventDone          = "done"
-	EventError         = "error"
+	EventStepStart       = "step_start"
+	EventReasoningDelta  = "reasoning_delta"
+	EventAssistantDelta  = "assistant_delta"
+	EventToolCall        = "tool_call"
+	EventToolOutputDelta = "tool_output_delta"
+	EventToolResult      = "tool_result"
+	EventDone            = "done"
+	EventError           = "error"
 )
 
 // Event represents a real-time event emitted during an agent run.
 type Event struct {
 	Type       string `json:"type"`
+	Step       int    `json:"step,omitempty"`
+	MaxSteps   int    `json:"max_steps,omitempty"`
 	Text       string `json:"text,omitempty"`
 	ToolCallID string `json:"tool_call_id,omitempty"`
 	ToolName   string `json:"tool_name,omitempty"`
@@ -111,6 +116,12 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 			return messages, err
 		}
 
+		emit(Event{
+			Type:     EventStepStart,
+			Step:     step + 1,
+			MaxSteps: a.maxSteps,
+		})
+
 		reqMsgs := make([]llm.Message, 0, len(messages)+1)
 		if a.systemPrompt != "" {
 			reqMsgs = append(reqMsgs, llm.Message{Role: llm.RoleSystem, Content: a.systemPrompt})
@@ -121,6 +132,19 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 			Model:    a.model,
 			Messages: reqMsgs,
 			Tools:    specs,
+		}, func(d llm.StreamDelta) {
+			if d.Reasoning != "" {
+				emit(Event{
+					Type: EventReasoningDelta,
+					Text: d.Reasoning,
+				})
+			}
+			if d.Content != "" {
+				emit(Event{
+					Type: EventAssistantDelta,
+					Text: d.Content,
+				})
+			}
 		})
 		if err != nil {
 			emit(Event{Type: EventError, Error: err.Error()})
@@ -132,13 +156,6 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 			assistantMsg.Role = llm.RoleAssistant
 		}
 		messages = append(messages, assistantMsg)
-
-		if assistantMsg.Content != "" {
-			emit(Event{
-				Type: EventAssistantText,
-				Text: assistantMsg.Content,
-			})
-		}
 
 		if len(assistantMsg.ToolCalls) == 0 {
 			emit(Event{Type: EventDone})
@@ -167,8 +184,17 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message, onEvent func(Eve
 				Arguments:  args,
 			})
 
+			toolCtx := tool.WithOutputCallback(ctx, func(chunk string) {
+				emit(Event{
+					Type:       EventToolOutputDelta,
+					ToolCallID: callID,
+					ToolName:   tc.Name,
+					Output:     chunk,
+				})
+			})
+
 			start := time.Now()
-			res := a.registry.Execute(ctx, tc.Name, json.RawMessage(args))
+			res := a.registry.Execute(toolCtx, tc.Name, json.RawMessage(args))
 			durationMs := time.Since(start).Milliseconds()
 
 			emit(Event{

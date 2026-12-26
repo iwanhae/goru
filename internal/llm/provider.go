@@ -23,9 +23,16 @@ type ToolCall struct {
 type Message struct {
 	Role       Role       `json:"role"`
 	Content    string     `json:"content,omitempty"`
+	Reasoning  string     `json:"reasoning,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	ToolName   string     `json:"tool_name,omitempty"`
+}
+
+// StreamDelta represents an incremental chunk received during a streaming chat call.
+type StreamDelta struct {
+	Content   string
+	Reasoning string
 }
 
 // ToolSpec describes a callable tool passed to an LLM provider.
@@ -49,5 +56,5 @@ type ChatResponse struct {
 
 // Provider defines the interface implemented by LLM backends.
 type Provider interface {
-	Chat(ctx context.Context, req ChatRequest) (ChatResponse, error)
+	Chat(ctx context.Context, req ChatRequest, onDelta func(StreamDelta)) (ChatResponse, error)
 }

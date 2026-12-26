@@ -11,13 +11,16 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"goru/internal/llm"
 )
 
 const (
-	defaultBashTimeoutSec = 30
-	maxBashTimeoutSec     = 300
+	defaultBashTimeoutSec  = 30
+	maxBashTimeoutSec      = 300
+	bashFlushInterval      = 100 * time.Millisecond
+	bashFlushThresholdByte = 4096
 )
 
 type bashTool struct {
@@ -55,16 +58,77 @@ type bashArgs struct {
 	Timeout int    `json:"timeout"`
 }
 
-// syncBuffer is a goroutine-safe bytes.Buffer for combined stdout/stderr capture.
+// syncBuffer is a goroutine-safe bytes.Buffer for combined stdout/stderr capture
+// with throttled live output streaming.
 type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	ctx       context.Context
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	pending   []byte
+	lastFlush time.Time
+}
+
+func newSyncBuffer(ctx context.Context) *syncBuffer {
+	return &syncBuffer{
+		ctx:       ctx,
+		lastFlush: time.Now(),
+	}
 }
 
 func (b *syncBuffer) Write(p []byte) (int, error) {
+	var chunk string
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
+	n, err := b.buf.Write(p)
+	b.pending = append(b.pending, p...)
+	if len(b.pending) >= bashFlushThresholdByte || time.Since(b.lastFlush) >= bashFlushInterval {
+		chunk = b.drainPendingLocked(false)
+	}
+	b.mu.Unlock()
+
+	if chunk != "" {
+		EmitOutput(b.ctx, chunk)
+	}
+	return n, err
+}
+
+// drainPendingLocked returns complete UTF-8 bytes from pending (or all bytes if force is true).
+// Must be called with b.mu held.
+func (b *syncBuffer) drainPendingLocked(force bool) string {
+	if len(b.pending) == 0 {
+		return ""
+	}
+	cut := len(b.pending)
+	if !force {
+		for cut > 0 && !utf8.Valid(b.pending[:cut]) {
+			if len(b.pending)-cut >= 3 {
+				cut = len(b.pending)
+				break
+			}
+			cut--
+		}
+		if cut == 0 {
+			return ""
+		}
+	}
+	chunk := string(b.pending[:cut])
+	if cut == len(b.pending) {
+		b.pending = b.pending[:0]
+	} else {
+		remaining := append([]byte(nil), b.pending[cut:]...)
+		b.pending = remaining
+	}
+	b.lastFlush = time.Now()
+	return chunk
+}
+
+// Flush emits any complete buffered output immediately.
+func (b *syncBuffer) Flush(force bool) {
+	b.mu.Lock()
+	chunk := b.drainPendingLocked(force)
+	b.mu.Unlock()
+	if chunk != "" {
+		EmitOutput(b.ctx, chunk)
+	}
 }
 
 func (b *syncBuffer) String() string {
@@ -99,9 +163,9 @@ func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	var buf syncBuffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	buf := newSyncBuffer(ctx)
+	cmd.Stdout = buf
+	cmd.Stderr = buf
 
 	if err := cmd.Start(); err != nil {
 		return Result{Output: fmt.Sprintf("failed to start command: %v", err), IsError: true}
@@ -112,15 +176,26 @@ func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		done <- cmd.Wait()
 	}()
 
+	ticker := time.NewTicker(bashFlushInterval)
+	defer ticker.Stop()
+
 	var waitErr error
 	killed := false
-	select {
-	case waitErr = <-done:
-	case <-cmdCtx.Done():
-		killed = true
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		waitErr = <-done
+loop:
+	for {
+		select {
+		case waitErr = <-done:
+			break loop
+		case <-ticker.C:
+			buf.Flush(false)
+		case <-cmdCtx.Done():
+			killed = true
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			waitErr = <-done
+			break loop
+		}
 	}
+	buf.Flush(true)
 
 	rawOut := buf.String()
 	out, truncated, kept, total := TruncateTail(rawOut, DefaultMaxLines, DefaultMaxBytes)

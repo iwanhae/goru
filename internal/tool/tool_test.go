@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -201,5 +202,45 @@ func TestRGTool(t *testing.T) {
 	res = rt.Execute(context.Background(), json.RawMessage(`{"pattern":"definitely_not_here_xyz"}`))
 	if res.IsError || res.Output != "No matches found" {
 		t.Fatalf("expected non-error No matches found, got: %+v", res)
+	}
+}
+
+func TestBashLiveOutputStreaming(t *testing.T) {
+	dir := t.TempDir()
+	bt := NewBashTool(dir)
+
+	var mu sync.Mutex
+	var firstChunkAt time.Time
+	var combined strings.Builder
+	start := time.Now()
+
+	ctx := WithOutputCallback(context.Background(), func(chunk string) {
+		mu.Lock()
+		if firstChunkAt.IsZero() && strings.Contains(chunk, "first") {
+			firstChunkAt = time.Now()
+		}
+		combined.WriteString(chunk)
+		mu.Unlock()
+	})
+
+	res := bt.Execute(ctx, json.RawMessage(`{"command":"echo first; sleep 0.35; echo second"}`))
+	end := time.Now()
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.Output)
+	}
+
+	mu.Lock()
+	got := combined.String()
+	firstAt := firstChunkAt
+	mu.Unlock()
+
+	if !strings.Contains(got, "first") || !strings.Contains(got, "second") {
+		t.Fatalf("expected streamed output to contain first and second, got %q", got)
+	}
+	if firstAt.IsZero() {
+		t.Fatalf("expected callback to observe 'first' chunk")
+	}
+	if end.Sub(firstAt) < 100*time.Millisecond {
+		t.Fatalf("expected first chunk before command exit (firstAt=%v, end=%v)", firstAt.Sub(start), end.Sub(start))
 	}
 }

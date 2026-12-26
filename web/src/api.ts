@@ -1,0 +1,82 @@
+import type { AgentEvent, Config } from './types';
+
+export async function fetchConfig(): Promise<Config> {
+  const res = await fetch('/api/config');
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: failed to load config`);
+  }
+  return res.json();
+}
+
+export async function createSession(): Promise<{ id: string }> {
+  const res = await fetch('/api/sessions', { method: 'POST' });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: failed to create session`);
+  }
+  return res.json();
+}
+
+export async function cancelSession(sessionId: string): Promise<void> {
+  await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+    method: 'POST',
+  });
+}
+
+export async function streamChat(
+  sessionId: string,
+  message: string,
+  onEvent: (ev: AgentEvent) => void,
+): Promise<void> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+  }
+  if (!res.body) {
+    throw new Error('Response body is empty');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const dispatchBlock = (block: string) => {
+    const dataLines: string[] = [];
+    for (const rawLine of block.split(/\r?\n/)) {
+      if (rawLine.startsWith('data:')) {
+        const val = rawLine.slice(5);
+        dataLines.push(val.startsWith(' ') ? val.slice(1) : val);
+      }
+    }
+    if (dataLines.length === 0) return;
+    const payload = dataLines.join('\n').trim();
+    if (!payload) return;
+    onEvent(JSON.parse(payload) as AgentEvent);
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let sepIndex = buffer.search(/\r?\n\r?\n/);
+    while (sepIndex !== -1) {
+      const sepMatch = buffer.slice(sepIndex).match(/^\r?\n\r?\n/);
+      const sepLen = sepMatch ? sepMatch[0].length : 2;
+      const block = buffer.slice(0, sepIndex);
+      buffer = buffer.slice(sepIndex + sepLen);
+      dispatchBlock(block);
+      sepIndex = buffer.search(/\r?\n\r?\n/);
+    }
+  }
+
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    dispatchBlock(buffer);
+  }
+}

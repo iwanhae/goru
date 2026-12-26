@@ -3,12 +3,15 @@ package server
 import (
 	"context"
 	"crypto/rand"
-	_ "embed"
+	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
+	"path"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,8 +20,8 @@ import (
 	"goru/internal/tool"
 )
 
-//go:embed web/index.html
-var indexHTML []byte
+//go:embed all:web/dist
+var webDist embed.FS
 
 // Config configures the HTTP server metadata exposed via /api/config.
 type Config struct {
@@ -49,18 +52,26 @@ type sessionSummary struct {
 
 // Server exposes REST and SSE endpoints for interacting with the agent.
 type Server struct {
-	cfg      Config
-	mux      *http.ServeMux
-	mu       sync.RWMutex
-	sessions map[string]*Session
+	cfg        Config
+	mux        *http.ServeMux
+	staticFS   fs.FS
+	fileServer http.Handler
+	mu         sync.RWMutex
+	sessions   map[string]*Session
 }
 
 // New creates a configured Server implementing http.Handler.
 func New(cfg Config) *Server {
+	sub, err := fs.Sub(webDist, "web/dist")
+	if err != nil {
+		panic(fmt.Sprintf("embed web/dist: %v", err))
+	}
 	s := &Server{
-		cfg:      cfg,
-		mux:      http.NewServeMux(),
-		sessions: make(map[string]*Session),
+		cfg:        cfg,
+		mux:        http.NewServeMux(),
+		staticFS:   sub,
+		fileServer: http.FileServer(http.FS(sub)),
+		sessions:   make(map[string]*Session),
 	}
 	s.routes()
 	return s
@@ -71,7 +82,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) routes() {
-	s.mux.HandleFunc("GET /", s.handleIndex)
 	s.mux.HandleFunc("GET /api/config", s.handleConfig)
 	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	s.mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
@@ -79,15 +89,37 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
 	s.mux.HandleFunc("POST /api/sessions/{id}/chat", s.handleChat)
 	s.mux.HandleFunc("POST /api/sessions/{id}/cancel", s.handleCancel)
+	s.mux.HandleFunc("GET /", s.handleStatic)
 }
 
-func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
+func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
 		http.NotFound(w, r)
 		return
 	}
+
+	cleaned := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+	if cleaned == "" || cleaned == "." {
+		s.serveIndexHTML(w)
+		return
+	}
+
+	if info, err := fs.Stat(s.staticFS, cleaned); err == nil && !info.IsDir() {
+		s.fileServer.ServeHTTP(w, r)
+		return
+	}
+
+	s.serveIndexHTML(w)
+}
+
+func (s *Server) serveIndexHTML(w http.ResponseWriter) {
+	data, err := fs.ReadFile(s.staticFS, "index.html")
+	if err != nil {
+		http.Error(w, "frontend assets not found", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(indexHTML)
+	_, _ = w.Write(data)
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
