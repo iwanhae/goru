@@ -287,3 +287,33 @@ func TestBashUnlimitedTimeoutZero(t *testing.T) {
 		t.Fatalf("expected timeout=0 command to succeed, got: %+v", res)
 	}
 }
+
+func TestRGToolLongLineTruncation(t *testing.T) {
+	rgPath, err := exec.LookPath("rg")
+	if err != nil {
+		t.Skip("rg not installed on PATH")
+	}
+
+	dir := t.TempDir()
+	// Place Korean multi-byte characters around the 1000-byte boundary to verify UTF-8 safety.
+	longLine := "NEEDLE-" + strings.Repeat("x", 980) + strings.Repeat("가나다", 20) + strings.Repeat("y", 4000)
+	content := longLine + "\nNEEDLE-second\n"
+	if err := os.WriteFile(filepath.Join(dir, "long.txt"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := NewRGTool(dir, rgPath)
+	res := rt.Execute(context.Background(), json.RawMessage(`{"pattern":"NEEDLE"}`))
+	if res.IsError {
+		t.Fatalf("unexpected rg error: %s", res.Output)
+	}
+	if !strings.Contains(res.Output, "[line truncated]") {
+		t.Fatalf("expected [line truncated] marker, got:\n%s", res.Output)
+	}
+	if !utf8.ValidString(res.Output) {
+		t.Fatalf("expected valid UTF-8 output")
+	}
+	if !strings.Contains(res.Output, "NEEDLE-second") {
+		t.Fatalf("expected second match line to be preserved, got:\n%s", res.Output)
+	}
+}

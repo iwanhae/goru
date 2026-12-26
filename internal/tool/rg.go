@@ -16,6 +16,7 @@ import (
 const (
 	defaultRGLimit = 100
 	maxRGLimit     = 1000
+	maxRGLineBytes = 1000
 	rgTimeout      = 30 * time.Second
 )
 
@@ -144,6 +145,14 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	if strings.TrimSpace(output) == "" {
 		return Result{Output: "No matches found"}
 	}
+
+	lines := splitLines(output)
+	for i, line := range lines {
+		if len(line) > maxRGLineBytes {
+			lines[i] = trimPrefixUTF8(line, maxRGLineBytes) + "... [line truncated]"
+		}
+	}
+	output = strings.Join(lines, "\n")
 
 	out, truncated, shown, total := TruncateHead(output, limit, DefaultMaxBytes)
 	if truncated {
