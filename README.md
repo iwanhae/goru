@@ -29,7 +29,7 @@ web/src/
   styles/                # Design tokens plus one stylesheet per UI surface
 ```
 
-Dependencies point strictly downward: `server -> runtime -> agent/store/llm/tool -> llm` on the backend and `state <- api/client.ts <- hooks <- App.tsx` plus `state <- components <- App.tsx` on the frontend (hooks and components are siblings). `tools/gorulint` fails `make lint` on any violation; see `AGENTS.md` for the full guardrail list.
+Dependencies point strictly downward: on the backend `main.go` is the composition root that wires every layer, `server -> runtime -> {agent, store, llm, tool}`, with `agent -> {llm, tool}` and `store`/`tool` importing only `llm`; on the frontend `state <- api/client.ts <- hooks <- App.tsx` plus `state <- components <- App.tsx` (hooks and components are siblings). `tools/gorulint` fails `make lint` on any violation; see `ARCHITECTURE.md` for the layer rules and the full list of quality gates.
 
 ## Built-in Tools
 
@@ -188,7 +188,7 @@ On first run, `config.json` is generated with the following defaults:
 
 ## HTTP / SSE Endpoints
 
-All endpoints are JSON. Request bodies are capped at 1 MiB (`413`), trailing data after the JSON value is rejected (`400`), and the `Content-Type` header is ignored. Errors are `text/plain` with a human-readable reason. goru performs no security-related validation at the HTTP level: it has no CORS, `Origin`, `Host`, or fetch-site checks and sends no security headers, so it must run on a trusted network.
+All endpoints are JSON. Request bodies are capped at 1 MiB (`413`), trailing data after the JSON value is rejected (`400`), and the `Content-Type` header is ignored. Errors are `text/plain` with a human-readable reason. goru performs no security-related validation at the HTTP level: it has no CORS, `Origin`, `Host`, or fetch-site checks and sets no security headers of its own, so it must run on a trusted network.
 
 | Status | Meaning |
 |---|---|
