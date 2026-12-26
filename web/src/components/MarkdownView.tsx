@@ -47,7 +47,7 @@ function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
         <span className="code-lang">{lang || 'text'}</span>
         <button
           type="button"
-          className="copy-btn"
+          className="code-copy-btn"
           onClick={handleCopy}
           title="Copy code"
         >
@@ -72,6 +72,13 @@ export function MarkdownView({ content }: MarkdownViewProps) {
         rehypePlugins={[rehypeHighlight]}
         components={{
           pre: CodeBlock,
+          table: ({ children }) => (
+            <div className="md-table">
+              <div className="md-table-scroll">
+                <table>{children}</table>
+              </div>
+            </div>
+          ),
           a: ({ href, children }) => (
             <a href={href} target="_blank" rel="noopener noreferrer">
               {children}

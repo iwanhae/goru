@@ -4,8 +4,35 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>goru</title>
-    <script type="module" crossorigin src="/assets/index-YgjZeJf2.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-BKrNiP6d.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400..700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        var mode = 'system';
+        try {
+          var saved = localStorage.getItem('goru.theme');
+          if (saved === 'light' || saved === 'dark' || saved === 'system') {
+            mode = saved;
+          }
+        } catch (e) {}
+        var resolved =
+          mode === 'system'
+            ? window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light'
+            : mode;
+        var root = document.documentElement;
+        root.classList.remove('dark', 'light');
+        root.classList.add(resolved);
+        root.style.colorScheme = resolved;
+      })();
+    </script>
+    <script type="module" crossorigin src="/assets/index-x66BZcVY.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-DzubGK6f.css">
   </head>
   <body>
     <div id="root"></div>

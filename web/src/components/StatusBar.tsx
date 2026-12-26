@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Loader2 } from 'lucide-react';
 import type { RunStatus } from '../types';
 
 interface StatusBarProps {
@@ -15,17 +14,22 @@ export function StatusBar({ status }: StatusBarProps) {
   }, []);
 
   const elapsed = ((now - status.startedAt) / 1000).toFixed(1);
-  const stepLabel = status.maxSteps > 0 ? `Step ${status.step}/${status.maxSteps}` : `Step ${status.step}`;
+  const stepLabel =
+    status.maxSteps > 0 ? `Step ${status.step}/${status.maxSteps}` : `Step ${status.step}`;
   const phaseLabel =
     status.phase === 'compact'
-      ? 'Compacting context...'
+      ? 'Compacting context'
       : status.phase === 'tool' && status.toolName
-        ? `Running ${status.toolName}...`
-        : 'Calling model...';
+        ? `Running ${status.toolName}`
+        : 'Thinking';
 
   return (
     <div className="status-bar" role="status" aria-live="polite">
-      <Loader2 size={13} className="spin" />
+      <span className="loading-dots" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
       <span className="status-step">{stepLabel}</span>
       <span className="status-sep">·</span>
       <span className="status-phase">{phaseLabel}</span>

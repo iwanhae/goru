@@ -19,8 +19,8 @@ export function CompactionCard({ item }: CompactionCardProps) {
     <details className="compaction-card">
       <summary>
         <div className="compaction-title">
-          <ChevronRight size={13} className="chevron" />
-          <Minimize2 size={13} className="compaction-icon" />
+          <ChevronRight size={14} className="chevron" />
+          <Minimize2 size={13} />
           <span>Context compacted</span>
           <span className="compaction-badge">{item.trigger}</span>
         </div>
@@ -36,7 +36,9 @@ export function CompactionCard({ item }: CompactionCardProps) {
                 <span className="tool-label">Modified</span>
                 <div className="compaction-chips">
                   {item.modifiedFiles.map((f) => (
-                    <span key={f} className="badge">{f}</span>
+                    <span key={f} className="file-chip">
+                      {f}
+                    </span>
                   ))}
                 </div>
               </div>
@@ -46,7 +48,9 @@ export function CompactionCard({ item }: CompactionCardProps) {
                 <span className="tool-label">Read</span>
                 <div className="compaction-chips">
                   {item.readFiles.map((f) => (
-                    <span key={f} className="badge">{f}</span>
+                    <span key={f} className="file-chip">
+                      {f}
+                    </span>
                   ))}
                 </div>
               </div>

@@ -1,11 +1,37 @@
 import { useEffect, useMemo, useState } from 'react';
 import { diffLines } from 'diff';
-import { ChevronRight, Code2, FileDiff, Terminal } from 'lucide-react';
+import {
+  ChevronRight,
+  Code2,
+  FileDiff,
+  FilePlus,
+  FileText,
+  Search,
+  Terminal,
+  Wrench,
+} from 'lucide-react';
 import type { ToolItem } from '../types';
 
 interface ToolCardProps {
   item: ToolItem;
   globalExpand: { version: number; open: boolean };
+}
+
+function getToolIcon(toolName: string) {
+  switch (toolName) {
+    case 'read':
+      return FileText;
+    case 'write':
+      return FilePlus;
+    case 'edit':
+      return FileDiff;
+    case 'bash':
+      return Terminal;
+    case 'rg':
+      return Search;
+    default:
+      return Wrench;
+  }
 }
 
 function parseArgs(raw: string): Record<string, unknown> | null {
@@ -125,10 +151,12 @@ export function ToolCard({ item, globalExpand }: ToolCardProps) {
   }, [item.toolName, parsedArgs]);
 
   const statusText = useMemo(() => {
-    if (item.status === 'running') return 'Running...';
-    const ms = typeof item.durationMs === 'number' ? ` (${item.durationMs}ms)` : '';
+    if (item.status === 'running') return 'Running';
+    const ms = typeof item.durationMs === 'number' ? ` · ${item.durationMs}ms` : '';
     return (item.status === 'error' ? 'Error' : 'Done') + ms;
   }, [item.status, item.durationMs]);
+
+  const Icon = getToolIcon(item.toolName);
 
   return (
     <details
@@ -141,18 +169,25 @@ export function ToolCard({ item, globalExpand }: ToolCardProps) {
       <summary>
         <span className="tool-title">
           <ChevronRight size={14} className="chevron" />
-          <Terminal size={13} className="tool-icon" />
+          <Icon size={14} className="tool-icon" />
           <span className="tool-summary-text">{summaryText}</span>
         </span>
-        <span className={`tool-status ${item.status === 'ok' ? 'ok' : item.status === 'error' ? 'err' : 'running'}`}>
-          {statusText}
+        <span
+          className={`tool-status ${item.status === 'ok' ? 'ok' : item.status === 'error' ? 'err' : 'running'}`}
+        >
+          {item.status === 'running' && (
+            <span className="loading-dots" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+          )}
+          <span>{statusText}</span>
         </span>
       </summary>
       <div className="tool-body">
         <div className="tool-section-header">
-          <span className="tool-label">
-            {editDiff && !showRawArgs ? 'Diff' : 'Arguments'}
-          </span>
+          <span className="tool-label">{editDiff && !showRawArgs ? 'Diff' : 'Arguments'}</span>
           {editDiff && (
             <button
               type="button"
@@ -177,7 +212,7 @@ export function ToolCard({ item, globalExpand }: ToolCardProps) {
             ))}
           </div>
         ) : (
-          <pre className="code">{prettyJSON(item.arguments)}</pre>
+          <pre className="tool-code">{prettyJSON(item.arguments)}</pre>
         )}
 
         <div className="tool-section-header">
@@ -185,7 +220,7 @@ export function ToolCard({ item, globalExpand }: ToolCardProps) {
             Output{item.status === 'running' && item.output ? ' (live)' : ''}
           </span>
         </div>
-        <pre className="code">
+        <pre className="tool-code">
           {item.output
             ? item.output
             : item.status === 'running'

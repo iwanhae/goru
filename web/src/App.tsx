@@ -1,20 +1,5 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent,
-} from 'react';
-import {
-  AlertTriangle,
-  ArrowDown,
-  ChevronsDownUp,
-  ChevronsUpDown,
-  Minimize2,
-  PanelLeft,
-  RefreshCw,
-} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowDown, Check, Copy, PanelLeft } from 'lucide-react';
 import {
   cancelSession,
   compactSession,
@@ -28,9 +13,10 @@ import {
   updateModelContextWindow,
 } from './api';
 import { CompactionCard } from './components/CompactionCard';
+import { Composer } from './components/Composer';
+import { EmptyState } from './components/EmptyState';
 import { MarkdownView } from './components/MarkdownView';
-import { SessionSidebar } from './components/SessionSidebar';
-import { StatusBar } from './components/StatusBar';
+import { SessionSidebar, type ThemeMode } from './components/SessionSidebar';
 import { ThinkingCard } from './components/ThinkingCard';
 import { ToolCard } from './components/ToolCard';
 import {
@@ -49,20 +35,10 @@ import type {
 const STICKY_THRESHOLD_PX = 48;
 const MAX_LIVE_TOOL_OUTPUT = 50 * 1024;
 const LAST_SESSION_KEY = 'goru.lastSessionId';
+const THEME_KEY = 'goru.theme';
+const SIDEBAR_WIDTH_KEY = 'goru.sidebarWidth';
+const DEFAULT_SIDEBAR_WIDTH = 256;
 const DEFAULT_CONTEXT_WINDOW = 128000;
-const CONTEXT_PRESETS = [32000, 64000, 128000, 200000, 1000000];
-
-function formatTokensCompact(n: number): string {
-  if (n >= 1_000_000) {
-    const val = n / 1_000_000;
-    return `${Number.isInteger(val) ? val : val.toFixed(1)}M`;
-  }
-  if (n >= 1000) {
-    const val = n / 1000;
-    return `${Number.isInteger(val) ? val : val.toFixed(1)}k`;
-  }
-  return String(n);
-}
 
 let nextItemSeq = 1;
 function makeId(prefix: string): string {
@@ -92,12 +68,75 @@ function persistActiveSessionId(id: string | null) {
   }
 }
 
+function readInitialThemeMode(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark' || saved === 'system') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  return 'system';
+}
+
+function readInitialSidebarWidth(): number {
+  try {
+    const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(saved) && saved >= 180 && saved <= 400) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  return DEFAULT_SIDEBAR_WIDTH;
+}
+
+function applyResolvedTheme(mode: ThemeMode) {
+  const prefersDark =
+    window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const resolved = mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
+  const root = document.documentElement;
+  root.classList.remove('dark', 'light');
+  root.classList.add(resolved);
+  root.style.colorScheme = resolved;
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard API may be unavailable in non-secure contexts.
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      className="ghost-icon-btn sm"
+      onClick={() => void handleCopy()}
+      title={copied ? 'Copied' : 'Copy'}
+      aria-label={copied ? 'Copied' : 'Copy message'}
+    >
+      {copied ? <Check size={14} /> : <Copy size={14} />}
+    </button>
+  );
+}
+
 export default function App() {
   const [config, setConfig] = useState<Config | null>(null);
+  const [initError, setInitError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionModel, setSessionModel] = useState<string>('');
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => window.innerWidth > 720);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(readInitialSidebarWidth);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(readInitialThemeMode);
   const [refreshingModels, setRefreshingModels] = useState<boolean>(false);
   const [items, setItems] = useState<TimelineItem[]>([]);
   const [input, setInput] = useState('');
@@ -108,8 +147,6 @@ export default function App() {
   const [contextTokens, setContextTokens] = useState<number>(0);
   const [contextWindow, setContextWindow] = useState<number>(DEFAULT_CONTEXT_WINDOW);
   const [contextWindowDefault, setContextWindowDefault] = useState<boolean>(true);
-  const [ctxPopoverOpen, setCtxPopoverOpen] = useState<boolean>(false);
-  const [ctxInput, setCtxInput] = useState<string>(String(DEFAULT_CONTEXT_WINDOW));
   const [savingCtxWindow, setSavingCtxWindow] = useState<boolean>(false);
 
   const chatRef = useRef<HTMLElement | null>(null);
@@ -133,6 +170,45 @@ export default function App() {
 
   const hasToolItems = items.some((it) => it.kind === 'tool');
   const modelOptions = config?.models ?? [];
+
+  let lastAssistantIndex = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].kind === 'assistant') {
+      lastAssistantIndex = i;
+      break;
+    }
+  }
+
+  // Sync theme class with themeMode and system preference.
+  useEffect(() => {
+    applyResolvedTheme(themeMode);
+    try {
+      localStorage.setItem(THEME_KEY, themeMode);
+    } catch {
+      // Ignore storage errors.
+    }
+
+    if (themeMode !== 'system' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => applyResolvedTheme('system');
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [themeMode]);
+
+  const handleCycleTheme = useCallback(() => {
+    setThemeMode((prev) =>
+      prev === 'system' ? 'light' : prev === 'light' ? 'dark' : 'system',
+    );
+  }, []);
+
+  const handleSidebarWidthChange = useCallback((w: number) => {
+    setSidebarWidth(w);
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(w));
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
     const el = chatRef.current;
@@ -191,14 +267,16 @@ export default function App() {
       setContextTokens(extractLatestUsageTokens(msgs));
       if (typeof detail.context_window === 'number' && detail.context_window > 0) {
         setContextWindow(detail.context_window);
-        setCtxInput(String(detail.context_window));
         setContextWindowDefault(Boolean(detail.context_window_default));
       } else {
         setContextWindow(DEFAULT_CONTEXT_WINDOW);
-        setCtxInput(String(DEFAULT_CONTEXT_WINDOW));
         setContextWindowDefault(true);
       }
+      setInitError(null);
       resetViewRefs();
+      if (window.innerWidth <= 720) {
+        setSidebarOpen(false);
+      }
       textareaRef.current?.focus();
     },
     [resetViewRefs],
@@ -214,15 +292,30 @@ export default function App() {
       setItems([]);
       setContextTokens(0);
       const opt = configRef.current?.models?.find((m) => m.id === nextModel);
-      const win = opt?.context_window || DEFAULT_CONTEXT_WINDOW;
-      setContextWindow(win);
-      setCtxInput(String(win));
+      setContextWindow(opt?.context_window || DEFAULT_CONTEXT_WINDOW);
       setContextWindowDefault(opt ? Boolean(opt.context_window_default) : true);
+      setInitError(null);
       resetViewRefs();
       await refreshSessions();
+      if (window.innerWidth <= 720) {
+        setSidebarOpen(false);
+      }
       textareaRef.current?.focus();
     },
     [refreshSessions, resetViewRefs],
+  );
+
+  const handleRenameSession = useCallback(
+    async (id: string, title: string) => {
+      try {
+        await patchSession(id, { title });
+        await refreshSessions();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setItems((prev) => [...prev, { id: makeId('err'), kind: 'error', text: message }]);
+      }
+    },
+    [refreshSessions],
   );
 
   const handleDeleteSession = useCallback(
@@ -257,9 +350,7 @@ export default function App() {
     async (nextModel: string) => {
       setSessionModel(nextModel);
       const opt = configRef.current?.models?.find((m) => m.id === nextModel);
-      const win = opt?.context_window || DEFAULT_CONTEXT_WINDOW;
-      setContextWindow(win);
-      setCtxInput(String(win));
+      setContextWindow(opt?.context_window || DEFAULT_CONTEXT_WINDOW);
       setContextWindowDefault(opt ? Boolean(opt.context_window_default) : true);
       const sid = sessionIdRef.current;
       if (!sid) return;
@@ -287,7 +378,7 @@ export default function App() {
         setConfig(loadedCfg);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        setItems([{ id: makeId('err'), kind: 'error', text: message }]);
+        setInitError(message);
       }
 
       try {
@@ -309,11 +400,13 @@ export default function App() {
         if (preferred) {
           await openSessionRef.current(preferred);
         } else {
-          await startNewSessionRef.current(loadedCfg?.default_model || loadedCfg?.model || undefined);
+          await startNewSessionRef.current(
+            loadedCfg?.default_model || loadedCfg?.model || undefined,
+          );
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        setItems((prev) => [...prev, { id: makeId('err'), kind: 'error', text: message }]);
+        setInitError(message);
       }
     })();
   }, []);
@@ -347,12 +440,18 @@ export default function App() {
         }
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'o') {
-        e.preventDefault();
-        setGlobalExpand((prev) => ({
-          version: prev.version + 1,
-          open: !prev.open,
-        }));
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'o') {
+          e.preventDefault();
+          setGlobalExpand((prev) => ({
+            version: prev.version + 1,
+            open: !prev.open,
+          }));
+        } else if (key === 'b') {
+          e.preventDefault();
+          setSidebarOpen((prev) => !prev);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -604,11 +703,9 @@ export default function App() {
       try {
         const updated = await updateModelContextWindow(modelKey, Math.round(value));
         setContextWindow(updated.context_window);
-        setCtxInput(String(updated.context_window));
         setContextWindowDefault(updated.context_window_default);
         const refreshed = await fetchConfig();
         setConfig(refreshed);
-        setCtxPopoverOpen(false);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         setItems((prev) => [...prev, { id: makeId('err'), kind: 'error', text: message }]);
@@ -661,8 +758,7 @@ export default function App() {
     }
   };
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = () => {
     if (streaming) return;
     const text = input.trim();
     if (!text) return;
@@ -673,293 +769,144 @@ export default function App() {
     void sendMessage(text);
   };
 
-  const handleInputKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      if (!streaming) {
-        const text = input.trim();
-        if (!text) return;
-        setInput('');
-        e.currentTarget.style.height = 'auto';
-        void sendMessage(text);
-      }
-    }
-  };
-
   const activeModelValue = sessionModel || config?.default_model || config?.model || '';
-  const activeModelInOptions = modelOptions.some((m) => m.id === activeModelValue);
+
+  const composerSharedProps = {
+    input,
+    onInputChange: setInput,
+    onSubmit: handleSubmit,
+    onCancel: () => void handleCancel(),
+    streaming,
+    textareaRef,
+    models: modelOptions,
+    activeModel: activeModelValue,
+    refreshingModels,
+    onModelChange: (id: string) => void handleModelChange(id),
+    onRefreshModels: () => void handleRefreshModels(),
+    contextTokens,
+    contextWindow,
+    contextWindowDefault,
+    savingCtxWindow,
+    onSaveContextWindow: (val: number) => void handleSaveContextWindow(val),
+    onCompact: () => void handleCompact(),
+    canCompact: Boolean(sessionId) && items.length > 0,
+    hasToolItems,
+    toolsExpanded: globalExpand.open,
+    onToggleAllTools: toggleAllTools,
+    runStatus,
+  };
 
   return (
     <div className="app">
-      <header>
-        <div className="brand">
+      <SessionSidebar
+        open={sidebarOpen}
+        width={sidebarWidth}
+        onWidthChange={handleSidebarWidthChange}
+        onClose={() => setSidebarOpen(false)}
+        sessions={sessions}
+        activeId={sessionId}
+        disabled={streaming}
+        workdir={config?.workdir || ''}
+        tools={config?.tools || []}
+        themeMode={themeMode}
+        onCycleTheme={handleCycleTheme}
+        onSelect={(id) => void openSession(id)}
+        onCreate={() =>
+          void startNewSession(config?.default_model || config?.model || undefined)
+        }
+        onRename={handleRenameSession}
+        onDelete={(id) => void handleDeleteSession(id)}
+      />
+
+      <div className="main-column">
+        {!sidebarOpen && (
           <button
             type="button"
-            className="icon-btn"
-            onClick={() => setSidebarOpen((prev) => !prev)}
-            title={sidebarOpen ? 'Hide sessions' : 'Show sessions'}
+            className="ghost-icon-btn sidebar-reopen-btn"
+            onClick={() => setSidebarOpen(true)}
+            title="Show sidebar (Ctrl+B)"
+            aria-label="Show sidebar"
           >
-            <PanelLeft size={15} />
+            <PanelLeft size={18} />
           </button>
-          <h1>goru</h1>
-          <div className="meta">
-            {config ? (
-              <>
-                <div className="model-picker">
-                  <select
-                    value={activeModelValue}
-                    disabled={streaming || (modelOptions.length === 0 && !activeModelValue)}
-                    onChange={(e) => void handleModelChange(e.target.value)}
-                    title="Select model for this session"
-                  >
-                    {modelOptions.length === 0 && (
-                      <option value={activeModelValue}>
-                        {activeModelValue || 'No models found'}
-                      </option>
-                    )}
-                    {activeModelValue && !activeModelInOptions && modelOptions.length > 0 && (
-                      <option value={activeModelValue}>{activeModelValue}</option>
-                    )}
-                    {modelOptions.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    className="icon-btn model-refresh-btn"
-                    onClick={() => void handleRefreshModels()}
-                    disabled={refreshingModels || streaming}
-                    title="Refresh models (/v1/models & config.json)"
-                  >
-                    <RefreshCw size={13} className={refreshingModels ? 'spin' : undefined} />
-                  </button>
-                </div>
-                <div className="ctx-meter-wrap">
-                  <button
-                    type="button"
-                    className={`ctx-meter-btn${contextWindowDefault ? ' is-default' : ''}`}
-                    onClick={() => {
-                      setCtxInput(String(contextWindow));
-                      setCtxPopoverOpen((prev) => !prev);
-                    }}
-                    title={
-                      contextWindowDefault
-                        ? `Using default 128k context window. Explicit configuration is recommended — click to set context_window.`
-                        : `Context window: ${contextWindow.toLocaleString()} tokens — click to edit.`
+        )}
+
+        {initError && <div className="init-error-banner">{initError}</div>}
+
+        {items.length === 0 ? (
+          <EmptyState {...composerSharedProps} />
+        ) : (
+          <>
+            <div className="chat-wrap">
+              <main ref={chatRef} className="chat-scroll" onScroll={handleScroll}>
+                <div className="chat-column">
+                  {items.map((item, idx) => {
+                    switch (item.kind) {
+                      case 'user':
+                        return (
+                          <div key={item.id} className="turn-user">
+                            <div className="msg-user-bubble">{item.text}</div>
+                            <div className="msg-actions">
+                              <CopyButton text={item.text} />
+                            </div>
+                          </div>
+                        );
+                      case 'thinking':
+                        return <ThinkingCard key={item.id} item={item} />;
+                      case 'assistant': {
+                        const isLatest = idx === lastAssistantIndex && !item.streaming;
+                        return (
+                          <div key={item.id} className="turn-assistant">
+                            <div
+                              className={`msg-assistant${item.streaming ? ' streaming' : ''}`}
+                            >
+                              <MarkdownView content={item.text} />
+                            </div>
+                            {!item.streaming && (
+                              <div className={`msg-actions${isLatest ? ' always-visible' : ''}`}>
+                                <CopyButton text={item.text} />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+                      case 'tool':
+                        return (
+                          <ToolCard key={item.id} item={item} globalExpand={globalExpand} />
+                        );
+                      case 'compaction':
+                        return <CompactionCard key={item.id} item={item} />;
+                      case 'error':
+                        return (
+                          <div key={item.id} className="msg-error">
+                            {item.text}
+                          </div>
+                        );
                     }
-                  >
-                    {contextWindowDefault && <AlertTriangle size={12} className="ctx-warn-icon" />}
-                    <span>
-                      {formatTokensCompact(contextTokens)} / {formatTokensCompact(contextWindow)}
-                    </span>
-                    {contextWindow > 0 && contextTokens > 0 && (
-                      <span className="ctx-pct">
-                        ({Math.min(999, Math.round((contextTokens / contextWindow) * 100))}%)
-                      </span>
-                    )}
-                  </button>
-                  {ctxPopoverOpen && (
-                    <div className="ctx-popover">
-                      <div className="ctx-popover-title">Context Window</div>
-                      {contextWindowDefault && (
-                        <div className="ctx-popover-warn">
-                          Default 128k is active. Setting an explicit value for this model is recommended for accurate auto-compaction.
-                        </div>
-                      )}
-                      <div className="ctx-presets">
-                        {CONTEXT_PRESETS.map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            className="ctx-preset-btn"
-                            disabled={savingCtxWindow}
-                            onClick={() => {
-                              setCtxInput(String(preset));
-                              void handleSaveContextWindow(preset);
-                            }}
-                          >
-                            {formatTokensCompact(preset)}
-                          </button>
-                        ))}
-                      </div>
-                      <form
-                        className="ctx-custom-form"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const n = Number(ctxInput);
-                          if (Number.isFinite(n) && n > 0) {
-                            void handleSaveContextWindow(n);
-                          }
-                        }}
-                      >
-                        <input
-                          type="number"
-                          min={1024}
-                          step={1024}
-                          value={ctxInput}
-                          onChange={(e) => setCtxInput(e.target.value)}
-                          placeholder="e.g. 65536"
-                        />
-                        <button type="submit" className="primary" disabled={savingCtxWindow}>
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCtxPopoverOpen(false)}
-                          disabled={savingCtxWindow}
-                        >
-                          Close
-                        </button>
-                      </form>
-                    </div>
-                  )}
+                  })}
                 </div>
-                {config.workdir && (
-                  <span className="badge workdir" title={config.workdir}>
-                    {config.workdir}
-                  </span>
-                )}
-                {(config.tools || []).map((t) => (
-                  <span key={t} className="badge tool">
-                    {t}
-                  </span>
-                ))}
-              </>
-            ) : (
-              <span className="muted-text">Loading...</span>
-            )}
-          </div>
-        </div>
-        <div className="actions">
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => void handleCompact()}
-            disabled={streaming || !sessionId || items.length === 0}
-            title="Compact conversation context (/compact)"
-          >
-            <Minimize2 size={14} />
-            <span>Compact</span>
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={toggleAllTools}
-            disabled={!hasToolItems}
-            title="Toggle all tool cards (Ctrl+O)"
-          >
-            {globalExpand.open ? <ChevronsDownUp size={14} /> : <ChevronsUpDown size={14} />}
-            <span>{globalExpand.open ? 'Collapse Tools' : 'Expand Tools'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void startNewSession(config?.default_model || config?.model || undefined)}
-            disabled={streaming}
-          >
-            New Session
-          </button>
-        </div>
-      </header>
+              </main>
 
-      <div className="workspace">
-        <SessionSidebar
-          open={sidebarOpen}
-          sessions={sessions}
-          activeId={sessionId}
-          disabled={streaming}
-          onSelect={(id) => void openSession(id)}
-          onCreate={() => void startNewSession(config?.default_model || config?.model || undefined)}
-          onDelete={(id) => void handleDeleteSession(id)}
-        />
-
-        <div className="main-column">
-          <div className="chat-wrap">
-            <main ref={chatRef} onScroll={handleScroll}>
-              {items.length === 0 ? (
-                <div className="empty">
-                  Local AI agent harness ready.
-                  <br />
-                  Tools execute automatically without approval prompts.
-                </div>
-              ) : (
-                items.map((item) => {
-                  switch (item.kind) {
-                    case 'user':
-                      return (
-                        <div key={item.id} className="msg user">
-                          {item.text}
-                        </div>
-                      );
-                    case 'thinking':
-                      return <ThinkingCard key={item.id} item={item} />;
-                    case 'assistant':
-                      return (
-                        <div
-                          key={item.id}
-                          className={`msg assistant${item.streaming ? ' streaming' : ''}`}
-                        >
-                          <MarkdownView content={item.text} />
-                        </div>
-                      );
-                    case 'tool':
-                      return <ToolCard key={item.id} item={item} globalExpand={globalExpand} />;
-                    case 'compaction':
-                      return <CompactionCard key={item.id} item={item} />;
-                    case 'error':
-                      return (
-                        <div key={item.id} className="msg error">
-                          {item.text}
-                        </div>
-                      );
-                  }
-                })
+              {showJumpToBottom && (
+                <button
+                  type="button"
+                  className="jump-latest-btn"
+                  onClick={() => scrollToBottom('smooth')}
+                  title="Jump to latest"
+                  aria-label="Jump to latest"
+                >
+                  <ArrowDown size={15} />
+                </button>
               )}
-            </main>
-
-            {showJumpToBottom && (
-              <button
-                type="button"
-                className="jump-latest-btn"
-                onClick={() => scrollToBottom('smooth')}
-              >
-                <ArrowDown size={14} />
-                <span>Latest</span>
-              </button>
-            )}
-          </div>
-
-          <footer>
-            <div className="footer-inner">
-              {runStatus && <StatusBar status={runStatus} />}
-              <form className="composer" onSubmit={handleSubmit}>
-                <textarea
-                  ref={textareaRef}
-                  rows={1}
-                  value={input}
-                  disabled={streaming}
-                  placeholder="Ask goru to inspect, edit, or run something... (Enter to send, Shift+Enter for newline)"
-                  onChange={(e) => {
-                    setInput(e.target.value);
-                    e.target.style.height = 'auto';
-                    e.target.style.height = `${Math.min(e.target.scrollHeight, 180)}px`;
-                  }}
-                  onKeyDown={handleInputKeyDown}
-                />
-                {streaming ? (
-                  <button type="button" className="danger" onClick={() => void handleCancel()}>
-                    Stop
-                  </button>
-                ) : (
-                  <button type="submit" className="primary">
-                    Send
-                  </button>
-                )}
-              </form>
             </div>
-          </footer>
-        </div>
+
+            <div className="composer-dock">
+              <div className="composer-dock-inner">
+                <Composer {...composerSharedProps} variant="docked" />
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

@@ -1,101 +1,285 @@
-import { Plus, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { Monitor, Moon, PanelLeftClose, Pencil, Plus, Sun, Trash2 } from 'lucide-react';
 import type { SessionSummary } from '../types';
+
+export type ThemeMode = 'system' | 'light' | 'dark';
+
+const MIN_SIDEBAR_WIDTH = 180;
+const MAX_SIDEBAR_WIDTH = 400;
 
 interface SessionSidebarProps {
   open: boolean;
+  width: number;
+  onWidthChange: (width: number) => void;
+  onClose: () => void;
   sessions: SessionSummary[];
   activeId: string | null;
   disabled: boolean;
+  workdir: string;
+  tools: string[];
+  themeMode: ThemeMode;
+  onCycleTheme: () => void;
   onSelect: (id: string) => void;
   onCreate: () => void;
+  onRename: (id: string, title: string) => Promise<void>;
   onDelete: (id: string) => void;
 }
 
-function formatRelativeTime(iso: string): string {
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return '';
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return 'just now';
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 30) return `${diffDay}d ago`;
-  return new Date(ts).toLocaleDateString();
+function clampWidth(w: number): number {
+  return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(w)));
+}
+
+function shortenPath(p: string): string {
+  const parts = p.split('/').filter(Boolean);
+  if (parts.length <= 2) return p;
+  return `…/${parts.slice(-2).join('/')}`;
 }
 
 export function SessionSidebar({
   open,
+  width,
+  onWidthChange,
+  onClose,
   sessions,
   activeId,
   disabled,
+  workdir,
+  tools,
+  themeMode,
+  onCycleTheme,
   onSelect,
   onCreate,
+  onRename,
   onDelete,
 }: SessionSidebarProps) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const [dragging, setDragging] = useState(false);
+
+  const editInputRef = useRef<HTMLInputElement | null>(null);
+  const dragStartRef = useRef<{ x: number; startWidth: number } | null>(null);
+  const onWidthChangeRef = useRef(onWidthChange);
+  onWidthChangeRef.current = onWidthChange;
+
+  useEffect(() => {
+    if (editingId && editInputRef.current) {
+      editInputRef.current.focus();
+      editInputRef.current.select();
+    }
+  }, [editingId]);
+
+  useEffect(() => {
+    if (!dragging) return;
+
+    const handleMove = (e: PointerEvent) => {
+      const start = dragStartRef.current;
+      if (!start) return;
+      onWidthChangeRef.current(clampWidth(start.startWidth + (e.clientX - start.x)));
+    };
+
+    const handleUp = () => {
+      dragStartRef.current = null;
+      setDragging(false);
+    };
+
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [dragging]);
+
   if (!open) return null;
 
+  const beginRename = (sess: SessionSummary) => {
+    if (disabled) return;
+    setEditingId(sess.id);
+    setEditingTitle(sess.title || 'New session');
+  };
+
+  const commitRename = async (sess: SessionSummary) => {
+    const trimmed = editingTitle.trim();
+    setEditingId(null);
+    if (!trimmed || trimmed === (sess.title || '')) return;
+    await onRename(sess.id, trimmed);
+  };
+
+  const handleResizeStart = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragStartRef.current = { x: e.clientX, startWidth: width };
+    setDragging(true);
+  };
+
+  const ThemeIcon = themeMode === 'light' ? Sun : themeMode === 'dark' ? Moon : Monitor;
+  const themeLabel =
+    themeMode === 'light' ? 'Light' : themeMode === 'dark' ? 'Dark' : 'System';
+
   return (
-    <aside className="session-sidebar">
-      <div className="sidebar-header">
-        <span>Sessions</span>
-        <button
-          type="button"
-          className="icon-btn sidebar-new-btn"
-          onClick={onCreate}
-          disabled={disabled}
-          title="New Session"
-        >
-          <Plus size={14} />
-          <span>New</span>
-        </button>
-      </div>
-      <div className="session-list">
-        {sessions.length === 0 ? (
-          <div className="session-empty">No saved sessions</div>
-        ) : (
-          sessions.map((sess) => {
-            const active = sess.id === activeId;
-            return (
-              <div
-                key={sess.id}
-                className={`session-item${active ? ' active' : ''}${disabled ? ' disabled' : ''}`}
-                onClick={() => {
-                  if (!disabled && !active) {
-                    onSelect(sess.id);
-                  }
-                }}
-              >
-                <div className="session-item-main">
-                  <div className="session-title" title={sess.title || 'New session'}>
-                    {sess.title || 'New session'}
-                  </div>
-                  <div className="session-meta">
-                    <span>{sess.message_count} msgs</span>
-                    <span>·</span>
-                    <span>{formatRelativeTime(sess.updated_at || sess.created_at)}</span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="session-del-btn"
-                  title="Delete session"
-                  disabled={disabled}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (!disabled) {
-                      onDelete(sess.id);
+    <>
+      <div className="sidebar-backdrop" onClick={onClose} aria-hidden="true" />
+      <aside className="session-sidebar" style={{ width: `${width}px` }}>
+        <div className="sidebar-top">
+          <span className="sidebar-brand">goru</span>
+          <button
+            type="button"
+            className="ghost-icon-btn"
+            onClick={onClose}
+            title="Hide sidebar (Ctrl+B)"
+            aria-label="Hide sidebar"
+          >
+            <PanelLeftClose size={16} />
+          </button>
+        </div>
+
+        <div className="sidebar-primary-action">
+          <button
+            type="button"
+            className="sidebar-new-row"
+            onClick={onCreate}
+            disabled={disabled}
+          >
+            <Plus size={16} />
+            <span>New chat</span>
+          </button>
+        </div>
+
+        <div className="sidebar-section-label">Recent</div>
+
+        <div className="session-list">
+          {sessions.length === 0 ? (
+            <div className="session-empty">No saved sessions</div>
+          ) : (
+            sessions.map((sess) => {
+              const active = sess.id === activeId;
+              const isEditing = sess.id === editingId;
+              const displayTitle = sess.title || 'New session';
+              return (
+                <div
+                  key={sess.id}
+                  className={`session-item${active ? ' active' : ''}${disabled ? ' disabled' : ''}`}
+                  onClick={() => {
+                    if (!disabled && !active && !isEditing) {
+                      onSelect(sess.id);
                     }
                   }}
                 >
-                  <Trash2 size={13} />
-                </button>
-              </div>
-            );
-          })
-        )}
-      </div>
-    </aside>
+                  {isEditing ? (
+                    <input
+                      ref={editInputRef}
+                      type="text"
+                      className="session-rename-input"
+                      value={editingTitle}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => setEditingTitle(e.target.value)}
+                      onBlur={() => {
+                        void commitRename(sess);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void commitRename(sess);
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setEditingId(null);
+                        }
+                      }}
+                      aria-label="Rename session"
+                    />
+                  ) : (
+                    <>
+                      <span
+                        className="session-title"
+                        title={displayTitle}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          beginRename(sess);
+                        }}
+                      >
+                        {displayTitle}
+                      </span>
+                      <div className="session-item-actions">
+                        <button
+                          type="button"
+                          className="session-action-btn"
+                          title="Rename session"
+                          aria-label="Rename session"
+                          disabled={disabled}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            beginRename(sess);
+                          }}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="session-action-btn danger"
+                          title="Delete session"
+                          aria-label="Delete session"
+                          disabled={disabled}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!disabled) {
+                              onDelete(sess.id);
+                            }
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="sidebar-footer">
+          {workdir && (
+            <div className="sidebar-env">
+              <span className="sidebar-workdir" title={workdir}>
+                {shortenPath(workdir)}
+              </span>
+              {tools.length > 0 && (
+                <span
+                  className="sidebar-tools-pill"
+                  title={`Active tools: ${tools.join(', ')}`}
+                >
+                  {tools.length} tools
+                </span>
+              )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="sidebar-theme-btn"
+            onClick={onCycleTheme}
+            title={`Theme: ${themeLabel} (click to cycle System / Light / Dark)`}
+          >
+            <ThemeIcon size={15} />
+            <span>Theme</span>
+            <span className="sidebar-theme-mode">{themeLabel}</span>
+          </button>
+        </div>
+
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          className={`sidebar-resize-handle${dragging ? ' dragging' : ''}`}
+          onPointerDown={handleResizeStart}
+        />
+      </aside>
+    </>
   );
 }
