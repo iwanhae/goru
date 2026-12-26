@@ -58,6 +58,7 @@ export const SessionSidebar = memo(function SessionSidebar({
   const [dragging, setDragging] = useState(false);
 
   const editInputRef = useRef<HTMLInputElement | null>(null);
+  const editingIdRef = useRef<string | null>(null);
   const dragStartRef = useRef<{ x: number; startWidth: number } | null>(null);
   const onWidthChangeRef = useRef(layout.onWidthChange);
   onWidthChangeRef.current = layout.onWidthChange;
@@ -101,13 +102,20 @@ export const SessionSidebar = memo(function SessionSidebar({
 
   const beginRename = (sess: SessionSummary) => {
     if (sessions.disabled) return;
+    editingIdRef.current = sess.id;
     setEditingId(sess.id);
     setEditingTitle(sess.title || 'New session');
   };
 
-  const commitRename = async (sess: SessionSummary) => {
-    const trimmed = editingTitle.trim();
+  const endRename = () => {
+    editingIdRef.current = null;
     setEditingId(null);
+  };
+
+  const commitRename = async (sess: SessionSummary) => {
+    if (editingIdRef.current !== sess.id) return;
+    const trimmed = editingTitle.trim();
+    endRename();
     if (!trimmed || trimmed === (sess.title || '')) return;
     await sessions.onRename(sess.id, trimmed);
   };
@@ -161,27 +169,10 @@ export const SessionSidebar = memo(function SessionSidebar({
               const active = sess.id === sessions.activeId;
               const isEditing = sess.id === editingId;
               const displayTitle = sess.title || 'New session';
-              const selectSession = () => {
-                if (!sessions.disabled && !active && !isEditing) {
-                  sessions.onSelect(sess.id);
-                }
-              };
               return (
                 <div
                   key={sess.id}
                   className={`session-item${active ? ' active' : ''}${sessions.disabled ? ' disabled' : ''}`}
-                  role="button"
-                  tabIndex={isEditing ? -1 : 0}
-                  aria-current={active ? 'true' : undefined}
-                  aria-disabled={sessions.disabled || undefined}
-                  onClick={selectSession}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      selectSession();
-                    }
-                  }}
                 >
                   {isEditing ? (
                     <input
@@ -189,7 +180,6 @@ export const SessionSidebar = memo(function SessionSidebar({
                       type="text"
                       className="session-rename-input"
                       value={editingTitle}
-                      onClick={(e) => e.stopPropagation()}
                       onChange={(e) => setEditingTitle(e.target.value)}
                       onBlur={() => {
                         void commitRename(sess);
@@ -201,23 +191,29 @@ export const SessionSidebar = memo(function SessionSidebar({
                           void commitRename(sess);
                         } else if (e.key === 'Escape') {
                           e.preventDefault();
-                          setEditingId(null);
+                          e.stopPropagation();
+                          endRename();
                         }
                       }}
                       aria-label="Rename session"
                     />
                   ) : (
                     <>
-                      <span
-                        className="session-title"
+                      <button
+                        type="button"
+                        className="session-title-btn"
                         title={displayTitle}
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          beginRename(sess);
+                        aria-current={active ? 'true' : undefined}
+                        disabled={sessions.disabled}
+                        onClick={() => {
+                          if (!sessions.disabled && !active) {
+                            sessions.onSelect(sess.id);
+                          }
                         }}
+                        onDoubleClick={() => beginRename(sess)}
                       >
-                        {displayTitle}
-                      </span>
+                        <span className="session-title">{displayTitle}</span>
+                      </button>
                       <div className="session-item-actions">
                         <button
                           type="button"
@@ -225,10 +221,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                           title="Rename session"
                           aria-label="Rename session"
                           disabled={sessions.disabled}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            beginRename(sess);
-                          }}
+                          onClick={() => beginRename(sess)}
                         >
                           <Pencil size={13} />
                         </button>
@@ -238,8 +231,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                           title="Delete session"
                           aria-label="Delete session"
                           disabled={sessions.disabled}
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          onClick={() => {
                             if (!sessions.disabled) {
                               sessions.onDelete(sess.id);
                             }
