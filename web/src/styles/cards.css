@@ -1,0 +1,323 @@
+.thinking-block {
+  width: 100%;
+  border-bottom: 0.5px solid var(--border-hairline);
+  padding-bottom: 6px;
+}
+
+.thinking-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 4px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: 13px;
+  font-weight: 425;
+  line-height: 16px;
+  transition: color 150ms ease;
+}
+
+.thinking-toggle:hover {
+  color: var(--fg-primary);
+}
+
+.chevron {
+  transition: transform 150ms ease;
+  flex-shrink: 0;
+  color: var(--fg-tertiary);
+}
+
+.chevron.open {
+  transform: rotate(90deg);
+}
+
+.thinking-body {
+  margin: 4px 0 6px 8px;
+  padding: 2px 0 2px 14px;
+  border-inline-start: 2px solid var(--border-l2);
+  color: var(--fg-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow-y: auto;
+  animation: fade-in 0.18s var(--ease-frame);
+}
+
+details.tool-card {
+  width: 100%;
+  border-radius: var(--radius-lg);
+  background: var(--surface-l1);
+  border: 1px solid var(--border-l1);
+  overflow: hidden;
+  transition: border-color 150ms ease;
+}
+
+details.tool-card:hover {
+  border-color: var(--border-l2);
+}
+
+details.tool-card.error {
+  border-color: var(--border-danger);
+}
+
+details.tool-card.running {
+  border-color: color-mix(in srgb, var(--fg-accent) 40%, transparent);
+}
+
+details.compaction-card {
+  width: 100%;
+  border-radius: var(--radius-lg);
+  background: var(--surface-l1);
+  border: 1px solid var(--border-l1);
+  overflow: hidden;
+}
+
+details.tool-card summary,
+details.compaction-card summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 38px;
+  padding: 0 12px;
+  font-size: 13px;
+  user-select: none;
+}
+
+details.tool-card summary {
+  transition: background-color 150ms ease;
+}
+
+details.compaction-card summary {
+  color: var(--fg-secondary);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+details.tool-card summary::-webkit-details-marker,
+details.compaction-card summary::-webkit-details-marker {
+  display: none;
+}
+
+details.tool-card summary:hover {
+  background: var(--surface-l1-hover);
+}
+
+details.compaction-card summary:hover {
+  background: var(--surface-l1-hover);
+  color: var(--fg-primary);
+}
+
+details[open] > summary .chevron {
+  transform: rotate(90deg);
+}
+
+.tool-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--fg-primary);
+  min-width: 0;
+}
+
+.tool-icon {
+  flex-shrink: 0;
+  color: var(--fg-secondary);
+}
+
+.tool-summary-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--fg-tertiary);
+  flex-shrink: 0;
+}
+
+.tool-status.ok {
+  color: var(--fg-ok);
+}
+
+.tool-status.err {
+  color: var(--fg-danger);
+}
+
+.tool-status.running {
+  color: var(--fg-accent);
+}
+
+.tool-body {
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border-l1);
+}
+
+.tool-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tool-label {
+  font-size: 10.5px;
+  font-weight: 525;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--fg-tertiary);
+}
+
+.mini-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-secondary);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.mini-toggle:hover {
+  background: var(--surface-l2-active);
+  color: var(--fg-primary);
+}
+
+pre.tool-code {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border-l1);
+  border-radius: var(--radius-md);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 360px;
+  color: var(--fg-primary);
+}
+
+.diff-view {
+  background: var(--surface-inset);
+  border: 1px solid var(--border-l1);
+  border-radius: var(--radius-md);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.diff-line {
+  display: flex;
+  padding: 0 12px;
+  white-space: pre;
+}
+
+.diff-line.add {
+  background: var(--diff-add-bg);
+  color: var(--diff-add-text);
+}
+
+.diff-line.del {
+  background: var(--diff-del-bg);
+  color: var(--diff-del-text);
+}
+
+.diff-line.ctx {
+  color: var(--fg-secondary);
+}
+
+.diff-marker {
+  width: 16px;
+  flex-shrink: 0;
+  user-select: none;
+  opacity: 0.85;
+}
+
+.diff-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.compaction-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 525;
+}
+
+.compaction-badge {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 425;
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  background: var(--surface-l2);
+  color: var(--fg-secondary);
+}
+
+.compaction-tokens {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--fg-tertiary);
+}
+
+.compaction-body {
+  padding: 12px 14px;
+  border-top: 1px solid var(--border-l1);
+  font-size: 13.5px;
+  line-height: 21px;
+  color: var(--fg-secondary);
+}
+
+.compaction-files {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.compaction-file-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.compaction-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.file-chip {
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-l2);
+  color: var(--fg-secondary);
+  font-family: var(--mono);
+  font-size: 11px;
+}

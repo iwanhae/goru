@@ -25,7 +25,6 @@ type rgTool struct {
 	rgPath  string
 }
 
-// NewRGTool creates a tool that searches files using ripgrep (rg).
 func NewRGTool(workdir, rgPath string) Tool {
 	if rgPath == "" {
 		rgPath = "rg"

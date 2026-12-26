@@ -1,0 +1,306 @@
+package main
+
+import (
+	"cmp"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+type Violation struct {
+	File    string
+	Line    int
+	Col     int
+	Rule    string
+	Message string
+	Fix     string
+}
+
+func (v Violation) String() string {
+	return fmt.Sprintf(
+		"%s:%d:%d: [%s] %s. %s",
+		v.File,
+		v.Line,
+		v.Col,
+		v.Rule,
+		strings.TrimSuffix(v.Message, "."),
+		v.Fix,
+	)
+}
+
+type fileContext struct {
+	absPath     string
+	displayPath string
+	relPath     string
+	layer       string
+	modulePath  string
+	isTest      bool
+	src         []byte
+	fset        *token.FileSet
+	file        *ast.File
+}
+
+type collectedFile struct {
+	absPath  string
+	walkRoot string
+}
+
+var skippedDirs = map[string]bool{
+	".git":         true,
+	".agents":      true,
+	"web":          true,
+	"vendor":       true,
+	"node_modules": true,
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	flagSet := flag.NewFlagSet("gorulint", flag.ContinueOnError)
+	flagSet.SetOutput(stderr)
+	if err := flagSet.Parse(args); err != nil {
+		return 2
+	}
+
+	targets := flagSet.Args()
+	if len(targets) == 0 {
+		targets = []string{"."}
+	}
+
+	violations, err := lintTargets(targets)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "gorulint: %v\n", err)
+		return 2
+	}
+
+	if len(violations) == 0 {
+		return 0
+	}
+
+	for _, v := range violations {
+		_, _ = fmt.Fprintln(stdout, v.String())
+	}
+	return 1
+}
+
+func lintTargets(targets []string) ([]Violation, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, fmt.Errorf("resolve working directory: %w", err)
+	}
+
+	goFiles, modFiles, err := collectTargets(targets)
+	if err != nil {
+		return nil, err
+	}
+
+	modCache := make(map[string]modRootInfo)
+	var violations []Violation
+
+	for _, cf := range goFiles {
+		fileViolations, fileErr := lintGoFile(cf, cwd, modCache)
+		if fileErr != nil {
+			return nil, fileErr
+		}
+		violations = append(violations, fileViolations...)
+	}
+
+	for _, modFile := range modFiles {
+		src, readErr := os.ReadFile(modFile)
+		if readErr != nil {
+			return nil, fmt.Errorf("read %s: %w", modFile, readErr)
+		}
+		displayPath := formatDisplayPath(cwd, modFile)
+		violations = append(violations, checkZeroExternalDeps(displayPath, src)...)
+	}
+
+	slices.SortFunc(violations, compareViolation)
+	violations = slices.Compact(violations)
+	return violations, nil
+}
+
+func collectTargets(targets []string) ([]collectedFile, []string, error) {
+	seenGo := make(map[string]bool)
+	seenMod := make(map[string]bool)
+	var goFiles []collectedFile
+	var modFiles []string
+
+	for _, arg := range targets {
+		norm, err := normalizeTarget(arg)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		absTarget, err := filepath.Abs(norm)
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolve %q: %w", arg, err)
+		}
+		absTarget = filepath.Clean(absTarget)
+
+		info, err := os.Stat(absTarget)
+		if err != nil {
+			return nil, nil, fmt.Errorf("stat %q: %w", arg, err)
+		}
+
+		if !info.IsDir() {
+			base := filepath.Base(absTarget)
+			switch {
+			case base == "go.mod":
+				if !seenMod[absTarget] {
+					seenMod[absTarget] = true
+					modFiles = append(modFiles, absTarget)
+				}
+			case strings.HasSuffix(base, ".go"):
+				if !seenGo[absTarget] {
+					seenGo[absTarget] = true
+					goFiles = append(goFiles, collectedFile{absPath: absTarget})
+				}
+			default:
+				return nil, nil, fmt.Errorf("unsupported target file %q: expected .go file or go.mod", arg)
+			}
+			continue
+		}
+
+		walkErr := filepath.WalkDir(absTarget, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if path != absTarget && skippedDirs[d.Name()] {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			cleanPath := filepath.Clean(path)
+			switch {
+			case d.Name() == "go.mod":
+				if !seenMod[cleanPath] {
+					seenMod[cleanPath] = true
+					modFiles = append(modFiles, cleanPath)
+				}
+			case strings.HasSuffix(d.Name(), ".go"):
+				if !seenGo[cleanPath] {
+					seenGo[cleanPath] = true
+					goFiles = append(goFiles, collectedFile{
+						absPath:  cleanPath,
+						walkRoot: absTarget,
+					})
+				}
+			}
+			return nil
+		})
+		if walkErr != nil {
+			return nil, nil, fmt.Errorf("walk %q: %w", arg, walkErr)
+		}
+	}
+
+	slices.SortFunc(goFiles, func(a, b collectedFile) int {
+		return cmp.Compare(a.absPath, b.absPath)
+	})
+	slices.Sort(modFiles)
+
+	return goFiles, modFiles, nil
+}
+
+func normalizeTarget(arg string) (string, error) {
+	if strings.TrimSpace(arg) == "" {
+		return "", fmt.Errorf("empty target argument")
+	}
+	slashed := filepath.ToSlash(arg)
+	switch {
+	case slashed == "...":
+		return ".", nil
+	case strings.HasSuffix(slashed, "/..."):
+		trimmed := strings.TrimSuffix(slashed, "/...")
+		if trimmed == "" {
+			return "/", nil
+		}
+		return filepath.FromSlash(trimmed), nil
+	default:
+		return filepath.Clean(arg), nil
+	}
+}
+
+func lintGoFile(cf collectedFile, cwd string, modCache map[string]modRootInfo) ([]Violation, error) {
+	modInfo, err := lookupModuleRoot(modCache, filepath.Dir(cf.absPath))
+	if err != nil {
+		return nil, err
+	}
+
+	baseRoot := modInfo.root
+	modulePath := modInfo.modulePath
+	if !modInfo.found {
+		baseRoot = cf.walkRoot
+		modulePath = defaultModulePath
+	} else if modulePath == "" {
+		modulePath = defaultModulePath
+	}
+
+	relPath := filepath.ToSlash(cf.absPath)
+	if baseRoot != "" {
+		if rel, relErr := filepath.Rel(baseRoot, cf.absPath); relErr == nil && isWithinBase(rel) {
+			relPath = filepath.ToSlash(rel)
+		}
+	}
+
+	src, err := os.ReadFile(cf.absPath)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", cf.absPath, err)
+	}
+
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, cf.absPath, src, parser.ParseComments)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", formatDisplayPath(cwd, cf.absPath), err)
+	}
+
+	ctx := fileContext{
+		absPath:     cf.absPath,
+		displayPath: formatDisplayPath(cwd, cf.absPath),
+		relPath:     relPath,
+		layer:       resolveLayer(cf.absPath, baseRoot, modInfo.found),
+		modulePath:  modulePath,
+		isTest:      strings.HasSuffix(cf.absPath, "_test.go"),
+		src:         src,
+		fset:        fset,
+		file:        file,
+	}
+
+	var violations []Violation
+	violations = append(violations, checkLayerImports(ctx)...)
+	violations = append(violations, checkNoHTTPInCore(ctx)...)
+	violations = append(violations, checkNoFatalOutsideMain(ctx)...)
+	violations = append(violations, checkNoInitFunc(ctx)...)
+	violations = append(violations, checkNoAPIKeyJSONLeak(ctx)...)
+	violations = append(violations, checkMaxFileLines(ctx)...)
+	violations = append(violations, checkNoComments(ctx)...)
+	return violations, nil
+}
+
+func formatDisplayPath(cwd, absPath string) string {
+	if rel, err := filepath.Rel(cwd, absPath); err == nil && rel != "." && isWithinBase(rel) {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.ToSlash(filepath.Clean(absPath))
+}
+
+func isWithinBase(rel string) bool {
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func compareViolation(a, b Violation) int {
+	return cmp.Or(
+		cmp.Compare(a.File, b.File),
+		cmp.Compare(a.Line, b.Line),
+		cmp.Compare(a.Col, b.Col),
+		cmp.Compare(a.Rule, b.Rule),
+		cmp.Compare(a.Message, b.Message),
+		cmp.Compare(a.Fix, b.Fix),
+	)
+}

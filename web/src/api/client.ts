@@ -1,4 +1,4 @@
-import type { AgentEvent, CompactionEntry, Config, SessionDetail, SessionSummary } from './types';
+import type { AgentEvent, CompactionEntry, Config, SessionDetail, SessionSummary } from '../state/types';
 
 export async function fetchConfig(refresh = false): Promise<Config> {
   const url = refresh ? '/api/config?refresh=1' : '/api/config';

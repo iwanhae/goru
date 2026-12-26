@@ -1,13 +1,14 @@
-import type { CompactionEntry, StoredMessage, TimelineItem, ToolItem } from './types';
+import type {
+  CompactionEntry,
+  CompactionItem,
+  StoredMessage,
+  TimelineItem,
+  ToolItem,
+} from './types.ts';
 
-let restoreSeq = 1;
-function makeRestoreId(prefix: string): string {
-  return `${prefix}-r-${restoreSeq++}`;
-}
-
-export function compactionEntryToItem(entry: CompactionEntry): TimelineItem {
+export function compactionEntryToItem(entry: CompactionEntry, id: string): CompactionItem {
   return {
-    id: makeRestoreId(`cmp-${entry.id || 'x'}`),
+    id,
     kind: 'compaction',
     trigger: entry.trigger || 'manual',
     tokensBefore: entry.tokens_before || 0,
@@ -30,41 +31,37 @@ export function extractLatestUsageTokens(messages: StoredMessage[]): number {
 export function messagesToTimeline(
   messages: StoredMessage[],
   compactions: CompactionEntry[] = [],
+  now: number = Date.now(),
 ): TimelineItem[] {
+  let seq = 1;
+  const makeRestoreId = (prefix: string): string => `${prefix}-r-${seq++}`;
   const items: TimelineItem[] = [];
   const toolByCallId = new Map<string, ToolItem>();
-
   const cmpByIndex = new Map<number, CompactionEntry[]>();
+
   for (const cmp of compactions) {
     const idx = Math.max(0, Math.min(messages.length, cmp.at_message_index ?? messages.length));
     const list = cmpByIndex.get(idx);
-    if (list) {
-      list.push(cmp);
-    } else {
-      cmpByIndex.set(idx, [cmp]);
-    }
+    if (list) list.push(cmp);
+    else cmpByIndex.set(idx, [cmp]);
   }
 
   const pushCompactionsAt = (idx: number) => {
     const list = cmpByIndex.get(idx);
     if (!list) return;
     for (const cmp of list) {
-      items.push(compactionEntryToItem(cmp));
+      items.push(compactionEntryToItem(cmp, makeRestoreId(`cmp-${cmp.id || 'x'}`)));
     }
   };
 
   for (let i = 0; i < messages.length; i++) {
     pushCompactionsAt(i);
     const msg = messages[i];
-    const ts = msg.ts ? Date.parse(msg.ts) : Date.now();
-    const startedAt = Number.isFinite(ts) ? ts : Date.now();
+    const parsed = msg.ts ? Date.parse(msg.ts) : now;
+    const startedAt = Number.isFinite(parsed) ? parsed : now;
 
     if (msg.role === 'user') {
-      items.push({
-        id: makeRestoreId('user'),
-        kind: 'user',
-        text: msg.content ?? '',
-      });
+      items.push({ id: makeRestoreId('user'), kind: 'user', text: msg.content ?? '' });
       continue;
     }
 
@@ -87,21 +84,19 @@ export function messagesToTimeline(
           streaming: false,
         });
       }
-      if (msg.tool_calls && msg.tool_calls.length > 0) {
-        for (const tc of msg.tool_calls) {
-          const toolItem: ToolItem = {
-            id: makeRestoreId('tool'),
-            kind: 'tool',
-            toolCallId: tc.id,
-            toolName: tc.name,
-            arguments: tc.arguments || '{}',
-            output: '',
-            status: 'ok',
-            startedAt,
-          };
-          toolByCallId.set(tc.id, toolItem);
-          items.push(toolItem);
-        }
+      for (const tc of msg.tool_calls ?? []) {
+        const toolItem: ToolItem = {
+          id: makeRestoreId('tool'),
+          kind: 'tool',
+          toolCallId: tc.id,
+          toolName: tc.name,
+          arguments: tc.arguments || '{}',
+          output: '',
+          status: 'ok',
+          startedAt,
+        };
+        toolByCallId.set(tc.id, toolItem);
+        items.push(toolItem);
       }
       continue;
     }
@@ -111,9 +106,7 @@ export function messagesToTimeline(
       if (target) {
         target.output = msg.content ?? '';
         target.status = msg.is_error ? 'error' : 'ok';
-        if (typeof msg.duration_ms === 'number') {
-          target.durationMs = msg.duration_ms;
-        }
+        if (typeof msg.duration_ms === 'number') target.durationMs = msg.duration_ms;
       } else {
         items.push({
           id: makeRestoreId('tool'),

@@ -1,28 +1,40 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Monitor, Moon, PanelLeftClose, Pencil, Plus, Sun, Trash2 } from 'lucide-react';
-import type { SessionSummary } from '../types';
+import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../state/storage';
+import type { SessionSummary, ThemeMode } from '../state/types';
 
-export type ThemeMode = 'system' | 'light' | 'dark';
-
-const MIN_SIDEBAR_WIDTH = 180;
-const MAX_SIDEBAR_WIDTH = 400;
-
-interface SessionSidebarProps {
+export interface SidebarLayoutProps {
   open: boolean;
   width: number;
   onWidthChange: (width: number) => void;
   onClose: () => void;
-  sessions: SessionSummary[];
+}
+
+export interface SidebarSessionsProps {
+  items: SessionSummary[];
   activeId: string | null;
   disabled: boolean;
-  workdir: string;
-  tools: string[];
-  themeMode: ThemeMode;
-  onCycleTheme: () => void;
   onSelect: (id: string) => void;
   onCreate: () => void;
   onRename: (id: string, title: string) => Promise<void>;
   onDelete: (id: string) => void;
+}
+
+export interface SidebarEnvProps {
+  workdir: string;
+  tools: string[];
+}
+
+export interface SidebarThemeProps {
+  mode: ThemeMode;
+  onCycle: () => void;
+}
+
+interface SessionSidebarProps {
+  layout: SidebarLayoutProps;
+  sessions: SidebarSessionsProps;
+  env: SidebarEnvProps;
+  theme: SidebarThemeProps;
 }
 
 function clampWidth(w: number): number {
@@ -35,31 +47,15 @@ function shortenPath(p: string): string {
   return `…/${parts.slice(-2).join('/')}`;
 }
 
-export function SessionSidebar({
-  open,
-  width,
-  onWidthChange,
-  onClose,
-  sessions,
-  activeId,
-  disabled,
-  workdir,
-  tools,
-  themeMode,
-  onCycleTheme,
-  onSelect,
-  onCreate,
-  onRename,
-  onDelete,
-}: SessionSidebarProps) {
+export function SessionSidebar({ layout, sessions, env, theme }: SessionSidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [dragging, setDragging] = useState(false);
 
   const editInputRef = useRef<HTMLInputElement | null>(null);
   const dragStartRef = useRef<{ x: number; startWidth: number } | null>(null);
-  const onWidthChangeRef = useRef(onWidthChange);
-  onWidthChangeRef.current = onWidthChange;
+  const onWidthChangeRef = useRef(layout.onWidthChange);
+  onWidthChangeRef.current = layout.onWidthChange;
 
   useEffect(() => {
     if (editingId && editInputRef.current) {
@@ -96,10 +92,10 @@ export function SessionSidebar({
     };
   }, [dragging]);
 
-  if (!open) return null;
+  if (!layout.open) return null;
 
   const beginRename = (sess: SessionSummary) => {
-    if (disabled) return;
+    if (sessions.disabled) return;
     setEditingId(sess.id);
     setEditingTitle(sess.title || 'New session');
   };
@@ -108,29 +104,29 @@ export function SessionSidebar({
     const trimmed = editingTitle.trim();
     setEditingId(null);
     if (!trimmed || trimmed === (sess.title || '')) return;
-    await onRename(sess.id, trimmed);
+    await sessions.onRename(sess.id, trimmed);
   };
 
   const handleResizeStart = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
-    dragStartRef.current = { x: e.clientX, startWidth: width };
+    dragStartRef.current = { x: e.clientX, startWidth: layout.width };
     setDragging(true);
   };
 
-  const ThemeIcon = themeMode === 'light' ? Sun : themeMode === 'dark' ? Moon : Monitor;
+  const ThemeIcon = theme.mode === 'light' ? Sun : theme.mode === 'dark' ? Moon : Monitor;
   const themeLabel =
-    themeMode === 'light' ? 'Light' : themeMode === 'dark' ? 'Dark' : 'System';
+    theme.mode === 'light' ? 'Light' : theme.mode === 'dark' ? 'Dark' : 'System';
 
   return (
     <>
-      <div className="sidebar-backdrop" onClick={onClose} aria-hidden="true" />
-      <aside className="session-sidebar" style={{ width: `${width}px` }}>
+      <div className="sidebar-backdrop" onClick={layout.onClose} aria-hidden="true" />
+      <aside className="session-sidebar" style={{ width: `${layout.width}px` }}>
         <div className="sidebar-top">
           <span className="sidebar-brand">goru</span>
           <button
             type="button"
             className="ghost-icon-btn"
-            onClick={onClose}
+            onClick={layout.onClose}
             title="Hide sidebar (Ctrl+B)"
             aria-label="Hide sidebar"
           >
@@ -142,8 +138,8 @@ export function SessionSidebar({
           <button
             type="button"
             className="sidebar-new-row"
-            onClick={onCreate}
-            disabled={disabled}
+            onClick={sessions.onCreate}
+            disabled={sessions.disabled}
           >
             <Plus size={16} />
             <span>New chat</span>
@@ -153,20 +149,20 @@ export function SessionSidebar({
         <div className="sidebar-section-label">Recent</div>
 
         <div className="session-list">
-          {sessions.length === 0 ? (
+          {sessions.items.length === 0 ? (
             <div className="session-empty">No saved sessions</div>
           ) : (
-            sessions.map((sess) => {
-              const active = sess.id === activeId;
+            sessions.items.map((sess) => {
+              const active = sess.id === sessions.activeId;
               const isEditing = sess.id === editingId;
               const displayTitle = sess.title || 'New session';
               return (
                 <div
                   key={sess.id}
-                  className={`session-item${active ? ' active' : ''}${disabled ? ' disabled' : ''}`}
+                  className={`session-item${active ? ' active' : ''}${sessions.disabled ? ' disabled' : ''}`}
                   onClick={() => {
-                    if (!disabled && !active && !isEditing) {
-                      onSelect(sess.id);
+                    if (!sessions.disabled && !active && !isEditing) {
+                      sessions.onSelect(sess.id);
                     }
                   }}
                 >
@@ -211,7 +207,7 @@ export function SessionSidebar({
                           className="session-action-btn"
                           title="Rename session"
                           aria-label="Rename session"
-                          disabled={disabled}
+                          disabled={sessions.disabled}
                           onClick={(e) => {
                             e.stopPropagation();
                             beginRename(sess);
@@ -224,11 +220,11 @@ export function SessionSidebar({
                           className="session-action-btn danger"
                           title="Delete session"
                           aria-label="Delete session"
-                          disabled={disabled}
+                          disabled={sessions.disabled}
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (!disabled) {
-                              onDelete(sess.id);
+                            if (!sessions.disabled) {
+                              sessions.onDelete(sess.id);
                             }
                           }}
                         >
@@ -244,17 +240,17 @@ export function SessionSidebar({
         </div>
 
         <div className="sidebar-footer">
-          {workdir && (
+          {env.workdir && (
             <div className="sidebar-env">
-              <span className="sidebar-workdir" title={workdir}>
-                {shortenPath(workdir)}
+              <span className="sidebar-workdir" title={env.workdir}>
+                {shortenPath(env.workdir)}
               </span>
-              {tools.length > 0 && (
+              {env.tools.length > 0 && (
                 <span
                   className="sidebar-tools-pill"
-                  title={`Active tools: ${tools.join(', ')}`}
+                  title={`Active tools: ${env.tools.join(', ')}`}
                 >
-                  {tools.length} tools
+                  {env.tools.length} tools
                 </span>
               )}
             </div>
@@ -263,7 +259,7 @@ export function SessionSidebar({
           <button
             type="button"
             className="sidebar-theme-btn"
-            onClick={onCycleTheme}
+            onClick={theme.onCycle}
             title={`Theme: ${themeLabel} (click to cycle System / Light / Dark)`}
           >
             <ThemeIcon size={15} />

@@ -26,7 +26,6 @@ const (
 	bashFlushThresholdByte = 4096
 )
 
-// BashOptions configures bash execution behavior.
 type BashOptions struct {
 	Workdir           string
 	SpillDir          string
@@ -41,12 +40,10 @@ type bashTool struct {
 	maxTimeoutSec     func() int
 }
 
-// NewBashTool creates a tool that executes shell commands via sh -c with process-group cleanup.
 func NewBashTool(workdir string) Tool {
 	return NewBashToolWithOptions(BashOptions{Workdir: workdir})
 }
 
-// NewBashToolWithOptions creates a bash tool with customizable spill dir and timeout providers.
 func NewBashToolWithOptions(opts BashOptions) Tool {
 	return &bashTool{
 		workdir:           opts.Workdir,
@@ -82,8 +79,6 @@ type bashArgs struct {
 	Timeout *int   `json:"timeout"`
 }
 
-// syncBuffer is a goroutine-safe rolling tail buffer for combined stdout/stderr capture
-// with throttled live output streaming and temp file spill when exceeding DefaultMaxBytes.
 type syncBuffer struct {
 	ctx          context.Context
 	spillDir     string
@@ -165,8 +160,6 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// drainPendingLocked returns complete UTF-8 bytes from pending (or all bytes if force is true).
-// Must be called with b.mu held.
 func (b *syncBuffer) drainPendingLocked(force bool) string {
 	if len(b.pending) == 0 {
 		return ""
@@ -195,7 +188,6 @@ func (b *syncBuffer) drainPendingLocked(force bool) string {
 	return chunk
 }
 
-// Flush emits any complete buffered output immediately.
 func (b *syncBuffer) Flush(force bool) {
 	b.mu.Lock()
 	chunk := b.drainPendingLocked(force)
@@ -205,7 +197,6 @@ func (b *syncBuffer) Flush(force bool) {
 	}
 }
 
-// Close closes the spill file (if any) and returns its path.
 func (b *syncBuffer) Close() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -216,14 +207,12 @@ func (b *syncBuffer) Close() string {
 	return b.spillPath
 }
 
-// TailString returns the buffered tail bytes as a string.
 func (b *syncBuffer) TailString() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return string(b.tail)
 }
 
-// TotalLines returns the total number of logical lines observed across all writes.
 func (b *syncBuffer) TotalLines() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()

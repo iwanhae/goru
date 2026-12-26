@@ -25,7 +25,6 @@ var toolDescriptions = map[string]string{
 	"rg":    "Search file contents fast using ripgrep.",
 }
 
-// PromptOptions specifies the inputs used to build the agent system prompt.
 type PromptOptions struct {
 	Workdir            string
 	HomeDir            string
@@ -40,8 +39,6 @@ type instructionFile struct {
 	content string
 }
 
-// BuildSystemPrompt assembles the system prompt in static-to-dynamic order
-// without injecting current date/time so KV prompt caches stay stable.
 func BuildSystemPrompt(opts PromptOptions) string {
 	var sections []string
 
@@ -184,12 +181,10 @@ func discoverInstructionFiles(homeDir, workdir string) []instructionFile {
 		})
 	}
 
-	// 1. Global instruction file: $HOME/.goru/AGENTS.md
 	if homeDir != "" {
 		addFile(filepath.Join(homeDir, "AGENTS.md"))
 	}
 
-	// 2. Project instruction files walking upward from workdir to git root (or $HOME).
 	if workdir == "" {
 		return out
 	}
@@ -209,7 +204,6 @@ func discoverInstructionFiles(homeDir, workdir string) []instructionFile {
 		}
 	}
 
-	// Collect directories from workdir up to stopDir inclusive.
 	var dirs []string
 	cur := absWorkdir
 	for {
@@ -224,7 +218,6 @@ func discoverInstructionFiles(homeDir, workdir string) []instructionFile {
 		cur = parent
 	}
 
-	// Reverse so root-most instructions come first and workdir instructions come last.
 	for i := len(dirs) - 1; i >= 0; i-- {
 		for _, candidate := range instructionCandidates {
 			p := filepath.Join(dirs[i], candidate)
@@ -233,7 +226,7 @@ func discoverInstructionFiles(homeDir, workdir string) []instructionFile {
 				continue
 			}
 			addFile(p)
-			break // First matching candidate wins per directory.
+			break
 		}
 	}
 

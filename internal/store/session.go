@@ -17,7 +17,6 @@ import (
 	"goru/internal/llm"
 )
 
-// SessionMeta stores persisted metadata for a session.
 type SessionMeta struct {
 	ID           string    `json:"id"`
 	Title        string    `json:"title"`
@@ -28,7 +27,6 @@ type SessionMeta struct {
 	MessageCount int       `json:"message_count"`
 }
 
-// MessageEntry extends llm.Message with persisted execution metadata.
 type MessageEntry struct {
 	llm.Message
 	IsError    bool       `json:"is_error,omitempty"`
@@ -37,10 +35,9 @@ type MessageEntry struct {
 	Timestamp  time.Time  `json:"ts,omitempty"`
 }
 
-// CompactionEntry records a non-destructive context compaction checkpoint in session JSONL.
 type CompactionEntry struct {
 	ID             string    `json:"id"`
-	Trigger        string    `json:"trigger"` // "auto" | "manual" | "overflow"
+	Trigger        string    `json:"trigger"`
 	FirstKeptIndex int       `json:"first_kept_index"`
 	AtMessageIndex int       `json:"at_message_index"`
 	TokensBefore   int       `json:"tokens_before"`
@@ -50,7 +47,6 @@ type CompactionEntry struct {
 	Timestamp      time.Time `json:"ts"`
 }
 
-// StoredSession holds a session's metadata, full message history, and compaction checkpoints.
 type StoredSession struct {
 	Meta        SessionMeta
 	Messages    []MessageEntry
@@ -63,42 +59,6 @@ type jsonlRecord struct {
 	Message    *MessageEntry    `json:"message,omitempty"`
 	Compaction *CompactionEntry `json:"compaction,omitempty"`
 	TS         time.Time        `json:"ts,omitempty"`
-}
-
-// FormatCompactionCheckpoint wraps a stored summary for injection as the leading context message.
-func FormatCompactionCheckpoint(summary string) string {
-	return "The conversation history before this point was compacted into the following summary:\n\n<summary>\n" + summary + "\n</summary>"
-}
-
-// BuildActiveHistory reconstructs the LLM-facing conversation slice from the latest compaction onward.
-// It returns (activeMessagesWithCheckpoint, latestCompaction, baseMessageOffset).
-func BuildActiveHistory(messages []MessageEntry, compactions []CompactionEntry) ([]llm.Message, *CompactionEntry, int) {
-	if len(compactions) == 0 {
-		out := make([]llm.Message, len(messages))
-		for i, m := range messages {
-			out[i] = m.Message
-		}
-		return out, nil, 0
-	}
-
-	latest := compactions[len(compactions)-1]
-	start := latest.FirstKeptIndex
-	if start < 0 {
-		start = 0
-	}
-	if start > len(messages) {
-		start = len(messages)
-	}
-
-	out := make([]llm.Message, 0, len(messages)-start+1)
-	out = append(out, llm.Message{
-		Role:    llm.RoleUser,
-		Content: FormatCompactionCheckpoint(latest.Summary),
-	})
-	for i := start; i < len(messages); i++ {
-		out = append(out, messages[i].Message)
-	}
-	return out, &latest, start
 }
 
 func isValidSessionID(id string) bool {
@@ -122,7 +82,6 @@ func (s *Store) sessionPath(id string) (string, error) {
 	return filepath.Join(s.SessionsDir(), id+".jsonl"), nil
 }
 
-// CreateSession writes the initial metadata record for a new session.
 func (s *Store) CreateSession(meta SessionMeta) error {
 	p, err := s.sessionPath(meta.ID)
 	if err != nil {
@@ -165,51 +124,8 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	return nil
 }
 
-// UpdateSessionMeta appends an updated metadata snapshot to the session JSONL file.
-func (s *Store) UpdateSessionMeta(id string, meta SessionMeta) error {
-	if meta.ID == "" {
-		meta.ID = id
-	}
-	if meta.ID != id {
-		return fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
-	}
-	p, err := s.sessionPath(id)
-	if err != nil {
-		return err
-	}
-
-	mu := s.sessionLock(id)
-	mu.Lock()
-	defer mu.Unlock()
-
-	rec := jsonlRecord{
-		Type: "meta",
-		Meta: &meta,
-		TS:   time.Now().UTC(),
-	}
-	line, err := json.Marshal(rec)
-	if err != nil {
-		return fmt.Errorf("marshal session meta: %w", err)
-	}
-	line = append(line, '\n')
-
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("open session file %s: %w", p, err)
-	}
-	if _, err := f.Write(line); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("append session meta %s: %w", p, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close session file %s: %w", p, err)
-	}
-	return nil
-}
-
-// AppendMessages appends one or more message entries to the session JSONL file in a single open.
-func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
-	if len(entries) == 0 {
+func (s *Store) appendRecords(id string, records ...jsonlRecord) error {
+	if len(records) == 0 {
 		return nil
 	}
 	p, err := s.sessionPath(id)
@@ -218,20 +134,10 @@ func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
 	}
 
 	var buf bytes.Buffer
-	now := time.Now().UTC()
-	for i := range entries {
-		entry := entries[i]
-		if entry.Timestamp.IsZero() {
-			entry.Timestamp = now
-		}
-		rec := jsonlRecord{
-			Type:    "message",
-			Message: &entry,
-			TS:      entry.Timestamp,
-		}
+	for _, rec := range records {
 		line, err := json.Marshal(rec)
 		if err != nil {
-			return fmt.Errorf("marshal message entry: %w", err)
+			return fmt.Errorf("marshal session record %q: %w", rec.Type, err)
 		}
 		buf.Write(line)
 		buf.WriteByte('\n')
@@ -247,7 +153,7 @@ func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
 	}
 	if _, err := f.Write(buf.Bytes()); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("append session messages %s: %w", p, err)
+		return fmt.Errorf("append session records %s: %w", p, err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close session file %s: %w", p, err)
@@ -255,46 +161,51 @@ func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
 	return nil
 }
 
-// AppendCompaction appends a compaction checkpoint record to the session JSONL file.
-func (s *Store) AppendCompaction(id string, entry CompactionEntry) error {
-	p, err := s.sessionPath(id)
-	if err != nil {
-		return err
+func (s *Store) UpdateSessionMeta(id string, meta SessionMeta) error {
+	if meta.ID == "" {
+		meta.ID = id
 	}
+	if meta.ID != id {
+		return fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
+	}
+	return s.appendRecords(id, jsonlRecord{
+		Type: "meta",
+		Meta: &meta,
+		TS:   time.Now().UTC(),
+	})
+}
+
+func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	records := make([]jsonlRecord, len(entries))
+	for i := range entries {
+		entry := entries[i]
+		if entry.Timestamp.IsZero() {
+			entry.Timestamp = now
+		}
+		records[i] = jsonlRecord{
+			Type:    "message",
+			Message: &entry,
+			TS:      entry.Timestamp,
+		}
+	}
+	return s.appendRecords(id, records...)
+}
+
+func (s *Store) AppendCompaction(id string, entry CompactionEntry) error {
 	if entry.Timestamp.IsZero() {
 		entry.Timestamp = time.Now().UTC()
 	}
-	rec := jsonlRecord{
+	return s.appendRecords(id, jsonlRecord{
 		Type:       "compaction",
 		Compaction: &entry,
 		TS:         entry.Timestamp,
-	}
-	line, err := json.Marshal(rec)
-	if err != nil {
-		return fmt.Errorf("marshal compaction entry: %w", err)
-	}
-	line = append(line, '\n')
-
-	mu := s.sessionLock(id)
-	mu.Lock()
-	defer mu.Unlock()
-
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("open session file %s: %w", p, err)
-	}
-	if _, err := f.Write(line); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("append session compaction %s: %w", p, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close session file %s: %w", p, err)
-	}
-	return nil
+	})
 }
 
-// LoadSession reads a session JSONL file using bufio.Reader (no 64KB line limit).
-// A corrupt/truncated final line at EOF is ignored with a warning log.
 func (s *Store) LoadSession(id string) (*StoredSession, error) {
 	p, err := s.sessionPath(id)
 	if err != nil {
@@ -313,7 +224,7 @@ func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, err
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	reader := bufio.NewReader(f)
 	ss := &StoredSession{
@@ -396,7 +307,6 @@ func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, err
 	return ss, nil
 }
 
-// ListSessions scans sessions/*.jsonl and returns metadata sorted by UpdatedAt desc.
 func (s *Store) ListSessions() ([]SessionMeta, error) {
 	entries, err := os.ReadDir(s.SessionsDir())
 	if err != nil {
@@ -440,7 +350,6 @@ func (s *Store) ListSessions() ([]SessionMeta, error) {
 	return out, nil
 }
 
-// DeleteSession deletes a session's JSONL file from disk.
 func (s *Store) DeleteSession(id string) error {
 	p, err := s.sessionPath(id)
 	if err != nil {
@@ -450,8 +359,9 @@ func (s *Store) DeleteSession(id string) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	if err := os.Remove(p); err != nil {
-		return err
+	err = os.Remove(p)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		s.deleteSessionLock(id, mu)
 	}
-	return nil
+	return err
 }

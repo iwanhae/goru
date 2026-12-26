@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { RunStatus } from '../types';
+import type { RunStatus } from '../state/types';
 
 interface StatusBarProps {
   status: RunStatus;

@@ -1,0 +1,60 @@
+@media (width <= 720px) {
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    background: var(--surface-backdrop);
+    animation: fade-in 0.15s ease;
+  }
+
+  .session-sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(280px, 84vw) !important;
+    z-index: 50;
+    box-shadow: var(--shadow-elevated);
+  }
+
+  .sidebar-resize-handle {
+    display: none;
+  }
+
+  .chat-column {
+    padding: 52px 16px 164px;
+  }
+
+  .composer-dock {
+    padding: 20px 12px 12px;
+  }
+
+  .empty-state {
+    padding: 24px 16px 8vh;
+  }
+
+  .empty-greeting {
+    font-size: 24px;
+    line-height: 32px;
+  }
+
+  .composer-pill {
+    max-width: 150px;
+  }
+
+  .jump-latest-btn {
+    right: 16px;
+    bottom: 132px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

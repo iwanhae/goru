@@ -1,0 +1,132 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowDown } from 'lucide-react';
+import { CompactionCard } from './CompactionCard';
+import { CopyButton } from './CopyButton';
+import { MarkdownView } from './MarkdownView';
+import { ThinkingCard } from './ThinkingCard';
+import { ToolCard } from './ToolCard';
+import type { GlobalExpandState, RunStatus, TimelineItem } from '../state/types';
+
+const STICKY_THRESHOLD_PX = 48;
+
+interface ChatTimelineProps {
+  items: TimelineItem[];
+  runStatus: RunStatus | null;
+  globalExpand: GlobalExpandState;
+  resetScrollKey: number;
+}
+
+export function ChatTimeline({
+  items,
+  runStatus,
+  globalExpand,
+  resetScrollKey,
+}: ChatTimelineProps) {
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const chatRef = useRef<HTMLElement | null>(null);
+  const pinnedRef = useRef(true);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = chatRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+    pinnedRef.current = true;
+    setShowJumpToBottom(false);
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    const el = chatRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const pinned = distance < STICKY_THRESHOLD_PX;
+    pinnedRef.current = pinned;
+    setShowJumpToBottom(!pinned);
+  }, []);
+
+  useEffect(() => {
+    pinnedRef.current = true;
+    setShowJumpToBottom(false);
+    const el = chatRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [resetScrollKey]);
+
+  useEffect(() => {
+    if (pinnedRef.current) {
+      const el = chatRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+    }
+  }, [items, runStatus]);
+
+  let lastAssistantIndex = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].kind === 'assistant') {
+      lastAssistantIndex = i;
+      break;
+    }
+  }
+
+  return (
+    <div className="chat-wrap">
+      <main ref={chatRef} className="chat-scroll" onScroll={handleScroll}>
+        <div className="chat-column">
+          {items.map((item, idx) => {
+            switch (item.kind) {
+              case 'user':
+                return (
+                  <div key={item.id} className="turn-user">
+                    <div className="msg-user-bubble">{item.text}</div>
+                    <div className="msg-actions">
+                      <CopyButton text={item.text} />
+                    </div>
+                  </div>
+                );
+              case 'thinking':
+                return <ThinkingCard key={item.id} item={item} />;
+              case 'assistant': {
+                const isLatest = idx === lastAssistantIndex && !item.streaming;
+                return (
+                  <div key={item.id} className="turn-assistant">
+                    <div className={`msg-assistant${item.streaming ? ' streaming' : ''}`}>
+                      <MarkdownView content={item.text} />
+                    </div>
+                    {!item.streaming && (
+                      <div className={`msg-actions${isLatest ? ' always-visible' : ''}`}>
+                        <CopyButton text={item.text} />
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+              case 'tool':
+                return <ToolCard key={item.id} item={item} globalExpand={globalExpand} />;
+              case 'compaction':
+                return <CompactionCard key={item.id} item={item} />;
+              case 'error':
+                return (
+                  <div key={item.id} className="msg-error">
+                    {item.text}
+                  </div>
+                );
+            }
+          })}
+        </div>
+      </main>
+
+      {showJumpToBottom && (
+        <button
+          type="button"
+          className="jump-latest-btn"
+          onClick={() => scrollToBottom('smooth')}
+          title="Jump to latest"
+          aria-label="Jump to latest"
+        >
+          <ArrowDown size={15} />
+        </button>
+      )}
+    </div>
+  );
+}

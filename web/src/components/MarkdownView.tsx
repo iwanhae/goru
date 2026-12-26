@@ -37,7 +37,7 @@ function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch {
-      // Clipboard API may be unavailable in non-secure contexts.
+      return;
     }
   };
 

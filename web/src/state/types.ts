@@ -175,3 +175,35 @@ export interface RunStatus {
   toolName?: string;
   startedAt: number;
 }
+
+export type ThemeMode = 'system' | 'light' | 'dark';
+
+export interface GlobalExpandState {
+  version: number;
+  open: boolean;
+}
+
+export interface ContextWindowUpdate {
+  contextWindow: number;
+  isDefault: boolean;
+}
+
+export interface TimelineState {
+  items: TimelineItem[];
+  runStatus: RunStatus | null;
+  activeThinkingId: string | null;
+  activeAssistantId: string | null;
+  toolItemIdByCallId: Record<string, string>;
+  contextTokens: number;
+  nextSeq: number;
+}
+
+export interface ReduceEventOptions {
+  now?: number;
+  defaultMaxSteps?: number;
+}
+
+export interface ReduceEventResult {
+  state: TimelineState;
+  contextWindowUpdate?: ContextWindowUpdate;
+}
