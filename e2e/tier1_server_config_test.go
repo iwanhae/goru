@@ -510,20 +510,25 @@ func TestTier1_Models_MultiProviderRoutingDistinctEndpoints(t *testing.T) {
 	}
 }
 
-func TestTier1_Models_BaseURLCredentialsAreStrippedFromConfig(t *testing.T) {
-	mock := newMockOpenAI(t)
-	cfg := defaultMockConfig(mock.BaseURL())
+func TestTier1_Models_CredentialBearingBaseURLIsRejectedAtStartup(t *testing.T) {
+	goruHome := t.TempDir()
+	trimmed := strings.TrimPrefix(newMockOpenAI(t).BaseURL(), "http://")
 	urlToken := strings.Join([]string{"goru", "e2e", "url", "token", "4d21"}, "-")
-	trimmed := strings.TrimPrefix(mock.BaseURL(), "http://")
+	cfg := defaultMockConfig("http://" + trimmed)
 	cfg.Providers["mock"] = ProviderConfigSpec{
 		Type:    "openai",
 		BaseURL: "http://user:" + urlToken + "@" + trimmed + "?api_key=" + urlToken,
 	}
-	ts := startServer(t, ServerOptions{Config: cfg})
-
-	got, rawCfg := ts.GetConfig(t, "")
-	assertNoSecretLeak(t, "GET /api/config with userinfo base_url", rawCfg, urlToken, "user:")
-	if got.BaseURL != mock.BaseURL() {
-		t.Fatalf("expected credentials and query stripped from base_url, got %q", got.BaseURL)
+	ts := startServer(t, ServerOptions{
+		GoruHome:          goruHome,
+		Config:            cfg,
+		ExpectStartupFail: true,
+	})
+	if ts.ExitCode() == 0 {
+		t.Fatal("expected goru to refuse a base_url that carries credentials or a query string")
 	}
+	if !strings.Contains(ts.Logs(), "credentials belong in api_key") {
+		t.Fatalf("expected the config error to explain where credentials go, got:\n%s", ts.Logs())
+	}
+	assertNoSecretLeak(t, "startup log", []byte(ts.Logs()), urlToken)
 }

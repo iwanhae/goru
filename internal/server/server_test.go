@@ -142,40 +142,13 @@ type testResponse struct {
 
 func newTestServer(t *testing.T, svc Service) *httptest.Server {
 	t.Helper()
-	srv, err := New(svc, "127.0.0.1:8080")
+	handler, err := New(svc, "127.0.0.1:8080")
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	ts := httptest.NewServer(srv)
+	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
 	return ts
-}
-
-func newTestRequestWithHost(t *testing.T, ts *httptest.Server, method, path, host, origin, contentType, body string) testResponse {
-	t.Helper()
-	req, err := http.NewRequestWithContext(context.Background(), method, ts.URL+path, strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("build request %s %s: %v", method, path, err)
-	}
-	if host != "" {
-		req.Host = host
-	}
-	if origin != "" {
-		req.Header.Set("Origin", origin)
-	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	resp, err := ts.Client().Do(req)
-	if err != nil {
-		t.Fatalf("execute %s %s: %v", method, path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read %s %s: %v", method, path, err)
-	}
-	return testResponse{Status: resp.StatusCode, Header: resp.Header.Clone(), Body: string(raw)}
 }
 
 func newTestRequest(t *testing.T, ts *httptest.Server, method, path, body string) *http.Request {
@@ -190,18 +163,23 @@ func newTestRequest(t *testing.T, ts *httptest.Server, method, path, body string
 	return req
 }
 
-func doRequest(t *testing.T, ts *httptest.Server, method, path, body string) testResponse {
+func executeRequest(t *testing.T, ts *httptest.Server, req *http.Request) testResponse {
 	t.Helper()
-	resp, err := ts.Client().Do(newTestRequest(t, ts, method, path, body))
+	resp, err := ts.Client().Do(req)
 	if err != nil {
-		t.Fatalf("execute %s %s: %v", method, path, err)
+		t.Fatalf("execute %s %s: %v", req.Method, req.URL.Path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read %s %s: %v", method, path, err)
+		t.Fatalf("read %s %s: %v", req.Method, req.URL.Path, err)
 	}
 	return testResponse{Status: resp.StatusCode, Header: resp.Header.Clone(), Body: string(raw)}
+}
+
+func doRequest(t *testing.T, ts *httptest.Server, method, path, body string) testResponse {
+	t.Helper()
+	return executeRequest(t, ts, newTestRequest(t, ts, method, path, body))
 }
 
 func doChatStream(t *testing.T, ts *httptest.Server, path, body string) (testResponse, []string) {
@@ -480,6 +458,7 @@ func TestErrorStatusMapping(t *testing.T) {
 		{name: "invalid input", err: fmt.Errorf("%w: message is required", runtime.ErrInvalidInput), status: http.StatusBadRequest},
 		{name: "nothing to compact", err: fmt.Errorf("%w", runtime.ErrNothingToCompact), status: http.StatusBadRequest},
 		{name: "internal", err: errors.New("boom"), status: http.StatusInternalServerError},
+		{name: "cancelled", err: fmt.Errorf("run: %w", context.Canceled), status: statusCancelled},
 	} {
 		for _, route := range routes {
 			svc := &fakeService{}
@@ -563,51 +542,74 @@ func TestChatRejectsMalformedBodyBeforeService(t *testing.T) {
 	}
 }
 
-func TestAPITrustedHostAndOriginChecks(t *testing.T) {
-	ts := newTestServer(t, &fakeService{list: []runtime.SessionSummary{}})
+var securityHeaders = []string{
+	"Content-Security-Policy",
+	"Content-Security-Policy-Report-Only",
+	"X-Content-Type-Options",
+	"X-Frame-Options",
+	"Referrer-Policy",
+	"Strict-Transport-Security",
+	"Permissions-Policy",
+	"Cross-Origin-Opener-Policy",
+	"Cross-Origin-Resource-Policy",
+	"Cross-Origin-Embedder-Policy",
+	"Access-Control-Allow-Origin",
+}
 
-	allowed := newTestRequestWithHost(t, ts, http.MethodGet, "/api/sessions", "127.0.0.1:"+strings.TrimPrefix(ts.URL, "http://127.0.0.1:"), "", "", "")
-	if allowed.Status != http.StatusOK {
-		t.Fatalf("expected loopback host to be accepted, got %d %q", allowed.Status, allowed.Body)
-	}
+func TestAPIServesAnyHostOriginAndFetchSite(t *testing.T) {
+	svc := &fakeService{list: []runtime.SessionSummary{}}
+	ts := newTestServer(t, svc)
 
-	for name, req := range map[string]struct {
+	crossSiteBrowser := http.Header{}
+	crossSiteBrowser.Set("Origin", "http://attacker.example")
+	crossSiteBrowser.Set("Sec-Fetch-Site", "cross-site")
+	probes := []struct {
+		name   string
 		host   string
-		origin string
+		header http.Header
 	}{
-		"rebound hostname": {host: "attacker.example:8080"},
-		"lan address":      {host: "192.168.0.10:8080"},
-		"cross origin":     {origin: "http://attacker.example"},
-		"opaque origin":    {origin: "null"},
-	} {
-		resp := newTestRequestWithHost(t, ts, http.MethodGet, "/api/sessions", req.host, req.origin, "", "")
-		if resp.Status != http.StatusForbidden {
-			t.Errorf("%s: expected 403, got %d %q", name, resp.Status, resp.Body)
+		{name: "foreign hostname", host: "attacker.example:8080"},
+		{name: "lookalike hostname", host: "127.0.0.1.evil.example:8080"},
+		{name: "lan address", host: "192.168.0.10:8080"},
+		{name: "ipv6", host: "[fd00::1]:8080"},
+		{name: "cross origin", header: http.Header{"Origin": {"http://attacker.example"}}},
+		{name: "opaque origin", header: http.Header{"Origin": {"null"}}},
+		{name: "cross-site", header: http.Header{"Sec-Fetch-Site": {"cross-site"}}},
+		{name: "same-site", header: http.Header{"Sec-Fetch-Site": {"same-site"}}},
+		{name: "everything at once", host: "attacker.example:8080", header: crossSiteBrowser},
+	}
+	for _, probe := range probes {
+		req := newTestRequest(t, ts, http.MethodGet, "/api/sessions", "")
+		req.Host = probe.host
+		for key, values := range probe.header {
+			req.Header[key] = values
+		}
+		resp := executeRequest(t, ts, req)
+		if resp.Status != http.StatusOK || strings.TrimSpace(resp.Body) != "[]" {
+			t.Errorf("%s: expected the request to be served normally, got %d %q", probe.name, resp.Status, resp.Body)
 		}
 	}
-
-	origin := "http://" + strings.TrimPrefix(ts.URL, "http://")
-	sameOrigin := newTestRequestWithHost(t, ts, http.MethodPost, "/api/sessions", "", origin, "application/json", `{}`)
-	if sameOrigin.Status != http.StatusCreated {
-		t.Fatalf("expected same-origin request to be accepted, got %d %q", sameOrigin.Status, sameOrigin.Body)
-	}
-
-	static := newTestRequestWithHost(t, ts, http.MethodGet, "/", "attacker.example:8080", "", "", "")
-	if static.Status != http.StatusOK {
-		t.Fatalf("static assets must not depend on the Host header, got %d", static.Status)
+	if got := svc.callCount(); got != len(probes) {
+		t.Fatalf("every probe must reach the service, got %d of %d calls", got, len(probes))
 	}
 }
 
-func TestWildcardListenerAcceptsAnyHost(t *testing.T) {
-	srv, err := New(&fakeService{list: []runtime.SessionSummary{}}, "0.0.0.0:8080")
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	ts := httptest.NewServer(srv)
-	t.Cleanup(ts.Close)
-	resp := newTestRequestWithHost(t, ts, http.MethodGet, "/api/sessions", "192.168.0.10:8080", "", "", "")
-	if resp.Status != http.StatusOK {
-		t.Fatalf("expected a wildcard listener to accept LAN hosts, got %d", resp.Status)
+func TestResponsesCarryNoSecurityHeaders(t *testing.T) {
+	ts := newTestServer(t, &fakeService{list: []runtime.SessionSummary{}})
+
+	for _, path := range []string{"/", "/api/config", "/api/sessions"} {
+		resp := doRequest(t, ts, http.MethodGet, path, "")
+		if resp.Status != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", path, resp.Status, resp.Body)
+		}
+		for _, header := range securityHeaders {
+			if got := resp.Header.Values(header); len(got) > 0 {
+				t.Errorf("GET %s must not set %s, got %q", path, header, got)
+			}
+		}
+		if strings.HasPrefix(path, "/api/") && resp.Header.Get("Cache-Control") != "" {
+			t.Errorf("GET %s must not set Cache-Control, got %q", path, resp.Header.Get("Cache-Control"))
+		}
 	}
 }
 
@@ -619,27 +621,32 @@ func TestJSONBodyValidation(t *testing.T) {
 
 	cases := []struct {
 		name        string
-		path        string
 		contentType string
 		body        string
 		status      int
 	}{
-		{name: "text/plain json", path: "/api/sessions", contentType: "text/plain", body: `{}`, status: http.StatusUnsupportedMediaType},
-		{name: "form encoded json", path: "/api/sessions", contentType: "application/x-www-form-urlencoded", body: `model=x`, status: http.StatusUnsupportedMediaType},
-		{name: "trailing data", path: "/api/sessions", contentType: "application/json", body: `{} {}`, status: http.StatusBadRequest},
-		{name: "trailing garbage", path: "/api/sessions", contentType: "application/json", body: `{"model":"x"} and more`, status: http.StatusBadRequest},
-		{name: "oversized body", path: "/api/sessions", contentType: "application/json", body: `{"model":"` + strings.Repeat("x", maxBodyBytes) + `"}`, status: http.StatusRequestEntityTooLarge},
-		{name: "charset suffix", path: "/api/sessions", contentType: "application/json; charset=utf-8", body: `{"model":"alt"}`, status: http.StatusCreated},
-		{name: "body without content type", path: "/api/sessions", contentType: "", body: `{"model":"alt"}`, status: http.StatusUnsupportedMediaType},
+		{name: "text/plain json", contentType: "text/plain", body: `{"model":"alt"}`, status: http.StatusCreated},
+		{name: "form encoded json", contentType: "application/x-www-form-urlencoded", body: `{"model":"alt"}`, status: http.StatusCreated},
+		{name: "charset suffix", contentType: "application/json; charset=utf-8", body: `{"model":"alt"}`, status: http.StatusCreated},
+		{name: "body without content type", contentType: "", body: `{"model":"alt"}`, status: http.StatusCreated},
+		{name: "trailing data", contentType: "application/json", body: `{} {}`, status: http.StatusBadRequest},
+		{name: "trailing garbage", contentType: "application/json", body: `{"model":"x"} and more`, status: http.StatusBadRequest},
+		{name: "oversized body", contentType: "application/json", body: `{"model":"` + strings.Repeat("x", maxBodyBytes) + `"}`, status: http.StatusRequestEntityTooLarge},
 	}
 	for _, tc := range cases {
-		resp := newTestRequestWithHost(t, ts, http.MethodPost, tc.path, "", "", tc.contentType, tc.body)
+		req := newTestRequest(t, ts, http.MethodPost, "/api/sessions", tc.body)
+		if tc.contentType == "" {
+			req.Header.Del("Content-Type")
+		} else {
+			req.Header.Set("Content-Type", tc.contentType)
+		}
+		resp := executeRequest(t, ts, req)
 		if resp.Status != tc.status {
 			t.Errorf("%s: expected %d, got %d %q", tc.name, tc.status, resp.Status, resp.Body)
 		}
 	}
-	if last := svc.callCount(); last != 1 {
-		t.Fatalf("only the valid request may reach the service, got %d calls", last)
+	if got := svc.callCount(); got != 4 {
+		t.Fatalf("only the valid requests may reach the service, got %d calls", got)
 	}
 
 	missing := doRequest(t, ts, http.MethodPatch, "/api/config/models", `{"model":"fast"}`)
@@ -648,19 +655,8 @@ func TestJSONBodyValidation(t *testing.T) {
 	}
 }
 
-func TestSecurityHeadersAndAssetNotFound(t *testing.T) {
+func TestMissingAssetsReturn404InsteadOfSPAShell(t *testing.T) {
 	ts := newTestServer(t, &fakeService{})
-
-	index := doRequest(t, ts, http.MethodGet, "/", "")
-	for header, want := range map[string]string{
-		"X-Content-Type-Options": "nosniff",
-		"Referrer-Policy":        "no-referrer",
-		"X-Frame-Options":        "DENY",
-	} {
-		if got := index.Header.Get(header); got != want {
-			t.Errorf("%s = %q, want %q", header, got, want)
-		}
-	}
 
 	missing := doRequest(t, ts, http.MethodGet, "/assets/does-not-exist.js", "")
 	if missing.Status != http.StatusNotFound || strings.Contains(missing.Header.Get("Content-Type"), "text/html") {

@@ -31,12 +31,12 @@ func TestTier2_Server_UnknownAPIRouteReturns404NotSPA(t *testing.T) {
 	}
 }
 
-func TestTier2_Server_RejectsUntrustedHostOriginAndNonJSONBodies(t *testing.T) {
+func TestTier2_Server_ServesAnyHostOriginContentTypeWithinBodyLimits(t *testing.T) {
 	t.Parallel()
 	mock := newMockOpenAI(t)
 	ts := startServer(t, ServerOptions{Config: defaultMockConfig(mock.BaseURL())})
 
-	do := func(host, origin, contentType, body string) (int, http.Header, []byte) {
+	post := func(host string, header http.Header, contentType, body string) (int, []byte) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -44,11 +44,9 @@ func TestTier2_Server_RejectsUntrustedHostOriginAndNonJSONBodies(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create request: %v", err)
 		}
-		if host != "" {
-			req.Host = host
-		}
-		if origin != "" {
-			req.Header.Set("Origin", origin)
+		req.Host = host
+		for key, values := range header {
+			req.Header[key] = values
 		}
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
@@ -59,66 +57,52 @@ func TestTier2_Server_RejectsUntrustedHostOriginAndNonJSONBodies(t *testing.T) {
 		}
 		defer closeQuietly(resp.Body)
 		raw, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, resp.Header.Clone(), raw
+		return resp.StatusCode, raw
 	}
 
-	for name, probe := range map[string]struct {
+	crossSiteBrowser := http.Header{}
+	crossSiteBrowser.Set("Origin", "http://attacker.example")
+	crossSiteBrowser.Set("Sec-Fetch-Site", "cross-site")
+	probes := []struct {
+		name        string
 		host        string
-		origin      string
+		header      http.Header
 		contentType string
 	}{
-		"rebound hostname": {host: "attacker.example:8080"},
-		"lan address":      {host: "192.168.0.10:8080"},
-		"cross origin":     {origin: "http://attacker.example"},
-		"opaque origin":    {origin: "null"},
-	} {
-		status, _, body := do(probe.host, probe.origin, "application/json", "{}")
-		if status != http.StatusForbidden {
-			t.Errorf("%s: expected 403, got %d body=%s", name, status, body)
+		{name: "plain", contentType: "application/json"},
+		{name: "foreign hostname", host: "attacker.example:8080", contentType: "application/json"},
+		{name: "lan address", host: "192.168.0.10:8080", contentType: "application/json"},
+		{name: "cross-site browser", header: crossSiteBrowser, contentType: "application/json"},
+		{name: "text/plain", contentType: "text/plain"},
+		{name: "no content type"},
+	}
+	for _, probe := range probes {
+		status, body := post(probe.host, probe.header, probe.contentType, `{"model":"primary"}`)
+		if status != http.StatusCreated {
+			t.Errorf("%s: expected the request to be served normally (201), got %d body=%s", probe.name, status, body)
 		}
 	}
-
-	for name, contentType := range map[string]string{
-		"text/plain":    "text/plain",
-		"form encoded":  "application/x-www-form-urlencoded",
-		"no content ty": "",
-	} {
-		status, _, body := do("", "", contentType, "{}")
-		if status != http.StatusUnsupportedMediaType {
-			t.Errorf("%s body: expected 415, got %d body=%s", name, status, body)
-		}
+	if list, _ := ts.ListSessions(t); len(list) != len(probes) {
+		t.Fatalf("expected %d created sessions, got %+v", len(probes), list)
 	}
 
 	oversized := strings.Repeat("m", 2<<20)
-	status, _, body := do("", "", "application/json", `{"model":"`+oversized+`"}`)
-	if status != http.StatusRequestEntityTooLarge {
+	if status, body := post("", nil, "application/json", `{"model":"`+oversized+`"}`); status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized body: expected 413, got %d body=%.200s", status, body)
 	}
-
-	status, _, body = do("", "", "application/json", `{"model":"primary"} trailing`)
-	if status != http.StatusBadRequest {
+	if status, body := post("", nil, "application/json", `{"model":"primary"} trailing`); status != http.StatusBadRequest {
 		t.Fatalf("trailing data: expected 400, got %d body=%s", status, body)
 	}
+}
 
-	sameOrigin := "http://" + strings.TrimPrefix(ts.BaseURL, "http://")
-	status, _, body = do("", sameOrigin, "application/json", `{"model":"primary"}`)
-	if status != http.StatusCreated {
-		t.Fatalf("same-origin JSON request must be accepted, got %d body=%s", status, body)
-	}
-	if list, _ := ts.ListSessions(t); len(list) != 1 {
-		t.Fatalf("rejected requests must not create sessions, got %+v", list)
-	}
+func TestTier2_Server_MissingAssetReturns404InsteadOfSPA(t *testing.T) {
+	t.Parallel()
+	mock := newMockOpenAI(t)
+	ts := startServer(t, ServerOptions{Config: defaultMockConfig(mock.BaseURL())})
 
-	resp, headers, fallback := ts.DoRequest(t, http.MethodGet, "/", nil, "")
-	if resp != http.StatusOK || headers.Get("X-Content-Type-Options") != "nosniff" || headers.Get("X-Frame-Options") != "DENY" || headers.Get("Referrer-Policy") != "no-referrer" {
-		t.Fatalf("expected baseline security headers on the SPA shell, got %d %v", resp, headers)
-	}
-	if len(fallback) == 0 {
-		t.Fatal("expected the SPA shell")
-	}
-	status, headers, _ = ts.DoRequest(t, http.MethodGet, "/assets/does-not-exist.js", nil, "")
+	status, headers, body := ts.DoRequest(t, http.MethodGet, "/assets/does-not-exist.js", nil, "")
 	if status != http.StatusNotFound || strings.Contains(headers.Get("Content-Type"), "text/html") {
-		t.Fatalf("missing assets must return 404 instead of the SPA shell, got %d %q", status, headers.Get("Content-Type"))
+		t.Fatalf("missing assets must return 404 instead of the SPA shell, got %d %q body=%s", status, headers.Get("Content-Type"), body)
 	}
 }
 

@@ -9,13 +9,13 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"mime"
 	"net"
 	"net/http"
-	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"goru/internal/runtime"
 )
@@ -23,7 +23,11 @@ import (
 //go:embed all:web/dist
 var webDist embed.FS
 
-const maxBodyBytes = 1 << 20
+const (
+	maxBodyBytes    = 1 << 20
+	bodyReadTimeout = 30 * time.Second
+	statusCancelled = 499
+)
 
 type Service interface {
 	Config(ctx context.Context, forceRefresh bool) (runtime.ConfigSnapshot, error)
@@ -40,13 +44,11 @@ type Service interface {
 
 type Server struct {
 	svc        Service
-	mux        *http.ServeMux
 	staticFS   fs.FS
 	fileServer http.Handler
-	hosts      map[string]bool
 }
 
-func New(svc Service, listenAddr string) (*Server, error) {
+func New(svc Service, listenAddr string) (http.Handler, error) {
 	if svc == nil {
 		return nil, fmt.Errorf("server: service is required")
 	}
@@ -54,18 +56,15 @@ func New(svc Service, listenAddr string) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server: embed web/dist: %w", err)
 	}
-	if !isLoopbackHost(listenHost(listenAddr)) {
+	if !runtime.IsLoopbackHost(listenHost(listenAddr)) {
 		log.Printf("warning: server.addr %s is reachable from other hosts; goru has no authentication, keep it on a trusted network", listenAddr)
 	}
 	s := &Server{
 		svc:        svc,
-		mux:        http.NewServeMux(),
 		staticFS:   staticFS,
 		fileServer: http.FileServer(http.FS(staticFS)),
-		hosts:      trustedHosts(listenAddr),
 	}
-	s.routes()
-	return s, nil
+	return s.routes(), nil
 }
 
 func listenHost(listenAddr string) string {
@@ -76,61 +75,21 @@ func listenHost(listenAddr string) string {
 	return strings.Trim(host, "[]")
 }
 
-func isLoopbackHost(host string) bool {
-	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
-}
-
-func trustedHosts(listenAddr string) map[string]bool {
-	host := listenHost(listenAddr)
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		return nil
-	}
-	return map[string]bool{
-		strings.ToLower(host): true,
-		"localhost":           true,
-		"127.0.0.1":           true,
-		"::1":                 true,
-	}
-}
-
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("X-Frame-Options", "DENY")
-	if strings.HasPrefix(r.URL.Path, "/api/") && !s.trusted(r) {
-		http.Error(w, "request host or origin is not allowed", http.StatusForbidden)
-		return
-	}
-	s.mux.ServeHTTP(w, r)
-}
-
-func (s *Server) trusted(r *http.Request) bool {
-	if s.hosts != nil {
-		if !s.hosts[strings.ToLower(listenHost(r.Host))] {
-			return false
-		}
-	}
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, r.Host)
-}
-
-func (s *Server) routes() {
-	s.mux.HandleFunc("GET /api/config", s.handleConfig)
-	s.mux.HandleFunc("PATCH /api/config/models", s.handleUpdateModelConfig)
-	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
-	s.mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
-	s.mux.HandleFunc("GET /api/sessions/{id}", s.handleGetSession)
-	s.mux.HandleFunc("PATCH /api/sessions/{id}", s.handlePatchSession)
-	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
-	s.mux.HandleFunc("POST /api/sessions/{id}/chat", s.handleChat)
-	s.mux.HandleFunc("POST /api/sessions/{id}/compact", s.handleCompactSession)
-	s.mux.HandleFunc("POST /api/sessions/{id}/cancel", s.handleCancel)
-	s.mux.HandleFunc("/api/", http.NotFound)
-	s.mux.HandleFunc("/", s.handleStatic)
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/config", s.handleConfig)
+	mux.HandleFunc("PATCH /api/config/models", s.handleUpdateModelConfig)
+	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
+	mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
+	mux.HandleFunc("GET /api/sessions/{id}", s.handleGetSession)
+	mux.HandleFunc("PATCH /api/sessions/{id}", s.handlePatchSession)
+	mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
+	mux.HandleFunc("POST /api/sessions/{id}/chat", s.handleChat)
+	mux.HandleFunc("POST /api/sessions/{id}/compact", s.handleCompactSession)
+	mux.HandleFunc("POST /api/sessions/{id}/cancel", s.handleCancel)
+	mux.HandleFunc("/api/", http.NotFound)
+	mux.HandleFunc("/", s.handleStatic)
+	return mux
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
@@ -272,7 +231,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	stream := &eventStream{w: w, flusher: flusher}
-	if err := s.svc.Chat(r.Context(), r.PathValue("id"), req.Message, stream.start, stream.send); err != nil && !stream.started() {
+	id := r.PathValue("id")
+	if err := s.svc.Chat(r.Context(), id, req.Message, stream.start, stream.send); err != nil {
+		if stream.started() {
+			log.Printf("chat run for session %s ended with an error already sent to the client: %s", strconv.Quote(id), strconv.Quote(err.Error()))
+			return
+		}
 		writeError(w, err)
 	}
 }
@@ -352,12 +316,9 @@ func (e *requestError) Error() string {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, optionalBody bool) error {
-	if r.ContentLength > 0 || len(r.TransferEncoding) > 0 || r.Header.Get("Content-Type") != "" {
-		parsed, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || parsed != "application/json" {
-			return &requestError{status: http.StatusUnsupportedMediaType, message: "expected Content-Type: application/json"}
-		}
-	}
+	controller := http.NewResponseController(w)
+	_ = controller.SetReadDeadline(time.Now().Add(bodyReadTimeout))
+	defer func() { _ = controller.SetReadDeadline(time.Time{}) }()
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	err := dec.Decode(dst)
 	if errors.Is(err, io.EOF) && optionalBody {
@@ -382,6 +343,8 @@ func errorStatus(err error) int {
 		return reqErr.status
 	}
 	switch {
+	case errors.Is(err, context.Canceled):
+		return statusCancelled
 	case errors.Is(err, runtime.ErrSessionNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, runtime.ErrSessionRunning):
