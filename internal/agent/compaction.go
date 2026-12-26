@@ -104,6 +104,10 @@ type cutResult struct {
 	TurnStartIndex int
 }
 
+func autoCompactionEnabled(cfg *CompactionRunConfig) bool {
+	return cfg != nil && cfg.Enabled
+}
+
 func formatCompactionCheckpoint(summary string) string {
 	return "The conversation history before this point was compacted into the following summary:\n\n<summary>\n" + summary + "\n</summary>"
 }

@@ -488,6 +488,75 @@ func TestTier2_Compaction_DisabledSkipsAutoCompaction(t *testing.T) {
 	}
 }
 
+func TestTier2_Compaction_DisabledOverflowFailsTheTurnWithoutRecovery(t *testing.T) {
+	t.Parallel()
+	mock := newMockOpenAI(t)
+	chatCalls := 0
+	compactionCalls := 0
+	mock.SetHandler(func(r RecordedChatRequest) MockResponse {
+		if r.IsCompactionRequest() {
+			compactionCalls++
+			return mockTextResp("MANUAL_SUMMARY_WHILE_DISABLED", &UsageDTO{PromptTokens: 30, CompletionTokens: 10, TotalTokens: 40})
+		}
+		chatCalls++
+		if chatCalls == 2 {
+			return MockResponse{
+				StatusCode: http.StatusBadRequest,
+				ErrorBody:  `{"error":{"message":"This model's maximum context length is 4096 tokens","code":"context_length_exceeded"}}`,
+			}
+		}
+		return mockTextResp("reply "+strings.Repeat("r", 300), &UsageDTO{PromptTokens: 500, CompletionTokens: 350, TotalTokens: 850})
+	})
+
+	disabled := false
+	cfg := defaultMockConfig(mock.BaseURL())
+	cfg.Models["primary"] = ModelConfigSpec{Provider: "mock", Model: "mock-primary", ContextWindow: 1000}
+	cfg.Agent.Compaction = &CompactionConfigSpec{
+		Enabled:          &disabled,
+		ReserveTokens:    200,
+		KeepRecentTokens: 50,
+	}
+
+	ts := startServer(t, ServerOptions{Config: cfg})
+	sess, _ := ts.CreateSession(t, "")
+	ChatStreamMustSucceed(t, ts, sess.ID, "turn1 "+strings.Repeat("u", 300))
+
+	status, _, events, _ := ChatStream(t, ts, sess.ID, "turn2 overflows "+strings.Repeat("v", 300))
+	if status != http.StatusOK {
+		t.Fatalf("expected 200 SSE stream, got %d", status)
+	}
+	if hasEventType(events, "compaction_start") || hasEventType(events, "compaction_end") {
+		t.Fatalf("overflow recovery must not run while compaction is disabled, got %+v", events)
+	}
+	errEvents := findEventsByType(events, "error")
+	if len(errEvents) != 1 || !strings.Contains(errEvents[0].Error, "context_length_exceeded") || hasEventType(events, "done") {
+		t.Fatalf("the overflow error must end the turn, got %+v", events)
+	}
+	if got, want := eventTypeNames(events), "step_start,error"; got != want {
+		t.Fatalf("event stream mismatch: got %s want %s", got, want)
+	}
+	if compactionCalls != 0 || chatCalls != 2 {
+		t.Fatalf("a disabled compaction must neither summarize nor retry, got %d compaction and %d chat calls", compactionCalls, chatCalls)
+	}
+
+	entry, _ := ts.CompactSession(t, sess.ID, "")
+	if entry.Trigger != "manual" || !strings.Contains(entry.Summary, "MANUAL_SUMMARY_WHILE_DISABLED") {
+		t.Fatalf("a manual compaction must keep working while disabled, got %+v", entry)
+	}
+	if compactionCalls != 1 {
+		t.Fatalf("expected exactly the manual summarization call, got %d", compactionCalls)
+	}
+
+	after := ChatStreamMustSucceed(t, ts, sess.ID, "turn3 after the manual compaction")
+	if hasEventType(after, "compaction_start") {
+		t.Fatalf("auto compaction must stay disabled, got %+v", after)
+	}
+	detail, _ := ts.GetSession(t, sess.ID)
+	if len(detail.Compactions) != 1 || detail.Compactions[0].Trigger != "manual" {
+		t.Fatalf("expected only the manual compaction on disk, got %+v", detail.Compactions)
+	}
+}
+
 func TestTier2_Compaction_IterativeCompactionMergesPreviousSummary(t *testing.T) {
 	t.Parallel()
 	mock := newMockOpenAI(t)

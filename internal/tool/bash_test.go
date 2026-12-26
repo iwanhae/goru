@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -110,6 +112,34 @@ func TestBashSpillFailureDoesNotAdvertiseAPartialFile(t *testing.T) {
 	}
 	if !strings.Contains(res.Output, "[Output truncated;") || strings.Contains(res.Output, "saved to") {
 		t.Fatalf("the notice must carry no path after a spill failure, got:\n%.300s", res.Output)
+	}
+	notice := regexp.MustCompile(`^\[Output truncated; showing last \d+ lines of 2500\.\] \(saving the full output failed: injected spill write failure\)\n`)
+	if !notice.MatchString(res.Output) {
+		t.Fatalf("the notice must state why no file exists, got:\n%.300s", res.Output)
+	}
+	if !strings.Contains(res.Output, "line-2500-") {
+		t.Fatalf("the tail must still be reported, got:\n%.300s", res.Output)
+	}
+	assertDirEntries(t, spillDir)
+}
+
+func TestBashReportsAFailedTailSaveForLineTruncatedOutput(t *testing.T) {
+	spillDir := t.TempDir()
+	bt := NewBashToolWithOptions(BashOptions{Workdir: t.TempDir(), SpillDir: spillDir}).(*bashTool)
+	errNoSpillDir := errors.New("spill dir is read-only")
+	bt.newSpillFile = func(string) (spillWriter, error) { return nil, errNoSpillDir }
+
+	raw, err := json.Marshal(map[string]any{"command": "yes | head -2501"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := bt.Execute(context.Background(), raw)
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.Output)
+	}
+	want := fmt.Sprintf("[Output truncated; showing last %d lines of 2501.] (saving the full output failed: %v)", defaultMaxLines, errNoSpillDir)
+	if !strings.HasPrefix(res.Output, want+"\ny\n") {
+		t.Fatalf("a line-truncated output whose tail cannot be saved must say so, got:\n%.300s\nwant prefix %q", res.Output, want)
 	}
 	assertDirEntries(t, spillDir)
 }

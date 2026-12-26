@@ -129,6 +129,9 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 	}
 	meta.UpdatedAt = time.Now().UTC()
 	if err := r.store.UpdateSessionMeta(id, meta); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return SessionSummary{}, sessionNotFound(id)
+		}
 		return SessionSummary{}, fmt.Errorf("persist session meta: %w", err)
 	}
 	sess.meta = meta

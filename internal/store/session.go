@@ -50,10 +50,11 @@ type CompactionEntry struct {
 const (
 	recordTypeMeta       = "meta"
 	recordTypeMessage    = "message"
+	recordTypeMessages   = "messages"
 	recordTypeCompaction = "compaction"
 )
 
-const tailRepairWindowBytes = 4 << 20
+const tailScanChunkBytes = 64 << 10
 
 type StoredSession struct {
 	Meta        SessionMeta
@@ -65,6 +66,7 @@ type jsonlRecord struct {
 	Type       string           `json:"type"`
 	Meta       *SessionMeta     `json:"meta,omitempty"`
 	Message    *MessageEntry    `json:"message,omitempty"`
+	Messages   []MessageEntry   `json:"messages,omitempty"`
 	Compaction *CompactionEntry `json:"compaction,omitempty"`
 	TS         time.Time        `json:"ts,omitempty"`
 }
@@ -178,29 +180,32 @@ func repairTornTail(f *os.File) error {
 	if err != nil {
 		return fmt.Errorf("stat session file %s: %w", f.Name(), err)
 	}
-	if info.Size() == 0 {
+	size := info.Size()
+	if size == 0 {
 		return nil
 	}
-	window := min(info.Size(), int64(tailRepairWindowBytes))
-	buf := make([]byte, window)
-	if _, err := f.ReadAt(buf, info.Size()-window); err != nil {
-		return fmt.Errorf("inspect tail of session file %s: %w", f.Name(), err)
-	}
-	lastNewline := bytes.LastIndexByte(buf, '\n')
-	if lastNewline == int(window)-1 {
-		return nil
-	}
-	if lastNewline < 0 {
-		if _, err := f.Write([]byte{'\n'}); err != nil {
-			return fmt.Errorf("isolate torn record in %s: %w", f.Name(), err)
+	chunk := make([]byte, min(size, tailScanChunkBytes))
+	for end := size; end > 0; {
+		start := max(int64(0), end-tailScanChunkBytes)
+		window := chunk[:end-start]
+		if _, err := f.ReadAt(window, start); err != nil {
+			return fmt.Errorf("inspect tail of session file %s: %w", f.Name(), err)
 		}
-		return nil
+		newline := bytes.LastIndexByte(window, '\n')
+		if newline >= 0 {
+			cut := start + int64(newline) + 1
+			if cut == size {
+				return nil
+			}
+			if err := f.Truncate(cut); err != nil {
+				return fmt.Errorf("drop torn record from %s: %w", f.Name(), err)
+			}
+			log.Printf("warning: dropped a torn trailing record (%d bytes) from session file %s", size-cut, f.Name())
+			return nil
+		}
+		end = start
 	}
-	if err := f.Truncate(info.Size() - window + int64(lastNewline) + 1); err != nil {
-		return fmt.Errorf("drop torn record from %s: %w", f.Name(), err)
-	}
-	log.Printf("warning: dropped a torn trailing record from session file %s", f.Name())
-	return nil
+	return fmt.Errorf("session file %s holds one unterminated record of %d bytes; refusing to append after it", f.Name(), size)
 }
 
 func metaRecord(id string, meta SessionMeta, now time.Time) (jsonlRecord, error) {
@@ -217,14 +222,18 @@ func metaRecord(id string, meta SessionMeta, now time.Time) (jsonlRecord, error)
 	}, nil
 }
 
-func messageRecord(entry MessageEntry, now time.Time) jsonlRecord {
-	if entry.Timestamp.IsZero() {
-		entry.Timestamp = now
+func messagesRecord(entries []MessageEntry, now time.Time) jsonlRecord {
+	stamped := make([]MessageEntry, len(entries))
+	for i, entry := range entries {
+		if entry.Timestamp.IsZero() {
+			entry.Timestamp = now
+		}
+		stamped[i] = entry
 	}
 	return jsonlRecord{
-		Type:    recordTypeMessage,
-		Message: &entry,
-		TS:      entry.Timestamp,
+		Type:     recordTypeMessages,
+		Messages: stamped,
+		TS:       stamped[0].Timestamp,
 	}
 }
 
@@ -237,12 +246,10 @@ func (s *Store) UpdateSessionMeta(id string, meta SessionMeta) error {
 }
 
 func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
-	now := time.Now().UTC()
-	records := make([]jsonlRecord, len(entries))
-	for i := range entries {
-		records[i] = messageRecord(entries[i], now)
+	if len(entries) == 0 {
+		return nil
 	}
-	return s.appendRecords(id, records...)
+	return s.appendRecords(id, messagesRecord(entries, time.Now().UTC()))
 }
 
 func (s *Store) AppendTurn(id string, meta *SessionMeta, entry MessageEntry) error {
@@ -255,7 +262,7 @@ func (s *Store) AppendTurn(id string, meta *SessionMeta, entry MessageEntry) err
 		}
 		records = append(records, rec)
 	}
-	records = append(records, messageRecord(entry, now))
+	records = append(records, messagesRecord([]MessageEntry{entry}, now))
 	return s.appendRecords(id, records...)
 }
 
@@ -301,60 +308,71 @@ func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, err
 
 	msgCount := 0
 	var lastMsgTS time.Time
+	addMessage := func(entry *MessageEntry, fallbackTS time.Time) {
+		msgCount++
+		ts := entry.Timestamp
+		if ts.IsZero() {
+			ts = fallbackTS
+		}
+		if ts.After(lastMsgTS) {
+			lastMsgTS = ts
+		}
+		if includeMessages {
+			ss.Messages = append(ss.Messages, *entry)
+		}
+	}
+
 	lineNo := 0
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		lineNo++
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) > 0 {
-			var rec jsonlRecord
-			if err := json.Unmarshal(trimmed, &rec); err != nil {
-				log.Printf("warning: stopping session %s at corrupt record on line %d; loaded %d messages before it: %v", id, lineNo, msgCount, err)
-				break
-			}
-			switch rec.Type {
-			case recordTypeMeta:
-				if rec.Meta != nil {
-					ss.Meta = *rec.Meta
-					if ss.Meta.ID == "" {
-						ss.Meta.ID = id
-					}
-				}
-			case recordTypeMessage:
-				if rec.Message != nil {
-					msgCount++
-					ts := rec.Message.Timestamp
-					if ts.IsZero() {
-						ts = rec.TS
-					}
-					if ts.After(lastMsgTS) {
-						lastMsgTS = ts
-					}
-					if includeMessages {
-						ss.Messages = append(ss.Messages, *rec.Message)
-					}
-				}
-			case recordTypeCompaction:
-				if rec.Compaction != nil {
-					ts := rec.Compaction.Timestamp
-					if ts.IsZero() {
-						ts = rec.TS
-					}
-					if ts.After(lastMsgTS) {
-						lastMsgTS = ts
-					}
-					if includeMessages {
-						ss.Compactions = append(ss.Compactions, *rec.Compaction)
-					}
-				}
-			}
-		}
-
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
+				if len(bytes.TrimSpace(line)) > 0 {
+					log.Printf("warning: dropping the unterminated last record of session %s on line %d; loaded %d messages before it", id, lineNo, msgCount)
+				}
 				break
 			}
 			return nil, fmt.Errorf("read session %s: %w", id, readErr)
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		var rec jsonlRecord
+		if err := json.Unmarshal(trimmed, &rec); err != nil {
+			log.Printf("warning: stopping session %s at corrupt record on line %d; loaded %d messages before it: %v", id, lineNo, msgCount, err)
+			break
+		}
+		switch rec.Type {
+		case recordTypeMeta:
+			if rec.Meta != nil {
+				ss.Meta = *rec.Meta
+				if ss.Meta.ID == "" {
+					ss.Meta.ID = id
+				}
+			}
+		case recordTypeMessage:
+			if rec.Message != nil {
+				addMessage(rec.Message, rec.TS)
+			}
+		case recordTypeMessages:
+			for i := range rec.Messages {
+				addMessage(&rec.Messages[i], rec.TS)
+			}
+		case recordTypeCompaction:
+			if rec.Compaction != nil {
+				ts := rec.Compaction.Timestamp
+				if ts.IsZero() {
+					ts = rec.TS
+				}
+				if ts.After(lastMsgTS) {
+					lastMsgTS = ts
+				}
+				if includeMessages {
+					ss.Compactions = append(ss.Compactions, *rec.Compaction)
+				}
+			}
 		}
 	}
 

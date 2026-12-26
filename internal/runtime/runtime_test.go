@@ -19,7 +19,7 @@ import (
 
 type reply struct {
 	text    string
-	tool    *llm.ToolCall
+	tools   []llm.ToolCall
 	usage   llm.Usage
 	err     error
 	started chan struct{}
@@ -142,9 +142,7 @@ func respond(ctx context.Context, r reply, onDelta func(llm.StreamDelta)) (llm.C
 		return llm.ChatResponse{}, r.err
 	}
 	msg := llm.Message{Role: llm.RoleAssistant, Content: r.text}
-	if r.tool != nil {
-		msg.ToolCalls = []llm.ToolCall{*r.tool}
-	}
+	msg.ToolCalls = append(msg.ToolCalls, r.tools...)
 	if onDelta != nil && r.text != "" {
 		onDelta(llm.StreamDelta{Content: r.text})
 	}
@@ -165,7 +163,11 @@ func textReply(text string, usage llm.Usage) reply {
 }
 
 func toolReply(id, name, args string, usage llm.Usage) reply {
-	return reply{tool: &llm.ToolCall{ID: id, Name: name, Arguments: args}, usage: usage}
+	return toolStepReply(usage, llm.ToolCall{ID: id, Name: name, Arguments: args})
+}
+
+func toolStepReply(usage llm.Usage, calls ...llm.ToolCall) reply {
+	return reply{tools: calls, usage: usage}
 }
 
 const compactionSystemPromptMarker = "context compaction assistant"

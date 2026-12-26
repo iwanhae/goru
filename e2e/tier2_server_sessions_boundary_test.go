@@ -488,6 +488,26 @@ func TestTier2_Sessions_DeleteTwiceSecondReturns404(t *testing.T) {
 	}
 }
 
+func TestTier2_Sessions_PatchRacingADeleteReturns404(t *testing.T) {
+	t.Parallel()
+	mock := newMockOpenAI(t)
+	ts := startServer(t, ServerOptions{Config: defaultMockConfig(mock.BaseURL())})
+
+	sess, _ := ts.CreateSession(t, "")
+	jsonlPath := filepath.Join(ts.GoruHome, "sessions", sess.ID+".jsonl")
+	if err := os.Remove(jsonlPath); err != nil {
+		t.Fatalf("remove the transcript while the session stays registered: %v", err)
+	}
+
+	status, _, body := ts.DoJSON(t, http.MethodPatch, "/api/sessions/"+sess.ID, map[string]any{"title": "Late rename"})
+	if status != http.StatusNotFound || !strings.Contains(strings.ToLower(string(body)), "not found") {
+		t.Fatalf("expected 404 for a patch whose transcript is gone, got %d body=%s", status, body)
+	}
+	if _, err := os.Stat(jsonlPath); !os.IsNotExist(err) {
+		t.Fatalf("a rejected patch must not recreate the transcript, stat err=%v", err)
+	}
+}
+
 func TestTier2_Sessions_AutoTitleTruncatesLongAndUnicodeMessage(t *testing.T) {
 	t.Parallel()
 	mock := newMockOpenAI(t)

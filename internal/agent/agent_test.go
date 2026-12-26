@@ -23,10 +23,12 @@ func (m *mockProvider) Chat(ctx context.Context, req llm.ChatRequest, onDelta fu
 }
 
 type stepRecorder struct {
+	batches [][]MessageRecord
 	records []MessageRecord
 }
 
 func (r *stepRecorder) onStep(records []MessageRecord) error {
+	r.batches = append(r.batches, records)
 	r.records = append(r.records, records...)
 	return nil
 }
@@ -36,6 +38,36 @@ func (r *stepRecorder) last() MessageRecord {
 		return MessageRecord{}
 	}
 	return r.records[len(r.records)-1]
+}
+
+func (r *stepRecorder) messages() []llm.Message {
+	out := make([]llm.Message, len(r.records))
+	for i, rec := range r.records {
+		out[i] = rec.Message
+	}
+	return out
+}
+
+func unansweredToolCalls(messages []llm.Message) []string {
+	var unanswered []string
+	for i := 0; i < len(messages); {
+		calls := messages[i].ToolCalls
+		i++
+		if len(calls) == 0 {
+			continue
+		}
+		answered := make(map[string]bool, len(calls))
+		for i < len(messages) && messages[i].Role == llm.RoleTool {
+			answered[messages[i].ToolCallID] = true
+			i++
+		}
+		for _, call := range calls {
+			if !answered[call.ID] {
+				unanswered = append(unanswered, call.ID)
+			}
+		}
+	}
+	return unanswered
 }
 
 func mustNewAgent(t *testing.T, cfg Config) *Agent {
@@ -359,8 +391,18 @@ func TestAgentRepeatedToolCallLoopDetected(t *testing.T) {
 	if p.calls != maxRepeatedToolCalls {
 		t.Fatalf("expected %d calls, got %d", maxRepeatedToolCalls, p.calls)
 	}
-	if last := steps.last(); len(steps.records) != 2*(maxRepeatedToolCalls-1) || last.Message.Role != llm.RoleTool {
-		t.Fatalf("expected completed steps only, without the dangling tool call, got %+v", steps.records)
+	if len(steps.batches) != maxRepeatedToolCalls || len(steps.records) != 2*maxRepeatedToolCalls {
+		t.Fatalf("every stopped step must still be persisted as assistant plus one result, got %d batches %+v", len(steps.batches), steps.records)
+	}
+	last := steps.last()
+	if want := "[not run: " + err.Error() + "]"; last.Message.Role != llm.RoleTool || !last.IsError || last.Message.ToolCallID != "loop_5" || last.Message.Content != want {
+		t.Fatalf("the unanswered call of the stopped step must carry the stop reason, got %+v want content %q", last, want)
+	}
+	if got := unansweredToolCalls(steps.messages()); len(got) != 0 {
+		t.Fatalf("the persisted transcript must answer every tool call, got %v unanswered", got)
+	}
+	if got, want := strings.Join(eventTypes(events[len(events)-3:]), ","), "tool_call,tool_result,error"; got != want {
+		t.Fatalf("the stopped step must report its unanswered call before the terminal error, got %s want %s", got, want)
 	}
 	if len(events) == 0 || events[len(events)-1].Type != EventError {
 		t.Fatalf("expected the run to end with an error event, got %+v", events)

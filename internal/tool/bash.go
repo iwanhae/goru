@@ -351,13 +351,18 @@ loop:
 	}
 	if truncated || spillPath != "" {
 		if spillPath == "" && spillErr == nil {
-			spillPath = t.saveTail(tailOut)
+			spillPath, spillErr = t.saveTail(tailOut)
 		}
-		if spillPath != "" {
-			out = fmt.Sprintf("[Output truncated; showing last %d lines of %d. Full output saved to %s]\n%s", kept, totalLines, spillPath, out)
-		} else {
-			out = fmt.Sprintf("[Output truncated; showing last %d lines of %d.]\n%s", kept, totalLines, out)
+		notice := fmt.Sprintf("[Output truncated; showing last %d lines of %d.", kept, totalLines)
+		switch {
+		case spillErr != nil:
+			notice += fmt.Sprintf("] (saving the full output failed: %v)", spillErr)
+		case spillPath != "":
+			notice += fmt.Sprintf(" Full output saved to %s]", spillPath)
+		default:
+			notice += "]"
 		}
+		out = notice + "\n" + out
 	}
 	if out == "" {
 		out = "(no output)"
@@ -390,16 +395,16 @@ loop:
 	return Result{Output: out}
 }
 
-func (t *bashTool) saveTail(tail string) string {
+func (t *bashTool) saveTail(tail string) (string, error) {
 	f, err := t.newSpillFile(t.spillDir)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	_, werr := io.WriteString(f, tail)
 	cerr := f.Close()
 	if werr != nil || cerr != nil {
 		_ = os.Remove(f.Name())
-		return ""
+		return "", errors.Join(werr, cerr)
 	}
-	return f.Name()
+	return f.Name(), nil
 }

@@ -212,7 +212,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 		if systemPrompt != "" {
 			reqMsgs = append(reqMsgs, llm.Message{Role: llm.RoleSystem, Content: systemPrompt})
 		}
-		reqMsgs = append(reqMsgs, active...)
+		reqMsgs = appendCompletedToolResults(reqMsgs, active)
 		if includeLastStepPrompt {
 			reqMsgs = append(reqMsgs, llm.Message{Role: llm.RoleUser, Content: lastStepPrompt})
 		}
@@ -307,7 +307,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 			MaxSteps: maxSteps,
 		})
 
-		if req.Compaction != nil && req.Compaction.Enabled && req.ContextWindow > 0 {
+		if autoCompactionEnabled(req.Compaction) && req.ContextWindow > 0 {
 			reserve := req.Compaction.ReserveTokens
 			ctxTokens := contextTokens()
 			if req.ContextWindow > reserve && ctxTokens > req.ContextWindow-reserve {
@@ -351,7 +351,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 			if err == nil {
 				break
 			}
-			if !overflowRecovered && llm.IsContextOverflowError(err) && req.Compaction != nil {
+			if !overflowRecovered && llm.IsContextOverflowError(err) && autoCompactionEnabled(req.Compaction) {
 				overflowRecovered = true
 				if cmpErr := runCompaction(TriggerOverflow, contextTokens()); cmpErr != nil {
 					if errors.Is(cmpErr, ErrNothingToCompact) {
@@ -403,12 +403,18 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 			lastToolSig = sig
 			repeatCount = 1
 		}
+		var stepErr error
 		if repeatCount >= maxRepeatedToolCalls {
 			names := make([]string, 0, len(assistantMsg.ToolCalls))
 			for _, tc := range assistantMsg.ToolCalls {
 				names = append(names, tc.Name)
 			}
-			return abort(fmt.Errorf("agent stopped: repeated identical tool call %d times (%s)", repeatCount, strings.Join(names, ", ")))
+			stepErr = fmt.Errorf("agent stopped: repeated identical tool call %d times (%s)", repeatCount, strings.Join(names, ", "))
+		}
+		for i := range assistantMsg.ToolCalls {
+			if assistantMsg.ToolCalls[i].ID == "" {
+				assistantMsg.ToolCalls[i].ID = fmt.Sprintf("call_%d_%d", step, i+1)
+			}
 		}
 
 		recordAssistantMessage(assistantMsg, usagePtr)
@@ -420,29 +426,43 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 			Usage:     usagePtr,
 			Timestamp: time.Now().UTC(),
 		})
+		persistStep := func() error {
+			if req.OnStepMessages == nil {
+				return nil
+			}
+			if err := req.OnStepMessages(stepRecords); err != nil {
+				return fail("persist step messages", err)
+			}
+			return nil
+		}
+		closeStep := func(cause error) error {
+			content := unansweredToolContent(cause)
+			for _, tc := range assistantMsg.ToolCalls[len(stepRecords)-1:] {
+				toolMsg := llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, ToolName: tc.Name, Content: content}
+				emit(Event{Type: EventToolCall, ToolCallID: tc.ID, ToolName: tc.Name, Arguments: toolCallArguments(tc)})
+				emit(Event{Type: EventToolResult, ToolCallID: tc.ID, ToolName: tc.Name, Output: content, IsError: true})
+				rawMessages = append(rawMessages, toolMsg)
+				stepRecords = append(stepRecords, MessageRecord{Message: toolMsg, IsError: true, Timestamp: time.Now().UTC()})
+			}
+			if err := persistStep(); err != nil {
+				return err
+			}
+			return abort(cause)
+		}
 
-		for i, tc := range assistantMsg.ToolCalls {
-			if err := ctx.Err(); err != nil {
-				if req.OnStepMessages != nil {
-					if perr := req.OnStepMessages(stepRecords); perr != nil {
-						return fail("persist step messages", perr)
-					}
-				}
-				return abort(err)
+		for _, tc := range assistantMsg.ToolCalls {
+			if stepErr == nil {
+				stepErr = ctx.Err()
+			}
+			if stepErr != nil {
+				return closeStep(stepErr)
 			}
 
-			callID := tc.ID
-			if callID == "" {
-				callID = fmt.Sprintf("call_%d_%d", step, i+1)
-			}
-			args := strings.TrimSpace(tc.Arguments)
-			if args == "" {
-				args = "{}"
-			}
+			args := toolCallArguments(tc)
 
 			emit(Event{
 				Type:       EventToolCall,
-				ToolCallID: callID,
+				ToolCallID: tc.ID,
 				ToolName:   tc.Name,
 				Arguments:  args,
 			})
@@ -458,7 +478,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 				}
 				emit(Event{
 					Type:       EventToolOutputDelta,
-					ToolCallID: callID,
+					ToolCallID: tc.ID,
 					ToolName:   tc.Name,
 					Output:     chunk,
 				})
@@ -470,7 +490,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 
 			emit(Event{
 				Type:       EventToolResult,
-				ToolCallID: callID,
+				ToolCallID: tc.ID,
 				ToolName:   tc.Name,
 				Output:     res.Output,
 				IsError:    res.IsError,
@@ -479,7 +499,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 
 			toolMsg := llm.Message{
 				Role:       llm.RoleTool,
-				ToolCallID: callID,
+				ToolCallID: tc.ID,
 				ToolName:   tc.Name,
 				Content:    res.Output,
 			}
@@ -492,10 +512,8 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 			})
 		}
 
-		if req.OnStepMessages != nil {
-			if err := req.OnStepMessages(stepRecords); err != nil {
-				return fail("persist step messages", err)
-			}
+		if err := persistStep(); err != nil {
+			return err
 		}
 	}
 }
