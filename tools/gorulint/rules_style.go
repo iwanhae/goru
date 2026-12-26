@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -17,6 +19,18 @@ func countPhysicalLines(src []byte) int {
 		n++
 	}
 	return n
+}
+
+var allowedGoDirectives = map[string]bool{
+	"//go:build":    true,
+	"//go:debug":    true,
+	"//go:embed":    true,
+	"//go:generate": true,
+}
+
+func isGoDirective(text string) bool {
+	verb := strings.SplitN(text, " ", 2)[0]
+	return allowedGoDirectives[verb]
 }
 
 func checkMaxFileLines(ctx fileContext) []Violation {
@@ -34,21 +48,23 @@ func checkMaxFileLines(ctx fileContext) []Violation {
 			Col:     1,
 			Rule:    "arch/max-file-lines",
 			Message: fmt.Sprintf("file has %d physical lines (maximum allowed is %d)", lines, maxFileLines),
-			Fix:     "Split cohesive responsibilities into separate files within the same package (each <= 600 lines)",
+			Fix:     fmt.Sprintf("Split cohesive responsibilities into separate files within the same package (each <= %d lines)", maxFileLines),
 		},
 	}
 }
 
-var allowedGoDirectives = map[string]bool{
-	"//go:build":    true,
-	"//go:debug":    true,
-	"//go:embed":    true,
-	"//go:generate": true,
+var suppressionPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)^//\s*nolint(:|\s|$)`),
+	regexp.MustCompile(`(?i)^//\s*gorulint:ignore`),
 }
 
-func isGoDirective(text string) bool {
-	verb := strings.SplitN(text, " ", 2)[0]
-	return allowedGoDirectives[verb]
+func allowedDirectivesText() string {
+	directives := make([]string, 0, len(allowedGoDirectives))
+	for directive := range allowedGoDirectives {
+		directives = append(directives, directive)
+	}
+	sort.Strings(directives)
+	return strings.Join(directives, ", ")
 }
 
 func checkNoComments(ctx fileContext) []Violation {
@@ -59,15 +75,16 @@ func checkNoComments(ctx fileContext) []Violation {
 				continue
 			}
 			pos := ctx.fset.Position(comment.Pos())
-			lower := strings.ToLower(comment.Text)
-			msg := "comments are forbidden in Go source files (only //go:build, //go:debug, //go:embed, and //go:generate directives are allowed)"
+			msg := fmt.Sprintf("comments are forbidden in Go source files (only %s directives are allowed)", allowedDirectivesText())
 			fix := "Remove this comment and express intent via clear naming and structure"
 			if strings.HasPrefix(comment.Text, "//go:") {
-				msg = "unknown //go: directive; only //go:build, //go:debug, //go:embed, and //go:generate are compiler directives, everything else is a comment"
+				msg = fmt.Sprintf("unknown //go: directive; only %s are compiler directives, everything else is a comment", allowedDirectivesText())
 			}
-			if strings.Contains(lower, "nolint") || strings.Contains(lower, "gorulint") {
-				msg = "inline lint suppression comment is forbidden"
-				fix = "Fix the underlying issue instead of suppressing the linter"
+			for _, pattern := range suppressionPatterns {
+				if pattern.MatchString(comment.Text) {
+					msg = "inline lint suppression comment is forbidden"
+					fix = "Fix the underlying issue instead of suppressing the linter"
+				}
 			}
 			violations = append(violations, Violation{
 				File:    ctx.displayPath,

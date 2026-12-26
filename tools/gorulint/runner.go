@@ -39,7 +39,6 @@ func (v Violation) String() string {
 type fileContext struct {
 	absPath     string
 	displayPath string
-	relPath     string
 	layer       string
 	modulePath  string
 	isTest      bool
@@ -49,14 +48,11 @@ type fileContext struct {
 }
 
 type collectedFile struct {
-	absPath  string
-	walkRoot string
+	absPath string
 }
 
 var skippedDirs = map[string]bool{
 	".git":         true,
-	".agents":      true,
-	"web":          true,
 	"vendor":       true,
 	"node_modules": true,
 }
@@ -187,10 +183,7 @@ func collectTargets(targets []string) ([]collectedFile, []string, error) {
 			case strings.HasSuffix(d.Name(), ".go"):
 				if !seenGo[cleanPath] {
 					seenGo[cleanPath] = true
-					goFiles = append(goFiles, collectedFile{
-						absPath:  cleanPath,
-						walkRoot: absTarget,
-					})
+					goFiles = append(goFiles, collectedFile{absPath: cleanPath})
 				}
 			}
 			return nil
@@ -232,21 +225,8 @@ func lintGoFile(cf collectedFile, cwd string, modCache map[string]modRootInfo) (
 	if err != nil {
 		return nil, err
 	}
-
-	baseRoot := modInfo.root
-	modulePath := modInfo.modulePath
-	if !modInfo.found {
-		baseRoot = cf.walkRoot
-		modulePath = defaultModulePath
-	} else if modulePath == "" {
-		modulePath = defaultModulePath
-	}
-
-	relPath := filepath.ToSlash(cf.absPath)
-	if baseRoot != "" {
-		if rel, relErr := filepath.Rel(baseRoot, cf.absPath); relErr == nil && isWithinBase(rel) {
-			relPath = filepath.ToSlash(rel)
-		}
+	if !modInfo.found || modInfo.modulePath == "" {
+		return nil, fmt.Errorf("%s is not inside a Go module with a module path; gorulint needs a go.mod above the linted files", formatDisplayPath(cwd, cf.absPath))
 	}
 
 	src, err := os.ReadFile(cf.absPath)
@@ -263,9 +243,8 @@ func lintGoFile(cf collectedFile, cwd string, modCache map[string]modRootInfo) (
 	ctx := fileContext{
 		absPath:     cf.absPath,
 		displayPath: formatDisplayPath(cwd, cf.absPath),
-		relPath:     relPath,
-		layer:       resolveLayer(cf.absPath, baseRoot, modInfo.found),
-		modulePath:  modulePath,
+		layer:       resolveLayer(cf.absPath, modInfo.root),
+		modulePath:  modInfo.modulePath,
 		isTest:      strings.HasSuffix(cf.absPath, "_test.go"),
 		src:         src,
 		fset:        fset,

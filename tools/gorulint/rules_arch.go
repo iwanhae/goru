@@ -7,7 +7,6 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,7 +15,6 @@ type importBinding struct {
 	spec      *ast.ImportSpec
 	path      string
 	localName string
-	isDot     bool
 	isBlank   bool
 }
 
@@ -85,16 +83,10 @@ func collectImports(file *ast.File) []importBinding {
 			path: impPath,
 		}
 		if spec.Name != nil {
-			switch spec.Name.Name {
-			case ".":
-				binding.isDot = true
-				binding.localName = "."
-			case "_":
+			if spec.Name.Name == "_" {
 				binding.isBlank = true
-				binding.localName = "_"
-			default:
-				binding.localName = spec.Name.Name
 			}
+			binding.localName = spec.Name.Name
 		} else {
 			binding.localName = path.Base(impPath)
 		}
@@ -103,85 +95,20 @@ func collectImports(file *ast.File) []importBinding {
 	return bindings
 }
 
-func walkWithParent(root ast.Node, fn func(parent, cur ast.Node) bool) {
-	var stack []ast.Node
-	ast.Inspect(root, func(n ast.Node) bool {
-		if n == nil {
-			stack = stack[:len(stack)-1]
-			return false
-		}
-		var parent ast.Node
-		if len(stack) > 0 {
-			parent = stack[len(stack)-1]
-		}
-		cont := fn(parent, n)
-		if cont {
-			stack = append(stack, n)
-		}
-		return cont
-	})
-}
-
-func isDotIdentReference(parent ast.Node, ident *ast.Ident) bool {
-	switch p := parent.(type) {
-	case *ast.SelectorExpr:
-		return p.Sel != ident
-	case *ast.KeyValueExpr:
-		return p.Key != ident
-	case *ast.Field:
-		return !slices.Contains(p.Names, ident)
-	case *ast.FuncDecl:
-		return p.Name != ident
-	case *ast.TypeSpec:
-		return p.Name != ident
-	case *ast.ValueSpec:
-		return !slices.Contains(p.Names, ident)
-	case *ast.ImportSpec:
-		return p.Name != ident
-	case *ast.LabeledStmt:
-		return p.Label != ident
-	case *ast.BranchStmt:
-		return p.Label != ident
-	case *ast.File:
-		return p.Name != ident
-	case *ast.AssignStmt:
-		if p.Tok == token.DEFINE {
-			for _, lhs := range p.Lhs {
-				if lhsIdent, ok := lhs.(*ast.Ident); ok && lhsIdent == ident {
-					return false
-				}
-			}
-		}
-		return true
-	default:
-		return true
+func resolveLayer(absFile, baseRoot string) string {
+	rel, err := filepath.Rel(baseRoot, absFile)
+	if err != nil || !isWithinBase(rel) {
+		return ""
 	}
-}
-
-func resolveLayer(absFile, baseRoot string, anchoredByGoMod bool) string {
-	if baseRoot != "" {
-		if rel, err := filepath.Rel(baseRoot, absFile); err == nil && isWithinBase(rel) {
-			relSlash := filepath.ToSlash(rel)
-			if strings.HasPrefix(relSlash, "internal/") {
-				parts := strings.Split(strings.TrimPrefix(relSlash, "internal/"), "/")
-				if len(parts) >= 2 && parts[0] != "" {
-					return parts[0]
-				}
-			}
-			if anchoredByGoMod {
-				return ""
-			}
-		}
+	relSlash := filepath.ToSlash(rel)
+	if !strings.HasPrefix(relSlash, "internal/") {
+		return ""
 	}
-
-	slashed := "/" + filepath.ToSlash(filepath.Clean(absFile))
-	if idx := strings.LastIndex(slashed, "/internal/"); idx >= 0 {
-		parts := strings.Split(slashed[idx+len("/internal/"):], "/")
-		if len(parts) >= 2 && parts[0] != "" {
-			return parts[0]
-		}
+	parts := strings.Split(strings.TrimPrefix(relSlash, "internal/"), "/")
+	if len(parts) < 2 || parts[0] == "" {
+		return ""
 	}
-	return ""
+	return parts[0]
 }
 
 func checkLayerImports(ctx fileContext) []Violation {
@@ -253,7 +180,7 @@ func layerViolationText(srcLayer, impPath, dstLayer string) (string, string) {
 			"Keep internal/llm self-contained using only the Go standard library"
 	default:
 		return fmt.Sprintf("internal/%s cannot import %q (layer %q)", srcLayer, impPath, dstLayer),
-			"Follow the unidirectional 3-layer DAG: server -> runtime -> {agent,store,llm,tool} -> llm"
+			"Follow the unidirectional DAG: server -> runtime -> {agent,store,llm,tool} -> llm"
 	}
 }
 
@@ -289,8 +216,6 @@ func checkNoHTTPInCoreLayer(ctx fileContext) []Violation {
 func checkNoHTTPServerInLLM(ctx fileContext) []Violation {
 	var violations []Violation
 	httpAliases := make(map[string]bool)
-	httpDot := false
-
 	for _, imp := range collectImports(ctx.file) {
 		switch imp.path {
 		case "net/http/httptest":
@@ -304,48 +229,35 @@ func checkNoHTTPServerInLLM(ctx fileContext) []Violation {
 				Fix:     "Keep httptest usage strictly inside *_test.go files",
 			})
 		case "net/http":
-			if imp.isDot {
-				httpDot = true
-			} else if !imp.isBlank {
+			if !imp.isBlank {
 				httpAliases[imp.localName] = true
 			}
 		}
 	}
-
-	if len(httpAliases) == 0 && !httpDot {
+	if len(httpAliases) == 0 {
 		return violations
 	}
 
-	walkWithParent(ctx.file, func(parent, cur ast.Node) bool {
-		switch n := cur.(type) {
-		case *ast.SelectorExpr:
-			if x, ok := n.X.(*ast.Ident); ok && httpAliases[x.Name] && bannedLLMHTTPSymbols[n.Sel.Name] {
-				pos := ctx.fset.Position(n.Pos())
-				violations = append(violations, Violation{
-					File:    ctx.displayPath,
-					Line:    pos.Line,
-					Col:     pos.Column,
-					Rule:    "arch/no-http-in-core",
-					Message: fmt.Sprintf("internal/llm must only use net/http as an HTTP client (forbidden server symbol %s.%s)", x.Name, n.Sel.Name),
-					Fix:     "Move HTTP server handlers and routing to internal/server",
-				})
-			}
-		case *ast.Ident:
-			if httpDot && bannedLLMHTTPSymbols[n.Name] && isDotIdentReference(parent, n) {
-				pos := ctx.fset.Position(n.Pos())
-				violations = append(violations, Violation{
-					File:    ctx.displayPath,
-					Line:    pos.Line,
-					Col:     pos.Column,
-					Rule:    "arch/no-http-in-core",
-					Message: fmt.Sprintf("internal/llm must only use net/http as an HTTP client (forbidden server symbol %s)", n.Name),
-					Fix:     "Move HTTP server handlers and routing to internal/server",
-				})
-			}
+	ast.Inspect(ctx.file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
 		}
+		x, ok := sel.X.(*ast.Ident)
+		if !ok || !httpAliases[x.Name] || !bannedLLMHTTPSymbols[sel.Sel.Name] {
+			return true
+		}
+		pos := ctx.fset.Position(sel.Pos())
+		violations = append(violations, Violation{
+			File:    ctx.displayPath,
+			Line:    pos.Line,
+			Col:     pos.Column,
+			Rule:    "arch/no-http-in-core",
+			Message: fmt.Sprintf("internal/llm must only use net/http as an HTTP client (forbidden server symbol %s.%s)", x.Name, sel.Sel.Name),
+			Fix:     "Move HTTP server handlers and routing to internal/server",
+		})
 		return true
 	})
-
 	return violations
 }
 
@@ -354,67 +266,53 @@ func checkNoFatalOutsideMain(ctx fileContext) []Violation {
 		return nil
 	}
 
-	logAliases := make(map[string]bool)
-	osAliases := make(map[string]bool)
-	logDot := false
-	osDot := false
-
+	aliases := make(map[string]string)
 	for _, imp := range collectImports(ctx.file) {
-		switch imp.path {
-		case "log":
-			if imp.isDot {
-				logDot = true
-			} else if !imp.isBlank {
-				logAliases[imp.localName] = true
-			}
-		case "os":
-			if imp.isDot {
-				osDot = true
-			} else if !imp.isBlank {
-				osAliases[imp.localName] = true
-			}
+		if (imp.path == "log" || imp.path == "os") && !imp.isBlank {
+			aliases[imp.localName] = imp.path
 		}
 	}
-
-	if len(logAliases) == 0 && len(osAliases) == 0 && !logDot && !osDot {
+	if len(aliases) == 0 {
 		return nil
 	}
 
-	var violations []Violation
-	walkWithParent(ctx.file, func(parent, cur ast.Node) bool {
-		switch n := cur.(type) {
-		case *ast.SelectorExpr:
-			x, ok := n.X.(*ast.Ident)
-			if !ok {
-				return true
-			}
-			if (logAliases[x.Name] && bannedLogFatal[n.Sel.Name]) || (osAliases[x.Name] && n.Sel.Name == "Exit") {
-				pos := ctx.fset.Position(n.Pos())
-				violations = append(violations, Violation{
-					File:    ctx.displayPath,
-					Line:    pos.Line,
-					Col:     pos.Column,
-					Rule:    "arch/no-fatal-outside-main",
-					Message: fmt.Sprintf("forbidden use of %s.%s outside a package main main.go entrypoint", x.Name, n.Sel.Name),
-					Fix:     "Return an error to the caller instead of terminating the process directly; handle fatal errors in main.go",
-				})
-			}
-		case *ast.Ident:
-			if ((logDot && bannedLogFatal[n.Name]) || (osDot && n.Name == "Exit")) && isDotIdentReference(parent, n) {
-				pos := ctx.fset.Position(n.Pos())
-				violations = append(violations, Violation{
-					File:    ctx.displayPath,
-					Line:    pos.Line,
-					Col:     pos.Column,
-					Rule:    "arch/no-fatal-outside-main",
-					Message: fmt.Sprintf("forbidden use of %s outside a package main main.go entrypoint", n.Name),
-					Fix:     "Return an error to the caller instead of terminating the process directly; handle fatal errors in main.go",
-				})
-			}
+	var testMainStart, testMainEnd token.Pos
+	for _, decl := range ctx.file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && ctx.isTest && fn.Recv == nil && fn.Name != nil && fn.Name.Name == "TestMain" {
+			testMainStart, testMainEnd = fn.Pos(), fn.End()
+			break
 		}
+	}
+
+	var violations []Violation
+	ast.Inspect(ctx.file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		x, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		pkg, imported := aliases[x.Name]
+		fatal := imported && ((pkg == "log" && bannedLogFatal[sel.Sel.Name]) || (pkg == "os" && sel.Sel.Name == "Exit"))
+		if !fatal {
+			return true
+		}
+		if testMainStart.IsValid() && sel.Pos() >= testMainStart && sel.End() <= testMainEnd {
+			return true
+		}
+		pos := ctx.fset.Position(sel.Pos())
+		violations = append(violations, Violation{
+			File:    ctx.displayPath,
+			Line:    pos.Line,
+			Col:     pos.Column,
+			Rule:    "arch/no-fatal-outside-main",
+			Message: fmt.Sprintf("forbidden use of %s.%s outside a package main main.go entrypoint", x.Name, sel.Sel.Name),
+			Fix:     "Return an error to the caller instead of terminating the process directly; handle fatal errors in main.go",
+		})
 		return true
 	})
-
 	return violations
 }
 

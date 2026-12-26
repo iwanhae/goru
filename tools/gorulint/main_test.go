@@ -185,13 +185,6 @@ func TestLayerImports(t *testing.T) {
 				want: 1,
 			},
 			{
-				name: "missing go.mod defaults to goru",
-				files: map[string]string{
-					"internal/server/s.go": "package server\nimport _ \"goru/internal/store\"\n",
-				},
-				want: 1,
-			},
-			{
 				name: "unknown internal layer rejected",
 				files: map[string]string{
 					"go.mod":              "module goru\n\ngo 1.26\n",
@@ -285,16 +278,13 @@ func TestNoHTTPInCore(t *testing.T) {
 		}
 	})
 
-	t.Run("llm prod bans httptest and server symbols including alias and dot import", func(t *testing.T) {
+	t.Run("llm prod bans httptest and server symbols including aliases", func(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
-			"go.mod":              "module goru\n\ngo 1.26\n",
-			"internal/llm/a.go":   "package llm\nimport (\n\t\"net/http\"\n\t\"net/http/httptest\"\n)\nfunc f(w http.ResponseWriter, h http.Handler) {\n\t_ = httptest.NewRecorder()\n\t_ = http.HandlerFunc(nil)\n\t_ = http.NewServeMux()\n\tvar _ *http.ServeMux\n\t_ = http.ListenAndServe(\":0\", h)\n\t_ = w\n}\n",
-			"internal/llm/b.go":   "package llm\nimport h \"net/http\"\nfunc g(w h.ResponseWriter) { _ = h.HandlerFunc(nil); _ = w }\n",
-			"internal/llm/dot.go": "package llm\nimport . \"net/http\"\nfunc d(w ResponseWriter) { _ = ListenAndServe(\":0\", nil); _ = w }\n",
+			"go.mod":            "module goru\n\ngo 1.26\n",
+			"internal/llm/a.go": "package llm\nimport (\n\t\"net/http\"\n\t\"net/http/httptest\"\n)\nfunc f(w http.ResponseWriter, h http.Handler) {\n\t_ = httptest.NewRecorder()\n\t_ = http.HandlerFunc(nil)\n\t_ = http.NewServeMux()\n\tvar _ *http.ServeMux\n\t_ = http.ListenAndServe(\":0\", h)\n\t_ = w\n}\n",
+			"internal/llm/b.go": "package llm\nimport h \"net/http\"\nfunc g(w h.ResponseWriter) { _ = h.HandlerFunc(nil); _ = w }\n",
 		})
 		requireRules(t, vs, []string{
-			"arch/no-http-in-core",
-			"arch/no-http-in-core",
 			"arch/no-http-in-core",
 			"arch/no-http-in-core",
 			"arch/no-http-in-core",
@@ -319,6 +309,18 @@ func TestNoFatalOutsideMain(t *testing.T) {
 		requireRules(t, vs, nil)
 	})
 
+	t.Run("TestMain may exit from a test file", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod":                   "module goru\n\ngo 1.26\n",
+			"internal/agent/a_test.go": "package agent\nimport (\n\t\"os\"\n\t\"testing\"\n)\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\nfunc TestX(t *testing.T) { _ = t }\n",
+			"internal/agent/b_test.go": "package agent\nimport \"os\"\nfunc TestY(t *testing.T) { os.Exit(1) }\n",
+		})
+		requireRules(t, vs, []string{"arch/no-fatal-outside-main"})
+		if !strings.Contains(vs[0].File, "b_test.go") {
+			t.Fatalf("only os.Exit outside TestMain must be reported, got %s", vs[0].String())
+		}
+	})
+
 	t.Run("forbidden usage outside package main main.go", func(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
 			"go.mod":                          "module goru\n\ngo 1.26\n",
@@ -327,11 +329,8 @@ func TestNoFatalOutsideMain(t *testing.T) {
 			"helper.go":                       "package main\nimport \"os\"\nfunc h() { os.Exit(1) }\n",
 			"internal/runtime/nested/main.go": "package nested\nimport \"log\"\nfunc f() { log.Fatalf(\"boom\") }\n",
 			"internal/store/alias.go":         "package store\nimport (\n\tl \"log\"\n\to \"os\"\n)\nfunc f() { l.Fatalf(\"x\"); o.Exit(2) }\n",
-			"internal/tool/dot.go":            "package tool\nimport (\n\t. \"log\"\n\t. \"os\"\n)\nfunc f() { Fatal(\"x\"); Exit(2) }\n",
 		})
 		requireRules(t, vs, []string{
-			"arch/no-fatal-outside-main",
-			"arch/no-fatal-outside-main",
 			"arch/no-fatal-outside-main",
 			"arch/no-fatal-outside-main",
 			"arch/no-fatal-outside-main",
@@ -393,16 +392,20 @@ func TestZeroExternalDeps(t *testing.T) {
 				name:  "module name with require prefix",
 				files: map[string]string{"go.mod": "module example.com/require-svc\n\ngo 1.26\n"},
 			},
-			{
-				name:  "no go.mod present",
-				files: map[string]string{"a.go": "package a\n"},
-			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				vs := lintFixture(t, tc.files)
 				requireRules(t, vs, nil)
 			})
+		}
+	})
+
+	t.Run("missing go.mod is a hard error", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, map[string]string{"a.go": "package a\n"})
+		if _, err := lintTargets([]string{root}); err == nil || !strings.Contains(err.Error(), "not inside a Go module") {
+			t.Fatalf("expected a missing go.mod to fail explicitly, got %v", err)
 		}
 	})
 
@@ -699,8 +702,6 @@ func TestCLIRunOrderingSkippedDirsAndErrors(t *testing.T) {
 			"go.mod":              "module goru\n\ngo 1.26\n",
 			"main.go":             "package main\nfunc main() {}\n",
 			".git/bad.go":         "package bad\n// ignored\n",
-			".agents/bad.go":      "package bad\n// ignored\n",
-			"web/bad.go":          "package bad\n// ignored\n",
 			"vendor/bad.go":       "package bad\n// ignored\n",
 			"node_modules/bad.go": "package bad\n// ignored\n",
 		})
@@ -709,10 +710,16 @@ func TestCLIRunOrderingSkippedDirsAndErrors(t *testing.T) {
 			t.Fatalf("expected skipped dirs ignored, got code %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}
 
+		root = t.TempDir()
+		writeFixture(t, root, map[string]string{
+			"go.mod":                       "module goru\n\ngo 1.26\n",
+			"internal/server/web/embed.go": "package web\n// embedded assets\n",
+			"tools/gorulint/x.go":          "package main\n// tool comment\n",
+		})
 		stdout.Reset()
 		stderr.Reset()
-		if code := run([]string{filepath.Join(root, "web")}, &stdout, &stderr); code != 1 {
-			t.Fatalf("expected root target named web to be linted, got code %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		if code := run([]string{root}, &stdout, &stderr); code != 1 || strings.Count(stdout.String(), "style/no-comments") != 2 {
+			t.Fatalf("expected nested web and tools sources to be linted, got code %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}
 	})
 

@@ -8,8 +8,6 @@ import (
 	"strings"
 )
 
-const defaultModulePath = "goru"
-
 type modRootInfo struct {
 	root       string
 	modulePath string
