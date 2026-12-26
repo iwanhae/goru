@@ -119,6 +119,8 @@ export default function App() {
   const streamingRef = useRef(false);
   const configRef = useRef<Config | null>(null);
   const initializedRef = useRef(false);
+  const openSessionRef = useRef<(id: string) => Promise<void>>(async () => {});
+  const startNewSessionRef = useRef<(preferredModel?: string) => Promise<void>>(async () => {});
 
   // Active streaming item IDs for the current run turn.
   const activeThinkingIdRef = useRef<string | null>(null);
@@ -272,6 +274,9 @@ export default function App() {
     [refreshSessions],
   );
 
+  openSessionRef.current = openSession;
+  startNewSessionRef.current = startNewSession;
+
   useEffect(() => {
     if (initializedRef.current) return;
     initializedRef.current = true;
@@ -302,16 +307,16 @@ export default function App() {
           (list.length > 0 ? list[0].id : null);
 
         if (preferred) {
-          await openSession(preferred);
+          await openSessionRef.current(preferred);
         } else {
-          await startNewSession(loadedCfg?.default_model || loadedCfg?.model || undefined);
+          await startNewSessionRef.current(loadedCfg?.default_model || loadedCfg?.model || undefined);
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         setItems((prev) => [...prev, { id: makeId('err'), kind: 'error', text: message }]);
       }
     })();
-  }, [openSession, startNewSession]);
+  }, []);
 
   const toggleAllTools = useCallback(() => {
     setGlobalExpand((prev) => ({
@@ -334,17 +339,25 @@ export default function App() {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape' && streamingRef.current) {
         e.preventDefault();
-        void handleCancel();
+        const sid = sessionIdRef.current;
+        if (sid) {
+          void cancelSession(sid).catch(() => {
+            // Ignore cancel transport error; SSE stream teardown will report completion.
+          });
+        }
         return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'o') {
         e.preventDefault();
-        toggleAllTools();
+        setGlobalExpand((prev) => ({
+          version: prev.version + 1,
+          open: !prev.open,
+        }));
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleCancel, toggleAllTools]);
+  }, []);
 
   const finalizeActiveStreamBlocks = useCallback((now: number) => {
     const thinkingId = activeThinkingIdRef.current;

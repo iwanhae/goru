@@ -31,4 +31,4 @@ Prefer the `make` targets below over invoking `go` or `npm` commands directly.
 - `make run` — Build `web/` and run `go run .`.
 - `make test` — Build `web/` and run `go test -race ./...`.
 - `make dev-web` — Start the Vite dev server with HMR.
-- `make lint` — Run Go (`go vet`) and TypeScript (`tsc --noEmit`) static checks.
+- `make lint` — Run Go (`go vet`) and TypeScript/React (`tsc --noEmit`, `eslint`) static checks.

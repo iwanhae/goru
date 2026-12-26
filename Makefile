@@ -14,7 +14,7 @@ test: web-build
 
 lint:
 	go vet ./...
-	cd web && npx tsc --noEmit
+	cd web && npx tsc --noEmit && npm run lint
 
 dev-web:
 	cd web && npm run dev
