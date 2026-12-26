@@ -183,6 +183,19 @@ func buildReactComponentWithNProps(n int) string {
 	)
 }
 
+func buildTypedReactComponentWithNProps(n int) string {
+	var iface, refs []string
+	for i := 1; i <= n; i++ {
+		iface = append(iface, fmt.Sprintf("  p%d: string;", i))
+		refs = append(refs, fmt.Sprintf("props.p%d", i))
+	}
+	return fmt.Sprintf(
+		"interface CardProps {\n%s\n}\nexport function Card(props: CardProps) {\n  return <div>{[%s].join(',')}</div>;\n}\n",
+		strings.Join(iface, "\n"),
+		strings.Join(refs, ", "),
+	)
+}
+
 func TestTier2_WebLint_Component12PropsPasses13PropsFails(t *testing.T) {
 	t.Parallel()
 	res12, parsed12 := runESLintStdin(t, "src/components/Card.tsx", buildReactComponentWithNProps(12))
@@ -190,6 +203,50 @@ func TestTier2_WebLint_Component12PropsPasses13PropsFails(t *testing.T) {
 
 	res13, parsed13 := runESLintStdin(t, "src/components/Card.tsx", buildReactComponentWithNProps(13))
 	assertESLintHasRules(t, "component_13_props", res13, parsed13, "goru/max-component-props")
+
+	typed12, parsedTyped12 := runESLintStdin(t, "src/components/Card.tsx", buildTypedReactComponentWithNProps(12))
+	assertESLintPasses(t, "typed_component_12_props", typed12, parsedTyped12)
+
+	typed13, parsedTyped13 := runESLintStdin(t, "src/components/Card.tsx", buildTypedReactComponentWithNProps(13))
+	assertESLintHasRules(t, "typed_component_13_props", typed13, parsedTyped13, "goru/max-component-props")
+
+	restProps := strings.Replace(buildTypedReactComponentWithNProps(13), "(props: CardProps)", "({ p1, ...rest }: CardProps)", 1)
+	restProps = strings.Replace(restProps, "{[", "{[p1, JSON.stringify(rest), ", 1)
+	resRest, parsedRest := runESLintStdin(t, "src/components/Card.tsx", restProps)
+	assertESLintHasRules(t, "rest_component_13_props", resRest, parsedRest, "goru/max-component-props")
+
+	wrapped := strings.Replace(buildTypedReactComponentWithNProps(13), "export function Card(props: CardProps)", "export const Card = forwardRef<HTMLDivElement, CardProps>((props, ref) =>", 1)
+	wrapped = strings.Replace(wrapped, "return <div>", "return <div ref={ref}>", 1) + ");\n"
+	resWrapped, parsedWrapped := runESLintStdin(t, "src/components/Card.tsx", wrapped)
+	assertESLintHasRules(t, "forward_ref_component_13_props", resWrapped, parsedWrapped, "goru/max-component-props")
+}
+
+func TestTier2_WebLint_ESLintRejectsUnregisteredLayersAndStorageOrFetchEvasion(t *testing.T) {
+	t.Parallel()
+
+	resLayer, parsedLayer := runESLintStdin(t, "src/lib/probe.ts", "import { useTheme } from '../hooks/useTheme';\nexport const x = useTheme;\n")
+	assertESLintHasRules(t, "unregistered_layer", resLayer, parsedLayer, "goru/layer-boundaries")
+
+	resDynamic, parsedDynamic := runESLintStdin(t, "src/components/Probe.tsx", "const name = 'useTheme';\nexport const load = () => import(`../hooks/${name}`);\n")
+	assertESLintHasRules(t, "unresolved_dynamic_import", resDynamic, parsedDynamic, "goru/layer-boundaries")
+
+	resHash, parsedHash := runESLintStdin(t, "src/App.tsx", "window.location.hash = '#session=abc';\nhistory.replaceState(null, '', '#session=def');\n")
+	assertESLintHasRules(t, "raw_location_outside_storage", resHash, parsedHash, "goru/no-raw-storage")
+
+	resComputed, parsedComputed := runESLintStdin(t, "src/hooks/probe.ts", "export const load = () => globalThis['fetch']('/api/config');\n")
+	assertESLintHasRules(t, "computed_fetch", resComputed, parsedComputed, "goru/no-direct-fetch")
+
+	resDestructured, parsedDestructured := runESLintStdin(t, "src/hooks/probe.ts", "const { fetch: load } = window;\nexport const run = () => load('/api/config');\n")
+	assertESLintHasRules(t, "destructured_fetch", resDestructured, parsedDestructured, "goru/no-direct-fetch")
+
+	resStorageComputed, parsedStorageComputed := runESLintStdin(t, "src/hooks/probe.ts", "export const read = () => window['localStorage'].getItem('goru.theme');\n")
+	assertESLintHasRules(t, "computed_storage", resStorageComputed, parsedStorageComputed, "goru/no-raw-storage")
+
+	resLocalProperty, parsedLocalProperty := runESLintStdin(t, "src/hooks/probe.ts", "interface Client {\n  fetch: () => Promise<void>;\n}\nexport const run = (client: Client) => client.fetch();\n")
+	assertESLintPasses(t, "local_fetch_property_is_not_the_global", resLocalProperty, parsedLocalProperty)
+
+	resLayoutEffect, parsedLayoutEffect := runESLintStdin(t, "src/hooks/probe.ts", "import { useLayoutEffect, useCallback } from 'react';\nexport function useProbe() {\n  const cb = useCallback(() => {}, []);\n  const alias = cb;\n  useLayoutEffect(() => {\n    void alias;\n  }, [cb]);\n  return null;\n}\n")
+	assertESLintHasRules(t, "callback_in_layout_effect_deps", resLayoutEffect, parsedLayoutEffect, "goru/no-callback-in-effect-deps")
 }
 
 func TestTier2_WebLint_FetchAllowedInAPIStorageAllowedInStorageTS(t *testing.T) {

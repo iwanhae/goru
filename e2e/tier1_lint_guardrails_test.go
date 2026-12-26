@@ -112,6 +112,24 @@ func TestTier1_GoLint_NoAPIKeyJSONLeakRejectsServerAndRuntime(t *testing.T) {
 				"internal/runtime/dto.go": "package runtime\n\nvar M = map[string]any{\"api_key\": \"x\"}\n",
 			},
 		},
+		{
+			name: "server_untagged_field",
+			files: map[string]string{
+				"internal/server/dto.go": "package server\n\ntype Resp struct {\n\tAPIKey string\n}\n",
+			},
+		},
+		{
+			name: "server_renamed_tag",
+			files: map[string]string{
+				"internal/server/dto.go": "package server\n\ntype Resp struct {\n\tKey string `json:\"api-key\"`\n}\n",
+			},
+		},
+		{
+			name: "runtime_embedded_store_config",
+			files: map[string]string{
+				"internal/runtime/dto.go": "package runtime\n\nimport \"goru/internal/store\"\n\ntype Snapshot struct {\n\tstore.ProviderConfig\n}\n",
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -154,6 +172,34 @@ func TestTier1_GoLint_CoreRulesRejectHttpInitFatalAndExternalDeps(t *testing.T) 
 			files: map[string]string{
 				"go.mod":              "module goru\n\ngo 1.26\n\nrequire example.com/dep v1.0.0\n",
 				"internal/agent/a.go": "package agent\n\nconst X = 1\n",
+			},
+		},
+		{
+			name: "unregistered_layer",
+			rule: "arch/layer-imports",
+			files: map[string]string{
+				"internal/config/loader.go": "package config\n\nimport _ \"goru/internal/server\"\n",
+			},
+		},
+		{
+			name: "llm_http_server",
+			rule: "arch/no-http-in-core",
+			files: map[string]string{
+				"internal/llm/s.go": "package llm\n\nimport \"net/http\"\n\nvar _ = &http.Server{}\n",
+			},
+		},
+		{
+			name: "core_httputil",
+			rule: "arch/no-http-in-core",
+			files: map[string]string{
+				"internal/tool/misc.go": "package tool\n\nimport _ \"net/http/httputil\"\n",
+			},
+		},
+		{
+			name: "prose_go_directive",
+			rule: "style/no-comments",
+			files: map[string]string{
+				"internal/agent/a.go": "package agent\n\n//go:note this is prose\nconst X = 1\n",
 			},
 		},
 	}
@@ -244,6 +290,17 @@ func TestTier1_WebLint_StylelintRejectsCommentsDisablesAndRawColors(t *testing.T
 
 	resRGB := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: rgb(10 20 30);\n}\n")
 	assertStylelintHasRules(t, "css_rgb", resRGB, "goru/no-raw-colors")
+
+	resNamed := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: white;\n}\n")
+	assertStylelintHasRules(t, "css_named", resNamed, "color-named")
+
+	resRelative := runStylelintStdin(t, "src/styles/chat.css", `.probe-box {
+  color: rgb(from var(--fg) r g b);
+  mask: url("#fade");
+  content: '#abc';
+}
+`)
+	assertStylelintPasses(t, "css_relative_and_non_colors", resRelative)
 }
 
 func TestTier1_WebLint_MakeLintPassesEndToEnd(t *testing.T) {

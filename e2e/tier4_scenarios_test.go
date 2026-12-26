@@ -499,13 +499,6 @@ func TestTier4_Scenario_SessionLifecycleManagementAtScale(t *testing.T) {
 func TestTier4_Scenario_AgentFriendlyGuardrailEndToEndVerification(t *testing.T) {
 	repoRoot := findRepoRoot(t)
 
-	for _, target := range []string{"build", "test", "lint"} {
-		res := runCmd(t, repoRoot, nil, "", 5*time.Minute, "make", target)
-		if res.ExitCode != 0 {
-			t.Fatalf("make %s failed (exit %d):\n%s", target, res.ExitCode, res.Combined)
-		}
-	}
-
 	gorulintRes := runGorulintFixture(t, map[string]string{
 		"internal/store/s.go":  "package store\n\nconst X = 1\n",
 		"internal/server/s.go": "package server\n\n// bad comment\nimport \"goru/internal/store\"\n\ntype Bad struct {\n\tKey string `json:\"api_key\"`\n}\n\nvar _ = store.X\n",

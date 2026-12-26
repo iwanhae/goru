@@ -3,12 +3,15 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -25,6 +28,97 @@ func TestTier2_Server_UnknownAPIRouteReturns404NotSPA(t *testing.T) {
 		if strings.Contains(headers.Get("Content-Type"), "text/html") || strings.Contains(string(body), `id="root"`) {
 			t.Fatalf("%s /api/nonexistent returned SPA HTML instead of 404 plain text", method)
 		}
+	}
+}
+
+func TestTier2_Server_RejectsUntrustedHostOriginAndNonJSONBodies(t *testing.T) {
+	t.Parallel()
+	mock := newMockOpenAI(t)
+	ts := startServer(t, ServerOptions{Config: defaultMockConfig(mock.BaseURL())})
+
+	do := func(host, origin, contentType, body string) (int, http.Header, []byte) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.BaseURL+"/api/sessions", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("create request: %v", err)
+		}
+		if host != "" {
+			req.Host = host
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		resp, err := ts.Client.Do(req)
+		if err != nil {
+			t.Fatalf("execute request: %v", err)
+		}
+		defer closeQuietly(resp.Body)
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header.Clone(), raw
+	}
+
+	for name, probe := range map[string]struct {
+		host        string
+		origin      string
+		contentType string
+	}{
+		"rebound hostname": {host: "attacker.example:8080"},
+		"lan address":      {host: "192.168.0.10:8080"},
+		"cross origin":     {origin: "http://attacker.example"},
+		"opaque origin":    {origin: "null"},
+	} {
+		status, _, body := do(probe.host, probe.origin, "application/json", "{}")
+		if status != http.StatusForbidden {
+			t.Errorf("%s: expected 403, got %d body=%s", name, status, body)
+		}
+	}
+
+	for name, contentType := range map[string]string{
+		"text/plain":    "text/plain",
+		"form encoded":  "application/x-www-form-urlencoded",
+		"no content ty": "",
+	} {
+		status, _, body := do("", "", contentType, "{}")
+		if status != http.StatusUnsupportedMediaType {
+			t.Errorf("%s body: expected 415, got %d body=%s", name, status, body)
+		}
+	}
+
+	oversized := strings.Repeat("m", 2<<20)
+	status, _, body := do("", "", "application/json", `{"model":"`+oversized+`"}`)
+	if status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body: expected 413, got %d body=%.200s", status, body)
+	}
+
+	status, _, body = do("", "", "application/json", `{"model":"primary"} trailing`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("trailing data: expected 400, got %d body=%s", status, body)
+	}
+
+	sameOrigin := "http://" + strings.TrimPrefix(ts.BaseURL, "http://")
+	status, _, body = do("", sameOrigin, "application/json", `{"model":"primary"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("same-origin JSON request must be accepted, got %d body=%s", status, body)
+	}
+	if list, _ := ts.ListSessions(t); len(list) != 1 {
+		t.Fatalf("rejected requests must not create sessions, got %+v", list)
+	}
+
+	resp, headers, fallback := ts.DoRequest(t, http.MethodGet, "/", nil, "")
+	if resp != http.StatusOK || headers.Get("X-Content-Type-Options") != "nosniff" || headers.Get("X-Frame-Options") != "DENY" || headers.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("expected baseline security headers on the SPA shell, got %d %v", resp, headers)
+	}
+	if len(fallback) == 0 {
+		t.Fatal("expected the SPA shell")
+	}
+	status, headers, _ = ts.DoRequest(t, http.MethodGet, "/assets/does-not-exist.js", nil, "")
+	if status != http.StatusNotFound || strings.Contains(headers.Get("Content-Type"), "text/html") {
+		t.Fatalf("missing assets must return 404 instead of the SPA shell, got %d %q", status, headers.Get("Content-Type"))
 	}
 }
 
@@ -195,6 +289,9 @@ func TestTier2_Models_AutoDiscoveryFailureDoesNotBreakConfig(t *testing.T) {
 	}
 	if !foundPrimary {
 		t.Fatalf("expected static alias primary despite discovery 500, got %+v", got.Models)
+	}
+	if len(got.DiscoveryErrors) != 1 || got.DiscoveryErrors[0].Provider != "mock" || !strings.Contains(got.DiscoveryErrors[0].Error, "500") {
+		t.Fatalf("expected the discovery failure to be reported for provider mock, got %+v", got.DiscoveryErrors)
 	}
 }
 

@@ -3,7 +3,9 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +16,14 @@ import (
 )
 
 func TestTier1_Server_FirstRunAutoCreatesConfig(t *testing.T) {
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	probe, err := (&net.ListenConfig{}).Listen(probeCtx, "tcp", "127.0.0.1:8080")
+	probeCancel()
+	if err != nil {
+		t.Skipf("port 8080 is already in use, the first-run default cannot be exercised: %v", err)
+	}
+	_ = probe.Close()
+
 	goruHome := t.TempDir()
 	ts := startServer(t, ServerOptions{
 		GoruHome:        goruHome,
@@ -41,8 +51,8 @@ func TestTier1_Server_FirstRunAutoCreatesConfig(t *testing.T) {
 	if diskCfg.Version != 1 {
 		t.Fatalf("expected config version 1, got %d", diskCfg.Version)
 	}
-	if diskCfg.Server.Addr != ":8080" {
-		t.Fatalf("expected default server.addr :8080, got %q", diskCfg.Server.Addr)
+	if diskCfg.Server.Addr != "127.0.0.1:8080" {
+		t.Fatalf("expected loopback-only default server.addr 127.0.0.1:8080, got %q", diskCfg.Server.Addr)
 	}
 
 	cfgResp, _ := ts.GetConfig(t, "")
@@ -103,6 +113,63 @@ func TestTier1_Server_SPAFallbackServesIndexHTML(t *testing.T) {
 	if string(fallbackBody) != string(indexBody) {
 		t.Fatalf("SPA fallback body did not match index.html")
 	}
+}
+
+func TestTier1_Server_ShutdownTerminatesRunningBashJobs(t *testing.T) {
+	mock := newMockOpenAI(t)
+	marker := "goru-e2e-shutdown-sleep-7f3a"
+	started := make(chan struct{})
+	mock.Enqueue(
+		mockToolResp("job", "bash", `{"command":"touch job.started && sleep 45 # `+marker+`","timeout":60}`, &UsageDTO{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}),
+		MockResponse{ContentChunks: []string{"never finishes"}, StartedCh: started, BlockUntilCanceled: true},
+	)
+	workdir := t.TempDir()
+	ts := startServer(t, ServerOptions{Workdir: workdir, Config: defaultMockConfig(mock.BaseURL())})
+	sess, _ := ts.CreateSession(t, "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	stream := StartChatStreamAsync(ctx, ts, sess.ID, "start a long job")
+	waitForFile(t, filepath.Join(workdir, "job.started"), 5*time.Second)
+
+	if code := ts.Stop(t); code != 0 {
+		t.Fatalf("expected a clean shutdown while a bash job runs, got exit code %d:\n%s", code, ts.Logs())
+	}
+	select {
+	case <-stream.Done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("client stream stayed open after the server shut down")
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !processExistsWithCmdline(t, marker) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("the bash job survived the server shutdown; logs:\n%s", ts.Logs())
+}
+
+func processExistsWithCmdline(t *testing.T, marker string) bool {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Skipf("cannot inspect /proc on this platform: %v", err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		if strings.Contains(string(raw), marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestTier1_Server_GracefulShutdownOnSIGTERM(t *testing.T) {
@@ -440,5 +507,23 @@ func TestTier1_Models_MultiProviderRoutingDistinctEndpoints(t *testing.T) {
 	}
 	if len(reqsB) != 1 || reqsB[0].Model != "remote-b" {
 		t.Fatalf("unexpected mockB requests: %+v", reqsB)
+	}
+}
+
+func TestTier1_Models_BaseURLCredentialsAreStrippedFromConfig(t *testing.T) {
+	mock := newMockOpenAI(t)
+	cfg := defaultMockConfig(mock.BaseURL())
+	urlToken := strings.Join([]string{"goru", "e2e", "url", "token", "4d21"}, "-")
+	trimmed := strings.TrimPrefix(mock.BaseURL(), "http://")
+	cfg.Providers["mock"] = ProviderConfigSpec{
+		Type:    "openai",
+		BaseURL: "http://user:" + urlToken + "@" + trimmed + "?api_key=" + urlToken,
+	}
+	ts := startServer(t, ServerOptions{Config: cfg})
+
+	got, rawCfg := ts.GetConfig(t, "")
+	assertNoSecretLeak(t, "GET /api/config with userinfo base_url", rawCfg, urlToken, "user:")
+	if got.BaseURL != mock.BaseURL() {
+		t.Fatalf("expected credentials and query stripped from base_url, got %q", got.BaseURL)
 	}
 }

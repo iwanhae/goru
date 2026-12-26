@@ -79,15 +79,21 @@ type ModelOption struct {
 	Discovered           bool   `json:"discovered"`
 }
 
+type DiscoveryErrorDTO struct {
+	Provider string `json:"provider"`
+	Error    string `json:"error"`
+}
+
 type ConfigResponse struct {
-	Model        string        `json:"model"`
-	DefaultModel string        `json:"default_model"`
-	BaseURL      string        `json:"base_url"`
-	Workdir      string        `json:"workdir"`
-	HomeDir      string        `json:"home_dir"`
-	Tools        []string      `json:"tools"`
-	MaxSteps     int           `json:"max_steps"`
-	Models       []ModelOption `json:"models"`
+	Model           string              `json:"model"`
+	DefaultModel    string              `json:"default_model"`
+	BaseURL         string              `json:"base_url"`
+	Workdir         string              `json:"workdir"`
+	HomeDir         string              `json:"home_dir"`
+	Tools           []string            `json:"tools"`
+	MaxSteps        int                 `json:"max_steps"`
+	Models          []ModelOption       `json:"models"`
+	DiscoveryErrors []DiscoveryErrorDTO `json:"discovery_errors"`
 }
 
 type ModelContextResponse struct {

@@ -167,6 +167,7 @@ type TestServer struct {
 	stopped      chan struct{}
 	exitErr      error
 	exitCode     int
+	readyErr     error
 	stopOnce     sync.Once
 	extraEnv     []string
 	overridePATH string
@@ -217,6 +218,28 @@ func writeConfigFileAtomic(path string, data []byte) error {
 }
 
 func startServer(t *testing.T, opts ServerOptions) *TestServer {
+	t.Helper()
+	if opts.Addr != "" || opts.ExpectStartupFail {
+		return launchServer(t, opts)
+	}
+	ts := launchServer(t, opts)
+	if ts.readyErr == nil {
+		return ts
+	}
+	if !strings.Contains(ts.Logs(), "address already in use") {
+		t.Fatalf("goru failed to become ready on %s:\n%s", ts.Addr, ts.Logs())
+	}
+	retry := opts
+	retry.Addr = allocateFreeAddr(t)
+	t.Logf("port %s was taken between allocation and start; retrying on %s", ts.Addr, retry.Addr)
+	retried := launchServer(t, retry)
+	if retried.readyErr != nil {
+		t.Fatalf("goru failed to become ready on %s:\n%s", retried.Addr, retried.Logs())
+	}
+	return retried
+}
+
+func launchServer(t *testing.T, opts ServerOptions) *TestServer {
 	t.Helper()
 	binPath := ensureGoruBinary(t)
 
@@ -323,17 +346,23 @@ func startServer(t *testing.T, opts ServerOptions) *TestServer {
 		}
 	}
 
-	ts.waitReady(t)
+	ts.readyErr = ts.waitReady()
 	return ts
 }
 
-func (ts *TestServer) waitReady(t *testing.T) {
-	t.Helper()
+func errorText(err error) string {
+	if err == nil {
+		return "<nil>"
+	}
+	return err.Error()
+}
+
+func (ts *TestServer) waitReady() error {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ts.stopped:
-			t.Fatalf("goru exited before becoming ready (code=%d, err=%v):\n%s", ts.exitCode, ts.exitErr, ts.logs.String())
+			return fmt.Errorf("goru exited before becoming ready (code=%d, err=%s):\n%s", ts.exitCode, errorText(ts.exitErr), ts.logs.String())
 		default:
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
@@ -345,7 +374,7 @@ func (ts *TestServer) waitReady(t *testing.T) {
 				_ = resp.Body.Close()
 				cancel()
 				if resp.StatusCode == http.StatusOK {
-					return
+					return nil
 				}
 			} else {
 				cancel()
@@ -355,7 +384,7 @@ func (ts *TestServer) waitReady(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for goru at %s:\n%s", ts.BaseURL, ts.logs.String())
+	return fmt.Errorf("timed out waiting for goru at %s", ts.BaseURL)
 }
 
 func envRef(name string) string {
