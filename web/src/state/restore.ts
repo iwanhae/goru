@@ -1,10 +1,35 @@
 import type {
+  ClosedThinkingItem,
   CompactionEntry,
   CompactionItem,
   StoredMessage,
   TimelineItem,
   ToolItem,
 } from './types.ts';
+
+function timestampOf(msg: StoredMessage): number | null {
+  if (!msg.ts) return null;
+  const parsed = Date.parse(msg.ts);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function nearestStamp(stamps: (number | null)[], from: number, step: 1 | -1): number | null {
+  for (let j = from; j >= 0 && j < stamps.length; j += step) {
+    const stamp = stamps[j];
+    if (stamp !== null) return stamp;
+  }
+  return null;
+}
+
+function restoredThinkingBounds(
+  stamps: (number | null)[],
+  index: number,
+  now: number,
+): Pick<ClosedThinkingItem, 'startedAt' | 'endedAt'> {
+  const endedAt = nearestStamp(stamps, index, 1);
+  const startedAt = nearestStamp(stamps, index - 1, -1) ?? endedAt ?? now;
+  return { startedAt, endedAt: endedAt ?? startedAt };
+}
 
 export function compactionEntryToItem(entry: CompactionEntry, id: string): CompactionItem {
   return {
@@ -46,6 +71,7 @@ export function messagesToTimeline(
   const items: TimelineItem[] = [];
   const toolByCallId = new Map<string, ToolItem>();
   const cmpByIndex = new Map<number, CompactionEntry[]>();
+  const stamps = messages.map(timestampOf);
 
   for (const cmp of compactions) {
     const idx = Math.max(0, Math.min(messages.length, cmp.at_message_index ?? messages.length));
@@ -65,8 +91,7 @@ export function messagesToTimeline(
   for (let i = 0; i < messages.length; i++) {
     pushCompactionsAt(i);
     const msg = messages[i];
-    const parsed = msg.ts ? Date.parse(msg.ts) : now;
-    const startedAt = Number.isFinite(parsed) ? parsed : now;
+    const stampedAt = stamps[i] ?? now;
 
     if (msg.role === 'user') {
       items.push({ id: makeRestoreId('user'), kind: 'user', text: msg.content ?? '' });
@@ -80,7 +105,7 @@ export function messagesToTimeline(
           kind: 'thinking',
           text: msg.reasoning,
           active: false,
-          startedAt,
+          ...restoredThinkingBounds(stamps, i, now),
         });
       }
       if (msg.content) {
@@ -100,7 +125,7 @@ export function messagesToTimeline(
           arguments: tc.arguments || '{}',
           output: '',
           status: 'ok',
-          startedAt,
+          startedAt: stampedAt,
         };
         toolByCallId.set(tc.id, toolItem);
         items.push(toolItem);
@@ -124,7 +149,7 @@ export function messagesToTimeline(
           output: msg.content ?? '',
           status: msg.is_error ? 'error' : 'ok',
           durationMs: msg.duration_ms,
-          startedAt,
+          startedAt: stampedAt,
         });
       }
     }

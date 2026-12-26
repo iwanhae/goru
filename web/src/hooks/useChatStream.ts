@@ -63,13 +63,6 @@ export function useChatStream() {
     commit(createInitialTimelineState());
   }, [commit]);
 
-  const appendError = useCallback(
-    (message: string) => {
-      update((prev) => appendErrorMessage(prev, message));
-    },
-    [update],
-  );
-
   const compact = useCallback(
     async (
       sessionId: string | null,
@@ -187,7 +180,6 @@ export function useChatStream() {
     streaming,
     loadSession,
     reset,
-    appendError,
     send,
     compact,
     cancel,

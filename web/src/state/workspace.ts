@@ -1,5 +1,5 @@
 import { DEFAULT_CONTEXT_WINDOW } from './timeline.ts';
-import type { ContextWindowUpdate, GlobalExpandState } from './types.ts';
+import type { ContextWindowUpdate, GlobalExpandState, WorkspaceAlert } from './types.ts';
 
 export const MOBILE_BREAKPOINT_PX = 720;
 
@@ -51,4 +51,11 @@ export interface SessionModelTarget {
 
 export function isSameSessionModel(a: SessionModelTarget, b: SessionModelTarget): boolean {
   return a.sessionId === b.sessionId && a.model === b.model;
+}
+
+export function reportedWorkspaceAlert(
+  current: WorkspaceAlert | null,
+  message: string,
+): WorkspaceAlert {
+  return { id: (current?.id ?? 0) + 1, message };
 }

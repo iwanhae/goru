@@ -22,7 +22,7 @@ export function ThinkingCard({ item }: ThinkingCardProps) {
   const [open, setOpen] = useState(false);
   const now = useTicker(item.active);
 
-  const elapsedMs = (item.endedAt ?? now) - item.startedAt;
+  const elapsedMs = item.active ? now - item.startedAt : item.endedAt - item.startedAt;
   const label = item.active
     ? `Thinking ${formatDuration(elapsedMs)}`
     : `Thought for ${formatDuration(elapsedMs)}`;

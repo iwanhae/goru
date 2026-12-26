@@ -7,6 +7,7 @@ import {
   deriveContextWindow,
   isMobileViewport,
   isSameSessionModel,
+  reportedWorkspaceAlert,
   toggleGlobalExpand,
 } from './workspace.ts';
 import type { ModelOption, SessionDetail } from './types.ts';
@@ -154,4 +155,24 @@ test('toggleGlobalExpand bumps the version, flips the open flag, and never mutat
   assert.deepEqual(initial, { version: 0, open: false });
   assert.deepEqual(toggleGlobalExpand(expanded), { version: 2, open: false });
   assert.deepEqual(toggleGlobalExpand({ version: 9, open: true }), { version: 10, open: false });
+});
+
+test('reportedWorkspaceAlert replaces the current alert with a freshly identified one', () => {
+  assert.deepEqual(reportedWorkspaceAlert(null, 'HTTP 400: title too long'), {
+    id: 1,
+    message: 'HTTP 400: title too long',
+  });
+
+  const current = { id: 1, message: 'HTTP 400: title too long' };
+  assert.deepEqual(reportedWorkspaceAlert(current, 'HTTP 500: list failed'), {
+    id: 2,
+    message: 'HTTP 500: list failed',
+  });
+  assert.deepEqual(current, { id: 1, message: 'HTTP 400: title too long' });
+
+  assert.deepEqual(reportedWorkspaceAlert({ id: 2, message: 'same' }, 'same'), {
+    id: 3,
+    message: 'same',
+  });
+  assert.deepEqual(reportedWorkspaceAlert({ id: 41, message: 'stale' }, ''), { id: 42, message: '' });
 });

@@ -3,14 +3,19 @@ import { PanelLeft } from 'lucide-react';
 import { ChatTimeline } from './components/ChatTimeline';
 import { Composer } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
+import { ErrorBanner } from './components/ErrorBanner';
 import { SessionSidebar } from './components/SessionSidebar';
 import { useChatStream } from './hooks/useChatStream';
 import { useTheme } from './hooks/useTheme';
 import { useWorkspace } from './hooks/useWorkspace';
 import { errorMessage } from './state/errors';
 import { readSidebarWidth, writeSidebarWidth } from './state/storage';
-import { isMobileViewport, toggleGlobalExpand } from './state/workspace';
-import type { GlobalExpandState, SessionDetail } from './state/types';
+import {
+  isMobileViewport,
+  reportedWorkspaceAlert,
+  toggleGlobalExpand,
+} from './state/workspace';
+import type { GlobalExpandState, SessionDetail, WorkspaceAlert } from './state/types';
 
 function runAndReport(action: Promise<unknown>, onError: (message: string) => void): void {
   void action.catch((err: unknown) => onError(errorMessage(err)));
@@ -27,14 +32,27 @@ export default function App() {
     open: false,
   });
   const [resetScrollKey, setResetScrollKey] = useState(0);
+  const [workspaceAlert, setWorkspaceAlert] = useState<WorkspaceAlert | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerFocusRef = useRef(true);
 
   const { themeMode, cycleTheme } = useTheme();
   const chat = useChatStream();
-  const { appendError, streaming, items, runStatus, contextTokens } = chat;
+  const { streaming, items, runStatus, contextTokens } = chat;
+
+  const showWorkspaceAlert = useCallback(
+    (message: string) =>
+      setWorkspaceAlert((current) => reportedWorkspaceAlert(current, message)),
+    [],
+  );
+  const dismissWorkspaceAlert = useCallback(() => {
+    setWorkspaceAlert(null);
+    textareaRef.current?.focus();
+  }, []);
 
   const resetConversationView = () => {
+    composerFocusRef.current = true;
     setGlobalExpand({ version: 0, open: false });
     setResetScrollKey((k) => k + 1);
   };
@@ -48,7 +66,7 @@ export default function App() {
       chat.reset();
       resetConversationView();
     },
-    onError: appendError,
+    onWorkspaceError: showWorkspaceAlert,
     onMobileCloseSidebar: () => setSidebarOpen(false),
   });
   const {
@@ -79,8 +97,10 @@ export default function App() {
   const locked = streaming || busy;
 
   useEffect(() => {
+    if (locked || !composerFocusRef.current) return;
+    composerFocusRef.current = false;
     textareaRef.current?.focus();
-  }, [resetScrollKey]);
+  }, [locked, resetScrollKey]);
 
   const finishTurn = useCallback(async () => {
     await refreshSessions();
@@ -150,9 +170,9 @@ export default function App() {
         items: sessions,
         activeId: sessionId,
         disabled: locked,
-        onSelect: (id: string) => runAndReport(openSession(id), appendError),
+        onSelect: (id: string) => runAndReport(openSession(id), showWorkspaceAlert),
         onCreate: () =>
-          runAndReport(startNewSession(config?.default_model || undefined), appendError),
+          runAndReport(startNewSession(config?.default_model || undefined), showWorkspaceAlert),
         onRename: renameSession,
         onDelete: (id: string) => void deleteSession(id),
       },
@@ -166,7 +186,6 @@ export default function App() {
       },
     }),
     [
-      appendError,
       config,
       cycleTheme,
       deleteSession,
@@ -176,6 +195,7 @@ export default function App() {
       renameSession,
       sessionId,
       sessions,
+      showWorkspaceAlert,
       sidebarOpen,
       sidebarWidth,
       startNewSession,
@@ -242,6 +262,14 @@ export default function App() {
           <div className="init-error-banner" role="alert">
             {initError}
           </div>
+        )}
+
+        {workspaceAlert && (
+          <ErrorBanner
+            key={workspaceAlert.id}
+            message={workspaceAlert.message}
+            onDismiss={dismissWorkspaceAlert}
+          />
         )}
 
         {items.length === 0 ? (

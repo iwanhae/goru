@@ -27,7 +27,7 @@ import type { Config, ContextWindowUpdate, SessionDetail, SessionSummary } from 
 export interface UseWorkspaceCallbacks {
   onSessionLoaded: (detail: SessionDetail) => void;
   onSessionReset: () => void;
-  onError: (message: string) => void;
+  onWorkspaceError: (message: string) => void;
   onMobileCloseSidebar: () => void;
 }
 
@@ -203,7 +203,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
         await patchSession(id, { title });
         await refreshSessions();
       } catch (err) {
-        callbacksRef.current.onError(errorMessage(err));
+        callbacksRef.current.onWorkspaceError(errorMessage(err));
       }
     },
     [refreshSessions],
@@ -219,7 +219,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
         if (sessionIdRef.current !== id || !activations.isCurrent(ticket)) return;
         if (!refresh.ok) {
           clearActiveSession();
-          callbacksRef.current.onError(sessionListRefreshFailed(refresh.reason));
+          callbacksRef.current.onWorkspaceError(sessionListRefreshFailed(refresh.reason));
           return;
         }
         if (refresh.sessions.length > 0) {
@@ -228,7 +228,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
           await startNewSession();
         }
       } catch (err) {
-        callbacksRef.current.onError(errorMessage(err));
+        callbacksRef.current.onWorkspaceError(errorMessage(err));
       } finally {
         endWork();
       }
@@ -249,7 +249,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     try {
       setConfigLoad(loadedConfig(await fetchConfig(true)));
     } catch (err) {
-      callbacksRef.current.onError(errorMessage(err));
+      callbacksRef.current.onWorkspaceError(errorMessage(err));
     } finally {
       setRefreshingModels(false);
     }
@@ -277,7 +277,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
           setSessionModel(previousModel);
           applyContextWindow(previousWindow);
         }
-        callbacksRef.current.onError(errorMessage(err));
+        callbacksRef.current.onWorkspaceError(errorMessage(err));
       }
     },
     [activeModelTarget, applyContextWindow, refreshSessions],
@@ -298,7 +298,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
         }
         setConfigLoad(loadedConfig(await fetchConfig()));
       } catch (err) {
-        callbacksRef.current.onError(errorMessage(err));
+        callbacksRef.current.onWorkspaceError(errorMessage(err));
       } finally {
         setSavingCtxWindow(false);
       }

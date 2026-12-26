@@ -30,6 +30,10 @@
     padding: 20px 12px 12px;
   }
 
+  .error-banner {
+    margin-top: 56px;
+  }
+
   .empty-state {
     padding: 24px 16px 8vh;
   }

@@ -124,14 +124,24 @@ interface UserItem {
   text: string;
 }
 
-export interface ThinkingItem {
+export interface ActiveThinkingItem {
   id: string;
   kind: 'thinking';
   text: string;
-  active: boolean;
+  active: true;
   startedAt: number;
-  endedAt?: number;
 }
+
+export interface ClosedThinkingItem {
+  id: string;
+  kind: 'thinking';
+  text: string;
+  active: false;
+  startedAt: number;
+  endedAt: number;
+}
+
+export type ThinkingItem = ActiveThinkingItem | ClosedThinkingItem;
 
 interface AssistantItem {
   id: string;
@@ -194,6 +204,11 @@ export interface GlobalExpandState {
 export interface ContextWindowUpdate {
   contextWindow: number;
   isDefault: boolean;
+}
+
+export interface WorkspaceAlert {
+  id: number;
+  message: string;
 }
 
 export interface TimelineState {

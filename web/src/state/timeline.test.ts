@@ -19,7 +19,18 @@ import {
   extractLatestUsageTokens,
   messagesToTimeline,
 } from './restore.ts';
-import type { AgentEvent, CompactionEntry, StoredMessage } from './types.ts';
+import type {
+  AgentEvent,
+  ClosedThinkingItem,
+  CompactionEntry,
+  StoredMessage,
+  TimelineItem,
+} from './types.ts';
+
+const thinkingBlocks = (items: TimelineItem[]): ClosedThinkingItem[] =>
+  items.flatMap((item) => (item.kind === 'thinking' && !item.active ? [item] : []));
+
+const stamp = (seconds: number): string => new Date(seconds * 1000).toISOString();
 
 test('createInitialTimelineState and append helpers maintain immutability and monotonic IDs', () => {
   const s0 = createInitialTimelineState();
@@ -524,8 +535,8 @@ test('messagesToTimeline and createTimelineFromSession restore order, clamping, 
   assert.equal(thinking.kind, 'thinking');
   if (thinking.kind === 'thinking') {
     assert.equal(thinking.active, false);
-    assert.equal(thinking.startedAt, 9999);
-    assert.equal(thinking.endedAt, undefined);
+    assert.equal(thinking.startedAt, Date.parse('2026-01-01T00:00:00Z'));
+    assert.equal(thinking.endedAt, thinking.startedAt);
   }
 
   const matchedTool = first[5];
@@ -556,6 +567,108 @@ test('messagesToTimeline and createTimelineFromSession restore order, clamping, 
   assert.ok(afterLive.items.filter((it) => !it.id.includes('-r-')).length > 0);
 
   assert.deepEqual(createTimelineFromSession(messages, compactions, 9999), restoredState);
+});
+
+test('restored thinking blocks are bounded by the nearest transcript timestamps and never by the clock', () => {
+  const messages: StoredMessage[] = [
+    { role: 'user', content: 'run it', ts: stamp(100) },
+    {
+      role: 'assistant',
+      reasoning: 'planning',
+      content: 'running',
+      tool_calls: [{ id: 'tc-1', name: 'bash', arguments: '{"command":"echo smoke"}' }],
+      ts: stamp(103.5),
+    },
+    {
+      role: 'tool',
+      tool_call_id: 'tc-1',
+      tool_name: 'bash',
+      content: 'smoke',
+      duration_ms: 20,
+      ts: stamp(104),
+    },
+    { role: 'assistant', reasoning: 'wrapping up', content: 'done', ts: stamp(105.2) },
+  ];
+
+  const soonAfter = messagesToTimeline(messages, [], 200 * 1000);
+  const muchLater = messagesToTimeline(messages, [], 9_999_999 * 1000);
+  assert.deepEqual(muchLater, soonAfter);
+
+  const blocks = thinkingBlocks(soonAfter);
+  assert.deepEqual(
+    blocks.map((block) => [block.active, block.startedAt, block.endedAt]),
+    [
+      [false, 100_000, 103_500],
+      [false, 104_000, 105_200],
+    ],
+  );
+
+  const earliest = 100_000;
+  const latest = 105_200;
+  for (const block of blocks) {
+    assert.ok(block.startedAt >= earliest, 'starts no earlier than the transcript');
+    assert.ok(block.endedAt <= latest, 'ends no later than the transcript');
+    assert.ok(block.endedAt - block.startedAt <= latest - earliest);
+  }
+});
+
+test('a restored thinking block missing a timestamp collapses onto the nearest bound the transcript still provides', () => {
+  const bounds = (messages: StoredMessage[], now: number) =>
+    thinkingBlocks(messagesToTimeline(messages, [], now)).map((block) => [
+      block.startedAt,
+      block.endedAt,
+    ]);
+  const unstamped: StoredMessage[] = [{ role: 'assistant', reasoning: 'plan', content: 'answer' }];
+  const userAt = stamp(10);
+  const toolAt = stamp(12);
+
+  assert.deepEqual(bounds(unstamped, 5000), [[5000, 5000]]);
+  assert.deepEqual(bounds(unstamped, 9_000_000), [[9_000_000, 9_000_000]]);
+  assert.deepEqual(
+    bounds(
+      [
+        { role: 'user', content: 'q', ts: 'not-a-date' },
+        { role: 'assistant', reasoning: 'plan', content: 'answer', ts: 'still not a date' },
+      ],
+      5000,
+    ),
+    [[5000, 5000]],
+  );
+  assert.deepEqual(
+    bounds(
+      [
+        { role: 'user', content: 'q', ts: userAt },
+        { role: 'assistant', reasoning: 'plan', content: 'answer', ts: 'not-a-date' },
+      ],
+      5000,
+    ),
+    [[Date.parse(userAt), Date.parse(userAt)]],
+  );
+  assert.deepEqual(
+    bounds(
+      [
+        { role: 'assistant', reasoning: 'plan', content: 'answer' },
+        { role: 'tool', tool_call_id: 'c', tool_name: 'bash', content: 'out', ts: toolAt },
+      ],
+      5000,
+    ),
+    [[Date.parse(toolAt), Date.parse(toolAt)]],
+  );
+  assert.deepEqual(
+    bounds(
+      [
+        { role: 'user', content: 'q', ts: userAt },
+        { role: 'assistant', reasoning: 'plan', content: 'answer' },
+        { role: 'tool', tool_call_id: 'c', tool_name: 'bash', content: 'out', ts: toolAt },
+      ],
+      5000,
+    ),
+    [[Date.parse(userAt), Date.parse(toolAt)]],
+  );
+  assert.deepEqual(
+    bounds([{ role: 'assistant', reasoning: 'plan', content: 'answer', ts: toolAt }], 5000),
+    [[Date.parse(toolAt), Date.parse(toolAt)]],
+  );
 });
 
 test('an agent event type without a reducer case fails loudly instead of returning undefined', () => {

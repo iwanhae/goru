@@ -4,7 +4,9 @@ import {
   messagesToTimeline,
 } from './restore.ts';
 import type {
+  ActiveThinkingItem,
   AgentEvent,
+  ClosedThinkingItem,
   CompactionEntry,
   ContextWindowUpdate,
   ReduceEventOptions,
@@ -31,6 +33,10 @@ function getToolItemId(map: Record<string, string>, callId: string): string | un
   return Object.prototype.hasOwnProperty.call(map, callId) ? map[callId] : undefined;
 }
 
+function closeThinking(item: ActiveThinkingItem, endedAt: number): ClosedThinkingItem {
+  return { ...item, active: false, endedAt };
+}
+
 function closeThinkingInItems(
   items: TimelineItem[],
   thinkingId: string | null,
@@ -38,9 +44,7 @@ function closeThinkingInItems(
 ): TimelineItem[] {
   if (!thinkingId) return items;
   return items.map((it) =>
-    it.kind === 'thinking' && it.id === thinkingId && it.active
-      ? { ...it, active: false, endedAt: now }
-      : it,
+    it.kind === 'thinking' && it.id === thinkingId && it.active ? closeThinking(it, now) : it,
   );
 }
 
@@ -121,7 +125,7 @@ export function finalizeStream(state: TimelineState, now: number = Date.now()): 
 
   const items = state.items.map((it) => {
     if (it.kind === 'thinking' && it.id === activeThinkingId && it.active) {
-      return { ...it, active: false, endedAt: now };
+      return closeThinking(it, now);
     }
     if (it.kind === 'assistant' && it.id === activeAssistantId && it.streaming) {
       return { ...it, streaming: false };

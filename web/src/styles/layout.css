@@ -36,6 +36,41 @@
   font-size: 12px;
 }
 
+.error-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 16px auto 0;
+  max-width: var(--chat-max-width);
+  width: calc(100% - 48px);
+  padding: 6px 8px 6px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--fg-danger-soft);
+  border: 1px solid var(--border-danger);
+  color: var(--fg-danger);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 18px;
+  animation: fade-in 0.18s var(--ease-frame);
+}
+
+.error-banner-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.error-banner-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.error-banner-dismiss {
+  flex-shrink: 0;
+  color: var(--fg-danger);
+}
+
 .empty-state {
   flex: 1;
   min-height: 0;
