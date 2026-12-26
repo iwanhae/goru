@@ -87,7 +87,7 @@ func TestCompactIterativeAndSplitTurn(t *testing.T) {
 		PreviousSummary:      "## Goal\nPrior goal",
 		PrevReadFiles:        []string{"prev.go"},
 		KeepRecentTokens:     40,
-		Trigger:              "manual",
+		Trigger:              "auto",
 	})
 	if err != nil {
 		t.Fatalf("Compact: %v", err)
@@ -105,6 +105,54 @@ func TestCompactIterativeAndSplitTurn(t *testing.T) {
 		t.Fatalf("expected read-files block in summary, got:\n%s", res.Summary)
 	}
 	if res.FirstKeptIndex != 15 || res.CutOffset != 5 || res.AtMessageIndex != 16 {
+		t.Fatalf("unexpected indices: %+v", res)
+	}
+}
+
+func TestCompactManualKeepsWholeFinalTurn(t *testing.T) {
+	var calls int
+	var seenPrompt string
+	p := &mockProvider{
+		fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			calls++
+			seenPrompt = req.Messages[len(req.Messages)-1].Content
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "## Goal\nWhole-turn summary"}}, nil
+		},
+	}
+
+	msgs := []llm.Message{
+		{Role: llm.RoleUser, Content: strings.Repeat("old ", 80)},
+		{Role: llm.RoleAssistant, Content: "old reply"},
+		{Role: llm.RoleUser, Content: "latest question"},
+		{Role: llm.RoleAssistant, Content: "latest answer"},
+	}
+
+	res, err := Compact(context.Background(), CompactRequest{
+		Provider:             p,
+		Model:                "m",
+		Messages:             msgs,
+		BaseMessageIndex:     2,
+		TotalSessionMessages: 6,
+		PreviousSummary:      "## Goal\nPrior goal",
+		KeepRecentTokens:     3,
+		Trigger:              "manual",
+	})
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected a single summarization call that keeps the final turn intact, got %d", calls)
+	}
+	if !strings.Contains(seenPrompt, "<previous-summary>") || !strings.Contains(seenPrompt, "Prior goal") || !strings.Contains(seenPrompt, "old reply") {
+		t.Fatalf("expected earlier history merged with the previous summary, got:\n%s", seenPrompt)
+	}
+	if strings.Contains(seenPrompt, "latest question") || strings.Contains(seenPrompt, "latest answer") {
+		t.Fatalf("final turn must stay verbatim instead of being summarized, got:\n%s", seenPrompt)
+	}
+	if strings.Contains(res.Summary, "Turn Context (split turn)") {
+		t.Fatalf("did not expect split-turn wrapper, got:\n%s", res.Summary)
+	}
+	if res.FirstKeptIndex != 4 || res.CutOffset != 2 || res.AtMessageIndex != 6 {
 		t.Fatalf("unexpected indices: %+v", res)
 	}
 }

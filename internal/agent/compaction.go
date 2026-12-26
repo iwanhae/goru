@@ -391,6 +391,10 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 		}
 	}
 
+	if trigger == "manual" && cut.IsSplitTurn && cut.TurnStartIndex > 0 {
+		cut = CutResult{CutIndex: cut.TurnStartIndex}
+	}
+
 	var historyMsgs, turnPrefixMsgs []llm.Message
 	if cut.IsSplitTurn {
 		historyMsgs = req.Messages[:cut.TurnStartIndex]

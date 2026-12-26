@@ -419,6 +419,36 @@ func TestAutoCompactionTriggersAtReserveThresholdAndPersists(t *testing.T) {
 	}
 }
 
+func TestUsageBaselineIgnoresUsageMeasuredBeforeCompaction(t *testing.T) {
+	cfg := testConfig()
+	cfg.Models["local"] = store.ModelConfig{Provider: "p", Model: "m1", ContextWindow: 1000}
+	cfg.Agent.Compaction.ReserveTokens = 200
+	cfg.Agent.Compaction.KeepRecentTokens = 3
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	h.providers["p"].setQueueHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		return respond(ctx, textReply("short reply", llm.Usage{PromptTokens: 500, CompletionTokens: 350, TotalTokens: 850}), onDelta)
+	})
+	detail := h.createSession(t, "local")
+
+	h.chat(t, detail.ID, "turn1")
+	h.chat(t, detail.ID, "turn2")
+	entry, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+	if err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	if entry.FirstKeptIndex != 2 || entry.AtMessageIndex != 4 {
+		t.Fatalf("expected manual compaction to keep the final turn verbatim, got %+v", entry)
+	}
+
+	events := h.chat(t, detail.ID, "turn3")
+	if hasEventType(events, agent.EventCompactionStart) {
+		t.Fatalf("usage measured before the compaction must not trigger another one: %v", eventTypes(events))
+	}
+	if got, want := strings.Join(eventTypes(events), ","), "step_start,assistant_delta,usage,done"; got != want {
+		t.Fatalf("event stream mismatch: got %s want %s", got, want)
+	}
+}
+
 func TestUsageEventCarriesSessionContextWindow(t *testing.T) {
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	h.providers["p"].setQueue(textReply("ok", llm.Usage{TotalTokens: 9}))
