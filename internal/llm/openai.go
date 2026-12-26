@@ -10,33 +10,64 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	defaultHeaderTimeout    = 5 * time.Minute
+	defaultChunkIdleTimeout = 5 * time.Minute
 )
 
 // OpenAIConfig configures an OpenAI-compatible chat completions provider.
 type OpenAIConfig struct {
-	BaseURL    string
-	APIKey     string
-	HTTPClient *http.Client
+	BaseURL          string
+	APIKey           string
+	HTTPClient       *http.Client
+	HeaderTimeout    time.Duration
+	ChunkIdleTimeout time.Duration
 }
 
 // OpenAIProvider implements Provider using the OpenAI /chat/completions API.
 type OpenAIProvider struct {
-	baseURL string
-	apiKey  string
-	client  *http.Client
+	baseURL          string
+	apiKey           string
+	client           *http.Client
+	chunkIdleTimeout time.Duration
 }
 
 // NewOpenAIProvider constructs a new OpenAI-compatible provider.
 func NewOpenAIProvider(cfg OpenAIConfig) *OpenAIProvider {
+	headerTimeout := cfg.HeaderTimeout
+	if headerTimeout <= 0 {
+		headerTimeout = defaultHeaderTimeout
+	}
+	chunkIdleTimeout := cfg.ChunkIdleTimeout
+	if chunkIdleTimeout <= 0 {
+		chunkIdleTimeout = defaultChunkIdleTimeout
+	}
+
 	client := cfg.HTTPClient
 	if client == nil {
-		client = http.DefaultClient
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+			tr := dt.Clone()
+			tr.ResponseHeaderTimeout = headerTimeout
+			client = &http.Client{Transport: tr}
+		} else {
+			client = &http.Client{
+				Transport: &http.Transport{
+					ResponseHeaderTimeout: headerTimeout,
+				},
+			}
+		}
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	return &OpenAIProvider{
-		baseURL: baseURL,
-		apiKey:  cfg.APIKey,
-		client:  client,
+		baseURL:          baseURL,
+		apiKey:           cfg.APIKey,
+		client:           client,
+		chunkIdleTimeout: chunkIdleTimeout,
 	}
 }
 
@@ -277,7 +308,85 @@ func (p *OpenAIProvider) decodeJSONResponse(r io.Reader, onDelta func(StreamDelt
 	return ChatResponse{Message: out}, nil
 }
 
-func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, r io.Reader, onDelta func(StreamDelta)) (ChatResponse, error) {
+type idleTimeoutReader struct {
+	body          io.ReadCloser
+	resetCh       chan struct{}
+	done          chan struct{}
+	closeOnce     sync.Once
+	bodyCloseOnce sync.Once
+	bodyCloseErr  error
+	timedOut      atomic.Bool
+}
+
+func newIdleTimeoutReader(body io.ReadCloser, timeout time.Duration) *idleTimeoutReader {
+	r := &idleTimeoutReader{
+		body:    body,
+		resetCh: make(chan struct{}, 1),
+		done:    make(chan struct{}),
+	}
+	go func() {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		for {
+			select {
+			case <-r.done:
+				return
+			case <-r.resetCh:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(timeout)
+			case <-timer.C:
+				r.timedOut.Store(true)
+				_ = r.closeBody()
+				return
+			}
+		}
+	}()
+	return r
+}
+
+func (r *idleTimeoutReader) closeBody() error {
+	r.bodyCloseOnce.Do(func() {
+		r.bodyCloseErr = r.body.Close()
+	})
+	return r.bodyCloseErr
+}
+
+func (r *idleTimeoutReader) Read(p []byte) (int, error) {
+	n, err := r.body.Read(p)
+	if n > 0 {
+		select {
+		case r.resetCh <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
+func (r *idleTimeoutReader) Close() error {
+	r.closeOnce.Do(func() {
+		close(r.done)
+	})
+	return r.closeBody()
+}
+
+func (r *idleTimeoutReader) TimedOut() bool {
+	return r.timedOut.Load()
+}
+
+func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadCloser, onDelta func(StreamDelta)) (ChatResponse, error) {
+	var r io.Reader = body
+	var idle *idleTimeoutReader
+	if p.chunkIdleTimeout > 0 {
+		idle = newIdleTimeoutReader(body, p.chunkIdleTimeout)
+		defer idle.Close()
+		r = idle
+	}
+
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
 
@@ -358,10 +467,16 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, r io.Reader, onD
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ChatResponse{}, fmt.Errorf("openai provider: %w", ctxErr)
 		}
+		if idle != nil && idle.TimedOut() {
+			return ChatResponse{}, fmt.Errorf("openai provider: stream idle timeout after %s", p.chunkIdleTimeout)
+		}
 		return ChatResponse{}, fmt.Errorf("openai provider: read stream: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return ChatResponse{}, fmt.Errorf("openai provider: %w", err)
+	}
+	if idle != nil && idle.TimedOut() {
+		return ChatResponse{}, fmt.Errorf("openai provider: stream idle timeout after %s", p.chunkIdleTimeout)
 	}
 
 	out := Message{

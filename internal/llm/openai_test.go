@@ -148,3 +148,77 @@ func TestOpenAIProviderStreamCancel(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got: %v", err)
 	}
 }
+
+func TestOpenAIProviderHeaderTimeout(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(250 * time.Millisecond):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"late"}}]}`)
+		case <-r.Context().Done():
+		}
+	}))
+	defer ts.Close()
+
+	p := NewOpenAIProvider(OpenAIConfig{
+		BaseURL:       ts.URL,
+		HeaderTimeout: 50 * time.Millisecond,
+	})
+	_, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "timeout") {
+		t.Fatalf("expected header timeout error, got: %v", err)
+	}
+}
+
+func TestOpenAIProviderChunkIdleTimeout(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n")
+		flusher.Flush()
+		select {
+		case <-time.After(500 * time.Millisecond):
+		case <-r.Context().Done():
+		}
+	}))
+	defer ts.Close()
+
+	p := NewOpenAIProvider(OpenAIConfig{
+		BaseURL:          ts.URL,
+		ChunkIdleTimeout: 60 * time.Millisecond,
+	})
+	_, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "idle timeout") {
+		t.Fatalf("expected stream idle timeout error, got: %v", err)
+	}
+}
+
+func TestOpenAIProviderChunkIdleTimeoutResetsOnActivity(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		parts := []string{"a", "b", "c", "d"}
+		for i, part := range parts {
+			if i > 0 {
+				time.Sleep(30 * time.Millisecond)
+			}
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", part)
+			flusher.Flush()
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer ts.Close()
+
+	p := NewOpenAIProvider(OpenAIConfig{
+		BaseURL:          ts.URL,
+		ChunkIdleTimeout: 80 * time.Millisecond,
+	})
+	resp, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
+	if err != nil {
+		t.Fatalf("expected stream to succeed with active chunks, got: %v", err)
+	}
+	if resp.Message.Content != "abcd" {
+		t.Fatalf("unexpected content: %q", resp.Message.Content)
+	}
+}
