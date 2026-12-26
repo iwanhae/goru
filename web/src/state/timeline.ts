@@ -143,6 +143,16 @@ export function finalizeStream(state: TimelineState, now: number = Date.now()): 
   return { ...state, items, activeThinkingId: null, activeAssistantId: null };
 }
 
+export function failRun(
+  state: TimelineState,
+  cancelled: boolean,
+  message: string,
+  now: number = Date.now(),
+): TimelineState {
+  const finalized = finalizeStream(state, now);
+  return cancelled ? finalized : appendErrorMessage(finalized, message);
+}
+
 export function reduceAgentEvent(
   state: TimelineState,
   event: AgentEvent,

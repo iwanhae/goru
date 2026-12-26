@@ -202,6 +202,22 @@ test('deleteSession treats 404 as already gone and other statuses as failures', 
   );
 });
 
+test('compactSession forwards its abort signal so Stop can cancel a manual compaction', async () => {
+  const controller = new AbortController();
+  const entry = { id: 'c1', trigger: 'manual', first_kept_index: 1, at_message_index: 2, tokens_before: 10, summary: 's' };
+  await withFetch(
+    () => jsonResponse(200, entry),
+    async (calls) => {
+      assert.deepEqual(await compactSession('abc', 'focus', controller.signal), entry);
+      assert.equal(calls[0].init?.signal, controller.signal);
+      assert.equal(calls[0].init?.body, '{"instructions":"focus"}');
+      await compactSession('abc');
+      assert.equal(calls[1].init?.signal, undefined);
+      assert.equal(calls[1].init?.body, '{}');
+    },
+  );
+});
+
 test('streamChat parses SSE frames split across chunk boundaries and forwards the signal', async () => {
   const controller = new AbortController();
   const seen: FetchCall[] = [];

@@ -7,6 +7,8 @@ import type {
   ToolItem,
 } from './types.ts';
 
+export const TOOL_NEVER_RAN_NOTE = '[Interrupted before the tool ran]';
+
 function timestampOf(msg: StoredMessage): number | null {
   if (!msg.ts) return null;
   const parsed = Date.parse(msg.ts);
@@ -70,6 +72,7 @@ export function messagesToTimeline(
   const makeRestoreId = (prefix: string): string => `${prefix}-r-${restoreSeq++}`;
   const items: TimelineItem[] = [];
   const toolByCallId = new Map<string, ToolItem>();
+  const unansweredTools = new Set<ToolItem>();
   const cmpByIndex = new Map<number, CompactionEntry[]>();
   const stamps = messages.map(timestampOf);
 
@@ -128,6 +131,7 @@ export function messagesToTimeline(
           startedAt: stampedAt,
         };
         toolByCallId.set(tc.id, toolItem);
+        unansweredTools.add(toolItem);
         items.push(toolItem);
       }
       continue;
@@ -136,6 +140,7 @@ export function messagesToTimeline(
     if (msg.role === 'tool') {
       const target = msg.tool_call_id ? toolByCallId.get(msg.tool_call_id) : undefined;
       if (target) {
+        unansweredTools.delete(target);
         target.output = msg.content ?? '';
         target.status = msg.is_error ? 'error' : 'ok';
         if (typeof msg.duration_ms === 'number') target.durationMs = msg.duration_ms;
@@ -153,6 +158,11 @@ export function messagesToTimeline(
         });
       }
     }
+  }
+
+  for (const tool of unansweredTools) {
+    tool.status = 'error';
+    tool.output = TOOL_NEVER_RAN_NOTE;
   }
 
   pushCompactionsAt(messages.length);

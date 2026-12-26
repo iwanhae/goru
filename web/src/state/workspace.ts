@@ -59,3 +59,38 @@ export function reportedWorkspaceAlert(
 ): WorkspaceAlert {
   return { id: (current?.id ?? 0) + 1, message };
 }
+
+export interface ModelPick {
+  sessionId: string;
+  model: string;
+  ticket: number;
+}
+
+export interface ModelPickQueue {
+  enqueue(sessionId: string, model: string): void;
+}
+
+export function createModelPickQueue(
+  persist: (pick: ModelPick) => Promise<unknown>,
+  onFailed: (pick: ModelPick, reason: unknown) => void,
+): ModelPickQueue {
+  let chain: Promise<void> = Promise.resolve();
+  let ticket = 0;
+  const latest = new Map<string, number>();
+  const isLatest = (pick: ModelPick) => latest.get(pick.sessionId) === pick.ticket;
+  return {
+    enqueue(sessionId, model) {
+      ticket += 1;
+      const pick: ModelPick = { sessionId, model, ticket };
+      latest.set(sessionId, ticket);
+      chain = chain.then(async () => {
+        if (!isLatest(pick)) return;
+        try {
+          await persist(pick);
+        } catch (err) {
+          if (isLatest(pick)) onFailed(pick, err);
+        }
+      });
+    },
+  };
+}

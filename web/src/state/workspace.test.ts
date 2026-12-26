@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { DEFAULT_CONTEXT_WINDOW } from './timeline.ts';
 import {
   MOBILE_BREAKPOINT_PX,
+  createModelPickQueue,
   createRequestSequence,
   deriveContextWindow,
   isMobileViewport,
   isSameSessionModel,
   reportedWorkspaceAlert,
   toggleGlobalExpand,
+  type ModelPick,
 } from './workspace.ts';
 import type { ModelOption, SessionDetail } from './types.ts';
 
@@ -175,4 +177,59 @@ test('reportedWorkspaceAlert replaces the current alert with a freshly identifie
     message: 'same',
   });
   assert.deepEqual(reportedWorkspaceAlert({ id: 41, message: 'stale' }, ''), { id: 42, message: '' });
+});
+
+test('model picks persist one at a time and a newer pick for the same session supersedes the older one', async () => {
+  const persisted: string[] = [];
+  const failures: string[] = [];
+  let outcome: (pick: ModelPick) => Promise<unknown> = async () => undefined;
+  const label = (pick: ModelPick) => `${pick.sessionId}:${pick.model}`;
+  const queue = createModelPickQueue(
+    (pick) => {
+      persisted.push(label(pick));
+      return outcome(pick);
+    },
+    (pick, reason) => failures.push(`${label(pick)}:${String(reason)}`),
+  );
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  queue.enqueue('s1', 'first');
+  queue.enqueue('s1', 'second');
+  await settle();
+  assert.deepEqual(persisted, ['s1:second']);
+  assert.deepEqual(failures, []);
+
+  const gate = deferred<void>();
+  outcome = (pick) => (pick.model === 'slow' ? gate.promise : Promise.resolve());
+  queue.enqueue('s1', 'slow');
+  await settle();
+  queue.enqueue('s2', 'other-session');
+  queue.enqueue('s1', 'after-slow');
+  await settle();
+  assert.deepEqual(persisted, ['s1:second', 's1:slow']);
+  gate.resolve();
+  await settle();
+  assert.deepEqual(persisted, ['s1:second', 's1:slow', 's2:other-session', 's1:after-slow']);
+
+  outcome = async (pick) => {
+    if (pick.model === 'bad') throw new Error('HTTP 400: invalid model');
+  };
+  queue.enqueue('s2', 'bad');
+  queue.enqueue('s3', 'bad');
+  queue.enqueue('s3', 'good');
+  await settle();
+  assert.deepEqual(persisted.slice(-2), ['s2:bad', 's3:good']);
+  assert.deepEqual(failures, ['s2:bad:Error: HTTP 400: invalid model']);
+
+  const failing = deferred<never>();
+  outcome = (pick) => (pick.model === 'slow-bad' ? failing.promise : Promise.resolve());
+  queue.enqueue('s1', 'slow-bad');
+  await settle();
+  queue.enqueue('s1', 'replacement');
+  await settle();
+  assert.deepEqual(persisted.slice(-1), ['s1:slow-bad']);
+  failing.reject(new Error('HTTP 500'));
+  await settle();
+  assert.deepEqual(persisted.slice(-1), ['s1:replacement']);
+  assert.deepEqual(failures, ['s2:bad:Error: HTTP 400: invalid model']);
 });

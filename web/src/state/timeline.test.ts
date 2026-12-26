@@ -9,12 +9,14 @@ import {
   appendUserMessage,
   createInitialTimelineState,
   createTimelineFromSession,
+  failRun,
   finalizeStream,
   formatTokensCompact,
   reduceAgentEvent,
   setRunStatus,
 } from './timeline.ts';
 import {
+  TOOL_NEVER_RAN_NOTE,
   compactionEntryToItem,
   extractLatestUsageTokens,
   messagesToTimeline,
@@ -193,6 +195,25 @@ test('finalizeStream is a reference no-op when idle, keeps runStatus, and interr
   assert.equal(asstItem.streaming, false);
 
   assert.equal(finalizeStream(finalized, 400), finalized);
+});
+
+test('failRun finalises a cancelled run without an error card and otherwise appends exactly one', () => {
+  let state = appendUserMessage(createInitialTimelineState(), 'hi', 3, 100);
+  state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'thinking' }, { now: 110 }).state;
+
+  const cancelled = failRun(state, true, 'HTTP 499: context canceled', 200);
+  assert.deepEqual(cancelled, finalizeStream(state, 200));
+  assert.equal(cancelled.items.some((item) => item.kind === 'error'), false);
+
+  const failed = failRun(state, false, 'HTTP 500: boom', 200);
+  assert.deepEqual(failed, appendErrorMessage(finalizeStream(state, 200), 'HTTP 500: boom'));
+  assert.deepEqual(failed.items[failed.items.length - 1], {
+    id: 'err-3',
+    kind: 'error',
+    text: 'HTTP 500: boom',
+  });
+  assert.equal(failed.items.filter((item) => item.kind === 'error').length, 1);
+  assert.equal(failRun(state, true, 'ignored', 200).items.length, state.items.length);
 });
 
 test('finalizeStream keeps captured output when it interrupts a running tool', () => {
@@ -668,6 +689,50 @@ test('a restored thinking block missing a timestamp collapses onto the nearest b
   assert.deepEqual(
     bounds([{ role: 'assistant', reasoning: 'plan', content: 'answer', ts: toolAt }], 5000),
     [[Date.parse(toolAt), Date.parse(toolAt)]],
+  );
+});
+
+test('a restored tool call that never received a result is an error, while answered calls keep theirs', () => {
+  const messages: StoredMessage[] = [
+    { role: 'user', content: 'run', ts: stamp(10) },
+    {
+      role: 'assistant',
+      content: 'running',
+      tool_calls: [
+        { id: 'tc-done', name: 'bash', arguments: '{"command":"echo smoke"}' },
+        { id: 'tc-empty', name: 'bash', arguments: '{"command":"true"}' },
+        { id: 'tc-failed', name: 'read', arguments: '{"path":"missing.go"}' },
+        { id: 'tc-never-ran', name: 'write', arguments: '{"path":"b.go"}' },
+      ],
+      ts: stamp(12),
+    },
+    { role: 'tool', tool_call_id: 'tc-done', tool_name: 'bash', content: 'smoke', duration_ms: 3, ts: stamp(13) },
+    { role: 'tool', tool_call_id: 'tc-empty', tool_name: 'bash', content: '', duration_ms: 1, ts: stamp(14) },
+    { role: 'tool', tool_call_id: 'tc-failed', tool_name: 'read', content: 'open missing.go: no such file', is_error: true, ts: stamp(15) },
+  ];
+
+  const tools = messagesToTimeline(messages).flatMap((item) => (item.kind === 'tool' ? [item] : []));
+  assert.deepEqual(
+    tools.map((tool) => [tool.toolCallId, tool.status, tool.output, tool.durationMs]),
+    [
+      ['tc-done', 'ok', 'smoke', 3],
+      ['tc-empty', 'ok', '', 1],
+      ['tc-failed', 'error', 'open missing.go: no such file', undefined],
+      ['tc-never-ran', 'error', TOOL_NEVER_RAN_NOTE, undefined],
+    ],
+  );
+  assert.equal(TOOL_NEVER_RAN_NOTE, '[Interrupted before the tool ran]');
+
+  const completed: StoredMessage[] = [
+    ...messages,
+    { role: 'tool', tool_call_id: 'tc-never-ran', tool_name: 'write', content: 'ok', duration_ms: 2, ts: stamp(16) },
+  ];
+  const answered = messagesToTimeline(completed)
+    .flatMap((item) => (item.kind === 'tool' ? [item] : []))
+    .find((tool) => tool.toolCallId === 'tc-never-ran');
+  assert.deepEqual(
+    answered && [answered.status, answered.output, answered.durationMs],
+    ['ok', 'ok', 2],
   );
 });
 

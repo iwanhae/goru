@@ -93,11 +93,12 @@ export async function cancelSession(sessionId: string): Promise<void> {
 export function compactSession(
   sessionId: string,
   instructions?: string,
+  signal?: AbortSignal,
 ): Promise<CompactionEntry> {
   return requestJson<CompactionEntry>(
     sessionUrl(sessionId, '/compact'),
     'failed to compact session',
-    { method: 'POST', body: instructions ? { instructions } : {} },
+    { method: 'POST', body: instructions ? { instructions } : {}, signal },
   );
 }
 
