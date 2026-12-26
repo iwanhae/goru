@@ -8,7 +8,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
+	"mime"
+	"net"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"sync"
@@ -18,6 +22,8 @@ import (
 
 //go:embed all:web/dist
 var webDist embed.FS
+
+const maxBodyBytes = 1 << 20
 
 type Service interface {
 	Config(ctx context.Context, forceRefresh bool) (runtime.ConfigSnapshot, error)
@@ -37,9 +43,10 @@ type Server struct {
 	mux        *http.ServeMux
 	staticFS   fs.FS
 	fileServer http.Handler
+	hosts      map[string]bool
 }
 
-func New(svc Service) (*Server, error) {
+func New(svc Service, listenAddr string) (*Server, error) {
 	if svc == nil {
 		return nil, fmt.Errorf("server: service is required")
 	}
@@ -47,18 +54,68 @@ func New(svc Service) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server: embed web/dist: %w", err)
 	}
+	if !isLoopbackHost(listenHost(listenAddr)) {
+		log.Printf("warning: server.addr %s is reachable from other hosts; goru has no authentication, keep it on a trusted network", listenAddr)
+	}
 	s := &Server{
 		svc:        svc,
 		mux:        http.NewServeMux(),
 		staticFS:   staticFS,
 		fileServer: http.FileServer(http.FS(staticFS)),
+		hosts:      trustedHosts(listenAddr),
 	}
 	s.routes()
 	return s, nil
 }
 
+func listenHost(listenAddr string) string {
+	host, _, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return listenAddr
+	}
+	return strings.Trim(host, "[]")
+}
+
+func isLoopbackHost(host string) bool {
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+}
+
+func trustedHosts(listenAddr string) map[string]bool {
+	host := listenHost(listenAddr)
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return nil
+	}
+	return map[string]bool{
+		strings.ToLower(host): true,
+		"localhost":           true,
+		"127.0.0.1":           true,
+		"::1":                 true,
+	}
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Frame-Options", "DENY")
+	if strings.HasPrefix(r.URL.Path, "/api/") && !s.trusted(r) {
+		http.Error(w, "request host or origin is not allowed", http.StatusForbidden)
+		return
+	}
 	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) trusted(r *http.Request) bool {
+	if s.hosts != nil {
+		if !s.hosts[strings.ToLower(listenHost(r.Host))] {
+			return false
+		}
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, r.Host)
 }
 
 func (s *Server) routes() {
@@ -94,6 +151,10 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.HasPrefix(cleaned, "assets/") {
+		http.NotFound(w, r)
+		return
+	}
 	s.serveIndexHTML(w)
 }
 
@@ -120,16 +181,20 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 type updateModelConfigRequest struct {
 	Model         string `json:"model"`
-	ContextWindow int    `json:"context_window"`
+	ContextWindow *int   `json:"context_window"`
 }
 
 func (s *Server) handleUpdateModelConfig(w http.ResponseWriter, r *http.Request) {
 	var req updateModelConfigRequest
-	if err := decodeRequiredJSON(r, &req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		writeError(w, err)
 		return
 	}
-	updated, err := s.svc.UpdateModelContextWindow(req.Model, req.ContextWindow)
+	if req.ContextWindow == nil {
+		writeError(w, &requestError{status: http.StatusBadRequest, message: "context_window is required"})
+		return
+	}
+	updated, err := s.svc.UpdateModelContextWindow(req.Model, *req.ContextWindow)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -147,8 +212,8 @@ type createSessionRequest struct {
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var req createSessionRequest
-	if err := decodeOptionalJSON(r, &req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+	if err := decodeJSON(w, r, &req, true); err != nil {
+		writeError(w, err)
 		return
 	}
 	detail, err := s.svc.CreateSession(r.Context(), req.Model)
@@ -168,21 +233,13 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, detail)
 }
 
-type patchSessionRequest struct {
-	Title *string `json:"title"`
-	Model *string `json:"model"`
-}
-
 func (s *Server) handlePatchSession(w http.ResponseWriter, r *http.Request) {
-	var req patchSessionRequest
-	if err := decodeRequiredJSON(r, &req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+	var patch runtime.PatchSessionInput
+	if err := decodeJSON(w, r, &patch, false); err != nil {
+		writeError(w, err)
 		return
 	}
-	summary, err := s.svc.PatchSession(r.Context(), r.PathValue("id"), runtime.PatchSessionInput{
-		Title: req.Title,
-		Model: req.Model,
-	})
+	summary, err := s.svc.PatchSession(r.Context(), r.PathValue("id"), patch)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -204,8 +261,8 @@ type chatRequest struct {
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	var req chatRequest
-	if err := decodeRequiredJSON(r, &req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		writeError(w, err)
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -264,8 +321,8 @@ type compactRequest struct {
 
 func (s *Server) handleCompactSession(w http.ResponseWriter, r *http.Request) {
 	var req compactRequest
-	if err := decodeOptionalJSON(r, &req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+	if err := decodeJSON(w, r, &req, true); err != nil {
+		writeError(w, err)
 		return
 	}
 	entry, err := s.svc.CompactSession(r.Context(), r.PathValue("id"), req.Instructions)
@@ -285,19 +342,45 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"cancelled": cancelled})
 }
 
-func decodeRequiredJSON(r *http.Request, dst any) error {
-	return json.NewDecoder(r.Body).Decode(dst)
+type requestError struct {
+	status  int
+	message string
 }
 
-func decodeOptionalJSON(r *http.Request, dst any) error {
-	err := json.NewDecoder(r.Body).Decode(dst)
-	if errors.Is(err, io.EOF) {
+func (e *requestError) Error() string {
+	return e.message
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, optionalBody bool) error {
+	if r.ContentLength > 0 || len(r.TransferEncoding) > 0 || r.Header.Get("Content-Type") != "" {
+		parsed, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || parsed != "application/json" {
+			return &requestError{status: http.StatusUnsupportedMediaType, message: "expected Content-Type: application/json"}
+		}
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	err := dec.Decode(dst)
+	if errors.Is(err, io.EOF) && optionalBody {
 		return nil
 	}
-	return err
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return &requestError{status: http.StatusRequestEntityTooLarge, message: "request body exceeds 1 MiB"}
+		}
+		return &requestError{status: http.StatusBadRequest, message: "invalid JSON body"}
+	}
+	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return &requestError{status: http.StatusBadRequest, message: "unexpected data after the JSON body"}
+	}
+	return nil
 }
 
 func errorStatus(err error) int {
+	var reqErr *requestError
+	if errors.As(err, &reqErr) {
+		return reqErr.status
+	}
 	switch {
 	case errors.Is(err, runtime.ErrSessionNotFound):
 		return http.StatusNotFound

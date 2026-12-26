@@ -348,41 +348,6 @@ func TestCompactionUsesDedicatedModelAndNeverFallsBack(t *testing.T) {
 	}
 }
 
-func TestProviderFactoryFailureFailsFastWithoutFallback(t *testing.T) {
-	cfg := testConfig()
-	cfg.Providers["broken"] = store.ProviderConfig{Type: "openai", BaseURL: "http://broken/v1"}
-	chat := &scriptedProvider{}
-	deps := buildDependencies(t, "", "", map[string]*scriptedProvider{"p": chat})
-	deps.writeConfig(t, cfg)
-	const sessionID = "0123456789abcdef"
-	if err := deps.store.CreateSession(store.SessionMeta{ID: sessionID, Model: "local", CreatedAt: time.Now().UTC()}); err != nil {
-		t.Fatalf("seed session: %v", err)
-	}
-	h := startHarness(t, deps, map[string]*scriptedProvider{"p": chat})
-
-	if _, err := h.rt.Config(context.Background(), false); !errors.Is(err, ErrInvalidModel) {
-		t.Fatalf("expected ErrInvalidModel from config, got %v", err)
-	}
-	if _, err := h.rt.CreateSession(context.Background(), "local"); !errors.Is(err, ErrInvalidModel) {
-		t.Fatalf("expected ErrInvalidModel from create, got %v", err)
-	}
-	if err := h.rt.Chat(context.Background(), sessionID, "hello", func() {
-		t.Error("onStart must not be called when providers cannot be built")
-	}, nil); !errors.Is(err, ErrInvalidModel) {
-		t.Fatalf("expected ErrInvalidModel from chat, got %v", err)
-	}
-	if _, err := h.rt.CompactSession(context.Background(), sessionID, ""); !errors.Is(err, ErrInvalidModel) {
-		t.Fatalf("expected ErrInvalidModel from compact, got %v", err)
-	}
-	if got := chat.requestCount(); got != 0 {
-		t.Fatalf("no provider may be used as a fallback, got %d requests", got)
-	}
-	stored, err := h.rt.GetSession(sessionID)
-	if err != nil || len(stored.Messages) != 0 {
-		t.Fatalf("failed chat must not persist a user message: %+v err=%v", stored, err)
-	}
-}
-
 func TestAutoCompactionTriggersAtReserveThresholdAndPersists(t *testing.T) {
 	cfg := testConfig()
 	cfg.Models["local"] = store.ModelConfig{Provider: "p", Model: "m1", ContextWindow: 1000}

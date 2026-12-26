@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -19,6 +20,22 @@ type mockProvider struct {
 func (m *mockProvider) Chat(ctx context.Context, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
 	m.calls++
 	return m.fn(ctx, m.calls, req, onDelta)
+}
+
+type stepRecorder struct {
+	records []MessageRecord
+}
+
+func (r *stepRecorder) onStep(records []MessageRecord) error {
+	r.records = append(r.records, records...)
+	return nil
+}
+
+func (r *stepRecorder) last() MessageRecord {
+	if len(r.records) == 0 {
+		return MessageRecord{}
+	}
+	return r.records[len(r.records)-1]
 }
 
 func mustNewAgent(t *testing.T, cfg Config) *Agent {
@@ -49,19 +66,21 @@ func TestAgentSingleTurn(t *testing.T) {
 
 	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
 	var events []Event
-	history, err := ag.Run(context.Background(), RunRequest{
-		Provider: p,
-		Model:    "test",
-		MaxSteps: 10,
-		History:  []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+	steps := &stepRecorder{}
+	err := ag.Run(context.Background(), RunRequest{
+		Provider:       p,
+		Model:          "test",
+		MaxSteps:       10,
+		History:        []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+		OnStepMessages: steps.onStep,
 	}, func(ev Event) {
 		events = append(events, ev)
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(history) != 2 || history[1].Content != "hello user" || history[1].Reasoning != "thinking..." {
-		t.Fatalf("unexpected history: %+v", history)
+	if last := steps.last(); len(steps.records) != 1 || last.Message.Role != llm.RoleAssistant || last.Message.Content != "hello user" || last.Message.Reasoning != "thinking..." {
+		t.Fatalf("unexpected recorded assistant message: %+v", steps.records)
 	}
 	var types []string
 	for _, ev := range events {
@@ -141,7 +160,7 @@ func TestAgentMultiTurnWriteReadAndErrorRecovery(t *testing.T) {
 	ag := mustNewAgent(t, Config{Registry: reg, Workdir: dir})
 	var types []string
 	var sawToolErr bool
-	_, err := ag.Run(context.Background(), RunRequest{
+	err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "do it"}},
@@ -197,7 +216,7 @@ func TestAgentToolOutputDelta(t *testing.T) {
 	ag := mustNewAgent(t, Config{Registry: reg, Workdir: dir})
 	var streamed strings.Builder
 	var sawDelta bool
-	_, err := ag.Run(context.Background(), RunRequest{
+	err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "run"}},
@@ -250,11 +269,13 @@ func TestAgentMaxStepsGracefulStop(t *testing.T) {
 
 	ag := mustNewAgent(t, Config{Registry: reg})
 	var events []Event
-	history, err := ag.Run(context.Background(), RunRequest{
-		Provider: p,
-		Model:    "test",
-		MaxSteps: 3,
-		History:  []llm.Message{{Role: llm.RoleUser, Content: "work"}},
+	steps := &stepRecorder{}
+	err := ag.Run(context.Background(), RunRequest{
+		Provider:       p,
+		Model:          "test",
+		MaxSteps:       3,
+		History:        []llm.Message{{Role: llm.RoleUser, Content: "work"}},
+		OnStepMessages: steps.onStep,
 	}, func(ev Event) {
 		events = append(events, ev)
 	})
@@ -264,8 +285,8 @@ func TestAgentMaxStepsGracefulStop(t *testing.T) {
 	if len(events) == 0 || events[len(events)-1].Type != EventDone {
 		t.Fatalf("expected final EventDone, got: %+v", events)
 	}
-	lastMsg := history[len(history)-1]
-	if lastMsg.Role != llm.RoleAssistant || lastMsg.Content != "summary of work" || len(lastMsg.ToolCalls) != 0 {
+	lastMsg := steps.last()
+	if lastMsg.Message.Role != llm.RoleAssistant || lastMsg.Message.Content != "summary of work" || len(lastMsg.Message.ToolCalls) != 0 {
 		t.Fatalf("unexpected final history message: %+v", lastMsg)
 	}
 }
@@ -291,10 +312,12 @@ func TestAgentUnlimitedStepsByDefault(t *testing.T) {
 	}
 
 	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
-	history, err := ag.Run(context.Background(), RunRequest{
-		Provider: p,
-		Model:    "test",
-		History:  []llm.Message{{Role: llm.RoleUser, Content: "go"}},
+	steps := &stepRecorder{}
+	err := ag.Run(context.Background(), RunRequest{
+		Provider:       p,
+		Model:          "test",
+		History:        []llm.Message{{Role: llm.RoleUser, Content: "go"}},
+		OnStepMessages: steps.onStep,
 	}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error with unlimited steps: %v", err)
@@ -302,7 +325,7 @@ func TestAgentUnlimitedStepsByDefault(t *testing.T) {
 	if p.calls != 26 {
 		t.Fatalf("expected 26 provider calls, got %d", p.calls)
 	}
-	if got := history[len(history)-1].Content; got != "finished 25 steps" {
+	if got := steps.last().Message.Content; got != "finished 25 steps" {
 		t.Fatalf("unexpected final content: %q", got)
 	}
 }
@@ -322,20 +345,25 @@ func TestAgentRepeatedToolCallLoopDetected(t *testing.T) {
 	}
 
 	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
-	history, err := ag.Run(context.Background(), RunRequest{
-		Provider: p,
-		Model:    "test",
-		History:  []llm.Message{{Role: llm.RoleUser, Content: "loop"}},
-	}, nil)
+	var events []Event
+	steps := &stepRecorder{}
+	err := ag.Run(context.Background(), RunRequest{
+		Provider:       p,
+		Model:          "test",
+		History:        []llm.Message{{Role: llm.RoleUser, Content: "loop"}},
+		OnStepMessages: steps.onStep,
+	}, func(ev Event) { events = append(events, ev) })
 	if err == nil || !strings.Contains(err.Error(), "repeated identical tool call") {
 		t.Fatalf("expected repeated identical tool call error, got: %v", err)
 	}
 	if p.calls != maxRepeatedToolCalls {
 		t.Fatalf("expected %d calls, got %d", maxRepeatedToolCalls, p.calls)
 	}
-	last := history[len(history)-1]
-	if last.Role == llm.RoleAssistant && len(last.ToolCalls) > 0 {
-		t.Fatalf("expected no dangling tool_calls in history, got: %+v", last)
+	if last := steps.last(); len(steps.records) != 2*(maxRepeatedToolCalls-1) || last.Message.Role != llm.RoleTool {
+		t.Fatalf("expected completed steps only, without the dangling tool call, got %+v", steps.records)
+	}
+	if len(events) == 0 || events[len(events)-1].Type != EventError {
+		t.Fatalf("expected the run to end with an error event, got %+v", events)
 	}
 }
 
@@ -356,7 +384,7 @@ func TestAgentContextCancelled(t *testing.T) {
 	}
 
 	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
-	_, err := ag.Run(ctx, RunRequest{
+	err := ag.Run(ctx, RunRequest{
 		Provider: p,
 		Model:    "test",
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "cancel"}},
@@ -572,7 +600,7 @@ func TestRunFailFastValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := okProvider()
 			var events []Event
-			_, err := ag.Run(context.Background(), tc.build(p), func(ev Event) {
+			err := ag.Run(context.Background(), tc.build(p), func(ev Event) {
 				events = append(events, ev)
 			})
 			if err == nil {
@@ -581,8 +609,8 @@ func TestRunFailFastValidation(t *testing.T) {
 			if p.calls != 0 {
 				t.Fatalf("expected 0 provider calls on validation error, got %d", p.calls)
 			}
-			if len(events) != 0 {
-				t.Fatalf("expected 0 events emitted on validation error, got %+v", events)
+			if len(events) != 1 || events[0].Type != EventError || events[0].Error != err.Error() {
+				t.Fatalf("expected a single error event carrying the validation error, got %+v (err=%v)", events, err)
 			}
 		})
 	}
@@ -600,7 +628,7 @@ func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 
 	t.Run("disabled compaction allows zero reserve_tokens", func(t *testing.T) {
 		p := newOKProvider()
-		_, err := ag.Run(context.Background(), RunRequest{
+		err := ag.Run(context.Background(), RunRequest{
 			Provider: p,
 			Model:    "m",
 			History:  []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
@@ -623,7 +651,7 @@ func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 	t.Run("usage baseline may point at last history message", func(t *testing.T) {
 		p := newOKProvider()
 		history := []llm.Message{{Role: llm.RoleUser, Content: "hi"}, {Role: llm.RoleAssistant, Content: "there"}}
-		_, err := ag.Run(context.Background(), RunRequest{
+		err := ag.Run(context.Background(), RunRequest{
 			Provider:      p,
 			Model:         "m",
 			History:       history,
@@ -639,7 +667,7 @@ func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 
 	t.Run("enabled compaction allows zero context_window", func(t *testing.T) {
 		p := newOKProvider()
-		_, err := ag.Run(context.Background(), RunRequest{
+		err := ag.Run(context.Background(), RunRequest{
 			Provider:      p,
 			Model:         "m",
 			History:       []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
@@ -681,7 +709,7 @@ func TestRunUsageBaselineSeedsContextEstimate(t *testing.T) {
 	run := func(p llm.Provider, baseline *UsageBaseline) []Event {
 		t.Helper()
 		var events []Event
-		_, err := ag.Run(context.Background(), RunRequest{
+		err := ag.Run(context.Background(), RunRequest{
 			Provider:      p,
 			Model:         "m",
 			History:       history,
@@ -759,16 +787,17 @@ func TestRunStepCallbacksAndEventOrder(t *testing.T) {
 
 	ag := mustNewAgent(t, Config{Registry: reg, Workdir: dir})
 	var trace []string
-	_, err := ag.Run(context.Background(), RunRequest{
+	err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "write a file"}},
-		OnStepMessages: func(records []MessageRecord) {
+		OnStepMessages: func(records []MessageRecord) error {
 			roles := make([]string, len(records))
 			for i, r := range records {
 				roles[i] = string(r.Message.Role)
 			}
 			trace = append(trace, "on_step:"+strings.Join(roles, "+"))
+			return nil
 		},
 	}, func(ev Event) {
 		trace = append(trace, "event:"+ev.Type)
@@ -790,5 +819,196 @@ func TestRunStepCallbacksAndEventOrder(t *testing.T) {
 	}, ",")
 	if got := strings.Join(trace, ","); got != want {
 		t.Fatalf("trace mismatch:\ngot:  %s\nwant: %s", got, want)
+	}
+}
+
+type noisyTool struct{}
+
+func (noisyTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{Name: "noisy", Description: "emits a large live output", Parameters: map[string]any{"type": "object"}}
+}
+
+func (noisyTool) Execute(ctx context.Context, _ json.RawMessage) tool.Result {
+	chunk := strings.Repeat("x", 64*1024)
+	for i := 0; i < 48; i++ {
+		tool.EmitOutput(ctx, chunk)
+	}
+	return tool.Result{Output: "finished"}
+}
+
+func TestRunCapsLiveToolOutput(t *testing.T) {
+	p := &mockProvider{
+		fn: func(_ context.Context, call int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if call == 1 {
+				return llm.ChatResponse{Message: llm.Message{
+					Role:      llm.RoleAssistant,
+					ToolCalls: []llm.ToolCall{{ID: "n1", Name: "noisy", Arguments: "{}"}},
+				}}, nil
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}, nil
+		},
+	}
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(noisyTool{})})
+
+	var deltas []Event
+	err := ag.Run(context.Background(), RunRequest{
+		Provider: p,
+		Model:    "test",
+		History:  []llm.Message{{Role: llm.RoleUser, Content: "make noise"}},
+	}, func(ev Event) {
+		if ev.Type == EventToolOutputDelta {
+			deltas = append(deltas, ev)
+		}
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	total := 0
+	for _, d := range deltas {
+		total += len(d.Output)
+	}
+	if total > maxLiveToolOutput+len(liveOutputPausedNote) || total < maxLiveToolOutput/2 {
+		t.Fatalf("expected live output to stop around %d bytes, got %d bytes in %d deltas", maxLiveToolOutput, total, len(deltas))
+	}
+	last := deltas[len(deltas)-1]
+	if !strings.Contains(last.Output, "live output paused") {
+		t.Fatalf("expected the final delta to explain the pause, got %q", last.Output)
+	}
+}
+
+func TestRunFailsFastWhenStepPersistenceFails(t *testing.T) {
+	p := &mockProvider{
+		fn: func(_ context.Context, _ int, _ llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if onDelta != nil {
+				onDelta(llm.StreamDelta{Content: "partial"})
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "partial"}}, nil
+		},
+	}
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	var events []Event
+	err := ag.Run(context.Background(), RunRequest{
+		Provider: p,
+		Model:    "test",
+		History:  []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+		OnStepMessages: func([]MessageRecord) error {
+			return errors.New("disk full")
+		},
+	}, func(ev Event) { events = append(events, ev) })
+	if err == nil || !strings.Contains(err.Error(), "persist step messages: disk full") {
+		t.Fatalf("expected the persistence failure to fail the run, got %v", err)
+	}
+	if got, want := strings.Join(eventTypes(events), ","), "step_start,assistant_delta,error"; got != want {
+		t.Fatalf("expected no done event after a persistence failure, got %s want %s", got, want)
+	}
+}
+
+func TestRunFailsFastWhenAutoCompactionFails(t *testing.T) {
+	p := &mockProvider{
+		fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if req.Messages[0].Content == summarizationSystemPrompt {
+				return llm.ChatResponse{}, errors.New("summarizer offline")
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "should not run"}}, nil
+		},
+	}
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: strings.Repeat("old ", 200)},
+		{Role: llm.RoleAssistant, Content: strings.Repeat("reply ", 200)},
+		{Role: llm.RoleUser, Content: "next"},
+	}
+	var events []Event
+	err := ag.Run(context.Background(), RunRequest{
+		Provider:      p,
+		Model:         "test",
+		History:       history,
+		ContextWindow: 100,
+		Compaction: &CompactionRunConfig{
+			Enabled:          true,
+			Provider:         p,
+			Model:            "test",
+			ReserveTokens:    10,
+			KeepRecentTokens: 10,
+		},
+	}, func(ev Event) { events = append(events, ev) })
+	if err == nil || !strings.Contains(err.Error(), "auto compaction: compaction") || !strings.Contains(err.Error(), "summarizer offline") {
+		t.Fatalf("expected the compaction failure to fail the run, got %v", err)
+	}
+	if got, want := strings.Join(eventTypes(events), ","), "step_start,compaction_start,error"; got != want {
+		t.Fatalf("event stream mismatch: got %s want %s", got, want)
+	}
+	if p.calls != 1 {
+		t.Fatalf("expected only the failed summarization call, got %d provider calls", p.calls)
+	}
+}
+
+func TestRunContinuesWhenAutoCompactionHasNothingToCompact(t *testing.T) {
+	p := &mockProvider{
+		fn: func(_ context.Context, call int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if req.Messages[0].Content == summarizationSystemPrompt {
+				return llm.ChatResponse{}, errors.New("summarizer must not be called")
+			}
+			if call != 1 {
+				t.Fatalf("unexpected extra provider call %d", call)
+			}
+			if onDelta != nil {
+				onDelta(llm.StreamDelta{Content: "answered"})
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "answered"}}, nil
+		},
+	}
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	var events []Event
+	err := ag.Run(context.Background(), RunRequest{
+		Provider:      p,
+		Model:         "test",
+		History:       []llm.Message{{Role: llm.RoleUser, Content: strings.Repeat("huge ", 200)}},
+		ContextWindow: 100,
+		Compaction: &CompactionRunConfig{
+			Enabled:          true,
+			Provider:         p,
+			Model:            "test",
+			ReserveTokens:    10,
+			KeepRecentTokens: 10,
+		},
+	}, func(ev Event) { events = append(events, ev) })
+	if err != nil {
+		t.Fatalf("expected the run to proceed without a cut point, got %v", err)
+	}
+	if got, want := strings.Join(eventTypes(events), ","), "step_start,compaction_start,assistant_delta,usage,done"; got != want {
+		t.Fatalf("event stream mismatch: got %s want %s", got, want)
+	}
+}
+
+func TestRunReportsOverflowRecoveryFailureWithBothCauses(t *testing.T) {
+	p := &mockProvider{
+		fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if req.Messages[0].Content == summarizationSystemPrompt {
+				return llm.ChatResponse{}, errors.New("summarizer offline")
+			}
+			return llm.ChatResponse{}, errors.New("openai provider: HTTP 400: context_length_exceeded")
+		},
+	}
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	var events []Event
+	err := ag.Run(context.Background(), RunRequest{
+		Provider: p,
+		Model:    "test",
+		History: []llm.Message{
+			{Role: llm.RoleUser, Content: "first"},
+			{Role: llm.RoleAssistant, Content: "second"},
+			{Role: llm.RoleUser, Content: "third"},
+		},
+		Compaction: &CompactionRunConfig{Enabled: true, Provider: p, Model: "test", ReserveTokens: 10, KeepRecentTokens: 10},
+	}, func(ev Event) { events = append(events, ev) })
+	if err == nil || !strings.Contains(err.Error(), "context_length_exceeded") || !strings.Contains(err.Error(), "summarizer offline") {
+		t.Fatalf("expected both the overflow and the recovery failure in the error, got %v", err)
+	}
+	if !llm.IsContextOverflowError(err) {
+		t.Fatalf("expected the error to keep identifying the context overflow, got %v", err)
+	}
+	if got, want := strings.Join(eventTypes(events), ","), "step_start,compaction_start,error"; got != want {
+		t.Fatalf("event stream mismatch: got %s want %s", got, want)
 	}
 }

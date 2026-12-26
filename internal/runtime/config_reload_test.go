@@ -58,7 +58,7 @@ func TestConfigSnapshotListsModelsAndCachesDiscoveryPerTTL(t *testing.T) {
 	h.rt.catalog.now = func() time.Time { return now }
 
 	snapshot := h.mustConfig(t, false)
-	if snapshot.DefaultModel != "fast" || snapshot.Model != "fast" || snapshot.BaseURL != "http://one/v1" || snapshot.MaxSteps != 5 {
+	if snapshot.DefaultModel != "fast" || snapshot.BaseURL != "http://one/v1" || snapshot.MaxSteps != 5 || len(snapshot.DiscoveryErrors) != 0 {
 		t.Fatalf("unexpected snapshot metadata: %+v", snapshot)
 	}
 	if snapshot.Workdir != h.workdir || snapshot.HomeDir != h.st.HomeDir() {
@@ -257,5 +257,69 @@ func TestSessionsPersistAcrossRestart(t *testing.T) {
 	}
 	if req.Messages[4].Content != "persisted reply" || req.Messages[5].Content != "hello again" {
 		t.Fatalf("unexpected restored history contents: %s", messageContents(req))
+	}
+}
+
+func TestConfigReportsDiscoveryFailuresWithoutCachingThem(t *testing.T) {
+	cfg := testConfig()
+	cfg.Providers["p"] = store.ProviderConfig{Type: "openai", BaseURL: "http://p/v1", AutoDiscover: true}
+	p := &scriptedProvider{models: []string{"dynamic"}, listErr: errors.New("upstream 503")}
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": p})
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		snapshot := h.mustConfig(t, false)
+		if len(snapshot.Models) != 2 || snapshot.Models[0].ID != "alt" || snapshot.Models[1].ID != "local" {
+			t.Fatalf("explicit models must survive a discovery failure, got %+v", snapshot.Models)
+		}
+		if len(snapshot.DiscoveryErrors) != 1 || snapshot.DiscoveryErrors[0].Provider != "p" || !strings.Contains(snapshot.DiscoveryErrors[0].Error, "upstream 503") {
+			t.Fatalf("expected the discovery failure on attempt %d to be reported, got %+v", attempt, snapshot.DiscoveryErrors)
+		}
+		if p.listCalls != attempt {
+			t.Fatalf("failed discovery must not be cached: attempt %d saw %d list calls", attempt, p.listCalls)
+		}
+	}
+	if p.requestCount() != 0 {
+		t.Fatalf("discovery must never call the chat endpoint, got %d chat requests", p.requestCount())
+	}
+}
+
+func TestConfigStripsCredentialsFromProviderBaseURL(t *testing.T) {
+	cfg := testConfig()
+	urlToken := strings.Join([]string{"goru", "url", "token"}, "-")
+	cfg.Providers["p"] = store.ProviderConfig{
+		Type:    "openai",
+		BaseURL: "http://user:" + urlToken + "@127.0.0.1:11434/v1?api_key=" + urlToken + "#frag",
+	}
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+
+	snapshot := h.mustConfig(t, false)
+	if snapshot.BaseURL != "http://127.0.0.1:11434/v1" {
+		t.Fatalf("expected userinfo, query, and fragment stripped from base_url, got %q", snapshot.BaseURL)
+	}
+	updated, err := h.rt.UpdateModelContextWindow("local", 4096)
+	if err != nil {
+		t.Fatalf("update context window: %v", err)
+	}
+	if updated.ContextWindow != 4096 {
+		t.Fatalf("unexpected update: %+v", updated)
+	}
+}
+
+func TestUpdateModelContextWindowReportsIOFailuresAsInternal(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	if os.Geteuid() == 0 {
+		t.Skip("permission-based failures are not observable as root")
+	}
+	if err := os.Chmod(h.st.HomeDir(), 0o500); err != nil {
+		t.Fatalf("chmod config dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(h.st.HomeDir(), 0o700) })
+
+	_, err := h.rt.UpdateModelContextWindow("local", 4096)
+	if err == nil || errors.Is(err, ErrInvalidModel) || errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected an unwrapped I/O error for a config write failure, got %v", err)
+	}
+	if _, err := h.rt.UpdateModelContextWindow("", 4096); !errors.Is(err, ErrInvalidModel) {
+		t.Fatalf("expected ErrInvalidModel for an empty model key, got %v", err)
 	}
 }

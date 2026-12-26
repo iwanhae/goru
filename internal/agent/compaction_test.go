@@ -226,7 +226,7 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 			{Role: llm.RoleUser, Content: "latest"},
 		}
 		var gotStart, gotEnd, gotUsage bool
-		_, err := ag.Run(context.Background(), RunRequest{
+		err := ag.Run(context.Background(), RunRequest{
 			Provider:      p,
 			Model:         "m",
 			History:       history,
@@ -278,10 +278,12 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 			{Role: llm.RoleUser, Content: "third"},
 		}
 		var trigger string
-		out, err := ag.Run(context.Background(), RunRequest{
-			Provider: p,
-			Model:    "m",
-			History:  history,
+		steps := &stepRecorder{}
+		err := ag.Run(context.Background(), RunRequest{
+			Provider:       p,
+			Model:          "m",
+			History:        history,
+			OnStepMessages: steps.onStep,
 			Compaction: &CompactionRunConfig{
 				Enabled:          true,
 				Provider:         p,
@@ -300,8 +302,8 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 		if chatAttempts != 2 || trigger != "overflow" {
 			t.Fatalf("expected 2 chat attempts and trigger=overflow, got attempts=%d trigger=%q", chatAttempts, trigger)
 		}
-		if out[len(out)-1].Content != "recovered" {
-			t.Fatalf("unexpected final message: %+v", out)
+		if last := steps.last(); last.Message.Role != llm.RoleAssistant || last.Message.Content != "recovered" {
+			t.Fatalf("unexpected final message: %+v", steps.records)
 		}
 	})
 }
@@ -497,106 +499,23 @@ func TestFormatCompactionCheckpoint(t *testing.T) {
 	}
 }
 
-func TestBuildActiveHistory(t *testing.T) {
-	msgs := []llm.Message{
-		{Role: llm.RoleUser, Content: "u1"},
-		{Role: llm.RoleAssistant, Content: "a1"},
-		{Role: llm.RoleUser, Content: "u2"},
-		{Role: llm.RoleAssistant, Content: "a2"},
+func TestFirstActiveIndex(t *testing.T) {
+	msgCount := 4
+	for _, tc := range []struct {
+		name    string
+		latest  *CompactionResult
+		wantIdx int
+	}{
+		{name: "no compaction", latest: nil, wantIdx: 0},
+		{name: "latest compaction wins", latest: &CompactionResult{ID: "cmp_2", FirstKeptIndex: 3}, wantIdx: 3},
+		{name: "negative clamps to zero", latest: &CompactionResult{ID: "cmp_neg", FirstKeptIndex: -3}, wantIdx: 0},
+		{name: "out of bounds clamps to length", latest: &CompactionResult{ID: "cmp_oob", FirstKeptIndex: 99}, wantIdx: msgCount},
+		{name: "exact end keeps nothing", latest: &CompactionResult{ID: "cmp_end", FirstKeptIndex: msgCount}, wantIdx: msgCount},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FirstActiveIndex(tc.latest, msgCount); got != tc.wantIdx {
+				t.Fatalf("FirstActiveIndex = %d, want %d", got, tc.wantIdx)
+			}
+		})
 	}
-
-	t.Run("empty compactions returns isolated copy", func(t *testing.T) {
-		active, latest, offset := BuildActiveHistory(msgs, nil)
-		if latest != nil || offset != 0 {
-			t.Fatalf("got latest=%v offset=%d, want nil, 0", latest, offset)
-		}
-		if len(active) != 4 || active[0].Content != "u1" || active[3].Content != "a2" {
-			t.Fatalf("unexpected active messages: %+v", active)
-		}
-		active[0].Content = "mutated"
-		if msgs[0].Content != "u1" {
-			t.Fatalf("expected caller slice to remain unmodified")
-		}
-
-		emptyActive, emptyLatest, emptyOffset := BuildActiveHistory(nil, nil)
-		if emptyActive == nil || len(emptyActive) != 0 || emptyLatest != nil || emptyOffset != 0 {
-			t.Fatalf("unexpected empty result: active=%#v latest=%v offset=%d", emptyActive, emptyLatest, emptyOffset)
-		}
-	})
-
-	t.Run("single compaction slices from FirstKeptIndex and isolates latest copy", func(t *testing.T) {
-		cmps := []CompactionResult{
-			{ID: "cmp_1", FirstKeptIndex: 2, Summary: "summary-1"},
-		}
-		active, latest, offset := BuildActiveHistory(msgs, cmps)
-		if latest == nil || latest.ID != "cmp_1" || offset != 2 {
-			t.Fatalf("got latest=%+v offset=%d", latest, offset)
-		}
-		if len(active) != 3 {
-			t.Fatalf("expected 3 messages, got %d", len(active))
-		}
-		if active[0].Role != llm.RoleUser || active[0].Content != FormatCompactionCheckpoint("summary-1") {
-			t.Fatalf("unexpected checkpoint message: %+v", active[0])
-		}
-		if active[1].Content != "u2" || active[2].Content != "a2" {
-			t.Fatalf("unexpected kept messages: %+v", active[1:])
-		}
-		latest.Summary = "changed"
-		if cmps[0].Summary != "summary-1" {
-			t.Fatalf("expected compaction slice element to remain unmodified")
-		}
-	})
-
-	t.Run("multiple compactions selects latest", func(t *testing.T) {
-		cmps := []CompactionResult{
-			{ID: "cmp_1", FirstKeptIndex: 1, Summary: "old"},
-			{ID: "cmp_2", FirstKeptIndex: 3, Summary: "new"},
-		}
-		active, latest, offset := BuildActiveHistory(msgs, cmps)
-		if latest == nil || latest.ID != "cmp_2" || offset != 3 {
-			t.Fatalf("got latest=%+v offset=%d", latest, offset)
-		}
-		if len(active) != 2 || active[0].Content != FormatCompactionCheckpoint("new") || active[1].Content != "a2" {
-			t.Fatalf("unexpected active messages: %+v", active)
-		}
-	})
-
-	t.Run("negative FirstKeptIndex clamps to 0", func(t *testing.T) {
-		cmps := []CompactionResult{
-			{ID: "cmp_neg", FirstKeptIndex: -3, Summary: "neg"},
-		}
-		active, latest, offset := BuildActiveHistory(msgs, cmps)
-		if latest == nil || offset != 0 {
-			t.Fatalf("got latest=%+v offset=%d", latest, offset)
-		}
-		if len(active) != 5 || active[1].Content != "u1" || active[4].Content != "a2" {
-			t.Fatalf("unexpected active messages: %+v", active)
-		}
-	})
-
-	t.Run("out-of-bounds FirstKeptIndex clamps to len", func(t *testing.T) {
-		cmps := []CompactionResult{
-			{ID: "cmp_oob", FirstKeptIndex: 99, Summary: "oob"},
-		}
-		active, latest, offset := BuildActiveHistory(msgs, cmps)
-		if latest == nil || offset != len(msgs) {
-			t.Fatalf("got latest=%+v offset=%d", latest, offset)
-		}
-		if len(active) != 1 || active[0].Content != FormatCompactionCheckpoint("oob") {
-			t.Fatalf("unexpected active messages: %+v", active)
-		}
-	})
-
-	t.Run("exact-end FirstKeptIndex returns checkpoint only", func(t *testing.T) {
-		cmps := []CompactionResult{
-			{ID: "cmp_end", FirstKeptIndex: len(msgs), Summary: "end"},
-		}
-		active, latest, offset := BuildActiveHistory(msgs, cmps)
-		if latest == nil || offset != len(msgs) {
-			t.Fatalf("got latest=%+v offset=%d", latest, offset)
-		}
-		if len(active) != 1 || active[0].Content != FormatCompactionCheckpoint("end") {
-			t.Fatalf("unexpected active messages: %+v", active)
-		}
-	})
 }

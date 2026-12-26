@@ -105,29 +105,18 @@ func FormatCompactionCheckpoint(summary string) string {
 	return "The conversation history before this point was compacted into the following summary:\n\n<summary>\n" + summary + "\n</summary>"
 }
 
-func BuildActiveHistory(messages []llm.Message, compactions []CompactionResult) ([]llm.Message, *CompactionResult, int) {
-	if len(compactions) == 0 {
-		out := make([]llm.Message, len(messages))
-		copy(out, messages)
-		return out, nil, 0
+func FirstActiveIndex(latest *CompactionResult, messageCount int) int {
+	if latest == nil {
+		return 0
 	}
-
-	latest := compactions[len(compactions)-1]
 	start := latest.FirstKeptIndex
 	if start < 0 {
 		start = 0
 	}
-	if start > len(messages) {
-		start = len(messages)
+	if start > messageCount {
+		start = messageCount
 	}
-
-	out := make([]llm.Message, 0, len(messages)-start+1)
-	out = append(out, llm.Message{
-		Role:    llm.RoleUser,
-		Content: FormatCompactionCheckpoint(latest.Summary),
-	})
-	out = append(out, messages[start:]...)
-	return out, &latest, start
+	return start
 }
 
 func EstimateMessageTokens(m llm.Message) int {

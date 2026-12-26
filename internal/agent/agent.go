@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"goru/internal/llm"
@@ -13,6 +15,8 @@ import (
 
 const (
 	maxRepeatedToolCalls = 5
+	maxLiveToolOutput    = 1 << 20
+	liveOutputPausedNote = "\n[live output paused after 1 MiB; tool_result carries the tail]"
 	lastStepPrompt       = "You have reached the maximum step limit. Tools are disabled for this final step. Summarize what you completed, what remains, and what to do next."
 
 	EventStepStart       = "step_start"
@@ -92,8 +96,8 @@ type RunRequest struct {
 	BaseMessageOffset    int
 	PreviousCompaction   *CompactionState
 	Compaction           *CompactionRunConfig
-	OnStepMessages       func([]MessageRecord)
-	OnCompaction         func(CompactionResult)
+	OnStepMessages       func([]MessageRecord) error
+	OnCompaction         func(CompactionResult) error
 }
 
 type UsageBaseline struct {
@@ -101,7 +105,7 @@ type UsageBaseline struct {
 	Index int
 }
 
-func validateRunRequest(req RunRequest) error {
+func ValidateRunRequest(req RunRequest) error {
 	if req.Provider == nil {
 		return fmt.Errorf("agent: provider is required")
 	}
@@ -137,18 +141,26 @@ func validateRunRequest(req RunRequest) error {
 	return nil
 }
 
-func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([]llm.Message, error) {
-	if a == nil || a.registry == nil {
-		return nil, fmt.Errorf("agent: registry is required")
-	}
-	if err := validateRunRequest(req); err != nil {
-		return nil, err
-	}
-
+func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) error {
 	emit := func(ev Event) {
 		if onEvent != nil {
 			onEvent(ev)
 		}
+	}
+	fail := func(what string, err error) error {
+		wrapped := fmt.Errorf("%s: %w", what, err)
+		emit(Event{Type: EventError, Error: wrapped.Error()})
+		return wrapped
+	}
+
+	if a == nil || a.registry == nil {
+		err := errors.New("agent: registry is required")
+		emit(Event{Type: EventError, Error: err.Error()})
+		return err
+	}
+	if err := ValidateRunRequest(req); err != nil {
+		emit(Event{Type: EventError, Error: err.Error()})
+		return err
 	}
 
 	model := strings.TrimSpace(req.Model)
@@ -230,7 +242,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 		})
 	}
 
-	runCompaction := func(trigger string, tokensBefore int) bool {
+	runCompaction := func(trigger string, tokensBefore int) error {
 		cmpProvider := req.Compaction.Provider
 		cmpModel := strings.TrimSpace(req.Compaction.Model)
 		keepRecent := req.Compaction.KeepRecentTokens
@@ -258,7 +270,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 			TokensBefore:         tokensBefore,
 		})
 		if err != nil {
-			return false
+			return err
 		}
 
 		if res.CutOffset >= 0 && res.CutOffset <= len(rawMessages) {
@@ -278,7 +290,9 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 		lastUsageActiveIdx = -1
 
 		if req.OnCompaction != nil {
-			req.OnCompaction(res)
+			if err := req.OnCompaction(res); err != nil {
+				return fmt.Errorf("persist compaction: %w", err)
+			}
 		}
 		resCopy := res
 		emit(Event{
@@ -286,7 +300,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 			Trigger:    trigger,
 			Compaction: &resCopy,
 		})
-		return true
+		return nil
 	}
 
 	specs := a.registry.Specs()
@@ -296,7 +310,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 	for step := 1; ; step++ {
 		if err := ctx.Err(); err != nil {
 			emit(Event{Type: EventError, Error: err.Error()})
-			return buildActiveMessages(), err
+			return err
 		}
 
 		isLastStep := maxSteps > 0 && step == maxSteps
@@ -312,7 +326,9 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 			active := buildActiveMessages()
 			ctxTokens := EstimateContextTokens(systemPrompt, active, lastUsage, lastUsageActiveIdx)
 			if req.ContextWindow > reserve && ctxTokens > req.ContextWindow-reserve {
-				runCompaction("auto", ctxTokens)
+				if err := runCompaction("auto", ctxTokens); err != nil && !errors.Is(err, ErrNothingToCompact) {
+					return fail("auto compaction", err)
+				}
 			}
 		}
 
@@ -351,12 +367,14 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 				overflowRecovered = true
 				active := buildActiveMessages()
 				tokensBefore := EstimateContextTokens(systemPrompt, active, lastUsage, lastUsageActiveIdx)
-				if runCompaction("overflow", tokensBefore) {
+				if cmpErr := runCompaction("overflow", tokensBefore); cmpErr != nil {
+					err = fmt.Errorf("%w; overflow recovery failed: %w", err, cmpErr)
+				} else {
 					continue
 				}
 			}
 			emit(Event{Type: EventError, Error: err.Error()})
-			return buildActiveMessages(), err
+			return err
 		}
 
 		assistantMsg := resp.Message
@@ -376,15 +394,17 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 			}
 			recordAssistantMessage(assistantMsg, usagePtr)
 			if req.OnStepMessages != nil {
-				req.OnStepMessages([]MessageRecord{{
+				if err := req.OnStepMessages([]MessageRecord{{
 					Message:   assistantMsg,
 					Usage:     usagePtr,
 					Timestamp: time.Now().UTC(),
-				}})
+				}}); err != nil {
+					return fail("persist step messages", err)
+				}
 			}
 			emitUsage(usagePtr)
 			emit(Event{Type: EventDone})
-			return buildActiveMessages(), nil
+			return nil
 		}
 
 		sig := toolCallsSignature(assistantMsg.ToolCalls)
@@ -401,7 +421,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 			}
 			err := fmt.Errorf("agent stopped: repeated identical tool call %d times (%s)", repeatCount, strings.Join(names, ", "))
 			emit(Event{Type: EventError, Error: err.Error()})
-			return buildActiveMessages(), err
+			return err
 		}
 
 		recordAssistantMessage(assistantMsg, usagePtr)
@@ -417,7 +437,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 		for i, tc := range assistantMsg.ToolCalls {
 			if err := ctx.Err(); err != nil {
 				emit(Event{Type: EventError, Error: err.Error()})
-				return buildActiveMessages(), err
+				return err
 			}
 
 			callID := tc.ID
@@ -436,7 +456,15 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 				Arguments:  args,
 			})
 
+			var liveBytes atomic.Int64
+			var livePaused atomic.Bool
 			toolCtx := tool.WithOutputCallback(ctx, func(chunk string) {
+				if livePaused.Load() {
+					return
+				}
+				if liveBytes.Add(int64(len(chunk))) > maxLiveToolOutput && livePaused.CompareAndSwap(false, true) {
+					chunk = liveOutputPausedNote
+				}
 				emit(Event{
 					Type:       EventToolOutputDelta,
 					ToolCallID: callID,
@@ -474,7 +502,9 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) ([
 		}
 
 		if req.OnStepMessages != nil {
-			req.OnStepMessages(stepRecords)
+			if err := req.OnStepMessages(stepRecords); err != nil {
+				return fail("persist step messages", err)
+			}
 		}
 	}
 }

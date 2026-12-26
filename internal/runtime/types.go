@@ -4,18 +4,20 @@ import (
 	"time"
 
 	"goru/internal/agent"
-	"goru/internal/llm"
 	"goru/internal/store"
 )
 
 type (
-	ToolCall       = llm.ToolCall
-	Usage          = llm.Usage
 	Message        = store.MessageEntry
 	Compaction     = store.CompactionEntry
 	Event          = agent.Event
 	SessionSummary = store.SessionMeta
 )
+
+type DiscoveryError struct {
+	Provider string `json:"provider"`
+	Error    string `json:"error"`
+}
 
 type ModelOption struct {
 	ID                   string `json:"id"`
@@ -34,14 +36,14 @@ type ModelContextUpdate struct {
 }
 
 type ConfigSnapshot struct {
-	Model        string        `json:"model"`
-	DefaultModel string        `json:"default_model"`
-	BaseURL      string        `json:"base_url"`
-	Workdir      string        `json:"workdir"`
-	HomeDir      string        `json:"home_dir"`
-	Tools        []string      `json:"tools"`
-	MaxSteps     int           `json:"max_steps"`
-	Models       []ModelOption `json:"models"`
+	DefaultModel    string           `json:"default_model"`
+	BaseURL         string           `json:"base_url"`
+	Workdir         string           `json:"workdir"`
+	HomeDir         string           `json:"home_dir"`
+	Tools           []string         `json:"tools"`
+	MaxSteps        int              `json:"max_steps"`
+	Models          []ModelOption    `json:"models"`
+	DiscoveryErrors []DiscoveryError `json:"discovery_errors,omitempty"`
 }
 
 type SessionDetail struct {
@@ -58,6 +60,6 @@ type SessionDetail struct {
 }
 
 type PatchSessionInput struct {
-	Title *string
-	Model *string
+	Title *string `json:"title"`
+	Model *string `json:"model"`
 }

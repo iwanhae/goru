@@ -142,13 +142,40 @@ type testResponse struct {
 
 func newTestServer(t *testing.T, svc Service) *httptest.Server {
 	t.Helper()
-	srv, err := New(svc)
+	srv, err := New(svc, "127.0.0.1:8080")
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 	return ts
+}
+
+func newTestRequestWithHost(t *testing.T, ts *httptest.Server, method, path, host, origin, contentType, body string) testResponse {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), method, ts.URL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("build request %s %s: %v", method, path, err)
+	}
+	if host != "" {
+		req.Host = host
+	}
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("execute %s %s: %v", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read %s %s: %v", method, path, err)
+	}
+	return testResponse{Status: resp.StatusCode, Header: resp.Header.Clone(), Body: string(raw)}
 }
 
 func newTestRequest(t *testing.T, ts *httptest.Server, method, path, body string) *http.Request {
@@ -201,7 +228,7 @@ func doChatStream(t *testing.T, ts *httptest.Server, path, body string) (testRes
 }
 
 func TestNewRejectsNilService(t *testing.T) {
-	if _, err := New(nil); err == nil {
+	if _, err := New(nil, "127.0.0.1:8080"); err == nil {
 		t.Fatal("expected error for nil service")
 	}
 }
@@ -249,7 +276,6 @@ func TestEmbeddedWebUIAndSPAFallback(t *testing.T) {
 func TestConfigRoutesDelegateToService(t *testing.T) {
 	svc := &fakeService{
 		config: runtime.ConfigSnapshot{
-			Model:        "fast",
 			DefaultModel: "fast",
 			BaseURL:      "http://p/v1",
 			Workdir:      "/work",
@@ -534,5 +560,114 @@ func TestChatRejectsMalformedBodyBeforeService(t *testing.T) {
 	}
 	if svc.callCount() != 0 {
 		t.Fatalf("service must not be called for malformed chat bodies: %+v", svc.lastCall())
+	}
+}
+
+func TestAPITrustedHostAndOriginChecks(t *testing.T) {
+	ts := newTestServer(t, &fakeService{list: []runtime.SessionSummary{}})
+
+	allowed := newTestRequestWithHost(t, ts, http.MethodGet, "/api/sessions", "127.0.0.1:"+strings.TrimPrefix(ts.URL, "http://127.0.0.1:"), "", "", "")
+	if allowed.Status != http.StatusOK {
+		t.Fatalf("expected loopback host to be accepted, got %d %q", allowed.Status, allowed.Body)
+	}
+
+	for name, req := range map[string]struct {
+		host   string
+		origin string
+	}{
+		"rebound hostname": {host: "attacker.example:8080"},
+		"lan address":      {host: "192.168.0.10:8080"},
+		"cross origin":     {origin: "http://attacker.example"},
+		"opaque origin":    {origin: "null"},
+	} {
+		resp := newTestRequestWithHost(t, ts, http.MethodGet, "/api/sessions", req.host, req.origin, "", "")
+		if resp.Status != http.StatusForbidden {
+			t.Errorf("%s: expected 403, got %d %q", name, resp.Status, resp.Body)
+		}
+	}
+
+	origin := "http://" + strings.TrimPrefix(ts.URL, "http://")
+	sameOrigin := newTestRequestWithHost(t, ts, http.MethodPost, "/api/sessions", "", origin, "application/json", `{}`)
+	if sameOrigin.Status != http.StatusCreated {
+		t.Fatalf("expected same-origin request to be accepted, got %d %q", sameOrigin.Status, sameOrigin.Body)
+	}
+
+	static := newTestRequestWithHost(t, ts, http.MethodGet, "/", "attacker.example:8080", "", "", "")
+	if static.Status != http.StatusOK {
+		t.Fatalf("static assets must not depend on the Host header, got %d", static.Status)
+	}
+}
+
+func TestWildcardListenerAcceptsAnyHost(t *testing.T) {
+	srv, err := New(&fakeService{list: []runtime.SessionSummary{}}, "0.0.0.0:8080")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	resp := newTestRequestWithHost(t, ts, http.MethodGet, "/api/sessions", "192.168.0.10:8080", "", "", "")
+	if resp.Status != http.StatusOK {
+		t.Fatalf("expected a wildcard listener to accept LAN hosts, got %d", resp.Status)
+	}
+}
+
+func TestJSONBodyValidation(t *testing.T) {
+	svc := &fakeService{
+		create: runtime.SessionDetail{Messages: []runtime.Message{}, Compactions: []runtime.Compaction{}},
+	}
+	ts := newTestServer(t, svc)
+
+	cases := []struct {
+		name        string
+		path        string
+		contentType string
+		body        string
+		status      int
+	}{
+		{name: "text/plain json", path: "/api/sessions", contentType: "text/plain", body: `{}`, status: http.StatusUnsupportedMediaType},
+		{name: "form encoded json", path: "/api/sessions", contentType: "application/x-www-form-urlencoded", body: `model=x`, status: http.StatusUnsupportedMediaType},
+		{name: "trailing data", path: "/api/sessions", contentType: "application/json", body: `{} {}`, status: http.StatusBadRequest},
+		{name: "trailing garbage", path: "/api/sessions", contentType: "application/json", body: `{"model":"x"} and more`, status: http.StatusBadRequest},
+		{name: "oversized body", path: "/api/sessions", contentType: "application/json", body: `{"model":"` + strings.Repeat("x", maxBodyBytes) + `"}`, status: http.StatusRequestEntityTooLarge},
+		{name: "charset suffix", path: "/api/sessions", contentType: "application/json; charset=utf-8", body: `{"model":"alt"}`, status: http.StatusCreated},
+		{name: "body without content type", path: "/api/sessions", contentType: "", body: `{"model":"alt"}`, status: http.StatusUnsupportedMediaType},
+	}
+	for _, tc := range cases {
+		resp := newTestRequestWithHost(t, ts, http.MethodPost, tc.path, "", "", tc.contentType, tc.body)
+		if resp.Status != tc.status {
+			t.Errorf("%s: expected %d, got %d %q", tc.name, tc.status, resp.Status, resp.Body)
+		}
+	}
+	if last := svc.callCount(); last != 1 {
+		t.Fatalf("only the valid request may reach the service, got %d calls", last)
+	}
+
+	missing := doRequest(t, ts, http.MethodPatch, "/api/config/models", `{"model":"fast"}`)
+	if missing.Status != http.StatusBadRequest || !strings.Contains(missing.Body, "context_window is required") {
+		t.Fatalf("expected 400 when context_window is omitted, got %d %q", missing.Status, missing.Body)
+	}
+}
+
+func TestSecurityHeadersAndAssetNotFound(t *testing.T) {
+	ts := newTestServer(t, &fakeService{})
+
+	index := doRequest(t, ts, http.MethodGet, "/", "")
+	for header, want := range map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"Referrer-Policy":        "no-referrer",
+		"X-Frame-Options":        "DENY",
+	} {
+		if got := index.Header.Get(header); got != want {
+			t.Errorf("%s = %q, want %q", header, got, want)
+		}
+	}
+
+	missing := doRequest(t, ts, http.MethodGet, "/assets/does-not-exist.js", "")
+	if missing.Status != http.StatusNotFound || strings.Contains(missing.Header.Get("Content-Type"), "text/html") {
+		t.Fatalf("expected 404 for missing assets instead of the SPA shell, got %d %q", missing.Status, missing.Header.Get("Content-Type"))
+	}
+	spa := doRequest(t, ts, http.MethodGet, "/sessions/abc", "")
+	if spa.Status != http.StatusOK || !strings.Contains(spa.Header.Get("Content-Type"), "text/html") {
+		t.Fatalf("expected client routes to keep serving the SPA shell, got %d", spa.Status)
 	}
 }

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -21,6 +23,7 @@ import (
 
 const (
 	readHeaderTimeout = 10 * time.Second
+	idleTimeout       = 2 * time.Minute
 	shutdownTimeout   = 5 * time.Second
 )
 
@@ -81,15 +84,19 @@ func run() error {
 		return err
 	}
 
-	handler, err := server.New(rt)
+	handler, err := server.New(rt, cfg.Server.Addr)
 	if err != nil {
 		return err
 	}
 
+	runCtx, cancelRuns := context.WithCancel(context.Background())
+	defer cancelRuns()
 	httpServer := &http.Server{
 		Addr:              cfg.Server.Addr,
 		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
+		BaseContext:       func(net.Listener) context.Context { return runCtx },
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -111,18 +118,25 @@ func run() error {
 
 	select {
 	case <-ctx.Done():
+		stop()
 		log.Println("shutting down...")
 	case err := <-serveErr:
+		stop()
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
 		return nil
 	}
 
+	cancelRuns()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		log.Printf("shutdown error: %v", err)
+		_ = httpServer.Close()
+		if serveErr := <-serveErr; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			return serveErr
+		}
+		return fmt.Errorf("shutdown timed out after %s: %w", shutdownTimeout, err)
 	}
 	if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

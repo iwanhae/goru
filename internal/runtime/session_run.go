@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,39 +14,20 @@ import (
 	"goru/internal/store"
 )
 
-func (m *SessionManager) Chat(ctx context.Context, id, message string, onStart func(), onEvent func(Event)) error {
-	sess, err := m.lookup(id)
+func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), onEvent func(Event)) error {
+	sess, err := r.lookup(id)
 	if err != nil {
 		return err
 	}
-	if err := m.load(sess); err != nil {
+	if err := r.load(sess); err != nil {
 		return err
 	}
 	if strings.TrimSpace(message) == "" {
 		return fmt.Errorf("%w: message is required", ErrInvalidInput)
 	}
 
-	cfg, gen := m.config()
-	sess.mu.Lock()
-	sessionModel := sess.meta.Model
-	sess.mu.Unlock()
-
-	rm, err := m.catalog.Resolve(ctx, cfg, gen, sessionModel)
-	if err != nil {
-		return err
-	}
-	req, err := m.newRunRequest(ctx, cfg, gen, rm)
-	if err != nil {
-		return err
-	}
-
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	now := time.Now().UTC()
-	userEntry := store.MessageEntry{
-		Message:   llm.Message{Role: llm.RoleUser, Content: message},
-		Timestamp: now,
-	}
 
 	sess.mu.Lock()
 	if sess.running {
@@ -54,55 +36,110 @@ func (m *SessionManager) Chat(ctx context.Context, id, message string, onStart f
 	}
 	sess.running = true
 	sess.cancel = cancel
-	sess.entries = append(sess.entries, userEntry)
-	sess.meta.MessageCount = len(sess.entries)
-	sess.meta.UpdatedAt = now
-	titleUpdated := false
-	if sess.meta.Title == "" {
-		sess.meta.Title = deriveSessionTitle(message)
-		titleUpdated = true
-	}
-	meta := sess.meta
-	raw, latest, offset := activeWindow(sess.entries, sess.compactions)
-	baseline := usageBaseline(sess.entries, offset, latest)
 	sess.mu.Unlock()
-
-	if err := m.store.AppendMessages(id, userEntry); err != nil {
-		log.Printf("warning: failed to persist user message for %s: %v", id, err)
-	}
-	if titleUpdated {
-		if err := m.store.UpdateSessionMeta(id, meta); err != nil {
-			log.Printf("warning: failed to persist session title for %s: %v", id, err)
-		}
-	}
 	defer releaseRun(sess)
 
-	req.History = raw
-	req.BaseMessageOffset = offset
-	req.PreviousCompaction = compactionState(latest)
-	req.UsageBaseline = baseline
-	req.OnStepMessages = func(records []agent.MessageRecord) {
-		m.appendStepMessages(id, sess, records)
+	cfg, gen := r.config.CurrentWithGeneration()
+	sess.mu.Lock()
+	sessionModel := sess.meta.Model
+	sess.mu.Unlock()
+
+	rm, err := r.catalog.Resolve(runCtx, cfg, gen, sessionModel)
+	if err != nil {
+		return r.runStartError(id, sess, err)
 	}
-	req.OnCompaction = func(res agent.CompactionResult) {
-		m.appendCompaction(id, sess, res)
+	req, err := r.newRunRequest(runCtx, cfg, gen, rm)
+	if err != nil {
+		return r.runStartError(id, sess, err)
+	}
+	req.OnStepMessages = func(records []agent.MessageRecord) error {
+		return r.appendStepMessages(id, sess, records)
+	}
+	req.OnCompaction = func(res agent.CompactionResult) error {
+		return r.appendCompaction(id, sess, res)
+	}
+
+	if !r.registered(id, sess) {
+		return sessionNotFound(id)
+	}
+	sess.mu.Lock()
+	err = r.openTurn(id, sess, message, &req)
+	sess.mu.Unlock()
+	if err != nil {
+		return err
 	}
 
 	if onStart != nil {
 		onStart()
 	}
-	_, _ = m.agent.Run(runCtx, req, onEvent)
+	if err := r.agent.Run(runCtx, req, onEvent); err != nil {
+		log.Printf("chat run failed for session %s: %v", id, err)
+	}
 	return nil
 }
 
-func (m *SessionManager) CompactSession(ctx context.Context, id, instructions string) (Compaction, error) {
-	sess, err := m.lookup(id)
+func (r *Runtime) registered(id string, sess *session) bool {
+	current, err := r.lookup(id)
+	return err == nil && current == sess
+}
+
+func (r *Runtime) runStartError(id string, sess *session, err error) error {
+	if !r.registered(id, sess) {
+		return sessionNotFound(id)
+	}
+	return err
+}
+
+func (r *Runtime) openTurn(id string, sess *session, message string, req *agent.RunRequest) error {
+	now := time.Now().UTC()
+	userEntry := store.MessageEntry{
+		Message:   llm.Message{Role: llm.RoleUser, Content: message},
+		Timestamp: now,
+	}
+
+	meta := sess.meta
+	if meta.Title == "" {
+		meta.Title = deriveSessionTitle(message)
+	}
+	meta.UpdatedAt = now
+	meta.MessageCount = len(sess.entries) + 1
+
+	pending := slices.Concat(sess.entries, []store.MessageEntry{userEntry})
+	raw, latest, offset := activeWindow(pending, sess.compactions)
+	req.History = raw
+	req.BaseMessageOffset = offset
+	req.PreviousCompaction = compactionState(latest)
+	req.UsageBaseline = usageBaseline(pending, offset, latest)
+	if err := agent.ValidateRunRequest(*req); err != nil {
+		return err
+	}
+
+	if meta.Title != sess.meta.Title {
+		if err := r.store.UpdateSessionMeta(id, meta); err != nil {
+			return fmt.Errorf("persist session title: %w", err)
+		}
+		sess.meta.Title = meta.Title
+	}
+	if err := r.store.AppendMessages(id, userEntry); err != nil {
+		return fmt.Errorf("persist user message: %w", err)
+	}
+	sess.entries = pending
+	sess.meta.MessageCount = len(pending)
+	sess.meta.UpdatedAt = now
+	return nil
+}
+
+func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (Compaction, error) {
+	sess, err := r.lookup(id)
 	if err != nil {
 		return Compaction{}, err
 	}
-	if err := m.load(sess); err != nil {
+	if err := r.load(sess); err != nil {
 		return Compaction{}, err
 	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	sess.mu.Lock()
 	if sess.running {
@@ -110,37 +147,28 @@ func (m *SessionManager) CompactSession(ctx context.Context, id, instructions st
 		return Compaction{}, sessionRunning(id)
 	}
 	sess.running = true
+	sess.cancel = cancel
 	sessionModel := sess.meta.Model
 	raw, latest, offset := activeWindow(sess.entries, sess.compactions)
-	baseline := usageBaseline(sess.entries, offset, latest)
 	totalMessages := len(sess.entries)
 	sess.mu.Unlock()
 	defer releaseRun(sess)
 
-	cfg, gen := m.config()
-	rm, err := m.catalog.Resolve(ctx, cfg, gen, sessionModel)
+	cfg, gen := r.config.CurrentWithGeneration()
+	rm, err := r.catalog.Resolve(runCtx, cfg, gen, sessionModel)
 	if err != nil {
 		return Compaction{}, err
 	}
-	compactionModel, err := m.resolveCompactionModel(ctx, cfg, gen, rm)
+	compactionModel, err := r.resolveCompactionModel(runCtx, cfg, gen, rm)
 	if err != nil {
 		return Compaction{}, err
-	}
-
-	tokensBefore := 0
-	if baseline != nil {
-		tokensBefore = baseline.Usage.EffectiveTotal()
 	}
 
 	var previous agent.CompactionState
-	if latest != nil {
-		previous = agent.CompactionState{
-			Summary:       latest.Summary,
-			ReadFiles:     latest.ReadFiles,
-			ModifiedFiles: latest.ModifiedFiles,
-		}
+	if state := compactionState(latest); state != nil {
+		previous = *state
 	}
-	res, err := agent.Compact(ctx, agent.CompactRequest{
+	res, err := agent.Compact(runCtx, agent.CompactRequest{
 		Provider:             compactionModel.Provider,
 		Model:                compactionModel.ModelID,
 		Messages:             raw,
@@ -152,7 +180,7 @@ func (m *SessionManager) CompactSession(ctx context.Context, id, instructions st
 		KeepRecentTokens:     cfg.Agent.Compaction.KeepRecentTokens,
 		Trigger:              "manual",
 		CustomInstructions:   strings.TrimSpace(instructions),
-		TokensBefore:         tokensBefore,
+		TokensBefore:         tokensBefore(sess.entries, offset, latest),
 	})
 	if err != nil {
 		if errors.Is(err, ErrNothingToCompact) {
@@ -163,17 +191,18 @@ func (m *SessionManager) CompactSession(ctx context.Context, id, instructions st
 
 	entry := compactionEntry(res)
 	sess.mu.Lock()
+	if err := r.store.AppendCompaction(id, entry); err != nil {
+		sess.mu.Unlock()
+		return Compaction{}, fmt.Errorf("persist compaction: %w", err)
+	}
 	sess.compactions = append(sess.compactions, entry)
 	sess.meta.UpdatedAt = entry.Timestamp
 	sess.mu.Unlock()
-	if err := m.store.AppendCompaction(id, entry); err != nil {
-		return Compaction{}, fmt.Errorf("persist compaction: %w", err)
-	}
 	return entry, nil
 }
 
-func (m *SessionManager) newRunRequest(ctx context.Context, cfg store.Config, gen uint64, rm ResolvedModel) (agent.RunRequest, error) {
-	compactionModel, err := m.resolveCompactionModel(ctx, cfg, gen, rm)
+func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint64, rm resolvedModel) (agent.RunRequest, error) {
+	compactionModel, err := r.resolveCompactionModel(ctx, cfg, gen, rm)
 	if err != nil {
 		return agent.RunRequest{}, err
 	}
@@ -196,21 +225,21 @@ func (m *SessionManager) newRunRequest(ctx context.Context, cfg store.Config, ge
 	}, nil
 }
 
-func (m *SessionManager) resolveCompactionModel(ctx context.Context, cfg store.Config, gen uint64, fallback ResolvedModel) (ResolvedModel, error) {
+func (r *Runtime) resolveCompactionModel(ctx context.Context, cfg store.Config, gen uint64, fallback resolvedModel) (resolvedModel, error) {
 	key := strings.TrimSpace(cfg.Agent.Compaction.Model)
 	if key == "" {
 		return fallback, nil
 	}
-	rm, err := m.catalog.Resolve(ctx, cfg, gen, key)
+	rm, err := r.catalog.Resolve(ctx, cfg, gen, key)
 	if err != nil {
-		return ResolvedModel{}, fmt.Errorf("compaction model: %w", err)
+		return resolvedModel{}, fmt.Errorf("compaction model: %w", err)
 	}
 	return rm, nil
 }
 
-func (m *SessionManager) appendStepMessages(id string, sess *session, records []agent.MessageRecord) {
+func (r *Runtime) appendStepMessages(id string, sess *session, records []agent.MessageRecord) error {
 	if len(records) == 0 {
-		return
+		return nil
 	}
 	entries := make([]store.MessageEntry, len(records))
 	lastTS := time.Now().UTC()
@@ -230,26 +259,26 @@ func (m *SessionManager) appendStepMessages(id string, sess *session, records []
 		}
 	}
 	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if err := r.store.AppendMessages(id, entries...); err != nil {
+		return fmt.Errorf("persist step messages: %w", err)
+	}
 	sess.entries = append(sess.entries, entries...)
 	sess.meta.MessageCount = len(sess.entries)
 	sess.meta.UpdatedAt = lastTS
-	sess.mu.Unlock()
-
-	if err := m.store.AppendMessages(id, entries...); err != nil {
-		log.Printf("warning: failed to persist step messages for %s: %v", id, err)
-	}
+	return nil
 }
 
-func (m *SessionManager) appendCompaction(id string, sess *session, res agent.CompactionResult) {
+func (r *Runtime) appendCompaction(id string, sess *session, res agent.CompactionResult) error {
 	entry := compactionEntry(res)
 	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if err := r.store.AppendCompaction(id, entry); err != nil {
+		return fmt.Errorf("persist compaction: %w", err)
+	}
 	sess.compactions = append(sess.compactions, entry)
 	sess.meta.UpdatedAt = entry.Timestamp
-	sess.mu.Unlock()
-
-	if err := m.store.AppendCompaction(id, entry); err != nil {
-		log.Printf("warning: failed to persist compaction for %s: %v", id, err)
-	}
+	return nil
 }
 
 func releaseRun(sess *session) {
@@ -258,17 +287,25 @@ func releaseRun(sess *session) {
 	sess.cancel = nil
 	sess.mu.Unlock()
 }
+
 func activeWindow(entries []store.MessageEntry, compactions []store.CompactionEntry) ([]llm.Message, *agent.CompactionResult, int) {
 	messages := make([]llm.Message, len(entries))
 	for i := range entries {
 		messages[i] = entries[i].Message
 	}
-	results := make([]agent.CompactionResult, len(compactions))
-	for i := range compactions {
-		results[i] = compactionResult(compactions[i])
+	if len(compactions) == 0 {
+		return messages, nil, 0
 	}
-	_, latest, offset := agent.BuildActiveHistory(messages, results)
-	return messages[offset:], latest, offset
+	latest := compactionResult(compactions[len(compactions)-1])
+	offset := agent.FirstActiveIndex(&latest, len(messages))
+	return messages[offset:], &latest, offset
+}
+
+func tokensBefore(entries []store.MessageEntry, offset int, latest *agent.CompactionResult) int {
+	if baseline := usageBaseline(entries, offset, latest); baseline != nil {
+		return baseline.Usage.EffectiveTotal()
+	}
+	return 0
 }
 
 func usageBaseline(entries []store.MessageEntry, offset int, latest *agent.CompactionResult) *agent.UsageBaseline {
@@ -278,7 +315,7 @@ func usageBaseline(entries []store.MessageEntry, offset int, latest *agent.Compa
 	}
 	for i := len(entries) - 1; i >= from; i-- {
 		if entries[i].Usage != nil && entries[i].Usage.EffectiveTotal() > 0 {
-			return &agent.UsageBaseline{Usage: *entries[i].Usage, Index: i - from}
+			return &agent.UsageBaseline{Usage: *entries[i].Usage, Index: i - offset}
 		}
 	}
 	return nil

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +33,7 @@ type scriptedProvider struct {
 	requests  []llm.ChatRequest
 	models    []string
 	listErr   error
+	listHook  func(ctx context.Context) ([]string, error)
 	listCalls int
 }
 
@@ -50,11 +50,16 @@ func (p *scriptedProvider) Chat(ctx context.Context, req llm.ChatRequest, onDelt
 	return handle(ctx, call, req, onDelta)
 }
 
-func (p *scriptedProvider) ListModels(_ context.Context) ([]string, error) {
+func (p *scriptedProvider) ListModels(ctx context.Context) ([]string, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.listCalls++
-	return p.models, p.listErr
+	hook := p.listHook
+	models, listErr := p.models, p.listErr
+	p.mu.Unlock()
+	if hook != nil {
+		return hook(ctx)
+	}
+	return models, listErr
 }
 
 func (p *scriptedProvider) setHandler(handle func(ctx context.Context, call int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error)) {
@@ -75,6 +80,12 @@ func (p *scriptedProvider) setQueueHandler(next func(ctx context.Context, call i
 		}
 		return next(ctx, call, req, onDelta)
 	})
+}
+
+func (p *scriptedProvider) setListHook(hook func(ctx context.Context) ([]string, error)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.listHook = hook
 }
 
 func (p *scriptedProvider) requestCount() int {
@@ -185,12 +196,8 @@ func buildDependencies(t *testing.T, home, workdir string, providers map[string]
 	if err != nil {
 		t.Fatalf("agent: %v", err)
 	}
-	factory := func(name string, _ store.ProviderConfig) (llm.Provider, error) {
-		p, ok := providers[name]
-		if !ok {
-			return nil, fmt.Errorf("unknown test provider %q", name)
-		}
-		return p, nil
+	factory := func(name string, _ store.ProviderConfig) provider {
+		return providers[name]
 	}
 	return dependencies{store: st, agent: ag, registry: reg, workdir: workdir, factory: factory}
 }

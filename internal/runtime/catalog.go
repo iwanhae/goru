@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -18,21 +20,52 @@ const (
 	modelDiscoverTTL     = 30 * time.Second
 )
 
-type ProviderFactory func(name string, cfg store.ProviderConfig) (llm.Provider, error)
-
-func openAIProviderFactory(_ string, cfg store.ProviderConfig) (llm.Provider, error) {
-	if cfg.Type != "openai" {
-		return nil, fmt.Errorf("unsupported provider type %q (only \"openai\" is supported)", cfg.Type)
-	}
-	return llm.NewOpenAIProvider(llm.OpenAIConfig{
-		BaseURL:          cfg.BaseURL,
-		APIKey:           store.ResolveAPIKey(cfg.APIKey),
-		HeaderTimeout:    time.Duration(cfg.HeaderTimeoutSec) * time.Second,
-		ChunkIdleTimeout: time.Duration(cfg.ChunkIdleTimeoutSec) * time.Second,
-	}), nil
+type provider interface {
+	llm.Provider
+	llm.ModelLister
 }
 
-type ResolvedModel struct {
+type ProviderFactory func(name string, cfg store.ProviderConfig) provider
+
+func openAIProviderFactory(name string, cfg store.ProviderConfig) provider {
+	apiKey := store.ResolveAPIKey(cfg.APIKey)
+	warnInsecureProvider(name, cfg.BaseURL, apiKey)
+	return llm.NewOpenAIProvider(llm.OpenAIConfig{
+		BaseURL:          cfg.BaseURL,
+		APIKey:           apiKey,
+		HeaderTimeout:    time.Duration(cfg.HeaderTimeoutSec) * time.Second,
+		ChunkIdleTimeout: time.Duration(cfg.ChunkIdleTimeoutSec) * time.Second,
+	})
+}
+
+func warnInsecureProvider(name, baseURL, apiKey string) {
+	if apiKey == "" {
+		return
+	}
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || u.Scheme != "http" || isLoopbackHost(u.Hostname()) {
+		return
+	}
+	log.Printf("warning: provider %q sends its API key in cleartext to %s; use https or keep the endpoint on loopback", name, u.Host)
+}
+
+func isLoopbackHost(host string) bool {
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+}
+
+func publicBaseURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return raw
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	return u.String()
+}
+
+type resolvedModel struct {
 	Key      string
 	Provider llm.Provider
 	ModelID  string
@@ -50,7 +83,7 @@ type ModelCatalog struct {
 
 	mu         sync.Mutex
 	gen        uint64
-	providers  map[string]llm.Provider
+	providers  map[string]provider
 	discovered map[string]discoveredCacheEntry
 }
 
@@ -64,24 +97,20 @@ func NewModelCatalog(factory ProviderFactory) *ModelCatalog {
 	}
 }
 
-func (c *ModelCatalog) snapshot(cfg store.Config, gen uint64) (map[string]llm.Provider, error) {
+func (c *ModelCatalog) snapshot(cfg store.Config, gen uint64) map[string]provider {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.providers != nil && c.gen == gen {
-		return c.providers, nil
+		return c.providers
 	}
-	providers := make(map[string]llm.Provider, len(cfg.Providers))
+	providers := make(map[string]provider, len(cfg.Providers))
 	for name, pcfg := range cfg.Providers {
-		provider, err := c.factory(name, pcfg)
-		if err != nil {
-			return nil, fmt.Errorf("build provider %q: %w", name, err)
-		}
-		providers[name] = provider
+		providers[name] = c.factory(name, pcfg)
 	}
 	c.providers = providers
 	c.discovered = make(map[string]discoveredCacheEntry)
 	c.gen = gen
-	return providers, nil
+	return providers
 }
 
 func (c *ModelCatalog) cachedModels(provName string) ([]string, bool) {
@@ -103,32 +132,25 @@ func (c *ModelCatalog) storeModels(gen uint64, provName string, models []string)
 	c.discovered[provName] = discoveredCacheEntry{models: models, fetchedAt: c.now()}
 }
 
-func (c *ModelCatalog) discover(ctx context.Context, cfg store.Config, gen uint64, providers map[string]llm.Provider, provName string, forceRefresh bool) []string {
+func (c *ModelCatalog) discover(ctx context.Context, cfg store.Config, gen uint64, providers map[string]provider, provName string, forceRefresh bool) ([]string, *DiscoveryError) {
 	if !forceRefresh {
 		if models, ok := c.cachedModels(provName); ok {
-			return models
+			return models, nil
 		}
 	}
-	lister, ok := providers[provName].(llm.ModelLister)
-	if !ok {
-		return nil
-	}
 	dctx, cancel := context.WithTimeout(ctx, modelDiscoverTimeout)
-	fetched, err := lister.ListModels(dctx)
+	fetched, err := providers[provName].ListModels(dctx)
 	cancel()
 	if err != nil {
 		log.Printf("warning: model auto-discovery failed for provider %q (%s): %v", provName, cfg.Providers[provName].BaseURL, err)
-		return nil
+		return nil, &DiscoveryError{Provider: provName, Error: err.Error()}
 	}
 	c.storeModels(gen, provName, fetched)
-	return fetched
+	return fetched, nil
 }
 
-func (c *ModelCatalog) ListOptions(ctx context.Context, cfg store.Config, gen uint64, forceRefresh bool) ([]ModelOption, error) {
-	providers, err := c.snapshot(cfg, gen)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidModel, err)
-	}
+func (c *ModelCatalog) ListOptions(ctx context.Context, cfg store.Config, gen uint64, forceRefresh bool) ([]ModelOption, []DiscoveryError) {
+	providers := c.snapshot(cfg, gen)
 
 	options := make([]ModelOption, 0, len(cfg.Models))
 	seen := make(map[string]struct{}, len(cfg.Models))
@@ -150,11 +172,17 @@ func (c *ModelCatalog) ListOptions(ctx context.Context, cfg store.Config, gen ui
 		seen[alias] = struct{}{}
 	}
 
+	var discoveryErrors []DiscoveryError
 	for _, provName := range sortedKeys(cfg.Providers) {
 		if !cfg.Providers[provName].AutoDiscover {
 			continue
 		}
-		for _, modelID := range c.discover(ctx, cfg, gen, providers, provName, forceRefresh) {
+		ids, discoveryErr := c.discover(ctx, cfg, gen, providers, provName, forceRefresh)
+		if discoveryErr != nil {
+			discoveryErrors = append(discoveryErrors, *discoveryErr)
+			continue
+		}
+		for _, modelID := range ids {
 			key := provName + "/" + modelID
 			if _, exists := seen[key]; exists {
 				continue
@@ -171,45 +199,49 @@ func (c *ModelCatalog) ListOptions(ctx context.Context, cfg store.Config, gen ui
 			})
 		}
 	}
-	return options, nil
+	return options, discoveryErrors
 }
 
-func (c *ModelCatalog) Resolve(ctx context.Context, cfg store.Config, gen uint64, requestedKey string) (ResolvedModel, error) {
-	providers, err := c.snapshot(cfg, gen)
-	if err != nil {
-		return ResolvedModel{}, fmt.Errorf("%w: %w", ErrInvalidModel, err)
-	}
+func (c *ModelCatalog) Resolve(ctx context.Context, cfg store.Config, gen uint64, requestedKey string) (resolvedModel, error) {
+	providers := c.snapshot(cfg, gen)
 
 	key := strings.TrimSpace(requestedKey)
 	if key == "" {
-		options, err := c.ListOptions(ctx, cfg, gen, false)
-		if err != nil {
-			return ResolvedModel{}, err
-		}
+		options, _ := c.ListOptions(ctx, cfg, gen, false)
 		key = defaultModelKey(cfg, options)
 	}
 	if key == "" {
-		return ResolvedModel{}, fmt.Errorf("%w: no model configured or discovered; define models in config.json or start a provider with auto_discover enabled", ErrInvalidModel)
+		return resolvedModel{}, fmt.Errorf("%w: no model configured or discovered; define models in config.json or start a provider with auto_discover enabled", ErrInvalidModel)
 	}
 
 	if mc, ok := cfg.Models[key]; ok {
 		prov, exists := providers[mc.Provider]
 		if !exists {
-			return ResolvedModel{}, fmt.Errorf("%w: model %q references unknown provider %q", ErrInvalidModel, key, mc.Provider)
+			return resolvedModel{}, fmt.Errorf("%w: model %q references unknown provider %q", ErrInvalidModel, key, mc.Provider)
 		}
-		return ResolvedModel{Key: key, Provider: prov, ModelID: mc.Model, BaseURL: cfg.Providers[mc.Provider].BaseURL}, nil
+		return resolvedModel{
+			Key:      key,
+			Provider: prov,
+			ModelID:  mc.Model,
+			BaseURL:  publicBaseURL(cfg.Providers[mc.Provider].BaseURL),
+		}, nil
 	}
 
 	provName, modelID, hasSlash := strings.Cut(key, "/")
 	if hasSlash && modelID != "" {
 		prov, exists := providers[provName]
 		if !exists {
-			return ResolvedModel{}, fmt.Errorf("%w: unknown provider %q in model %q", ErrInvalidModel, provName, key)
+			return resolvedModel{}, fmt.Errorf("%w: unknown provider %q in model %q", ErrInvalidModel, provName, key)
 		}
-		return ResolvedModel{Key: key, Provider: prov, ModelID: modelID, BaseURL: cfg.Providers[provName].BaseURL}, nil
+		return resolvedModel{
+			Key:      key,
+			Provider: prov,
+			ModelID:  modelID,
+			BaseURL:  publicBaseURL(cfg.Providers[provName].BaseURL),
+		}, nil
 	}
 
-	return ResolvedModel{}, fmt.Errorf("%w: unknown model %q", ErrInvalidModel, key)
+	return resolvedModel{}, fmt.Errorf("%w: unknown model %q", ErrInvalidModel, key)
 }
 
 func resolveContextWindow(cfg store.Config, key string) (int, bool) {

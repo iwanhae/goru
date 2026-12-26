@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"goru/internal/agent"
 	"goru/internal/store"
@@ -20,13 +21,16 @@ type Config struct {
 }
 
 type Runtime struct {
-	*SessionManager
-
-	registry *tool.Registry
+	agent    *agent.Agent
+	store    *store.Store
 	config   *store.ConfigManager
 	catalog  *ModelCatalog
+	registry *tool.Registry
 	homeDir  string
 	workdir  string
+
+	mu       sync.RWMutex
+	sessions map[string]*session
 }
 
 func New(cfg Config) (*Runtime, error) {
@@ -43,33 +47,29 @@ func New(cfg Config) (*Runtime, error) {
 		return nil, fmt.Errorf("runtime: workdir is required")
 	}
 
-	catalog := NewModelCatalog(cfg.ProviderFactory)
-	sessions, err := NewSessionManager(SessionManagerConfig{
-		Agent:   cfg.Agent,
-		Store:   cfg.Store,
-		Catalog: catalog,
-		Config:  cfg.ConfigManager.CurrentWithGeneration,
-		Workdir: cfg.Workdir,
-	})
+	metas, err := cfg.Store.ListSessions()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("runtime: list persisted sessions: %w", err)
 	}
-	return &Runtime{
-		SessionManager: sessions,
-		registry:       cfg.Registry,
-		config:         cfg.ConfigManager,
-		catalog:        catalog,
-		homeDir:        cfg.Store.HomeDir(),
-		workdir:        cfg.Workdir,
-	}, nil
+	rt := &Runtime{
+		agent:    cfg.Agent,
+		store:    cfg.Store,
+		config:   cfg.ConfigManager,
+		catalog:  NewModelCatalog(cfg.ProviderFactory),
+		registry: cfg.Registry,
+		homeDir:  cfg.Store.HomeDir(),
+		workdir:  cfg.Workdir,
+		sessions: make(map[string]*session, len(metas)),
+	}
+	for _, meta := range metas {
+		rt.sessions[meta.ID] = &session{meta: meta}
+	}
+	return rt, nil
 }
 
 func (r *Runtime) Config(ctx context.Context, forceRefresh bool) (ConfigSnapshot, error) {
 	cfg, gen := r.config.CurrentWithGeneration()
-	models, err := r.catalog.ListOptions(ctx, cfg, gen, forceRefresh)
-	if err != nil {
-		return ConfigSnapshot{}, err
-	}
+	models, discoveryErrors := r.catalog.ListOptions(ctx, cfg, gen, forceRefresh)
 	defaultModel := defaultModelKey(cfg, models)
 	baseURL := ""
 	if defaultModel != "" {
@@ -80,25 +80,32 @@ func (r *Runtime) Config(ctx context.Context, forceRefresh bool) (ConfigSnapshot
 		baseURL = rm.BaseURL
 	}
 	return ConfigSnapshot{
-		Model:        defaultModel,
-		DefaultModel: defaultModel,
-		BaseURL:      baseURL,
-		Workdir:      r.workdir,
-		HomeDir:      r.homeDir,
-		Tools:        r.registry.Names(),
-		MaxSteps:     cfg.Agent.MaxSteps,
-		Models:       models,
+		DefaultModel:    defaultModel,
+		BaseURL:         baseURL,
+		Workdir:         r.workdir,
+		HomeDir:         r.homeDir,
+		Tools:           r.registry.Names(),
+		MaxSteps:        cfg.Agent.MaxSteps,
+		Models:          models,
+		DiscoveryErrors: discoveryErrors,
 	}, nil
 }
 
 func (r *Runtime) UpdateModelContextWindow(modelKey string, contextWindow int) (ModelContextUpdate, error) {
+	key := strings.TrimSpace(modelKey)
+	if key == "" {
+		return ModelContextUpdate{}, fmt.Errorf("%w: model is required", ErrInvalidModel)
+	}
 	if contextWindow < 0 {
 		return ModelContextUpdate{}, fmt.Errorf("%w: context_window must be >= 0", ErrInvalidInput)
 	}
-	key := strings.TrimSpace(modelKey)
+	cfg, gen := r.config.CurrentWithGeneration()
+	if _, err := r.catalog.Resolve(context.Background(), cfg, gen, key); err != nil {
+		return ModelContextUpdate{}, err
+	}
 	updatedCfg, err := r.config.UpdateModelContextWindow(key, contextWindow)
 	if err != nil {
-		return ModelContextUpdate{}, fmt.Errorf("%w: %w", ErrInvalidModel, err)
+		return ModelContextUpdate{}, fmt.Errorf("update model context window: %w", err)
 	}
 	ctxWindow, isDefault := resolveContextWindow(updatedCfg, key)
 	return ModelContextUpdate{
