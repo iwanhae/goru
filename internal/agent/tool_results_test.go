@@ -610,6 +610,40 @@ func TestRunRequestSuffixesAGeneratedIDThatAResultOfTheStepHolds(t *testing.T) {
 	}
 }
 
+func TestRunRequestDoesNotLetAnOrphanResultAnswerAGeneratedID(t *testing.T) {
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: "run two tools"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+			{ID: "x", Name: "block", Arguments: "{}"},
+			{Name: "write", Arguments: `{"path":"never.txt","content":"must not be written"}`},
+		}},
+		{Role: llm.RoleTool, ToolCallID: "call_2", ToolName: "block", Content: "block ran"},
+		{Role: llm.RoleUser, Content: "continue"},
+	}
+	req := requestFor(t, history)
+	if got, want := strings.Join(roles(req), ","), "system,user,assistant,tool,tool,tool,user"; got != want {
+		t.Fatalf("the orphan result answers no call, so both calls must be completed, got roles %s want %s: %+v", got, want, req)
+	}
+	if got, want := toolCallIDs(req[2]), "x,call_2_2"; got != want {
+		t.Fatalf("a generated id must not repeat an id a result of the step already carries, got %q want %q", got, want)
+	}
+	if got := req[3]; got.ToolCallID != "call_2" || got.ToolName != "block" || got.Content != "block ran" {
+		t.Fatalf("the orphan result must pass through unchanged and in place, got %+v", got)
+	}
+	if got, want := toolResultIDs(req[4:6]), "x,call_2_2"; got != want {
+		t.Fatalf("the orphan result must answer neither call, so each needs a synthetic result under its own id, got %q want %q", got, want)
+	}
+	for _, i := range []int{4, 5} {
+		if got := req[i]; got.Role != llm.RoleTool || got.Content != unrecordedToolResult {
+			t.Fatalf("message %d must be the synthetic result of its call, got %+v", i, got)
+		}
+	}
+	assertToolPairing(t, req)
+	if got, want := toolCallIDs(history[1]), "x,"; got != want {
+		t.Fatalf("the request builder must not rewrite the caller's history, got ids %q want %q", got, want)
+	}
+}
+
 func TestRunRequestSuffixesAGeneratedIDThatANamedCallHolds(t *testing.T) {
 	history := []llm.Message{
 		{Role: llm.RoleUser, Content: "run two tools"},
@@ -631,6 +665,35 @@ func TestRunRequestSuffixesAGeneratedIDThatANamedCallHolds(t *testing.T) {
 	}
 	assertToolPairing(t, req)
 	if got, want := toolCallIDs(history[1]), ",call_1"; got != want {
+		t.Fatalf("the request builder must not rewrite the caller's history, got ids %q want %q", got, want)
+	}
+}
+
+func TestRunRequestKeepsTheCallsDistinctWhenBothResultsShareAnID(t *testing.T) {
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: "run two tools"},
+		{Role: llm.RoleAssistant, ToolCalls: legacyIDlessStep()},
+		{Role: llm.RoleTool, ToolCallID: "x", ToolName: "block", Content: "block ran"},
+		{Role: llm.RoleTool, ToolCallID: "x", ToolName: "write", Content: "write ran"},
+		{Role: llm.RoleUser, Content: "continue"},
+	}
+	req := requestFor(t, history)
+	if got, want := strings.Join(roles(req), ","), "system,user,assistant,tool,tool,tool,user"; got != want {
+		t.Fatalf("exactly one result must be added, for the second call, got roles %s want %s: %+v", got, want, req)
+	}
+	if got, want := toolCallIDs(req[2]), "x,call_2"; got != want {
+		t.Fatalf("only the first call may adopt the shared id; once it is held the second call needs its own, got %q want %q", got, want)
+	}
+	if got, want := toolResultIDs(req[3:6]), "x,x,call_2"; got != want {
+		t.Fatalf("the recorded results pass through unchanged and only the second call is completed, got %q want %q", got, want)
+	}
+	if got := req[5]; got.Role != llm.RoleTool || got.ToolName != "write" || got.Content != unrecordedToolResult {
+		t.Fatalf("the second call must be completed once under its own id, got %+v", got)
+	}
+	if got := unansweredToolCalls(req); len(got) != 0 {
+		t.Fatalf("every call must be answered, got %v unanswered: %+v", got, req)
+	}
+	if got, want := toolCallIDs(history[1]), ","; got != want {
 		t.Fatalf("the request builder must not rewrite the caller's history, got ids %q want %q", got, want)
 	}
 }
@@ -733,6 +796,58 @@ func TestRunReplaysAnIDlessProviderStepWithTheIDsItRecorded(t *testing.T) {
 	}
 	assertToolPairing(t, replay)
 	assertToolPairing(t, steps.messages())
+}
+
+func TestRunFillsInAnIDThatNoOtherCallOfTheStepHolds(t *testing.T) {
+	writeDir := t.TempDir()
+	var replay []llm.Message
+	p := &mockProvider{
+		fn: func(_ context.Context, call int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if call == 1 {
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+					{ID: "call_1_2", Name: "write", Arguments: `{"path":"a.txt","content":"a"}`},
+					{Name: "write", Arguments: `{"path":"b.txt","content":"b"}`},
+				}}}, nil
+			}
+			replay = req.Messages
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}, nil
+		},
+	}
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(tool.NewWriteTool(writeDir))})
+	var eventIDs []string
+	steps := &stepRecorder{}
+	if err := ag.Run(context.Background(), RunRequest{
+		Provider:       p,
+		Model:          "test",
+		History:        []llm.Message{{Role: llm.RoleUser, Content: "write twice"}},
+		OnStepMessages: steps.onStep,
+	}, func(ev Event) {
+		if ev.Type == EventToolCall {
+			eventIDs = append(eventIDs, ev.ToolCallID)
+		}
+	}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p.calls != 2 {
+		t.Fatalf("expected the tool step and one replay, got %d provider calls", p.calls)
+	}
+	if got, want := toolCallIDs(steps.batches[0][0].Message), "call_1_2,call_1_2_2"; got != want {
+		t.Fatalf("a generated id must not repeat an id the provider gave another call of the step, got %q want %q", got, want)
+	}
+	if got, want := strings.Join(eventIDs, ","), "call_1_2,call_1_2_2"; got != want {
+		t.Fatalf("the tool_call events must carry the distinct ids, got %q want %q", got, want)
+	}
+	if got, want := toolResultIDs(steps.messages()[1:3]), "call_1_2,call_1_2_2"; got != want {
+		t.Fatalf("each call must be answered once under its own id, got %q want %q", got, want)
+	}
+	assertToolPairing(t, steps.messages())
+	if got, want := toolResultIDs(replay[3:]), "call_1_2,call_1_2_2"; got != want {
+		t.Fatalf("the next request must carry the recorded ids, got %q want %q", got, want)
+	}
+	if strings.Contains(messageText(replay), unrecordedToolResult) {
+		t.Fatalf("a fully recorded step must not be completed again: %+v", replay)
+	}
+	assertToolPairing(t, replay)
 }
 
 func TestRunSkipsOverflowRecoveryWhenCompactionIsDisabled(t *testing.T) {

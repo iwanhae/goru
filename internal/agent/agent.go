@@ -395,11 +395,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 			}
 			stepErr = fmt.Errorf("agent stopped: repeated identical tool call %d times (%s)", repeatCount, strings.Join(names, ", "))
 		}
-		for i := range assistantMsg.ToolCalls {
-			if assistantMsg.ToolCalls[i].ID == "" {
-				assistantMsg.ToolCalls[i].ID = fmt.Sprintf("call_%d_%d", step, i+1)
-			}
-		}
+		fillMissingToolCallIDs(step, assistantMsg.ToolCalls)
 
 		recordAssistantMessage(assistantMsg, usagePtr)
 		emitUsage(usagePtr)

@@ -152,6 +152,13 @@ func TestChatRunsToolLoopStreamsEventsAndPersists(t *testing.T) {
 	if persisted.Messages[2].IsError {
 		t.Fatalf("expected successful tool entry, got %+v", persisted.Messages[2])
 	}
+	if last := persisted.Messages[len(persisted.Messages)-1]; !got.UpdatedAt.Equal(last.Timestamp) || !got.UpdatedAt.After(persisted.Messages[0].Timestamp) {
+		t.Fatalf("updated_at must be the timestamp of the last persisted step record, which follows the turn opened at %v, got %v (last record at %v)",
+			persisted.Messages[0].Timestamp, got.UpdatedAt, last.Timestamp)
+	}
+	if listed, want := h.rt.ListSessions()[0].UpdatedAt, got.UpdatedAt; !listed.Equal(want) {
+		t.Fatalf("the listing must order by the same updated_at the detail reports, got %v want %v", listed, want)
+	}
 
 	if len(p.requests) != 2 || p.requests[1].Model != "m1" {
 		t.Fatalf("expected 2 provider requests for model m1, got %+v", p.requests)

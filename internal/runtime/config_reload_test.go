@@ -209,6 +209,7 @@ func TestUpdateModelContextWindowValidatesAndPersists(t *testing.T) {
 		want   error
 	}{
 		{name: "empty model", model: "", window: 10, want: ErrInvalidModel},
+		{name: "empty model with negative window", model: "", window: -1, want: ErrInvalidModel},
 		{name: "unknown model", model: "ghost", window: 10, want: ErrInvalidModel},
 		{name: "unknown provider", model: "ghost/model", window: 10, want: ErrInvalidModel},
 		{name: "negative window", model: "local", window: -1, want: ErrInvalidInput},

@@ -98,30 +98,43 @@ func TestOpenTempFileCreatesTheFileOnceWithTheUmaskAppliedMode(t *testing.T) {
 }
 
 func TestWriteToolFreshFileHonoursUmask(t *testing.T) {
-	withUmask(t, 0o077)
+	cases := []struct {
+		name string
+		mask int
+		want os.FileMode
+	}{
+		{name: "umask 077", mask: 0o077, want: 0o600},
+		{name: "umask 002", mask: 0o002, want: 0o644},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withUmask(t, tc.mask)
 
-	dir := t.TempDir()
-	res := NewWriteTool(dir).Execute(context.Background(), json.RawMessage(`{"path":"fresh.txt","content":"fresh"}`))
-	if res.IsError {
-		t.Fatalf("write: %+v", res)
-	}
-	reference := filepath.Join(dir, "reference.txt")
-	if err := os.WriteFile(reference, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+			dir := t.TempDir()
+			res := NewWriteTool(dir).Execute(context.Background(), json.RawMessage(`{"path":"fresh.txt","content":"fresh"}`))
+			if res.IsError {
+				t.Fatalf("write: %+v", res)
+			}
+			reference := filepath.Join(dir, "reference.txt")
+			if err := os.WriteFile(reference, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 
-	fresh, err := os.Stat(filepath.Join(dir, "fresh.txt"))
-	if err != nil {
-		t.Fatal(err)
+			fresh, err := os.Stat(filepath.Join(dir, "fresh.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			referenceInfo, err := os.Stat(reference)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fresh.Mode().Perm() != tc.want || fresh.Mode().Perm() != referenceInfo.Mode().Perm() {
+				t.Fatalf("a fresh file must get 0o644 masked by umask %03o like os.WriteFile, got %o (want %o, reference %o)",
+					tc.mask, fresh.Mode().Perm(), tc.want, referenceInfo.Mode().Perm())
+			}
+			assertDirEntries(t, dir, "fresh.txt", "reference.txt")
+		})
 	}
-	referenceInfo, err := os.Stat(reference)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fresh.Mode().Perm() != 0o600 || fresh.Mode().Perm() != referenceInfo.Mode().Perm() {
-		t.Fatalf("a fresh file must get 0o644 masked by umask 077 like os.WriteFile, got %o (reference %o)", fresh.Mode().Perm(), referenceInfo.Mode().Perm())
-	}
-	assertDirEntries(t, dir, "fresh.txt", "reference.txt")
 }
 
 func TestOpenTempFileSkipsAnOccupiedName(t *testing.T) {

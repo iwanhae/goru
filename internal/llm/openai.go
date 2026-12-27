@@ -17,6 +17,8 @@ const (
 	defaultChunkIdleTimeout = 5 * time.Minute
 	maxChatErrorBodyBytes   = 10 << 20
 	maxModelsErrorBodyBytes = 1 << 20
+	maxChatResponseBytes    = 10 << 20
+	maxModelsResponseBytes  = 10 << 20
 	maxErrorSnippetBytes    = 512
 )
 
@@ -249,7 +251,7 @@ func (p *OpenAIProvider) statusError(resp *http.Response, prefix string, bodyLim
 }
 
 func (p *OpenAIProvider) decodeJSONResponse(r io.Reader, onDelta func(StreamDelta)) (ChatResponse, error) {
-	respBody, err := io.ReadAll(io.LimitReader(r, 10<<20))
+	respBody, err := io.ReadAll(io.LimitReader(r, maxChatResponseBytes))
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("openai provider: read response: %w", p.redactErr(err))
 	}
@@ -341,7 +343,7 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
 	}
 
 	var parsed openAIModelsResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 10<<20)).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxModelsResponseBytes)).Decode(&parsed); err != nil {
 		return nil, fmt.Errorf("openai provider: decode models response: %w", p.redactErr(err))
 	}
 

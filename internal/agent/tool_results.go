@@ -61,10 +61,7 @@ func withRecordedToolCallIDs(calls []llm.ToolCall, results []llm.Message) []llm.
 	if !slices.ContainsFunc(calls, func(call llm.ToolCall) bool { return call.ID == "" }) {
 		return calls
 	}
-	held := make(map[string]bool, len(calls))
-	for _, call := range calls {
-		held[call.ID] = true
-	}
+	held := heldToolCallIDs(calls)
 	recorded := make(map[string]bool, len(results))
 	for _, result := range results {
 		recorded[result.ToolCallID] = true
@@ -82,6 +79,25 @@ func withRecordedToolCallIDs(calls []llm.ToolCall, results []llm.Message) []llm.
 		held[id] = true
 	}
 	return filled
+}
+
+func fillMissingToolCallIDs(step int, calls []llm.ToolCall) {
+	held := heldToolCallIDs(calls)
+	for i := range calls {
+		if calls[i].ID != "" {
+			continue
+		}
+		calls[i].ID = unusedToolCallID(fmt.Sprintf("call_%d_%d", step, i+1), held, nil)
+		held[calls[i].ID] = true
+	}
+}
+
+func heldToolCallIDs(calls []llm.ToolCall) map[string]bool {
+	held := make(map[string]bool, len(calls))
+	for _, call := range calls {
+		held[call.ID] = true
+	}
+	return held
 }
 
 func adoptableToolCallID(i int, results []llm.Message, held map[string]bool) (string, bool) {

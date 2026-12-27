@@ -553,11 +553,38 @@ func TestConfigManagerUpdateModelContextWindow(t *testing.T) {
 		t.Fatalf("expected persisted context_window=65536, got %+v", reloaded.Models)
 	}
 
-	if _, err := mgr.UpdateModelContextWindow("unknown", 32000); err == nil {
-		t.Fatalf("expected error for unknown model")
-	}
-	if _, err := mgr.UpdateModelContextWindow("ollama/qwen3:32b", -1); err == nil {
-		t.Fatalf("expected error for negative context_window")
+	for _, tc := range []struct {
+		name   string
+		model  string
+		window int
+	}{
+		{name: "unknown model", model: "unknown", window: 32000},
+		{name: "negative context_window", model: "ollama/qwen3:32b", window: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, gen := mgr.CurrentWithGeneration()
+			rawBefore, err := os.ReadFile(st.ConfigPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.UpdateModelContextWindow(tc.model, tc.window); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+			rawAfter, err := os.ReadFile(st.ConfigPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(rawAfter, rawBefore) {
+				t.Fatalf("a rejected update must leave config.json byte for byte unchanged, got %s", rawAfter)
+			}
+			after, afterGen := mgr.CurrentWithGeneration()
+			if afterGen != gen {
+				t.Fatalf("a rejected update must not bump the generation, got %d want %d", afterGen, gen)
+			}
+			if !reflect.DeepEqual(after, before) {
+				t.Fatalf("a rejected update must leave the current config unchanged, got %+v want %+v", after, before)
+			}
+		})
 	}
 }
 
