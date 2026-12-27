@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -259,8 +260,8 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || list[0].ID != "aaaa1111" || list[1].ID != "bbbb2222" {
-		t.Fatalf("unexpected session list order: %+v", list)
+	if got := sessionIDs(list); !slices.Equal(got, []string{"aaaa1111", "bbbb2222"}) {
+		t.Fatalf("unexpected session list: %v", got)
 	}
 
 	if err := st.DeleteSession("bbbb2222"); err != nil {
@@ -270,9 +271,18 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list2) != 1 || list2[0].ID != "aaaa1111" {
-		t.Fatalf("unexpected list after delete: %+v", list2)
+	if got := sessionIDs(list2); !slices.Equal(got, []string{"aaaa1111"}) {
+		t.Fatalf("unexpected list after delete: %v", got)
 	}
+}
+
+func sessionIDs(list []SessionMeta) []string {
+	ids := make([]string, len(list))
+	for i, meta := range list {
+		ids[i] = meta.ID
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 func TestPruneBashSpills(t *testing.T) {
@@ -539,7 +549,7 @@ func transcriptLines(t *testing.T, path string) int {
 	return bytes.Count(raw, []byte{'\n'})
 }
 
-func TestAppendTurnWritesMetaAndMessageAsOneBatch(t *testing.T) {
+func TestAppendTurnAppendsMetaThenMessageAndRejectsUnknownSessions(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -587,6 +597,56 @@ func TestAppendTurnWritesMetaAndMessageAsOneBatch(t *testing.T) {
 	}
 	if got := transcriptLines(t, p); got != 4 {
 		t.Fatalf("a rejected meta must keep the whole batch off disk, got %d lines", got)
+	}
+}
+
+func TestAppendTurnWritesTheMetaAndTheMessageAllOrNothing(t *testing.T) {
+	unencodable := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	entry := MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}}
+
+	cases := []struct {
+		name  string
+		meta  *SessionMeta
+		entry MessageEntry
+	}{
+		{
+			name:  "message cannot be encoded",
+			meta:  &SessionMeta{Title: "derived", MessageCount: 1},
+			entry: MessageEntry{Message: entry.Message, Timestamp: unencodable},
+		},
+		{
+			name:  "meta cannot be encoded",
+			meta:  &SessionMeta{Title: "derived", MessageCount: 1, UpdatedAt: unencodable},
+			entry: entry,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.CreateSession(SessionMeta{ID: "aaaa1111", Title: "shape"}); err != nil {
+				t.Fatal(err)
+			}
+			p := filepath.Join(st.SessionsDir(), "aaaa1111.jsonl")
+			before := readTranscript(t, p)
+
+			err = st.AppendTurn("aaaa1111", tc.meta, tc.entry)
+			if err == nil || !strings.Contains(err.Error(), "marshal session record") {
+				t.Fatalf("expected the encoding failure to fail the turn, got %v", err)
+			}
+			if got := readTranscript(t, p); !bytes.Equal(got, before) {
+				t.Fatalf("a turn whose %s must leave no record behind, got %q", tc.name, got)
+			}
+			loaded, err := st.LoadSession("aaaa1111")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if loaded.Meta.Title != "shape" || loaded.Meta.MessageCount != 0 || len(loaded.Messages) != 0 {
+				t.Fatalf("nothing of the rejected turn may load, got %+v", loaded)
+			}
+		})
 	}
 }
 

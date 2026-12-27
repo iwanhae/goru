@@ -77,7 +77,6 @@ type CompactionResult struct {
 	ID             string    `json:"id"`
 	Trigger        string    `json:"trigger"`
 	FirstKeptIndex int       `json:"first_kept_index"`
-	CutOffset      int       `json:"-"`
 	AtMessageIndex int       `json:"at_message_index"`
 	TokensBefore   int       `json:"tokens_before"`
 	Summary        string    `json:"summary"`
@@ -432,7 +431,6 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 		ID:             newCompactionID(),
 		Trigger:        trigger,
 		FirstKeptIndex: req.BaseMessageIndex + cut.CutIndex,
-		CutOffset:      cut.CutIndex,
 		AtMessageIndex: req.BaseMessageIndex + len(req.Messages),
 		TokensBefore:   tokensBefore,
 		Summary:        summary,

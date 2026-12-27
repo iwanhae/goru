@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 
 	"goru/internal/llm"
@@ -115,7 +115,7 @@ func readDirectory(path string, offset, limit int) Result {
 		}
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 
 	total := len(names)
 	startIdx := offset - 1

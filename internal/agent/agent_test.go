@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -68,6 +67,20 @@ func unansweredToolCalls(messages []llm.Message) []string {
 		}
 	}
 	return unanswered
+}
+
+func newBashTool(t *testing.T, workdir, spillDir string) tool.Tool {
+	t.Helper()
+	bt, err := tool.NewBashToolWithOptions(tool.BashOptions{
+		Workdir:           workdir,
+		SpillDir:          spillDir,
+		DefaultTimeoutSec: func() int { return 120 },
+		MaxTimeoutSec:     func() int { return 600 },
+	})
+	if err != nil {
+		t.Fatalf("NewBashToolWithOptions: %v", err)
+	}
+	return bt
 }
 
 func mustNewAgent(t *testing.T, cfg Config) *Agent {
@@ -221,7 +234,7 @@ func TestAgentMultiTurnWriteReadAndErrorRecovery(t *testing.T) {
 
 func TestAgentToolOutputDelta(t *testing.T) {
 	dir := t.TempDir()
-	reg := tool.NewRegistry(tool.NewBashToolWithOptions(tool.BashOptions{Workdir: dir}))
+	reg := tool.NewRegistry(newBashTool(t, dir, ""))
 
 	p := &mockProvider{
 		fn: func(_ context.Context, call int, _ llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
@@ -864,46 +877,40 @@ func TestRunStepCallbacksAndEventOrder(t *testing.T) {
 	}
 }
 
-type noisyTool struct{}
-
-func (noisyTool) Spec() llm.ToolSpec {
-	return llm.ToolSpec{Name: "noisy", Description: "emits a large live output", Parameters: map[string]any{"type": "object"}}
-}
-
-func (noisyTool) Execute(ctx context.Context, _ json.RawMessage) tool.Result {
-	chunk := strings.Repeat("x", 64*1024)
-	for i := 0; i < 48; i++ {
-		tool.EmitOutput(ctx, chunk)
-	}
-	return tool.Result{Output: "finished"}
-}
-
 func TestRunCapsLiveToolOutput(t *testing.T) {
+	dir := t.TempDir()
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(newBashTool(t, dir, dir)), Workdir: dir})
 	p := &mockProvider{
 		fn: func(_ context.Context, call int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
 			if call == 1 {
 				return llm.ChatResponse{Message: llm.Message{
 					Role:      llm.RoleAssistant,
-					ToolCalls: []llm.ToolCall{{ID: "n1", Name: "noisy", Arguments: "{}"}},
+					ToolCalls: []llm.ToolCall{{ID: "n1", Name: "bash", Arguments: `{"command":"yes | head -c 1500000"}`}},
 				}}, nil
 			}
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(noisyTool{})})
 
 	var deltas []Event
+	var results []Event
 	err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "make noise"}},
 	}, func(ev Event) {
-		if ev.Type == EventToolOutputDelta {
+		switch ev.Type {
+		case EventToolOutputDelta:
 			deltas = append(deltas, ev)
+		case EventToolResult:
+			results = append(results, ev)
 		}
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 1 || results[0].IsError || !strings.Contains(results[0].Output, "Output truncated") {
+		t.Fatalf("the noisy command must finish with a truncated result, got %+v", results)
 	}
 	total := 0
 	for _, d := range deltas {
@@ -1055,5 +1062,115 @@ func TestRunReportsOverflowRecoveryFailureWithBothCauses(t *testing.T) {
 	}
 	if got, want := strings.Join(eventTypes(events), ","), "step_start,compaction_start,error"; got != want {
 		t.Fatalf("event stream mismatch: got %s want %s", got, want)
+	}
+}
+
+func TestRunNamesAnOverflowRecoveryThatFoundNothingToCompact(t *testing.T) {
+	overflowErr := errors.New("openai provider: HTTP 400: context_length_exceeded")
+	cases := []struct {
+		name       string
+		history    []llm.Message
+		summarizer func() error
+		wantCalls  int
+	}{
+		{
+			name: "summarizer reports nothing to compact",
+			history: []llm.Message{
+				{Role: llm.RoleUser, Content: "first"},
+				{Role: llm.RoleAssistant, Content: "second"},
+				{Role: llm.RoleUser, Content: "third"},
+			},
+			summarizer: func() error { return fmt.Errorf("provider refused: %w", ErrNothingToCompact) },
+			wantCalls:  2,
+		},
+		{
+			name:       "no history to summarize",
+			history:    nil,
+			summarizer: func() error { return errors.New("the summarizer must not be called without history") },
+			wantCalls:  1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &mockProvider{
+				fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+					if req.Messages[0].Content == summarizationSystemPrompt {
+						return llm.ChatResponse{}, tc.summarizer()
+					}
+					return llm.ChatResponse{}, overflowErr
+				},
+			}
+			ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+			var events []Event
+			err := ag.Run(context.Background(), RunRequest{
+				Provider: p,
+				Model:    "test",
+				History:  tc.history,
+				Compaction: &CompactionRunConfig{
+					Enabled:          true,
+					Provider:         p,
+					Model:            "test",
+					ReserveTokens:    10,
+					KeepRecentTokens: 10,
+				},
+			}, func(ev Event) { events = append(events, ev) })
+
+			want := overflowErr.Error() + "; overflow recovery found nothing to compact"
+			if err == nil || err.Error() != want {
+				t.Fatalf("the error must keep the overflow and name the empty recovery, got %v\nwant %s", err, want)
+			}
+			if !llm.IsContextOverflowError(err) {
+				t.Fatalf("the error must still identify the context overflow, got %v", err)
+			}
+			if got, wantEvents := strings.Join(eventTypes(events), ","), "step_start,compaction_start,error"; got != wantEvents {
+				t.Fatalf("event stream mismatch: got %s want %s", got, wantEvents)
+			}
+			if last := events[len(events)-1]; last.Error != want {
+				t.Fatalf("the terminal event must carry the exact error, got %+v", last)
+			}
+			if p.calls != tc.wantCalls {
+				t.Fatalf("expected %d provider calls, got %d", tc.wantCalls, p.calls)
+			}
+		})
+	}
+}
+
+func TestRunPrefixesACompactionPersistenceFailureOnce(t *testing.T) {
+	p := &mockProvider{
+		fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if req.Messages[0].Content == summarizationSystemPrompt {
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "## Goal\nSummary"}}, nil
+			}
+			return llm.ChatResponse{}, errors.New("the turn must stop at the failed compaction write")
+		},
+	}
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	var events []Event
+	err := ag.Run(context.Background(), RunRequest{
+		Provider: p,
+		Model:    "test",
+		History: []llm.Message{
+			{Role: llm.RoleUser, Content: strings.Repeat("old ", 400)},
+			{Role: llm.RoleAssistant, Content: strings.Repeat("reply ", 400)},
+			{Role: llm.RoleUser, Content: "next"},
+		},
+		ContextWindow: 200,
+		Compaction: &CompactionRunConfig{
+			Enabled:          true,
+			Provider:         p,
+			Model:            "test",
+			ReserveTokens:    50,
+			KeepRecentTokens: 10,
+		},
+		OnCompaction: func(CompactionResult) error { return errors.New("disk full") },
+	}, func(ev Event) { events = append(events, ev) })
+	if err == nil || err.Error() != "auto compaction: disk full" {
+		t.Fatalf("the agent must prefix the persistence failure exactly once; the runtime adds the persist prefix, got %v", err)
+	}
+	if got, want := strings.Join(eventTypes(events), ","), "step_start,compaction_start,error"; got != want {
+		t.Fatalf("event stream mismatch: got %s want %s", got, want)
+	}
+	if last := events[len(events)-1]; last.Error != err.Error() {
+		t.Fatalf("the terminal event must carry the error text, got %+v", last)
 	}
 }

@@ -28,7 +28,7 @@ func WithOutputCallback(ctx context.Context, cb OutputCallback) context.Context 
 	return context.WithValue(ctx, outputCallbackKey{}, cb)
 }
 
-func EmitOutput(ctx context.Context, chunk string) {
+func emitOutput(ctx context.Context, chunk string) {
 	if chunk == "" {
 		return
 	}

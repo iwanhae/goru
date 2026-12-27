@@ -22,9 +22,7 @@ func (h *harness) sessionPath(id string) string {
 
 func makeReadOnly(t *testing.T, path string) {
 	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("permission-based failures are not observable as root")
-	}
+	requireUnprivileged(t)
 	if err := os.Chmod(path, 0o400); err != nil {
 		t.Fatalf("chmod %s: %v", path, err)
 	}
@@ -33,9 +31,7 @@ func makeReadOnly(t *testing.T, path string) {
 
 func makeSessionsDirUnwritable(t *testing.T, h *harness) {
 	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("permission-based failures are not observable as root")
-	}
+	requireUnprivileged(t)
 	if err := os.Chmod(h.st.SessionsDir(), 0o500); err != nil {
 		t.Fatalf("chmod sessions dir: %v", err)
 	}
@@ -141,6 +137,7 @@ func TestChatLeavesNothingBehindWhenTheFirstTurnCannotBePersisted(t *testing.T) 
 }
 
 func TestChatFailsTheRunWhenStepMessagesCannotBePersisted(t *testing.T) {
+	requireUnprivileged(t)
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	detail := h.createSession(t, "local")
 	h.providers["p"].setQueueHandler(func(ctx context.Context, _ int, _ llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
@@ -149,9 +146,6 @@ func TestChatFailsTheRunWhenStepMessagesCannotBePersisted(t *testing.T) {
 		}
 		return respond(ctx, textReply("partial answer", llm.Usage{TotalTokens: 5}), onDelta)
 	})
-	if os.Geteuid() == 0 {
-		t.Skip("permission-based failures are not observable as root")
-	}
 
 	res := h.chatRun(t, detail.ID, "hello")
 	if res.err == nil || !strings.Contains(res.err.Error(), "permission denied") {
@@ -204,6 +198,44 @@ func TestCompactAndPatchPersistBeforeCommittingToMemory(t *testing.T) {
 	}
 }
 
+func TestChatPrefixesAFailedAutoCompactionWriteOnce(t *testing.T) {
+	requireUnprivileged(t)
+	cfg := testConfig()
+	cfg.Models["local"] = store.ModelConfig{Provider: "p", Model: "m1", ContextWindow: 1000}
+	cfg.Agent.Compaction.ReserveTokens = 200
+	cfg.Agent.Compaction.KeepRecentTokens = 50
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	detail := h.createSession(t, "local")
+	transcript := h.sessionPath(detail.ID)
+	t.Cleanup(func() { _ = os.Chmod(transcript, 0o600) })
+
+	h.providers["p"].setQueue(textReply(strings.Repeat("r", 300), llm.Usage{TotalTokens: 950}))
+	h.chat(t, detail.ID, "turn one")
+	h.providers["p"].setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if isCompactionRequest(req) {
+			if err := os.Chmod(transcript, 0o400); err != nil {
+				return llm.ChatResponse{}, err
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "SUMMARY"}}, nil
+		}
+		return respond(ctx, textReply("must not be reached", llm.Usage{}), onDelta)
+	})
+
+	res := h.chatRun(t, detail.ID, "turn two")
+	if res.err == nil || !strings.Contains(res.err.Error(), "permission denied") {
+		t.Fatalf("expected the compaction write failure to fail the turn, got %v", res.err)
+	}
+	if got, want := res.err.Error(), "run agent: auto compaction: persist compaction: "; !strings.HasPrefix(got, want) || strings.Count(got, "persist compaction") != 1 {
+		t.Fatalf("the failure must reach the caller with each layer prefixed once, got %q\nwant prefix %q", got, want)
+	}
+	if got, wantEvent := strings.Join(eventTypes(res.events), ","), "step_start,compaction_start,error"; got != wantEvent {
+		t.Fatalf("event stream mismatch: got %s want %s", got, wantEvent)
+	}
+	if stored, _ := h.rt.GetSession(detail.ID); len(stored.Compactions) != 0 {
+		t.Fatalf("an unpersisted compaction must not be committed to memory: %+v", stored.Compactions)
+	}
+}
+
 func TestDeleteSessionKeepsTheSessionWhenFileRemovalFails(t *testing.T) {
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	detail := h.createSession(t, "local")
@@ -231,15 +263,16 @@ func TestDeleteSessionKeepsTheSessionWhenFileRemovalFails(t *testing.T) {
 }
 
 func TestDeleteSessionFailureLeavesTheRunningTurnAlone(t *testing.T) {
+	requireUnprivileged(t)
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	detail := h.createSession(t, "")
-	release := make(chan struct{})
+	release := newReleaseGate(t)
 	runCtxErr := make(chan error, 1)
 	started := make(chan struct{})
 	var once sync.Once
 	h.providers["p"].setHandler(func(ctx context.Context, _ int, _ llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
 		once.Do(func() { close(started) })
-		<-release
+		release.wait()
 		runCtxErr <- ctx.Err()
 		return respond(ctx, textReply("kept running", llm.Usage{}), onDelta)
 	})
@@ -257,11 +290,11 @@ func TestDeleteSessionFailureLeavesTheRunningTurnAlone(t *testing.T) {
 		t.Fatalf("expected the session to remain reachable: %v", err)
 	}
 
-	close(release)
-	if err := <-runCtxErr; err != nil {
+	release.release()
+	if err := await(t, "the running turn to observe its context after the failed delete", runCtxErr); err != nil {
 		t.Fatalf("a failed delete must not cancel the in-flight turn, got %v", err)
 	}
-	first := <-held
+	first := await(t, "the in-flight turn to complete", held)
 	if first.err != nil || !hasEventType(first.events, agent.EventDone) {
 		t.Fatalf("expected the in-flight turn to complete after the failed delete, got err=%v events=%v", first.err, eventTypes(first.events))
 	}
@@ -323,6 +356,7 @@ func TestCancelSessionInterruptsManualCompaction(t *testing.T) {
 	detail := h.createSession(t, "local")
 	h.chat(t, detail.ID, "turn one")
 	h.chat(t, detail.ID, "turn two")
+	t.Cleanup(func() { _, _ = h.rt.CancelSession(detail.ID) })
 
 	done := make(chan error, 1)
 	go func() {
@@ -335,13 +369,8 @@ func TestCancelSessionInterruptsManualCompaction(t *testing.T) {
 	if err != nil || !cancelled {
 		t.Fatalf("expected cancelled=true during manual compaction, got %v err=%v", cancelled, err)
 	}
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("expected the compaction to be cancelled, got %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("compaction kept running after cancel")
+	if err := await(t, "the cancelled compaction to return", done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected the compaction to be cancelled, got %v", err)
 	}
 	if stored, _ := h.rt.GetSession(detail.ID); len(stored.Compactions) != 0 {
 		t.Fatalf("a cancelled compaction must not be committed: %+v", stored.Compactions)
@@ -352,6 +381,7 @@ func TestChatReportsNotFoundWhenSessionIsDeletedDuringModelResolution(t *testing
 	p := &scriptedProvider{models: []string{"dynamic"}}
 	const sessionID = "0123456789abcdef"
 	h := discoveringHarness(t, p, sessionID)
+	t.Cleanup(func() { _, _ = h.rt.CancelSession(sessionID) })
 
 	entered := make(chan struct{})
 	var once sync.Once
@@ -370,13 +400,8 @@ func TestChatReportsNotFoundWhenSessionIsDeletedDuringModelResolution(t *testing
 	if err := h.rt.DeleteSession(sessionID); err != nil {
 		t.Fatalf("delete session during resolution: %v", err)
 	}
-	select {
-	case err := <-done:
-		if !errors.Is(err, ErrSessionNotFound) {
-			t.Fatalf("expected ErrSessionNotFound after the session vanished, got %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("chat kept running after its session was deleted")
+	if err := await(t, "the chat of the deleted session to return", done); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("expected ErrSessionNotFound after the session vanished, got %v", err)
 	}
 	if p.requestCount() != 0 {
 		t.Fatalf("the model must not be called for a deleted session, got %d requests", p.requestCount())

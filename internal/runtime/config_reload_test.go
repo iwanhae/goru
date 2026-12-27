@@ -284,10 +284,8 @@ func TestConfigReportsDiscoveryFailuresWithoutCachingThem(t *testing.T) {
 }
 
 func TestUpdateModelContextWindowReportsIOFailuresAsInternal(t *testing.T) {
+	requireUnprivileged(t)
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
-	if os.Geteuid() == 0 {
-		t.Skip("permission-based failures are not observable as root")
-	}
 	if err := os.Chmod(h.st.HomeDir(), 0o500); err != nil {
 		t.Fatalf("chmod config dir: %v", err)
 	}

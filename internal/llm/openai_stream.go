@@ -6,7 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -225,12 +226,7 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 	}
 
 	if len(toolCalls) > 0 {
-		indices := make([]int, 0, len(toolCalls))
-		for idx := range toolCalls {
-			indices = append(indices, idx)
-		}
-		sort.Ints(indices)
-
+		indices := slices.Sorted(maps.Keys(toolCalls))
 		out.ToolCalls = make([]ToolCall, 0, len(indices))
 		for i, idx := range indices {
 			acc := toolCalls[idx]

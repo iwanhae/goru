@@ -40,9 +40,6 @@ type ModelRef struct {
 
 func ResolveModelRef(cfg Config, ref string) (ModelRef, error) {
 	if mc, ok := cfg.Models[ref]; ok {
-		if _, exists := cfg.Providers[mc.Provider]; !exists {
-			return ModelRef{}, fmt.Errorf("%w %q: model %q references it", ErrUnknownProvider, mc.Provider, ref)
-		}
 		return ModelRef{Provider: mc.Provider, Model: mc.Model, Alias: true}, nil
 	}
 	prov, modelID, hasSlash := strings.Cut(ref, "/")
@@ -76,9 +73,6 @@ type CompactionConfig struct {
 }
 
 func (c CompactionConfig) IsEnabled() bool {
-	if c.Enabled == nil {
-		return true
-	}
 	return *c.Enabled
 }
 
@@ -117,36 +111,10 @@ type BashToolConfig struct {
 }
 
 func DefaultConfig() Config {
-	enabled := true
 	return Config{
 		Version: configVersion,
-		Server: ServerConfig{
-			Addr: defaultServerAddr,
-		},
-		Agent: AgentConfig{
-			DefaultModel: "",
-			MaxSteps:     0,
-			Compaction: CompactionConfig{
-				Enabled:          &enabled,
-				ReserveTokens:    defaultCompactionReserveTokens,
-				KeepRecentTokens: defaultCompactionKeepRecentTokens,
-			},
-		},
 		Providers: map[string]ProviderConfig{
-			"ollama": {
-				Type:         providerTypeOpenAI,
-				BaseURL:      defaultOllamaBaseURL,
-				APIKey:       "",
-				AutoDiscover: true,
-			},
-		},
-		Models: map[string]ModelConfig{},
-		Tools: ToolsConfig{
-			Bash: BashToolConfig{
-				DefaultTimeoutSec:  defaultBashTimeoutSec,
-				MaxTimeoutSec:      defaultBashMaxTimeoutSec,
-				SpillRetentionDays: defaultSpillRetentionDays,
-			},
+			"ollama": {BaseURL: defaultOllamaBaseURL, AutoDiscover: true},
 		},
 	}
 }

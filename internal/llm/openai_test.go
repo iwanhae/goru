@@ -350,12 +350,13 @@ func TestOpenAIProviderRedactsAPIKeyInUpstreamErrors(t *testing.T) {
 	unauthorized := `{"error":{"message":"Incorrect API key provided: ` + secret + `"}}`
 
 	cases := []struct {
-		name         string
-		call         func(*OpenAIProvider) error
-		roundTrip    roundTripFunc
-		wantMarker   string
-		wantRedacted bool
-		wantErrIs    error
+		name          string
+		call          func(*OpenAIProvider) error
+		roundTrip     roundTripFunc
+		wantMarker    string
+		wantRedacted  bool
+		wantErrIs     error
+		wantSyntaxErr bool
 	}{
 		{
 			name:         "request failed",
@@ -388,10 +389,11 @@ func TestOpenAIProviderRedactsAPIKeyInUpstreamErrors(t *testing.T) {
 			wantRedacted: true,
 		},
 		{
-			name:       "sse chunk decode failure",
-			call:       chat,
-			roundTrip:  upstream(http.StatusOK, "text/event-stream", servedBody("data: {\"error\":{\"message\":"+secret+"}}\n\n")),
-			wantMarker: "decode stream chunk",
+			name:          "sse chunk decode failure",
+			call:          chat,
+			roundTrip:     upstream(http.StatusOK, "text/event-stream", servedBody("data: {\"error\":{\"message\":"+secret+"}}\n\n")),
+			wantMarker:    "decode stream chunk",
+			wantSyntaxErr: true,
 		},
 		{
 			name:         "sse read failure",
@@ -410,10 +412,11 @@ func TestOpenAIProviderRedactsAPIKeyInUpstreamErrors(t *testing.T) {
 			wantErrIs:    bodyReadErr,
 		},
 		{
-			name:       "json decode failure",
-			call:       chat,
-			roundTrip:  upstream(http.StatusOK, "application/json", servedBody(`{"choices":[{"message":{"content":`+secret+`}}]}`)),
-			wantMarker: "decode response",
+			name:          "json decode failure",
+			call:          chat,
+			roundTrip:     upstream(http.StatusOK, "application/json", servedBody(`{"choices":[{"message":{"content":`+secret+`}}]}`)),
+			wantMarker:    "decode response",
+			wantSyntaxErr: true,
 		},
 		{
 			name:         "unexpected content type",
@@ -446,10 +449,11 @@ func TestOpenAIProviderRedactsAPIKeyInUpstreamErrors(t *testing.T) {
 			wantErrIs:    bodyReadErr,
 		},
 		{
-			name:       "models decode failure",
-			call:       listModels,
-			roundTrip:  upstream(http.StatusOK, "application/json", servedBody(`{"data":[{"id":"gemma4:cloud"},{"id":`+secret+`}]}`)),
-			wantMarker: "decode models response",
+			name:          "models decode failure",
+			call:          listModels,
+			roundTrip:     upstream(http.StatusOK, "application/json", servedBody(`{"data":[{"id":"gemma4:cloud"},{"id":`+secret+`}]}`)),
+			wantMarker:    "decode models response",
+			wantSyntaxErr: true,
 		},
 		{
 			name:         "models body read failure",
@@ -483,6 +487,12 @@ func TestOpenAIProviderRedactsAPIKeyInUpstreamErrors(t *testing.T) {
 			}
 			if tc.wantErrIs != nil && !errors.Is(err, tc.wantErrIs) {
 				t.Fatalf("redaction must preserve error unwrapping, got %v", err)
+			}
+			if tc.wantSyntaxErr {
+				var syntaxErr *json.SyntaxError
+				if !errors.As(err, &syntaxErr) {
+					t.Fatalf("a malformed payload must surface as a wrapped *json.SyntaxError, got %T: %v", err, err)
+				}
 			}
 		})
 	}

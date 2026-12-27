@@ -363,10 +363,15 @@ func TestNewRejectsMissingDependencies(t *testing.T) {
 	}
 }
 
-func TestNewFailsFastWhenPersistedSessionsAreUnreadable(t *testing.T) {
+func requireUnprivileged(t *testing.T) {
+	t.Helper()
 	if os.Geteuid() == 0 {
-		t.Skip("permission-based failure is not observable as root")
+		t.Skip("needs an unprivileged user: root bypasses the file permissions this test uses to make a write fail, so run the test suite as a non-root user")
 	}
+}
+
+func TestNewFailsFastWhenPersistedSessionsAreUnreadable(t *testing.T) {
+	requireUnprivileged(t)
 	deps := buildDependencies(t, "", "", nil)
 	deps.writeConfig(t, testConfig())
 	if err := os.Chmod(deps.store.SessionsDir(), 0o000); err != nil {

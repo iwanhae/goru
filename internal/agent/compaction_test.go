@@ -102,7 +102,7 @@ func TestCompactIterativeAndSplitTurn(t *testing.T) {
 	if !strings.Contains(res.Summary, "<read-files>") || !strings.Contains(res.Summary, "main.go") {
 		t.Fatalf("expected read-files block in summary, got:\n%s", res.Summary)
 	}
-	if res.FirstKeptIndex != 15 || res.CutOffset != 5 || res.AtMessageIndex != 16 {
+	if res.FirstKeptIndex != 15 || res.AtMessageIndex != 16 {
 		t.Fatalf("unexpected indices: %+v", res)
 	}
 }
@@ -149,7 +149,7 @@ func TestCompactManualKeepsWholeFinalTurn(t *testing.T) {
 	if strings.Contains(res.Summary, "Turn Context (split turn)") {
 		t.Fatalf("did not expect split-turn wrapper, got:\n%s", res.Summary)
 	}
-	if res.FirstKeptIndex != 4 || res.CutOffset != 2 || res.AtMessageIndex != 6 {
+	if res.FirstKeptIndex != 4 || res.AtMessageIndex != 6 {
 		t.Fatalf("unexpected indices: %+v", res)
 	}
 }
@@ -187,7 +187,7 @@ func TestCompactManualShortSessionSummarizesWholeConversation(t *testing.T) {
 	if !strings.Contains(seenPrompt, "What are the principles?") || !strings.Contains(seenPrompt, "Here are the 4 principles.") {
 		t.Fatalf("expected both user and assistant messages summarized, got:\n%s", seenPrompt)
 	}
-	if res.FirstKeptIndex != 2 || res.CutOffset != 2 || res.AtMessageIndex != 2 {
+	if res.FirstKeptIndex != 2 || res.AtMessageIndex != 2 {
 		t.Fatalf("unexpected indices: %+v", res)
 	}
 	if strings.Contains(res.Summary, "Turn Context (split turn)") {
@@ -197,7 +197,7 @@ func TestCompactManualShortSessionSummarizesWholeConversation(t *testing.T) {
 
 func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 	t.Run("auto compaction before step", func(t *testing.T) {
-		var sawCompacted bool
+		var sawCompacted, sawSummarized bool
 		p := &mockProvider{
 			fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
 				if req.Messages[0].Content == summarizationSystemPrompt {
@@ -206,6 +206,9 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 				for _, m := range req.Messages {
 					if strings.Contains(m.Content, "Compacted!") {
 						sawCompacted = true
+					}
+					if strings.Contains(m.Content, strings.Repeat("x", 400)) {
+						sawSummarized = true
 					}
 				}
 				return llm.ChatResponse{
@@ -216,8 +219,9 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 		}
 
 		ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+		oldTurn := strings.Repeat("x", 400)
 		history := []llm.Message{
-			{Role: llm.RoleUser, Content: strings.Repeat("x", 400)},
+			{Role: llm.RoleUser, Content: oldTurn},
 			{Role: llm.RoleAssistant, Content: strings.Repeat("y", 400)},
 			{Role: llm.RoleUser, Content: "latest"},
 		}
@@ -249,6 +253,9 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 		}
 		if !sawCompacted || !gotStart || !gotEnd || !gotUsage {
 			t.Fatalf("expected auto compaction + usage events: sawCompacted=%v start=%v end=%v usage=%v", sawCompacted, gotStart, gotEnd, gotUsage)
+		}
+		if sawSummarized {
+			t.Fatalf("the summarized turn must be replaced by the checkpoint, but the request still carried it verbatim")
 		}
 	})
 

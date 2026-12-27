@@ -125,6 +125,57 @@ func TestRunCancelDuringFirstOfTwoToolCallsAnswersEveryCall(t *testing.T) {
 	}
 }
 
+func TestRunPersistsTheUnansweredCallsWhenTheProviderCancelsTheRun(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &mockProvider{
+		fn: func(context.Context, int, llm.ChatRequest, func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			cancel()
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: twoCallStep()}}, nil
+		},
+	}
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	steps := &stepRecorder{}
+	var events []Event
+	err := ag.Run(ctx, RunRequest{
+		Provider:       p,
+		Model:          "test",
+		History:        []llm.Message{{Role: llm.RoleUser, Content: "cancel while answering"}},
+		OnStepMessages: steps.onStep,
+	}, func(ev Event) { events = append(events, ev) })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got: %v", err)
+	}
+
+	if len(steps.batches) != 1 || len(steps.batches[0]) != 3 {
+		t.Fatalf("the cancelled run must hand the assistant record and one result per call to OnStepMessages in a single batch, got %+v", steps.batches)
+	}
+	batch := steps.batches[0]
+	if batch[0].Message.Role != llm.RoleAssistant || len(batch[0].Message.ToolCalls) != 2 {
+		t.Fatalf("the batch must open with the assistant tool-call record: %+v", batch[0])
+	}
+	for i, call := range twoCallStep() {
+		result := batch[i+1]
+		if result.Message.Role != llm.RoleTool || result.Message.ToolCallID != call.ID || result.Message.ToolName != call.Name {
+			t.Fatalf("call %s must be answered in the recorded transcript, got %+v", call.ID, result)
+		}
+		if !result.IsError || result.Message.Content != cancelledToolResult {
+			t.Fatalf("call %s never ran, so its recorded result must say so, got %+v", call.ID, result)
+		}
+	}
+	if got := unansweredToolCalls(steps.messages()); len(got) != 0 {
+		t.Fatalf("the recorded transcript must answer every tool call, got %v unanswered", got)
+	}
+	if got, want := strings.Join(eventTypes(events), ","), strings.Join([]string{
+		EventStepStart, EventToolCall, EventToolResult, EventToolCall, EventToolResult, EventError,
+	}, ","); got != want {
+		t.Fatalf("events mismatch:\ngot:  %s\nwant: %s", got, want)
+	}
+	if last := events[len(events)-1]; last.Error != context.Canceled.Error() {
+		t.Fatalf("the run must end with the cancellation itself, got %+v", last)
+	}
+}
+
 func messageText(messages []llm.Message) string {
 	parts := make([]string, len(messages))
 	for i, m := range messages {

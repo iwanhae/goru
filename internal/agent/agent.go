@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -260,13 +261,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 			return err
 		}
 
-		if res.CutOffset >= 0 && res.CutOffset <= len(rawMessages) {
-			nextRaw := make([]llm.Message, len(rawMessages)-res.CutOffset)
-			copy(nextRaw, rawMessages[res.CutOffset:])
-			rawMessages = nextRaw
-		} else {
-			rawMessages = nil
-		}
+		rawMessages = slices.Clone(rawMessages[res.FirstKeptIndex-baseIndex:])
 		baseIndex = res.FirstKeptIndex
 		prevCompaction = &CompactionState{
 			Summary:       res.Summary,
@@ -278,7 +273,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 
 		if req.OnCompaction != nil {
 			if err := req.OnCompaction(res); err != nil {
-				return fmt.Errorf("persist compaction: %w", err)
+				return err
 			}
 		}
 		resCopy := res

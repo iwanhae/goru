@@ -51,9 +51,9 @@ func (r *Runtime) CreateSession(ctx context.Context, model string) (SessionDetai
 	cfg, gen := r.config.CurrentWithGeneration()
 	modelKey := strings.TrimSpace(model)
 	if modelKey == "" {
-		options, _ := r.catalog.ListOptions(ctx, cfg, gen, false)
+		options, _ := r.catalog.listOptions(ctx, cfg, gen, false)
 		modelKey = defaultModelKey(cfg, options)
-	} else if _, err := r.catalog.Resolve(ctx, cfg, gen, modelKey); err != nil {
+	} else if _, err := r.catalog.resolve(ctx, cfg, gen, modelKey); err != nil {
 		return SessionDetail{}, err
 	}
 
@@ -111,7 +111,7 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 		modelKey := strings.TrimSpace(*patch.Model)
 		if modelKey != "" {
 			cfg, gen := r.config.CurrentWithGeneration()
-			if _, err := r.catalog.Resolve(ctx, cfg, gen, modelKey); err != nil {
+			if _, err := r.catalog.resolve(ctx, cfg, gen, modelKey); err != nil {
 				return SessionSummary{}, err
 			}
 		}

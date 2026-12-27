@@ -36,13 +36,43 @@ func holdUntilCanceled(h *harness, id, message string) (<-chan chatOutcome, <-ch
 	return startChat(h, id, message), started
 }
 
-func awaitSignal(t *testing.T, ch <-chan struct{}) {
+const awaitTimeout = 5 * time.Second
+
+func await[T any](t *testing.T, what string, ch <-chan T) T {
 	t.Helper()
 	select {
-	case <-ch:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the provider call to start")
+	case v := <-ch:
+		return v
+	case <-time.After(awaitTimeout):
+		t.Fatalf("timed out after %s waiting for %s", awaitTimeout, what)
+		var zero T
+		return zero
 	}
+}
+
+func awaitSignal(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	await(t, "the provider call to start", ch)
+}
+
+type releaseGate struct {
+	ch   chan struct{}
+	once sync.Once
+}
+
+func newReleaseGate(t *testing.T) *releaseGate {
+	t.Helper()
+	g := &releaseGate{ch: make(chan struct{})}
+	t.Cleanup(g.release)
+	return g
+}
+
+func (g *releaseGate) wait() {
+	<-g.ch
+}
+
+func (g *releaseGate) release() {
+	g.once.Do(func() { close(g.ch) })
 }
 
 func hasEventType(events []Event, typ string) bool {
@@ -185,6 +215,7 @@ func TestConcurrentChatAndCompactRejectedWhileRunning(t *testing.T) {
 	detail := h.createSession(t, "")
 
 	held, started := holdUntilCanceled(h, detail.ID, "turn in flight")
+	t.Cleanup(func() { _, _ = h.rt.CancelSession(detail.ID) })
 	awaitSignal(t, started)
 	h.providers["p"].setQueue(textReply("recovered", llm.Usage{TotalTokens: 5}))
 
@@ -199,7 +230,7 @@ func TestConcurrentChatAndCompactRejectedWhileRunning(t *testing.T) {
 	if err != nil || !cancelled {
 		t.Fatalf("expected cancelled=true while running, got %v err=%v", cancelled, err)
 	}
-	first := <-held
+	first := await(t, "the cancelled run to return", held)
 	if !errors.Is(first.err, context.Canceled) {
 		t.Fatalf("expected the cancelled run to return its error, got %v", first.err)
 	}
@@ -228,15 +259,16 @@ func TestDeleteWhileRunningCancelsAndRemovesSession(t *testing.T) {
 		return llm.ChatResponse{}, ctx.Err()
 	})
 	held := startChat(h, detail.ID, "delete while running")
+	t.Cleanup(func() { _, _ = h.rt.CancelSession(detail.ID) })
 	awaitSignal(t, started)
 
 	if err := h.rt.DeleteSession(detail.ID); err != nil {
 		t.Fatalf("delete running session: %v", err)
 	}
-	if err := <-transcriptOnCancel; !errors.Is(err, os.ErrNotExist) {
+	if err := await(t, "the running turn to observe its cancelled context", transcriptOnCancel); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the transcript must be gone before the run is cancelled, got %v", err)
 	}
-	first := <-held
+	first := await(t, "the deleted session's run to return", held)
 	if !errors.Is(first.err, context.Canceled) {
 		t.Fatalf("expected the deleted session's run to return its cancellation, got %v", first.err)
 	}
@@ -336,13 +368,14 @@ func lateStepRecords() []agent.MessageRecord {
 	}}
 }
 
-func blockModelDiscovery(p *scriptedProvider) (<-chan struct{}, chan<- struct{}) {
+func blockModelDiscovery(t *testing.T, p *scriptedProvider) (<-chan struct{}, *releaseGate) {
+	t.Helper()
 	entered := make(chan struct{})
-	release := make(chan struct{})
+	release := newReleaseGate(t)
 	var once sync.Once
 	p.setListHook(func(context.Context) ([]string, error) {
 		once.Do(func() { close(entered) })
-		<-release
+		release.wait()
 		return []string{"dynamic"}, nil
 	})
 	return entered, release
@@ -379,18 +412,18 @@ func sessionUnderCompaction(t *testing.T, h *harness) *session {
 	return sess
 }
 
-func TestCompactSessionReadsTheTranscriptOnlyUnderTheSessionLock(t *testing.T) {
+func TestCompactSessionDoesNotHoldTheSessionLockWhileSummarizing(t *testing.T) {
 	h, p := discoveringCompactionHarness(t)
-	entered, release := blockModelDiscovery(p)
+	entered, discovery := blockModelDiscovery(t, p)
 	summarizing := make(chan struct{})
-	resume := make(chan struct{})
+	resume := newReleaseGate(t)
 	var once sync.Once
 	p.setHandler(func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
 		if !isCompactionRequest(req) {
 			return llm.ChatResponse{}, errors.New("unexpected chat call")
 		}
 		once.Do(func() { close(summarizing) })
-		<-resume
+		resume.wait()
 		return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "SUMMARY"}}, nil
 	})
 
@@ -399,16 +432,16 @@ func TestCompactSessionReadsTheTranscriptOnlyUnderTheSessionLock(t *testing.T) {
 	sess := sessionUnderCompaction(t, h)
 	appended := make(chan error, 1)
 	go func() {
-		appended <- h.rt.appendStepMessages(discoveringSessionID, sess, lateStepRecords())
+		appended <- h.rt.appendStepMessages(sess, lateStepRecords())
 	}()
-	close(release)
+	discovery.release()
 	awaitSignal(t, summarizing)
-	if err := <-appended; err != nil {
+	if err := await(t, "the step append to finish while the compaction summarizes (is the session lock held across the provider call?)", appended); err != nil {
 		t.Fatalf("append step messages during the compaction: %v", err)
 	}
-	close(resume)
+	resume.release()
 
-	outcome := <-done
+	outcome := await(t, "the manual compaction to return", done)
 	if outcome.err != nil {
 		t.Fatalf("compact: %v", outcome.err)
 	}
@@ -425,22 +458,56 @@ func TestCompactSessionReadsTheTranscriptOnlyUnderTheSessionLock(t *testing.T) {
 func TestCompactSessionMeasuresTokensBeforeFromTheLockedSnapshot(t *testing.T) {
 	h, p := discoveringCompactionHarness(t)
 	p.setQueue()
-	entered, release := blockModelDiscovery(p)
+	entered, release := blockModelDiscovery(t, p)
 
 	done := startCompact(h, discoveringSessionID)
 	awaitSignal(t, entered)
 	sess := sessionUnderCompaction(t, h)
-	if err := h.rt.appendStepMessages(discoveringSessionID, sess, lateStepRecords()); err != nil {
+	if err := h.rt.appendStepMessages(sess, lateStepRecords()); err != nil {
 		t.Fatalf("append step messages while the compaction resolves its model: %v", err)
 	}
-	close(release)
+	release.release()
 
-	outcome := <-done
+	outcome := await(t, "the manual compaction to return", done)
 	if outcome.err != nil {
 		t.Fatalf("compact: %v", outcome.err)
 	}
 	if outcome.entry.TokensBefore != measuredUsage {
 		t.Fatalf("tokens_before must describe the transcript being compacted, got %d want %d", outcome.entry.TokensBefore, measuredUsage)
+	}
+}
+
+func TestChatReturnsTheCallersCancellationWhenModelResolutionFailsAfterIt(t *testing.T) {
+	p := &scriptedProvider{}
+	h := discoveringHarness(t, p, discoveringSessionID)
+	entered := make(chan struct{})
+	release := newReleaseGate(t)
+	var once sync.Once
+	p.setListHook(func(ctx context.Context) ([]string, error) {
+		once.Do(func() { close(entered) })
+		release.wait()
+		return nil, ctx.Err()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- h.rt.Chat(ctx, discoveringSessionID, "hello", func() {}, nil)
+	}()
+	awaitSignal(t, entered)
+	cancel()
+	release.release()
+
+	err := await(t, "the cancelled chat to return", done)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("a caller cancelled during model resolution must get context.Canceled, got %v", err)
+	}
+	if errors.Is(err, ErrInvalidModel) {
+		t.Fatalf("the discovery failure must not replace the caller's cancellation, got %v", err)
+	}
+	if p.requestCount() != 0 {
+		t.Fatalf("the model must not be called for a cancelled run, got %d requests", p.requestCount())
 	}
 }
 

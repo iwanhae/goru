@@ -47,12 +47,19 @@ func warnInsecureProvider(name, baseURL, apiKey string) {
 	if err != nil || u.Scheme != "http" || IsLoopbackHost(u.Hostname()) {
 		return
 	}
-	log.Printf("warning: provider %q sends its API key in cleartext to %s; use https or keep the endpoint on loopback", name, publicBaseURL(baseURL))
+	log.Printf("warning: provider %q sends its API key in cleartext to %s; use https or keep the endpoint on loopback", name, urlOrigin(u))
 }
 
 func publicBaseURL(baseURL string) string {
 	u, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || u.Host == "" {
+	if err != nil {
+		return ""
+	}
+	return urlOrigin(u)
+}
+
+func urlOrigin(u *url.URL) string {
+	if u.Host == "" {
 		return ""
 	}
 	return u.Scheme + "://" + u.Host
@@ -143,7 +150,7 @@ func (c *modelCatalog) discover(ctx context.Context, cfg store.Config, gen uint6
 	return fetched, nil
 }
 
-func (c *modelCatalog) ListOptions(ctx context.Context, cfg store.Config, gen uint64, forceRefresh bool) ([]ModelOption, []DiscoveryError) {
+func (c *modelCatalog) listOptions(ctx context.Context, cfg store.Config, gen uint64, forceRefresh bool) ([]ModelOption, []DiscoveryError) {
 	providers := c.snapshot(cfg, gen)
 
 	options := make([]ModelOption, 0, len(cfg.Models))
@@ -196,12 +203,12 @@ func (c *modelCatalog) ListOptions(ctx context.Context, cfg store.Config, gen ui
 	return options, discoveryErrors
 }
 
-func (c *modelCatalog) Resolve(ctx context.Context, cfg store.Config, gen uint64, requestedKey string) (resolvedModel, error) {
+func (c *modelCatalog) resolve(ctx context.Context, cfg store.Config, gen uint64, requestedKey string) (resolvedModel, error) {
 	providers := c.snapshot(cfg, gen)
 
 	key := strings.TrimSpace(requestedKey)
 	if key == "" {
-		options, _ := c.ListOptions(ctx, cfg, gen, false)
+		options, _ := c.listOptions(ctx, cfg, gen, false)
 		key = defaultModelKey(cfg, options)
 	}
 	if key == "" {

@@ -19,8 +19,6 @@ import (
 )
 
 const (
-	defaultBashTimeoutSec  = 120
-	maxBashTimeoutSec      = 600
 	bashKillGrace          = 2 * time.Second
 	bashTailCapBytes       = defaultMaxBytes * 2
 	bashFlushInterval      = 100 * time.Millisecond
@@ -52,29 +50,30 @@ func createSpillFile(dir string) (spillWriter, error) {
 	return os.CreateTemp(dir, spillFilePattern)
 }
 
-func NewBashToolWithOptions(opts BashOptions) Tool {
+func NewBashToolWithOptions(opts BashOptions) (Tool, error) {
+	if opts.DefaultTimeoutSec == nil {
+		return nil, fmt.Errorf("bash tool: default_timeout_sec getter is required")
+	}
+	if opts.MaxTimeoutSec == nil {
+		return nil, fmt.Errorf("bash tool: max_timeout_sec getter is required")
+	}
+	if defaultTimeoutSec := opts.DefaultTimeoutSec(); defaultTimeoutSec <= 0 {
+		return nil, fmt.Errorf("bash tool: default_timeout_sec must be positive, got %d", defaultTimeoutSec)
+	}
+	if maxTimeoutSec := opts.MaxTimeoutSec(); maxTimeoutSec <= 0 {
+		return nil, fmt.Errorf("bash tool: max_timeout_sec must be positive, got %d", maxTimeoutSec)
+	}
 	return &bashTool{
 		workdir:           opts.Workdir,
 		spillDir:          opts.SpillDir,
 		defaultTimeoutSec: opts.DefaultTimeoutSec,
 		maxTimeoutSec:     opts.MaxTimeoutSec,
 		newSpillFile:      createSpillFile,
-	}
+	}, nil
 }
 
 func (t *bashTool) timeouts() (defaultTimeoutSec, maxTimeoutSec int) {
-	defaultTimeoutSec, maxTimeoutSec = defaultBashTimeoutSec, maxBashTimeoutSec
-	if t.defaultTimeoutSec != nil {
-		if v := t.defaultTimeoutSec(); v > 0 {
-			defaultTimeoutSec = v
-		}
-	}
-	if t.maxTimeoutSec != nil {
-		if v := t.maxTimeoutSec(); v > 0 {
-			maxTimeoutSec = v
-		}
-	}
-	return defaultTimeoutSec, maxTimeoutSec
+	return t.defaultTimeoutSec(), t.maxTimeoutSec()
 }
 
 func (t *bashTool) Spec() llm.ToolSpec {
@@ -167,7 +166,7 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Unlock()
 
 	if chunk != "" {
-		EmitOutput(b.ctx, chunk)
+		emitOutput(b.ctx, chunk)
 	}
 	return len(p), nil
 }
@@ -226,16 +225,16 @@ func (b *syncBuffer) drainPendingLocked(force bool) string {
 	return chunk
 }
 
-func (b *syncBuffer) Flush(force bool) {
+func (b *syncBuffer) flush(force bool) {
 	b.mu.Lock()
 	chunk := b.drainPendingLocked(force)
 	b.mu.Unlock()
 	if chunk != "" {
-		EmitOutput(b.ctx, chunk)
+		emitOutput(b.ctx, chunk)
 	}
 }
 
-func (b *syncBuffer) Close() (string, error) {
+func (b *syncBuffer) close() (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.spillFile != nil {
@@ -248,13 +247,13 @@ func (b *syncBuffer) Close() (string, error) {
 	return b.spillPath, b.spillErr
 }
 
-func (b *syncBuffer) TailString() string {
+func (b *syncBuffer) tailString() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return string(b.tail)
 }
 
-func (b *syncBuffer) TotalLines() int {
+func (b *syncBuffer) totalLines() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.totalBytes == 0 {
@@ -327,7 +326,7 @@ loop:
 		case waitErr = <-done:
 			break loop
 		case <-ticker.C:
-			buf.Flush(false)
+			buf.flush(false)
 		case <-cmdCtx.Done():
 			killed = true
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
@@ -340,12 +339,12 @@ loop:
 			break loop
 		}
 	}
-	buf.Flush(true)
-	spillPath, spillErr := buf.Close()
+	buf.flush(true)
+	spillPath, spillErr := buf.close()
 
-	tailOut := buf.TailString()
+	tailOut := buf.tailString()
 	out, truncated, kept, tailLines := truncateTail(tailOut, defaultMaxLines, defaultMaxBytes)
-	totalLines := buf.TotalLines()
+	totalLines := buf.totalLines()
 	if totalLines < tailLines {
 		totalLines = tailLines
 	}

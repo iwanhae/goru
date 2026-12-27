@@ -72,11 +72,11 @@ func New(cfg Config) (*Runtime, error) {
 
 func (r *Runtime) Config(ctx context.Context, forceRefresh bool) (ConfigSnapshot, error) {
 	cfg, gen := r.config.CurrentWithGeneration()
-	models, discoveryErrors := r.catalog.ListOptions(ctx, cfg, gen, forceRefresh)
+	models, discoveryErrors := r.catalog.listOptions(ctx, cfg, gen, forceRefresh)
 	defaultModel := defaultModelKey(cfg, models)
 	baseURL := ""
 	if defaultModel != "" {
-		rm, err := r.catalog.Resolve(ctx, cfg, gen, defaultModel)
+		rm, err := r.catalog.resolve(ctx, cfg, gen, defaultModel)
 		if err != nil {
 			return ConfigSnapshot{}, fmt.Errorf("default model: %w", err)
 		}

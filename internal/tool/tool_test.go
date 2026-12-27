@@ -126,7 +126,7 @@ func TestWriteAndEditTools(t *testing.T) {
 
 func TestBashTool(t *testing.T) {
 	dir := t.TempDir()
-	bt := NewBashToolWithOptions(BashOptions{Workdir: dir})
+	bt := newBashTool(t, bashOptions(dir, ""))
 
 	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"echo out; echo err >&2"}`))
 	if res.IsError {
@@ -191,7 +191,7 @@ func TestRGTool(t *testing.T) {
 
 func TestBashLiveOutputStreaming(t *testing.T) {
 	dir := t.TempDir()
-	bt := NewBashToolWithOptions(BashOptions{Workdir: dir})
+	bt := newBashTool(t, bashOptions(dir, ""))
 
 	var mu sync.Mutex
 	var firstChunkAt time.Time
@@ -231,7 +231,7 @@ func TestBashLiveOutputStreaming(t *testing.T) {
 
 func TestBashSpillToTempFile(t *testing.T) {
 	dir := t.TempDir()
-	bt := NewBashToolWithOptions(BashOptions{Workdir: dir})
+	bt := newBashTool(t, bashOptions(dir, ""))
 
 	cmd := `awk 'BEGIN{for(i=1;i<=2500;i++) printf "line-%04d-0123456789abcdef0123456789\n", i}'`
 	raw, _ := json.Marshal(map[string]any{"command": cmd})
@@ -264,7 +264,7 @@ func TestBashSpillToTempFile(t *testing.T) {
 
 func TestBashUnlimitedTimeoutZero(t *testing.T) {
 	dir := t.TempDir()
-	bt := NewBashToolWithOptions(BashOptions{Workdir: dir})
+	bt := newBashTool(t, bashOptions(dir, ""))
 
 	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"echo zero-ok","timeout":0}`))
 	if res.IsError || !strings.Contains(res.Output, "zero-ok") {
@@ -304,10 +304,7 @@ func TestRGToolLongLineTruncation(t *testing.T) {
 func TestBashSpillToCustomDir(t *testing.T) {
 	dir := t.TempDir()
 	spillDir := t.TempDir()
-	bt := NewBashToolWithOptions(BashOptions{
-		Workdir:  dir,
-		SpillDir: spillDir,
-	})
+	bt := newBashTool(t, bashOptions(dir, spillDir))
 
 	cmd := `awk 'BEGIN{for(i=1;i<=2500;i++) printf "line-%04d-0123456789abcdef0123456789\n", i}'`
 	raw, _ := json.Marshal(map[string]any{"command": cmd})
@@ -336,7 +333,7 @@ func TestBashSpillToCustomDir(t *testing.T) {
 }
 
 func TestBashReturnsWhenBackgroundChildKeepsThePipeOpen(t *testing.T) {
-	bt := NewBashToolWithOptions(BashOptions{Workdir: t.TempDir()})
+	bt := newBashTool(t, bashOptions(t.TempDir(), ""))
 	start := time.Now()
 	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"sleep 3 & echo started"}`))
 	if elapsed := time.Since(start); elapsed > 2900*time.Millisecond {
@@ -348,7 +345,7 @@ func TestBashReturnsWhenBackgroundChildKeepsThePipeOpen(t *testing.T) {
 }
 
 func TestBashReturnsWhenChildEscapesTheProcessGroup(t *testing.T) {
-	bt := NewBashToolWithOptions(BashOptions{Workdir: t.TempDir()})
+	bt := newBashTool(t, bashOptions(t.TempDir(), ""))
 	start := time.Now()
 	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"setsid sh -c 'sleep 8' & echo spawned","timeout":1}`))
 	if elapsed := time.Since(start); elapsed > 5*time.Second {

@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,33 @@ const (
 )
 
 var rgOutputLimitNote = fmt.Sprintf("\n[rg output exceeded the %d MiB capture limit and was stopped; narrow the search with a path or glob]", maxRGOutputBytes>>20)
+
+type limitedBuffer struct {
+	buf     bytes.Buffer
+	limit   int64
+	exceeds bool
+	onLimit func()
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.exceeds {
+		return len(p), nil
+	}
+	remaining := b.limit - int64(b.buf.Len())
+	if int64(len(p)) > remaining {
+		_, _ = b.buf.Write(p[:remaining])
+		b.exceeds = true
+		if b.onLimit != nil {
+			b.onLimit()
+		}
+		return len(p), nil
+	}
+	return b.buf.Write(p)
+}
+
+func (b *limitedBuffer) String() string {
+	return b.buf.String()
+}
 
 type rgTool struct {
 	workdir string

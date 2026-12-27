@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -15,6 +15,9 @@ import (
 const (
 	defaultHeaderTimeout    = 5 * time.Minute
 	defaultChunkIdleTimeout = 5 * time.Minute
+	maxChatErrorBodyBytes   = 10 << 20
+	maxModelsErrorBodyBytes = 1 << 20
+	maxErrorSnippetBytes    = 512
 )
 
 type OpenAIConfig struct {
@@ -222,15 +225,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
-		if readErr != nil {
-			return ChatResponse{}, fmt.Errorf("openai provider: HTTP %d (read body failed: %w)", resp.StatusCode, p.redactErr(readErr))
-		}
-		snippet := p.redact(strings.TrimSpace(string(respBody)))
-		if len(snippet) > 512 {
-			snippet = snippet[:512] + "..."
-		}
-		return ChatResponse{}, fmt.Errorf("openai provider: HTTP %d: %s", resp.StatusCode, snippet)
+		return ChatResponse{}, p.statusError(resp, "openai provider: HTTP", maxChatErrorBodyBytes)
 	}
 
 	ct := strings.ToLower(p.redact(resp.Header.Get("Content-Type")))
@@ -239,6 +234,18 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 	}
 
 	return p.decodeSSEResponse(ctx, resp.Body, ct, onDelta)
+}
+
+func (p *OpenAIProvider) statusError(resp *http.Response, prefix string, bodyLimit int64) error {
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, bodyLimit))
+	if readErr != nil {
+		return fmt.Errorf("%s %d (read body failed: %w)", prefix, resp.StatusCode, p.redactErr(readErr))
+	}
+	snippet := p.redact(strings.TrimSpace(string(respBody)))
+	if len(snippet) > maxErrorSnippetBytes {
+		snippet = snippet[:maxErrorSnippetBytes] + "..."
+	}
+	return fmt.Errorf("%s %d: %s", prefix, resp.StatusCode, snippet)
 }
 
 func (p *OpenAIProvider) decodeJSONResponse(r io.Reader, onDelta func(StreamDelta)) (ChatResponse, error) {
@@ -330,15 +337,7 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		if readErr != nil {
-			return nil, fmt.Errorf("openai provider: list models HTTP %d (read body failed: %w)", resp.StatusCode, p.redactErr(readErr))
-		}
-		snippet := p.redact(strings.TrimSpace(string(respBody)))
-		if len(snippet) > 512 {
-			snippet = snippet[:512] + "..."
-		}
-		return nil, fmt.Errorf("openai provider: list models HTTP %d: %s", resp.StatusCode, snippet)
+		return nil, p.statusError(resp, "openai provider: list models HTTP", maxModelsErrorBodyBytes)
 	}
 
 	var parsed openAIModelsResponse
@@ -359,6 +358,6 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
 		seen[id] = struct{}{}
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids, nil
 }

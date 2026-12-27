@@ -10,7 +10,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -419,13 +418,6 @@ func (s *Store) ListSessions() ([]SessionMeta, error) {
 		}
 		out = append(out, ss.Meta)
 	}
-
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
-			return out[i].CreatedAt.After(out[j].CreatedAt)
-		}
-		return out[i].UpdatedAt.After(out[j].UpdatedAt)
-	})
 	return out, nil
 }
 

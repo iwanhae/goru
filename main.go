@@ -63,7 +63,10 @@ func run() error {
 		log.Printf("warning: failed to prune bash spill logs: %v", err)
 	}
 
-	registry := buildRegistry(absWorkdir, st, cfgMgr)
+	registry, err := buildRegistry(absWorkdir, st, cfgMgr)
+	if err != nil {
+		return err
+	}
 	ag, err := agent.New(agent.Config{
 		Registry: registry,
 		Workdir:  absWorkdir,
@@ -145,20 +148,24 @@ func run() error {
 	return nil
 }
 
-func buildRegistry(workdir string, st *store.Store, cfgMgr *store.ConfigManager) *tool.Registry {
+func buildRegistry(workdir string, st *store.Store, cfgMgr *store.ConfigManager) (*tool.Registry, error) {
+	bash, err := tool.NewBashToolWithOptions(tool.BashOptions{
+		Workdir:           workdir,
+		SpillDir:          st.BashSpillDir(),
+		DefaultTimeoutSec: func() int { return cfgMgr.Current().Tools.Bash.DefaultTimeoutSec },
+		MaxTimeoutSec:     func() int { return cfgMgr.Current().Tools.Bash.MaxTimeoutSec },
+	})
+	if err != nil {
+		return nil, err
+	}
 	registry := tool.NewRegistry(
 		tool.NewReadTool(workdir),
 		tool.NewWriteTool(workdir),
 		tool.NewEditTool(workdir),
-		tool.NewBashToolWithOptions(tool.BashOptions{
-			Workdir:           workdir,
-			SpillDir:          st.BashSpillDir(),
-			DefaultTimeoutSec: func() int { return cfgMgr.Current().Tools.Bash.DefaultTimeoutSec },
-			MaxTimeoutSec:     func() int { return cfgMgr.Current().Tools.Bash.MaxTimeoutSec },
-		}),
+		bash,
 	)
 	if rgPath, err := exec.LookPath("rg"); err == nil {
 		registry.Register(tool.NewRGTool(workdir, rgPath))
 	}
-	return registry
+	return registry, nil
 }

@@ -75,12 +75,13 @@ func TestChatCancelMidStepKeepsEveryToolCallAnswered(t *testing.T) {
 	detail := h.createSession(t, "local")
 
 	held := startChat(h, detail.ID, "run two tools")
+	t.Cleanup(func() { _, _ = h.rt.CancelSession(detail.ID) })
 	awaitSignal(t, block.started)
 	cancelled, err := h.rt.CancelSession(detail.ID)
 	if err != nil || !cancelled {
 		t.Fatalf("expected cancelled=true during the tool step, got %v err=%v", cancelled, err)
 	}
-	first := <-held
+	first := await(t, "the cancelled run to return", held)
 	if !errors.Is(first.err, context.Canceled) {
 		t.Fatalf("expected the cancelled run to return its cancellation, got %v", first.err)
 	}
