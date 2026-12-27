@@ -24,12 +24,12 @@ e2e/                     # Opaque-box end-to-end suite (go test -tags=e2e ./e2e/
 web/src/
   api/client.ts          # The only module that calls fetch
   state/                 # Pure TypeScript: types, timeline reducer (node --test), errors.ts, workspace.ts, storage access
-  hooks/                 # useTheme, useWorkspace, useChatStream
+  hooks/                 # useTheme, useWorkspace, useChatStream, useSessionList, useSessionModel
   components/            # React components (at most 12 props each) plus component-only hooks (usePopoverDismiss, useTicker, useCopyFeedback)
   styles/                # Design tokens plus one stylesheet per UI surface
 ```
 
-Dependencies point strictly downward: on the backend `main.go` is the composition root that wires every layer, `server -> runtime -> {agent, store, llm, tool}`, with `agent -> {llm, tool}` and `store`/`tool` importing only `llm`; on the frontend `state <- api/client.ts <- hooks <- App.tsx` plus `state <- components <- App.tsx` (hooks and components are siblings, so hooks used only by components live in `components/`). `tools/gorulint` fails `make lint` on any violation; see `ARCHITECTURE.md` for the layer rules and the full list of quality gates.
+Dependencies point strictly downward on both the backend and the frontend, and `tools/gorulint` plus the ESLint rule pack fail `make lint` on any violation; the layer rules, the data flow, and the full quality-gate table live in `ARCHITECTURE.md`.
 
 ## Built-in Tools
 
@@ -39,7 +39,7 @@ Dependencies point strictly downward: on the backend `main.go` is the compositio
 - `bash` — Execute commands via `sh -c` (process group isolation, process-tree termination on timeout/cancel, real-time output streaming, tail truncation, spill logs in `$HOME/.goru/tmp/bash`). If background children keep the output pipes open after the command exits, goru waits two seconds, returns the output with a note, and leaves those processes running; they are only killed on a timeout or cancel
 - `rg` — Automatically exposed if `rg` (ripgrep) is present on `PATH` at server startup; returns at most `limit` lines (default 100, max 1000) and stops capturing after 8 MiB or 30 seconds
 
-All tools enforce a `2000 lines / 50 KiB` output cap, `read` and `edit` refuse files above 32 MiB (and anything that is not a regular file), and none of them restricts which paths may be touched. The `bash` tool inherits the server's environment, including every `$ENV_VAR` referenced from `config.json`.
+Tool output is capped at `2000 lines / 50 KiB`; `read` and `edit` refuse files above 32 MiB, `edit` rewrites only regular files, `read` loads only regular files or lists a directory, and none of the tools restricts which paths may be touched. The `bash` tool inherits the server's environment, including every `$ENV_VAR` referenced from `config.json`.
 
 ## Build and Run
 
@@ -74,7 +74,7 @@ make dist-check                  # fail when internal/server/web/dist is stale o
 go test -tags=e2e ./e2e/...      # end-to-end suite against the compiled binary
 ```
 
-`make lint` requires `golangci-lint` v2 on `PATH` (`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`); the end-to-end suite additionally needs `rg`, `gofmt`, `golangci-lint`, and `web/node_modules`, and skips the first-run default-address test when port 8080 is busy. The web toolchain needs Node.js 22.18 or newer because unit tests and TypeScript stripping run directly on Node.
+`make lint` fails closed when `golangci-lint` or `gofmt` is not on `PATH` (it needs `golangci-lint` v2; install it with `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`); `make dist-check` lists untracked output before failing; and `make test` must run as an unprivileged user: root bypasses file permissions, so the tests that force a write failure through them skip with an explicit message. The end-to-end suite additionally needs `rg`, `gofmt`, `golangci-lint`, and `web/node_modules`, and skips the first-run default-address test when port 8080 is busy. The web toolchain needs Node.js 22.18 or newer because unit tests and TypeScript stripping run directly on Node.
 
 ## `$HOME/.goru` Directory Layout
 
@@ -85,13 +85,13 @@ $HOME/.goru/                     # Overridable via GORU_HOME (0700)
 ├── SYSTEM.md                    # Optional base system prompt override
 ├── APPEND_SYSTEM.md             # Optional addendum appended to the system prompt
 ├── sessions/
-│   └── <session-id>.jsonl       # Append-only per-session JSONL (meta, messages, compactions)
+│   └── <session-id>.jsonl       # Append-only per-session JSONL; record types are described in ARCHITECTURE.md
 └── tmp/
     └── bash/
         └── goru-bash-*.log      # Large bash output spill files (pruned after tools.bash.spill_retention_days)
 ```
 
-Session files are written one record per line. A record cut short by a crash is dropped when the next record is appended, and loading stops at the first line that still cannot be parsed (a warning is logged; later records are ignored). The web UI stores the last session id, theme, and sidebar width under the `goru.lastSessionId`, `goru.theme`, and `goru.sidebarWidth` localStorage keys and mirrors the active session in the `#session=<id>` URL fragment.
+Session files are written one record per line; how a record torn by a crash is repaired on append and on load is described in `ARCHITECTURE.md`. The web UI stores the last session id, theme, and sidebar width under the `goru.lastSessionId`, `goru.theme`, and `goru.sidebarWidth` localStorage keys and mirrors the active session in the `#session=<id>` URL fragment.
 
 ## System Prompt & Instruction Discovery
 
@@ -178,17 +178,17 @@ On first run, `config.json` is generated with the following defaults:
 - `api_key` supports literal strings or `"$ENV_VAR"` / `"${ENV_VAR}"` environment variable references; a variable that is not set resolves to an empty key. goru never emits the key itself in API responses or logs, but model output, tool output, and the agent's environment are returned and stored verbatim, so a provider that echoes the key back, or a `bash` call such as `env`, exposes it in the session transcript.
 - Providers with `auto_discover: true` query OpenAI-standard `GET {base_url}/models` and merge discovered models under `<provider>/<model_id>` keys. Discovery results are cached for 30 seconds (`GET /api/config?refresh=1` bypasses the cache); when a provider's `/models` call fails, its models are simply omitted, the failure is logged, and `GET /api/config` reports it under `discovery_errors` so the model picker can show the reason.
 - Models without an explicit `context_window` default to `128000` tokens; the context meter in the composer toolbar shows a warning triangle while the default is active and lets users set `context_window` directly.
-- `agent.max_steps` caps the steps per turn (`0` = unlimited). On the last allowed step tools are disabled and the model is asked to summarize, so the stream still ends with `done`.
-- `agent.compaction.reserve_tokens` is the headroom kept free: auto compaction runs before a step once the estimated context exceeds `context_window - reserve_tokens`. `agent.compaction.keep_recent_tokens` is the minimum tail kept verbatim, and `agent.compaction.enabled` (`true` by default) turns auto compaction off entirely.
-- `tools.bash.default_timeout_sec` / `max_timeout_sec` bound the `timeout` argument of the `bash` tool, and `tools.bash.spill_retention_days` is how long large-output spill logs are kept.
+- `agent.max_steps` caps the steps per turn (`0` = unlimited). On the last allowed step tools are disabled and, with `max_steps` > 1, the model is asked to summarize, so the stream still ends with `done`.
+- `agent.compaction.reserve_tokens` is the headroom kept free: auto compaction runs before a step once the estimated context exceeds `context_window - reserve_tokens`. `agent.compaction.keep_recent_tokens` is the minimum tail kept verbatim, and `agent.compaction.enabled` (`true` by default) turns off both automatic triggers, the pre-step check and overflow recovery; manual `/compact` still works, and an oversized context then fails the turn with an `error` event.
+- `tools.bash.default_timeout_sec` / `max_timeout_sec` bound the `timeout` argument of the `bash` tool. Both must be positive: a missing or non-positive value in `config.json` receives the defaults shown above, and the `bash` tool validates them once at startup, so goru refuses to start instead of substituting a built-in timeout of its own. `tools.bash.spill_retention_days` is how long large-output spill logs are kept.
 - `provider.header_timeout_sec` and `provider.chunk_idle_timeout_sec` (both default to 300 seconds) bound how long goru waits for the provider's response headers and for the next streaming chunk. Model discovery calls time out after 3 seconds and are retried on the next request.
 - `agent.compaction.model` optionally overrides the model used for summarization (defaults to the active session model). An invalid value makes `config.json` invalid, so goru refuses to start (or keeps the previous config on hot reload) instead of silently falling back; a failed summarization call fails the turn with an `error` event instead of continuing with an oversized context.
-- `provider.base_url` must be a bare `http` or `https` URL without `user:password@`, query string, or fragment; such values are rejected with an explicit config error because `/chat/completions` and `/models` are appended to the path. Credentials belong in `api_key`. goru logs a warning when an `api_key` is sent over plain `http` to a non-loopback host.
+- `provider.base_url` must be a bare `http` or `https` URL without `user:password@`, query string, or fragment; such values are rejected with an explicit config error (the rationale is in `ARCHITECTURE.md`, "Security posture"). goru logs a warning when an `api_key` is sent over plain `http` to a non-loopback host.
 - Edits to `config.json` are hot-reloaded without restarting the server (only `server.addr` requires a restart). If parsing or validation fails, a warning is logged and the previous valid configuration is retained.
 
 ## HTTP / SSE Endpoints
 
-All endpoints are JSON. Request bodies are capped at 1 MiB (`413`), trailing data after the JSON value is rejected (`400`), and the `Content-Type` header is ignored. Errors are `text/plain` with a human-readable reason. goru performs no security-related validation at the HTTP level: it has no CORS, `Origin`, `Host`, or fetch-site checks and sets no security headers of its own, so it must run on a trusted network.
+All endpoints are JSON. Request bodies are capped at 1 MiB (`413`), trailing data after the JSON value is rejected (`400`), and the `Content-Type` header is ignored. A request body must arrive within 30 seconds of the request headers: a body that stalls past that is rejected (`400`, or `413` when it exceeds the cap) and the connection is closed. Errors are `text/plain` with a human-readable reason. goru deliberately performs no HTTP-level security validation or header hardening; see `ARCHITECTURE.md` ("Security posture").
 
 | Status | Meaning |
 |---|---|
@@ -209,7 +209,7 @@ All endpoints are JSON. Request bodies are capped at 1 MiB (`413`), trailing dat
 - `GET /api/sessions/{id}` — Retrieve session metadata, message history, compaction checkpoints, and active `context_window`
 - `PATCH /api/sessions/{id}` — Update session `title` or `model`
 - `DELETE /api/sessions/{id}` — Delete a session from disk, then drop it from the list and cancel its run; a failed deletion returns `500` and leaves the session listed and its running turn untouched
-- `POST /api/sessions/{id}/chat` — SSE (`text/event-stream`) chat streaming; the user message is persisted before the stream opens, so persistence failures surface as a plain `500`
+- `POST /api/sessions/{id}/chat` — SSE (`text/event-stream`) chat streaming; a persistence failure surfaces as a plain `500`, never as a mid-stream event
 - `POST /api/sessions/{id}/compact` — Manually compact a session (optional `{"instructions": "..."}`); a manual compaction never splits a turn: once the transcript exceeds `keep_recent_tokens` the most recent turn is kept verbatim, a shorter session is summarized in full
 - `POST /api/sessions/{id}/cancel` — Cancel the running agent loop and child commands; `cancelled` is `false` when nothing was running. A cancelled turn ends with a terminal `error` event whose text contains `context canceled`; the web UI treats that as a stop and shows no error
 
@@ -229,10 +229,10 @@ Each event is one `data: <JSON>\n\n` frame with a `type`:
 | `done` | — | Terminal: the turn completed |
 | `error` | `error` | Terminal: the provider, compaction, or persistence failed, the same tool call was repeated 5 times in a row, or the run was cancelled |
 
-Optional fields (`is_error`, `duration_ms`, `usage`, `max_steps`, ...) are omitted when zero or false. Tool failures are not terminal: they arrive as `tool_result` with `is_error: true` and the loop continues. Every stream ends with exactly one terminal event (`done` or `error`), and every `compaction_start` is followed by `compaction_end` or a terminal `error`.
+Optional fields (`is_error`, `duration_ms`, `usage`, `max_steps`, ...) are omitted when zero or false. Tool failures are not terminal: they arrive as `tool_result` with `is_error: true` and the loop continues. A tool call that never ran because the turn was cancelled or stopped first also arrives as `tool_result` with `is_error: true` (`[cancelled before it ran]`, or `[not run: …]` when the loop stopped for another reason). Every stream ends with exactly one terminal event (`done` or `error`), and every `compaction_start` is followed by `compaction_end` or a terminal `error`.
 
 ### Using the web UI
 
 - Type a message and press Enter (Shift+Enter for a newline); Esc stops the running turn, Ctrl+O expands or collapses all tool cards, Ctrl+B toggles the session sidebar.
 - `/compact` or `/compact <instructions>` in the composer triggers a manual compaction, as does the "Compact context" button in the context meter.
-- A new session is titled from its first message (whitespace collapsed, at most 60 characters); rename or delete it from the sidebar.
+- A new session is titled from its first message (whitespace collapsed; when longer than 60 characters, the first 60 plus `...`); rename or delete it from the sidebar.
