@@ -98,6 +98,16 @@ export function useChatStream() {
     [settle],
   );
 
+  const finishStream = useCallback(
+    async (ctx: SendChatContext) => {
+      activeStreamRef.current = null;
+      finalize();
+      setStreaming(false);
+      await ctx.onComplete();
+    },
+    [finalize, setStreaming],
+  );
+
   const compact = useCallback(
     async (instructions: string | undefined, ctx: SendChatContext) => {
       if (!ctx.sessionId || streamingRef.current) return;
@@ -115,13 +125,10 @@ export function useChatStream() {
       } catch (err) {
         failStream(stream, errorMessage(err));
       } finally {
-        activeStreamRef.current = null;
-        finalize();
-        setStreaming(false);
-        await ctx.onComplete();
+        await finishStream(ctx);
       }
     },
-    [failStream, finalize, setStreaming, update],
+    [failStream, finishStream, setStreaming, update],
   );
 
   const send = useCallback(
@@ -182,13 +189,10 @@ export function useChatStream() {
       } catch (err) {
         failStream(stream, errorMessage(err));
       } finally {
-        activeStreamRef.current = null;
-        finalize();
-        setStreaming(false);
-        await ctx.onComplete();
+        await finishStream(ctx);
       }
     },
-    [commit, compact, failStream, finalize, reportError, setStreaming, update],
+    [commit, compact, failStream, finishStream, reportError, setStreaming, update],
   );
 
   const cancel = useCallback(

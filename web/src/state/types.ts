@@ -15,7 +15,6 @@ export interface DiscoveryError {
 
 export interface Config {
   default_model: string;
-  base_url: string;
   workdir: string;
   home_dir?: string;
   tools: string[];

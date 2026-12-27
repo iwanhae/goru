@@ -23,7 +23,6 @@ type FetchStub = (url: string, init?: RequestInit) => Response | Promise<Respons
 
 const CONFIG: Config = {
   default_model: 'fast',
-  base_url: 'http://127.0.0.1:9000/v1',
   workdir: '/tmp',
   tools: ['read'],
   max_steps: 12,

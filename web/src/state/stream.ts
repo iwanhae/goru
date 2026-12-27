@@ -13,7 +13,7 @@ export interface StreamSettlement {
   cancel: CancelRecord;
 }
 
-export interface CancelSettlement extends StreamSettlement {
+interface CancelSettlement extends StreamSettlement {
   abort: boolean;
 }
 

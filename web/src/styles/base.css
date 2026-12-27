@@ -147,8 +147,17 @@ button:disabled {
   transition: background-color 150ms ease;
 }
 
+.row-btn:focus-visible {
+  outline: 2px solid var(--input-border-focus);
+  outline-offset: -2px;
+}
+
 .row-btn:hover:where(:not(:disabled)) {
   background: var(--surface-l1-hover);
+}
+
+.row-btn:active:where(:not(:disabled)) {
+  background: var(--surface-l2-active);
 }
 
 .tag {

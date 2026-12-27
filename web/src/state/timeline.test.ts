@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  INTERRUPTED_TOOL_NOTE,
-  LIVE_OUTPUT_TAIL_CHARS,
-  appendCompactionEntry,
   appendErrorMessage,
   appendUserMessage,
   applyManualCompaction,
@@ -25,7 +22,6 @@ import {
   type StreamKind,
 } from './stream.ts';
 import {
-  TOOL_NEVER_RAN_NOTE,
   compactionEntryToItem,
   extractLatestUsageTokens,
   messagesToTimeline,
@@ -39,6 +35,10 @@ import type {
   TimelineItem,
   TimelineState,
 } from './types.ts';
+
+const INTERRUPTED_TOOL_NOTE = '[Stream ended before the tool reported a result]';
+const TOOL_NEVER_RAN_NOTE = '[Interrupted before the tool ran]';
+const LIVE_OUTPUT_TAIL_CHARS = 50 * 1024;
 
 const thinkingBlocks = (items: TimelineItem[]): ClosedThinkingItem[] =>
   items.flatMap((item) => (item.kind === 'thinking' && !item.active ? [item] : []));
@@ -72,7 +72,7 @@ test('createInitialTimelineState and append helpers maintain immutability and mo
     read_files: ['a.ts'],
     modified_files: ['b.ts'],
   };
-  const s2 = appendCompactionEntry(s1, entry);
+  const s2 = applyManualCompaction(s1, entry);
   assert.equal(s2.items.length, 2);
   assert.deepEqual(s2.items[1], {
     id: 'cmp-c1-2',
@@ -443,7 +443,18 @@ test('compaction_start, compaction_end, error, and done events update timeline a
     { now: 200 },
   ).state;
   assert.equal(state.items.length, 2);
-  assert.equal(state.items[1].kind, 'compaction');
+  assert.deepEqual(state.items.slice(1), [
+    {
+      id: 'cmp-cmp1-2',
+      kind: 'compaction',
+      trigger: 'auto',
+      tokensBefore: 100000,
+      summary: 'compacted summary',
+      readFiles: undefined,
+      modifiedFiles: undefined,
+    },
+  ]);
+  assert.equal(state.nextSeq, 3);
   assert.deepEqual(state.runStatus, {
     step: 1,
     maxSteps: 10,
@@ -762,7 +773,6 @@ test('a restored tool call that never received a result is an error, while answe
       ['tc-never-ran', 'error', TOOL_NEVER_RAN_NOTE, undefined],
     ],
   );
-  assert.equal(TOOL_NEVER_RAN_NOTE, '[Interrupted before the tool ran]');
 
   const completed: StoredMessage[] = [
     ...messages,
@@ -825,7 +835,21 @@ test('a legacy step recorded with empty call ids pairs each call with the result
     items.map((item) => item.kind),
     ['user', 'assistant', 'tool', 'tool', 'tool', 'user', 'assistant', 'tool'],
   );
+});
 
+test('an id-less call adopts the id of the result at its position only while no other call of the step holds it', () => {
+  const step = (ids: string[], results: Array<[string, string]>): StoredMessage[] => [
+    {
+      role: 'assistant',
+      tool_calls: ids.map((id) => ({ id, name: 'read', arguments: '{}' })),
+    },
+    ...results.map(([tool_call_id, content]) => ({
+      role: 'tool' as const,
+      tool_call_id,
+      tool_name: 'read',
+      content,
+    })),
+  ];
   const shifted: StoredMessage[] = [
     {
       role: 'assistant',
@@ -837,16 +861,43 @@ test('a legacy step recorded with empty call ids pairs each call with the result
     { role: 'tool', tool_call_id: '', tool_name: 'bash', content: 'id-less result', ts: stamp(30) },
     { role: 'tool', tool_call_id: 'call_2_2', tool_name: 'read', content: 'paired by position', ts: stamp(31) },
   ];
-  const shiftedTools = messagesToTimeline(shifted).flatMap((item) => (item.kind === 'tool' ? [item] : []));
-  assert.deepEqual(
-    shiftedTools.map((tool) => [tool.toolCallId, tool.toolName, tool.status, tool.output]),
+  const restored = (messages: StoredMessage[]) =>
+    messagesToTimeline(messages)
+      .flatMap((item) => (item.kind === 'tool' ? [item] : []))
+      .map((tool) => [tool.toolCallId, tool.toolName, tool.status, tool.output]);
+  const cases: Array<[string, StoredMessage[], string[][]]> = [
     [
-      ['', 'bash', 'error', TOOL_NEVER_RAN_NOTE],
-      ['call_2_2', 'read', 'ok', 'paired by position'],
-      ['call-r-4', 'bash', 'ok', 'id-less result'],
+      'a call takes the id of the result at its own position and never shifts onto a later one',
+      shifted,
+      [
+        ['', 'bash', 'error', TOOL_NEVER_RAN_NOTE],
+        ['call_2_2', 'read', 'ok', 'paired by position'],
+        ['call-r-4', 'bash', 'ok', 'id-less result'],
+      ],
     ],
-    'a call takes the id of the result at its own position and never shifts onto a later one',
-  );
+    [
+      'an id a named call holds is not adopted: the id-less call stays interrupted and the named call keeps the result',
+      step(['', 'x'], [['x', 'write ran']]),
+      [
+        ['', 'read', 'error', TOOL_NEVER_RAN_NOTE],
+        ['x', 'read', 'ok', 'write ran'],
+      ],
+    ],
+    [
+      'an id an earlier id-less call adopted is not adopted again',
+      step(['', ''], [
+        ['x', 'first'],
+        ['x', 'second'],
+      ]),
+      [
+        ['x', 'read', 'ok', 'second'],
+        ['', 'read', 'error', TOOL_NEVER_RAN_NOTE],
+      ],
+    ],
+  ];
+  for (const [name, messages, expected] of cases) {
+    assert.deepEqual(restored(messages), expected, name);
+  }
 });
 
 test('an agent event type without a reducer case fails loudly instead of returning undefined', () => {

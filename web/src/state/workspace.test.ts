@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ACTIVATION_SUPERSEDED,
   DEFAULT_CONTEXT_WINDOW,
-  MOBILE_BREAKPOINT_PX,
-  applyIfCurrent,
   applyIfNewest,
   createModelPickQueue,
   createRequestSequence,
@@ -16,17 +13,19 @@ import {
   pickInitialSession,
   reportedWorkspaceAlert,
   runActivation,
+  sessionListRefreshFailed,
   settleDeletion,
   settleFailedPick,
   settlePersistedPick,
-  shouldFollowPersistedModel,
   toggleGlobalExpand,
-  type DeletionEffects,
   type ModelPick,
   type ModelSettlement,
   type ModelView,
 } from './workspace.ts';
 import type { ConfigLoad, ModelOption, SessionDetail, SessionSummary } from './types.ts';
+
+const ACTIVATION_SUPERSEDED =
+  'The active session changed while a new one was being created. Send the message again.';
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -142,33 +141,36 @@ test('a superseded activation swallows its failure while the latest one reports 
   assert.deepEqual(applied, ['second']);
 });
 
-test('applyIfCurrent applies an awaited value only while its activation is still current', async () => {
+test('runActivation awaits an asynchronous apply before it reports and rejects when the apply itself fails', async () => {
   const sequence = createRequestSequence();
-  const applied: string[] = [];
-  const stale = sequence.next();
-  const current = sequence.next();
-
-  const dropped = await applyIfCurrent(sequence, stale, 'stale', appliedTo(applied));
-  assert.deepEqual(dropped, { status: 'superseded' });
-  const kept = await applyIfCurrent(sequence, current, 'current', appliedTo(applied));
-  assert.deepEqual(kept, { status: 'applied', value: 'current' });
-  assert.deepEqual(applied, ['current']);
-
   const order: string[] = [];
   let finishApply: () => void = () => undefined;
-  const applying = applyIfCurrent(sequence, current, 'current', async (value) => {
-    await new Promise<void>((resolve) => {
-      finishApply = resolve;
-    });
-    order.push(`applied:${value}`);
+  let settled = false;
+  const applying = runActivation(
+    sequence,
+    sequence.next(),
+    async () => 'current',
+    async (value) => {
+      order.push(`applying:${value}`);
+      await new Promise<void>((resolve) => {
+        finishApply = resolve;
+      });
+      order.push(`applied:${value}`);
+    },
+  ).then((result) => {
+    settled = true;
+    return result;
   });
-  assert.deepEqual(order, []);
+
+  await flush();
+  assert.deepEqual(order, ['applying:current']);
+  assert.equal(settled, false);
   finishApply();
   assert.deepEqual(await applying, { status: 'applied', value: 'current' });
-  assert.deepEqual(order, ['applied:current']);
+  assert.deepEqual(order, ['applying:current', 'applied:current']);
 
   await assert.rejects(
-    applyIfCurrent(sequence, current, 'current', () => {
+    runActivation(sequence, sequence.next(), async () => 'current', () => {
       throw new Error('apply failed');
     }),
     { message: 'apply failed' },
@@ -279,14 +281,14 @@ test('ensureActivation returns the applied value or rejects with ACTIVATION_SUPE
 test('settleDeletion replaces the deleted active session, or clears it and reports a failed refresh', async () => {
   const calls: string[] = [];
   const replacement = deferred<void>();
-  const effects: DeletionEffects = {
+  const effects = {
     clearActiveSession: () => {
       calls.push('clear');
     },
-    report: (message) => {
+    report: (message: string) => {
       calls.push(`report:${message}`);
     },
-    replaceActiveSession: async (sessions) => {
+    replaceActiveSession: async (sessions: SessionSummary[]) => {
       calls.push(`replace:${sessions.map((session) => session.id).join('+')}`);
       await replacement.promise;
       calls.push('replaced');
@@ -323,6 +325,14 @@ test('settleDeletion replaces the deleted active session, or clears it and repor
 
   await settleDeletion({ ok: true, sessions: [] }, true, effects);
   assert.deepEqual(calls.slice(-2), ['replace:', 'replaced']);
+});
+
+test('a failed session list refresh names the completed action and what a reload shows', () => {
+  assert.equal(
+    sessionListRefreshFailed('renamed', 'the new title', 'HTTP 500: list failed'),
+    'The session was renamed, but the session list could not be refreshed (HTTP 500: list failed). ' +
+      'Reload the page to see the new title.',
+  );
 });
 
 test('deriveContextWindow maps a server source and reports the default window without one', () => {
@@ -386,7 +396,6 @@ test('initErrorMessage shows a failed config load over a session error and other
     status: 'ready',
     config: {
       default_model: 'fast',
-      base_url: '',
       workdir: '',
       tools: [],
       max_steps: 0,
@@ -417,21 +426,11 @@ test('isSameSessionModel requires both the session and the model to match', () =
   );
 });
 
-test('shouldFollowPersistedModel only when the picked session is active and shows another model', () => {
-  const pick = { sessionId: 's1', model: 'm2' };
-  assert.equal(shouldFollowPersistedModel({ sessionId: 's1', model: 'm2' }, pick), false);
-  assert.equal(shouldFollowPersistedModel({ sessionId: 's1', model: 'm1' }, pick), true);
-  assert.equal(shouldFollowPersistedModel({ sessionId: 's2', model: 'm1' }, pick), false);
-  assert.equal(shouldFollowPersistedModel({ sessionId: 's2', model: 'm2' }, pick), false);
-  assert.equal(shouldFollowPersistedModel({ sessionId: null, model: '' }, pick), false);
-});
-
 test('isMobileViewport treats the breakpoint itself and everything narrower as mobile', () => {
-  assert.equal(MOBILE_BREAKPOINT_PX, 720);
-  assert.equal(isMobileViewport(MOBILE_BREAKPOINT_PX), true);
-  assert.equal(isMobileViewport(MOBILE_BREAKPOINT_PX - 1), true);
+  assert.equal(isMobileViewport(720), true);
+  assert.equal(isMobileViewport(719), true);
   assert.equal(isMobileViewport(0), true);
-  assert.equal(isMobileViewport(MOBILE_BREAKPOINT_PX + 1), false);
+  assert.equal(isMobileViewport(721), false);
   assert.equal(isMobileViewport(1920), false);
 });
 
@@ -685,6 +684,7 @@ test('settlePersistedPick refreshes the persisted model only for the active sess
       remembers('m2'),
     ],
     ['another session is active', view('s2', 'm1'), 'm2', true, noModelChange],
+    ['another session is active and shows the pick', view('s2', 'm2'), 'm2', true, noModelChange],
     ['no session is active', view(null, ''), 'm2', true, noModelChange],
     [
       'another session is active and a newer pick is queued',

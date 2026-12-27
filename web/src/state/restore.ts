@@ -9,7 +9,7 @@ import type {
   Usage,
 } from './types.ts';
 
-export const TOOL_NEVER_RAN_NOTE = '[Interrupted before the tool ran]';
+const TOOL_NEVER_RAN_NOTE = '[Interrupted before the tool ran]';
 
 function timestampOf(msg: StoredMessage): number | null {
   if (!msg.ts) return null;
@@ -43,8 +43,14 @@ function toolResultsFollowing(messages: StoredMessage[], index: number): StoredM
   return results;
 }
 
-function recordedCallId(call: StoredToolCall, result: StoredMessage | undefined): string {
-  return call.id || result?.tool_call_id || '';
+function recordedCallId(
+  call: StoredToolCall,
+  result: StoredMessage | undefined,
+  heldIds: Set<string>,
+): string {
+  if (call.id) return call.id;
+  const recorded = result?.tool_call_id;
+  return recorded && !heldIds.has(recorded) ? recorded : '';
 }
 
 export function compactionEntryToItem(entry: CompactionEntry, id: string): CompactionItem {
@@ -137,8 +143,11 @@ export function messagesToTimeline(
         });
       }
       const results = toolResultsFollowing(messages, i);
-      for (const [position, tc] of (msg.tool_calls ?? []).entries()) {
-        const callId = recordedCallId(tc, results[position]);
+      const calls = msg.tool_calls ?? [];
+      const heldIds = new Set(calls.map((tc) => tc.id));
+      for (const [position, tc] of calls.entries()) {
+        const callId = recordedCallId(tc, results[position], heldIds);
+        if (callId) heldIds.add(callId);
         const toolItem: ToolItem = {
           id: makeRestoreId('tool'),
           kind: 'tool',

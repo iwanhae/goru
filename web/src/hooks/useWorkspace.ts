@@ -24,6 +24,7 @@ import {
   isSameSessionModel,
   pickInitialSession,
   runActivation,
+  sessionListRefreshFailed,
   settleDeletion,
 } from '../state/workspace';
 import type {
@@ -42,9 +43,6 @@ interface UseWorkspaceCallbacks {
   onWorkspaceError: (message: string) => void;
   onMobileCloseSidebar: () => void;
 }
-
-const renamedSessionListRefreshFailed = (reason: string) =>
-  `The session was renamed, but the session list could not be refreshed (${reason}). Reload the page to see the new title.`;
 
 const replacementLoadFailed = (reason: string) =>
   `The session was deleted, but the next session could not be opened (${reason}). Send a message to start a fresh session.`;
@@ -197,7 +195,9 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
       }
       const refresh = await refreshSessions();
       if (!refresh.ok) {
-        callbacksRef.current.onWorkspaceError(renamedSessionListRefreshFailed(refresh.reason));
+        callbacksRef.current.onWorkspaceError(
+          sessionListRefreshFailed('renamed', 'the new title', refresh.reason),
+        );
       }
     },
     [refreshSessions],

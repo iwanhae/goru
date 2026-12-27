@@ -7,7 +7,7 @@ import type {
   WorkspaceAlert,
 } from './types.ts';
 
-export const MOBILE_BREAKPOINT_PX = 720;
+const MOBILE_BREAKPOINT_PX = 720;
 
 export function isMobileViewport(width: number): boolean {
   return width <= MOBILE_BREAKPOINT_PX;
@@ -40,11 +40,16 @@ export function createRequestSequence(): RequestSequence {
   };
 }
 
-export const ACTIVATION_SUPERSEDED =
+const ACTIVATION_SUPERSEDED =
   'The active session changed while a new one was being created. Send the message again.';
 
-const sessionListRefreshFailed = (reason: string) =>
-  `The session was deleted, but the session list could not be refreshed (${reason}). Reload the page to see the remaining sessions.`;
+export function sessionListRefreshFailed(
+  action: string,
+  visibleAfterReload: string,
+  reason: string,
+): string {
+  return `The session was ${action}, but the session list could not be refreshed (${reason}). Reload the page to see ${visibleAfterReload}.`;
+}
 
 type ActivationResult<T> =
   | { status: 'applied'; value: T }
@@ -52,7 +57,7 @@ type ActivationResult<T> =
 
 type ActivationApply<T> = (value: T) => void | Promise<void>;
 
-export async function applyIfCurrent<T>(
+async function applyIfCurrent<T>(
   sequence: RequestSequence,
   ticket: number,
   value: T,
@@ -120,7 +125,7 @@ export function initErrorMessage(load: ConfigLoad, sessionError: string | null):
   return load.status === 'failed' ? load.error : sessionError;
 }
 
-export interface DeletionEffects {
+interface DeletionEffects {
   clearActiveSession: () => void;
   report: (message: string) => void;
   replaceActiveSession: (sessions: SessionSummary[]) => Promise<void>;
@@ -133,7 +138,7 @@ export async function settleDeletion(
 ): Promise<void> {
   if (!refresh.ok) {
     if (wasActive) effects.clearActiveSession();
-    effects.report(sessionListRefreshFailed(refresh.reason));
+    effects.report(sessionListRefreshFailed('deleted', 'the remaining sessions', refresh.reason));
     return;
   }
   if (wasActive) await effects.replaceActiveSession(refresh.sessions);
@@ -152,7 +157,7 @@ export function deriveContextWindow(source: ContextWindowSource | undefined): Co
     : DEFAULT_CONTEXT_WINDOW;
 }
 
-export interface SessionModelTarget {
+interface SessionModelTarget {
   sessionId: string | null;
   model: string;
 }
@@ -161,7 +166,7 @@ export function isSameSessionModel(a: SessionModelTarget, b: SessionModelTarget)
   return a.sessionId === b.sessionId && a.model === b.model;
 }
 
-export function shouldFollowPersistedModel(shown: SessionModelTarget, pick: SessionModelTarget): boolean {
+function shouldFollowPersistedModel(shown: SessionModelTarget, pick: SessionModelTarget): boolean {
   return shown.sessionId === pick.sessionId && shown.model !== pick.model;
 }
 

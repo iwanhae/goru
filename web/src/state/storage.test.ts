@@ -17,7 +17,6 @@ const denyStorageOn = (holder: object): void => {
 denyStorageOn(globalThis);
 const storageModule = await import('./storage.ts');
 const {
-  DEFAULT_SIDEBAR_WIDTH,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
   clearActiveSessionId,
@@ -29,6 +28,8 @@ const {
   writeSidebarWidth,
   writeThemeMode,
 } = storageModule;
+
+const DEFAULT_SIDEBAR_WIDTH = 256;
 
 interface StorageStub {
   getItem(key: string): string | null;
@@ -96,7 +97,6 @@ test('the module evaluates while storage access is denied and still exports ever
   denyStorageOn(globalThis);
   assert.throws(() => globalThis.localStorage, { name: 'SecurityError' });
   assert.deepEqual(Object.keys(storageModule).sort(), [
-    'DEFAULT_SIDEBAR_WIDTH',
     'MAX_SIDEBAR_WIDTH',
     'MIN_SIDEBAR_WIDTH',
     'clearActiveSessionId',

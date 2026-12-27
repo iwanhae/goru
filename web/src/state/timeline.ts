@@ -19,7 +19,7 @@ import type {
   ToolItem,
 } from './types.ts';
 
-export const LIVE_OUTPUT_TAIL_CHARS = 50 * 1024;
+const LIVE_OUTPUT_TAIL_CHARS = 50 * 1024;
 
 function allocId(nextSeq: number, prefix: string): [string, number] {
   return [`${prefix}-${nextSeq}`, nextSeq + 1];
@@ -111,7 +111,7 @@ export function appendUserMessage(
   };
 }
 
-export function appendCompactionEntry(
+function appendCompactionEntry(
   state: TimelineState,
   entry: CompactionEntry,
 ): TimelineState {
@@ -140,7 +140,7 @@ export function setRunStatus(state: TimelineState, runStatus: RunStatus | null):
   return { ...state, runStatus };
 }
 
-export const INTERRUPTED_TOOL_NOTE = '[Stream ended before the tool reported a result]';
+const INTERRUPTED_TOOL_NOTE = '[Stream ended before the tool reported a result]';
 
 export function finalizeStream(state: TimelineState, now: number = Date.now()): TimelineState {
   const { activeThinkingId, activeAssistantId } = state;

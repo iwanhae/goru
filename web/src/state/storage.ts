@@ -4,7 +4,7 @@ const LAST_SESSION_KEY = 'goru.lastSessionId';
 const THEME_KEY = 'goru.theme';
 const SIDEBAR_WIDTH_KEY = 'goru.sidebarWidth';
 
-export const DEFAULT_SIDEBAR_WIDTH = 256;
+const DEFAULT_SIDEBAR_WIDTH = 256;
 export const MIN_SIDEBAR_WIDTH = 180;
 export const MAX_SIDEBAR_WIDTH = 400;
 
