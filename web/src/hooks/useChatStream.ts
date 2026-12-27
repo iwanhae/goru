@@ -2,18 +2,24 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { cancelSession, compactSession, streamChat } from '../api/client';
 import { errorMessage } from '../state/errors';
 import {
-  appendCompactionEntry,
   appendUserMessage,
+  applyManualCompaction,
   createInitialTimelineState,
   createTimelineFromSession,
   finalizeStream,
   reduceAgentEvent,
   runStatusFor,
   setRunStatus,
+} from '../state/timeline';
+import {
+  createCancelRecord,
+  requestCancel,
   settleCancel,
   settleFailedStream,
+  type CancelRecord,
   type StreamKind,
-} from '../state/timeline';
+  type StreamSettlement,
+} from '../state/stream';
 import type { ContextWindowUpdate, SessionDetail, TimelineState } from '../state/types';
 
 interface SendChatContext {
@@ -28,7 +34,7 @@ interface SendChatContext {
 interface ActiveStream {
   controller: AbortController;
   kind: StreamKind;
-  cancelRequested: boolean;
+  cancel: CancelRecord;
 }
 
 const COMPACT_COMMAND = /^\/compact(?:\s+([\s\S]*))?$/i;
@@ -78,10 +84,18 @@ export function useChatStream() {
     update((prev) => setRunStatus(finalizeStream(prev, now), null));
   }, [update]);
 
+  const settle = useCallback(
+    (stream: ActiveStream, settled: StreamSettlement) => {
+      stream.cancel = settled.cancel;
+      commit(settled.state);
+    },
+    [commit],
+  );
+
   const failStream = useCallback(
     (stream: ActiveStream, error: string | undefined) =>
-      update((prev) => settleFailedStream(prev, stream.cancelRequested, error)),
-    [update],
+      settle(stream, settleFailedStream(timelineRef.current, stream.cancel, error)),
+    [settle],
   );
 
   const compact = useCallback(
@@ -92,12 +106,12 @@ export function useChatStream() {
       const stream: ActiveStream = {
         controller: new AbortController(),
         kind: 'compact',
-        cancelRequested: false,
+        cancel: createCancelRecord(),
       };
       activeStreamRef.current = stream;
       try {
         const entry = await compactSession(ctx.sessionId, instructions, stream.controller.signal);
-        update((prev) => ({ ...appendCompactionEntry(prev, entry), contextTokens: 0 }));
+        update((prev) => applyManualCompaction(prev, entry));
       } catch (err) {
         failStream(stream, errorMessage(err));
       } finally {
@@ -142,7 +156,7 @@ export function useChatStream() {
       const stream: ActiveStream = {
         controller: new AbortController(),
         kind: 'chat',
-        cancelRequested: false,
+        cancel: createCancelRecord(),
       };
       activeStreamRef.current = stream;
       try {
@@ -181,13 +195,13 @@ export function useChatStream() {
     async (sessionId: string | null) => {
       const stream = activeStreamRef.current;
       if (!sessionId || !stream) return;
-      stream.cancelRequested = true;
+      stream.cancel = requestCancel(stream.cancel);
       const accepted = await cancelSession(sessionId).then(() => true, () => false);
-      const settled = settleCancel(stream.kind, accepted);
-      stream.cancelRequested = settled.cancelRequested;
+      const settled = settleCancel(timelineRef.current, stream.kind, accepted, stream.cancel);
+      settle(stream, settled);
       if (settled.abort) stream.controller.abort();
     },
-    [],
+    [settle],
   );
 
   return {

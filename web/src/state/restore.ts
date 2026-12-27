@@ -3,6 +3,7 @@ import type {
   CompactionEntry,
   CompactionItem,
   StoredMessage,
+  StoredToolCall,
   TimelineItem,
   ToolItem,
   Usage,
@@ -32,6 +33,18 @@ function restoredThinkingBounds(
   const endedAt = nearestStamp(stamps, index, 1);
   const startedAt = nearestStamp(stamps, index - 1, -1) ?? endedAt ?? now;
   return { startedAt, endedAt: endedAt ?? startedAt };
+}
+
+function toolResultsFollowing(messages: StoredMessage[], index: number): StoredMessage[] {
+  const results: StoredMessage[] = [];
+  for (let i = index + 1; i < messages.length && messages[i].role === 'tool'; i++) {
+    results.push(messages[i]);
+  }
+  return results;
+}
+
+function recordedCallId(call: StoredToolCall, result: StoredMessage | undefined): string {
+  return call.id || result?.tool_call_id || '';
 }
 
 export function compactionEntryToItem(entry: CompactionEntry, id: string): CompactionItem {
@@ -123,18 +136,20 @@ export function messagesToTimeline(
           streaming: false,
         });
       }
-      for (const tc of msg.tool_calls ?? []) {
+      const results = toolResultsFollowing(messages, i);
+      for (const [position, tc] of (msg.tool_calls ?? []).entries()) {
+        const callId = recordedCallId(tc, results[position]);
         const toolItem: ToolItem = {
           id: makeRestoreId('tool'),
           kind: 'tool',
-          toolCallId: tc.id,
+          toolCallId: callId,
           toolName: tc.name,
           arguments: tc.arguments || '{}',
           output: '',
           status: 'ok',
           startedAt: stampedAt,
         };
-        toolByCallId.set(tc.id, toolItem);
+        if (callId) toolByCallId.set(callId, toolItem);
         unansweredTools.add(toolItem);
         items.push(toolItem);
       }

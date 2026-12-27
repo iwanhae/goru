@@ -42,7 +42,7 @@ export type SessionListRefresh =
   | { ok: true; sessions: SessionSummary[] }
   | { ok: false; reason: string };
 
-interface StoredToolCall {
+export interface StoredToolCall {
   id: string;
   name: string;
   arguments: string;

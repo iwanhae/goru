@@ -518,6 +518,100 @@ test('model picks persist one at a time and a newer pick for the same session su
   assert.deepEqual(failures, ['s2:bad:Error: HTTP 400: invalid model']);
 });
 
+test('the pick queue reports whether a pick is still the latest of its session, before and after its persistence', async () => {
+  const gate = deferred<void>();
+  const seen: Array<[string, boolean, boolean]> = [];
+  const picks = createModelPickQueue(
+    async (pick) => {
+      const before = picks.isLatest(pick);
+      if (pick.model === 'slow') await gate.promise;
+      seen.push([pick.model, before, picks.isLatest(pick)]);
+    },
+    () => undefined,
+  );
+
+  picks.enqueue('s1', 'slow');
+  await flush();
+  picks.enqueue('s1', 'next');
+  picks.enqueue('s2', 'other');
+  await flush();
+  assert.deepEqual(seen, []);
+
+  gate.resolve();
+  await flush();
+  assert.deepEqual(seen, [
+    ['slow', true, false],
+    ['next', true, true],
+    ['other', true, true],
+  ]);
+
+  picks.enqueue('s2', 'skipped');
+  picks.enqueue('s2', 'kept');
+  await flush();
+  assert.deepEqual(seen.slice(-1), [['kept', true, true]]);
+});
+
+test('a stale pick landing after a newer one was queued refreshes the persisted model without moving the shown model', async () => {
+  const gates = new Map<string, Deferred<void>>();
+  const gateFor = (model: string): Deferred<void> => {
+    const gate = gates.get(model) ?? deferred<void>();
+    gates.set(model, gate);
+    return gate;
+  };
+  let view: ModelView = { shown: { sessionId: 's1', model: 'a' }, persistedModel: 'a' };
+  const apply = ({ persistedModel, shownModel }: ModelSettlement) => {
+    view = {
+      shown: { sessionId: 's1', model: shownModel ?? view.shown.model },
+      persistedModel: persistedModel ?? view.persistedModel,
+    };
+  };
+  const picks = createModelPickQueue(
+    async (pick) => {
+      await gateFor(pick.model).promise;
+      apply(settlePersistedPick(view, pick, pick.model, picks.isLatest(pick)));
+    },
+    (pick) => apply(settleFailedPick(view, pick)),
+  );
+  const choose = (model: string) => {
+    view = { ...view, shown: { sessionId: 's1', model } };
+    picks.enqueue('s1', model);
+  };
+  const current = (): ModelView => view;
+
+  choose('b');
+  await flush();
+  choose('c');
+  gateFor('b').resolve();
+  await flush();
+  assert.equal(current().shown.model, 'c', 'the stale pick must not replace the newer pick on screen');
+  assert.equal(current().persistedModel, 'b', 'the stale pick still refreshes the persisted model');
+
+  gateFor('c').resolve();
+  await flush();
+  assert.deepEqual(current(), { shown: { sessionId: 's1', model: 'c' }, persistedModel: 'c' });
+
+  choose('d');
+  await flush();
+  view = { ...current(), shown: { sessionId: 's1', model: 'a' } };
+  gateFor('d').resolve();
+  await flush();
+  assert.deepEqual(
+    current(),
+    { shown: { sessionId: 's1', model: 'd' }, persistedModel: 'd' },
+    'a reload during the latest pick still follows the model that was persisted',
+  );
+
+  choose('e');
+  await flush();
+  gateFor('e').reject(new Error('HTTP 400: invalid model'));
+  await flush();
+  assert.deepEqual(
+    current(),
+    { shown: { sessionId: 's1', model: 'd' }, persistedModel: 'd' },
+    'the latest pick failing rolls back to the model that is persisted',
+  );
+});
+
 const noModelChange: ModelSettlement = { persistedModel: null, shownModel: null };
 
 const view = (sessionId: string | null, model: string, persistedModel = 'm1'): ModelView => ({
@@ -542,7 +636,7 @@ test('settleFailedPick rolls back to the persisted model only while the failed p
   }
 });
 
-test('settlePersistedPick refreshes the persisted model only for the active session and follows it only when another model is shown', () => {
+test('settlePersistedPick refreshes the persisted model only for the active session and follows it only when another model is shown and no newer pick is queued', () => {
   const pick: ModelPick = { sessionId: 's1', model: 'm2', ticket: 1 };
   const remembers = (persistedModel: string): ModelSettlement => ({
     persistedModel,
@@ -552,27 +646,57 @@ test('settlePersistedPick refreshes the persisted model only for the active sess
     persistedModel,
     shownModel: persistedModel,
   });
-  const cases: Array<[string, ModelView, string, ModelSettlement]> = [
-    ['active session shows the pick', view('s1', 'm2'), 'm2', remembers('m2')],
+  const cases: Array<[string, ModelView, string, boolean, ModelSettlement]> = [
+    ['active session shows the pick', view('s1', 'm2'), 'm2', true, remembers('m2')],
     [
       'active session shows the pick and the server normalised it',
       view('s1', 'm2'),
       'm2-alias',
+      true,
       remembers('m2-alias'),
     ],
-    ['active session shows another model', view('s1', 'm1'), 'm2', follows('m2')],
+    ['active session shows another model', view('s1', 'm1'), 'm2', true, follows('m2')],
     [
       'active session shows another model and the server normalised the pick',
       view('s1', 'm1'),
       'm2-alias',
+      true,
       follows('m2-alias'),
     ],
-    ['another session is active', view('s2', 'm1'), 'm2', noModelChange],
-    ['no session is active', view(null, ''), 'm2', noModelChange],
+    [
+      'a newer pick of the active session is queued and shown',
+      view('s1', 'm3'),
+      'm2',
+      false,
+      remembers('m2'),
+    ],
+    [
+      'a newer pick of the active session is queued and the server normalised the stale pick',
+      view('s1', 'm3'),
+      'm2-alias',
+      false,
+      remembers('m2-alias'),
+    ],
+    [
+      'a newer pick is queued while an older model is shown',
+      view('s1', 'm1'),
+      'm2',
+      false,
+      remembers('m2'),
+    ],
+    ['another session is active', view('s2', 'm1'), 'm2', true, noModelChange],
+    ['no session is active', view(null, ''), 'm2', true, noModelChange],
+    [
+      'another session is active and a newer pick is queued',
+      view('s2', 'm3'),
+      'm2',
+      false,
+      noModelChange,
+    ],
   ];
-  for (const [name, current, persistedModel, expected] of cases) {
+  for (const [name, current, persistedModel, latest, expected] of cases) {
     const before = structuredClone(current);
-    assert.deepEqual(settlePersistedPick(current, pick, persistedModel), expected, name);
+    assert.deepEqual(settlePersistedPick(current, pick, persistedModel, latest), expected, name);
     assert.deepEqual(current, before, `${name}: leaves the view untouched`);
   }
 });

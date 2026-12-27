@@ -123,9 +123,17 @@ export function appendCompactionEntry(
   };
 }
 
+export function applyManualCompaction(state: TimelineState, entry: CompactionEntry): TimelineState {
+  return { ...appendCompactionEntry(state, entry), contextTokens: 0 };
+}
+
 export function appendErrorMessage(state: TimelineState, text: string): TimelineState {
   const [id, nextSeq] = allocId(state.nextSeq, 'err');
   return { ...state, items: [...state.items, { id, kind: 'error', text }], nextSeq };
+}
+
+export function failureText(error: string | undefined): string {
+  return error || 'Unknown error';
 }
 
 export function setRunStatus(state: TimelineState, runStatus: RunStatus | null): TimelineState {
@@ -157,29 +165,6 @@ export function finalizeStream(state: TimelineState, now: number = Date.now()): 
   });
 
   return { ...state, items, activeThinkingId: null, activeAssistantId: null };
-}
-
-export type StreamKind = 'chat' | 'compact';
-
-export interface CancelSettlement {
-  cancelRequested: boolean;
-  abort: boolean;
-}
-
-export function settleCancel(kind: StreamKind, accepted: boolean): CancelSettlement {
-  if (!accepted) return { cancelRequested: false, abort: false };
-  return { cancelRequested: true, abort: kind === 'compact' };
-}
-
-export function settleFailedStream(
-  state: TimelineState,
-  cancelled: boolean,
-  error: string | undefined,
-  now: number = Date.now(),
-): TimelineState {
-  return cancelled
-    ? finalizeStream(state, now)
-    : reduceAgentEvent(state, { type: 'error', error }, { now }).state;
 }
 
 export function reduceAgentEvent(
@@ -371,7 +356,7 @@ export function reduceAgentEvent(
 
     case 'error':
       return {
-        state: appendErrorMessage(finalizeStream(state, now), event.error || 'Unknown error'),
+        state: appendErrorMessage(finalizeStream(state, now), failureText(event.error)),
       };
 
     case 'done':

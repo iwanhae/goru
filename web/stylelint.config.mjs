@@ -88,7 +88,7 @@ export default {
       '^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:_[a-z0-9]*)?$',
       {
         message:
-          'Expected class selector to be kebab-case (a trailing _suffix is reserved for highlight.js scopes). Rename the class in the TSX and the CSS module together.',
+          'Expected class selector to be kebab-case (a trailing _suffix is reserved for highlight.js scopes). Rename the class in the TSX and the stylesheet together.',
       },
     ],
   },

@@ -82,7 +82,13 @@ export function useSessionModel({
   handlersRef.current = {
     persist: async (pick) => {
       const summary = await patchSession(pick.sessionId, { model: pick.model });
-      applySettlement(settlePersistedPick(currentView(), pick, summary.model || ''));
+      const settlement = settlePersistedPick(
+        currentView(),
+        pick,
+        summary.model || '',
+        picks.isLatest(pick),
+      );
+      applySettlement(settlement);
       await refreshSessions();
     },
     fail: (pick, reason) => {

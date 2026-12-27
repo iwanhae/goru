@@ -180,6 +180,7 @@ export interface ModelPick {
 
 interface ModelPickQueue {
   enqueue(sessionId: string, model: string): void;
+  isLatest(pick: ModelPick): boolean;
 }
 
 export function createModelPickQueue(
@@ -191,6 +192,7 @@ export function createModelPickQueue(
   const latest = new Map<string, number>();
   const isLatest = (pick: ModelPick) => latest.get(pick.sessionId) === pick.ticket;
   return {
+    isLatest,
     enqueue(sessionId, model) {
       ticket += 1;
       const pick: ModelPick = { sessionId, model, ticket };
@@ -223,12 +225,11 @@ export function settlePersistedPick(
   view: ModelView,
   pick: ModelPick,
   persistedModel: string,
+  latest: boolean,
 ): ModelSettlement {
   if (view.shown.sessionId !== pick.sessionId) return noModelChange;
-  return {
-    persistedModel,
-    shownModel: shouldFollowPersistedModel(view.shown, pick) ? persistedModel : null,
-  };
+  const follow = latest && shouldFollowPersistedModel(view.shown, pick);
+  return { persistedModel, shownModel: follow ? persistedModel : null };
 }
 
 export function settleFailedPick(view: ModelView, pick: ModelPick): ModelSettlement {

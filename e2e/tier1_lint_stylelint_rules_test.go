@@ -131,7 +131,7 @@ func TestTier1_WebLint_StylelintCustomRuleMessagesStateTheFix(t *testing.T) {
 func TestTier1_WebLint_StylelintClassPatternRejectsNonKebabCaseClasses(t *testing.T) {
 	t.Parallel()
 	res := runStylelintStdin(t, "src/styles/chat.css", ".probeBox,\n.probe-box__title,\n._probe-box {\n  color: var(--fg);\n}\n")
-	assertStylelintMessageContains(t, "non_kebab_case_classes", res, "selector-class-pattern", "Expected class selector to be kebab-case (a trailing _suffix is reserved for highlight.js scopes). Rename the class in the TSX and the CSS module together.")
+	assertStylelintMessageContains(t, "non_kebab_case_classes", res, "selector-class-pattern", "Expected class selector to be kebab-case (a trailing _suffix is reserved for highlight.js scopes). Rename the class in the TSX and the stylesheet together.")
 }
 
 func TestTier1_WebLint_StylelintLintsRootStylesheets(t *testing.T) {
