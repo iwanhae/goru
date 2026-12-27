@@ -6,6 +6,8 @@ import {
   applyManualCompaction,
   createInitialTimelineState,
   createTimelineFromSession,
+  DEFAULT_CONTEXT_WINDOW,
+  deriveContextWindow,
   failureText,
   finalizeStream,
   formatTokensCompact,
@@ -18,6 +20,7 @@ import {
   requestCancel,
   settleCancel,
   settleFailedStream,
+  type CancelAnswer,
   type CancelRecord,
   type StreamKind,
 } from './stream.ts';
@@ -31,6 +34,8 @@ import type {
   AgentEvent,
   ClosedThinkingItem,
   CompactionEntry,
+  ModelOption,
+  SessionDetail,
   StoredMessage,
   TimelineItem,
   TimelineState,
@@ -410,6 +415,46 @@ test('usage event handles context_tokens precedence, fallbacks, zero non-overwri
   assert.equal(r3.state, state);
   assert.equal(r3.state.contextTokens, 4200);
   assert.equal(r3.contextWindowUpdate, undefined);
+});
+
+test('deriveContextWindow maps a server source, reports the default window without one, and backs the usage reducer', () => {
+  assert.deepEqual(DEFAULT_CONTEXT_WINDOW, { contextWindow: 128000, isDefault: true });
+
+  const detail: SessionDetail = {
+    id: 'a',
+    title: '',
+    created_at: '',
+    updated_at: '',
+    messages: [],
+    context_window: 64000,
+    context_window_default: false,
+  };
+  const option: ModelOption = {
+    id: 'fast',
+    name: 'Fast',
+    provider: 'p',
+    model: 'm',
+    context_window: 200000,
+    context_window_default: true,
+  };
+  assert.deepEqual(deriveContextWindow(detail), { contextWindow: 64000, isDefault: false });
+  assert.deepEqual(deriveContextWindow(option), { contextWindow: 200000, isDefault: true });
+  assert.deepEqual(deriveContextWindow({ context_window: 32000 }), {
+    contextWindow: 32000,
+    isDefault: false,
+  });
+  assert.deepEqual(deriveContextWindow({ context_window: 32000, context_window_default: false }), {
+    contextWindow: 32000,
+    isDefault: false,
+  });
+  assert.equal(deriveContextWindow(undefined), DEFAULT_CONTEXT_WINDOW);
+
+  const reported = reduceAgentEvent(createInitialTimelineState(), {
+    type: 'usage',
+    context_window: detail.context_window,
+    context_window_default: detail.context_window_default,
+  });
+  assert.deepEqual(reported.contextWindowUpdate, deriveContextWindow(detail));
 });
 
 test('compaction_start, compaction_end, error, and done events update timeline accurately', () => {
@@ -900,6 +945,39 @@ test('an id-less call adopts the id of the result at its position only while no 
   }
 });
 
+test('a user message after the first result ends the step: a later tool message pairs with none of its remaining calls', () => {
+  const split: StoredMessage[] = [
+    {
+      role: 'assistant',
+      content: 'running',
+      tool_calls: [
+        { id: '', name: 'bash', arguments: '{}' },
+        { id: '', name: 'read', arguments: '{}' },
+      ],
+      ts: stamp(12),
+    },
+    { role: 'tool', tool_call_id: 'call_1_1', tool_name: 'bash', content: 'smoke', duration_ms: 3, ts: stamp(13) },
+    { role: 'user', content: 'continue', ts: stamp(20) },
+    { role: 'tool', tool_call_id: 'call_1_2', tool_name: 'read', content: 'late result', ts: stamp(23) },
+  ];
+
+  const items = messagesToTimeline(split);
+  assert.deepEqual(
+    items.map((item) => item.kind),
+    ['assistant', 'tool', 'tool', 'user', 'tool'],
+    'the later tool message stays an orphan item of its own',
+  );
+  assert.deepEqual(
+    items.flatMap((item) => (item.kind === 'tool' ? [[item.toolCallId, item.status, item.output]] : [])),
+    [
+      ['call_1_1', 'ok', 'smoke'],
+      ['', 'error', TOOL_NEVER_RAN_NOTE],
+      ['call_1_2', 'ok', 'late result'],
+    ],
+    'the second id-less call stays interrupted instead of adopting the id beyond the user message',
+  );
+});
+
 test('an agent event type without a reducer case fails loudly instead of returning undefined', () => {
   const state = createInitialTimelineState();
   assert.throws(
@@ -1087,6 +1165,8 @@ const cancelRecord = (
   swallowedFailure: string | null = null,
 ): CancelRecord => ({ status, swallowedFailure });
 
+const answer = (accepted: boolean, sameRun: boolean = true): CancelAnswer => ({ accepted, sameRun });
+
 test('settleFailedStream closes a cancelled run without an error card, keeps a failure swallowed while the cancel is pending, and reports a real failure as exactly one error card', () => {
   const cases: Array<[string, TimelineState, CancelRecord, string | undefined, string[], CancelRecord]> = [
     [
@@ -1200,7 +1280,7 @@ test('settleCancel aborts only an accepted cancel of a compact run and a rejecte
   ];
   const running = liveState(callingTool, toolOutput);
   for (const [name, kind, accepted, cancel, expectedCancel, abort] of cases) {
-    const settled = settleCancel(running, kind, accepted, cancel);
+    const settled = settleCancel(running, kind, answer(accepted), cancel);
     assert.deepEqual(settled.cancel, expectedCancel, name);
     assert.equal(settled.abort, abort, name);
     assert.equal(settled.state, running, `${name}: nothing to settle leaves the timeline as is`);
@@ -1230,23 +1310,23 @@ test('a failure swallowed while a cancel was pending is re-reported exactly once
   assert.deepEqual(swallowed.cancel, cancelRecord('pending', 'HTTP 500: upstream failed'));
 
   for (const kind of ['chat', 'compact'] as const) {
-    const rejected = settleCancel(swallowed.state, kind, false, swallowed.cancel);
+    const rejected = settleCancel(swallowed.state, kind, answer(false), swallowed.cancel);
     assert.deepEqual(errorTexts(rejected.state.items), ['HTTP 500: upstream failed'], `${kind}: one card`);
     assert.deepEqual(rejected.state.items.slice(0, -1), swallowed.state.items, `${kind}: only the card is appended`);
     assert.equal(rejected.abort, false);
     assert.deepEqual(rejected.cancel, cancelRecord('none'));
 
-    const again = settleCancel(rejected.state, kind, false, rejected.cancel);
+    const again = settleCancel(rejected.state, kind, answer(false), rejected.cancel);
     assert.equal(again.state, rejected.state, `${kind}: a repeated answer must not repeat the card`);
 
-    const accepted = settleCancel(swallowed.state, kind, true, swallowed.cancel);
+    const accepted = settleCancel(swallowed.state, kind, answer(true), swallowed.cancel);
     assert.equal(accepted.state, swallowed.state, `${kind}: an accepted cancel keeps the silent stop`);
     assert.deepEqual(accepted.cancel, cancelRecord('accepted'));
     assert.equal(accepted.abort, kind === 'compact');
 
     const lateFailure = settleFailedStream(accepted.state, accepted.cancel, 'run: context canceled', 220);
     assert.deepEqual(errorTexts(lateFailure.state.items), [], `${kind}: the cancellation's own error stays silent`);
-    const duplicateRejected = settleCancel(lateFailure.state, kind, false, lateFailure.cancel);
+    const duplicateRejected = settleCancel(lateFailure.state, kind, answer(false), lateFailure.cancel);
     assert.equal(
       duplicateRejected.state,
       lateFailure.state,
@@ -1256,18 +1336,33 @@ test('a failure swallowed while a cancel was pending is re-reported exactly once
   }
 
   const lastWins = settleFailedStream(swallowed.state, swallowed.cancel, 'Stream closed before the run finished', 210);
-  assert.deepEqual(errorTexts(settleCancel(lastWins.state, 'chat', false, lastWins.cancel).state.items), [
+  assert.deepEqual(errorTexts(settleCancel(lastWins.state, 'chat', answer(false), lastWins.cancel).state.items), [
     'Stream closed before the run finished',
   ]);
 
   const nameless = settleFailedStream(running, window, undefined, 200);
-  assert.deepEqual(errorTexts(settleCancel(nameless.state, 'chat', false, nameless.cancel).state.items), [
+  assert.deepEqual(errorTexts(settleCancel(nameless.state, 'chat', answer(false), nameless.cancel).state.items), [
     'Unknown error',
   ]);
+});
+
+test('a rejected Stop releases a swallowed failure only while the run it stopped is still the one on screen', () => {
+  const window = requestCancel(createCancelRecord());
+  const running = liveState(callingTool, toolOutput);
+  const swallowed = settleFailedStream(running, window, 'HTTP 500: upstream failed', 200);
+
+  const sameRun = settleCancel(swallowed.state, 'chat', answer(false, true), swallowed.cancel);
+  assert.deepEqual(errorTexts(sameRun.state.items), ['HTTP 500: upstream failed']);
 
   const newerRun = liveState(thinking);
-  const late = settleCancel(newerRun, 'chat', false, cancelRecord('pending', 'HTTP 500: upstream failed'));
-  assert.deepEqual(errorTexts(late.state.items), ['HTTP 500: upstream failed']);
-  assert.equal(late.state.activeThinkingId, newerRun.activeThinkingId, 'the card is appended without closing a newer run');
-  assert.deepEqual(late.state.items.slice(0, -1), newerRun.items);
+  const gone = settleCancel(
+    newerRun,
+    'chat',
+    answer(false, false),
+    cancelRecord('pending', 'HTTP 500: upstream failed'),
+  );
+  assert.equal(gone.state, newerRun, 'the card is dropped instead of being appended to a newer run');
+  assert.equal(gone.state.activeThinkingId, newerRun.activeThinkingId, 'the newer run is left untouched');
+  assert.deepEqual(gone.cancel, cancelRecord('none'), 'the dropped failure leaves nothing for a later answer to release');
+  assert.equal(gone.abort, false);
 });

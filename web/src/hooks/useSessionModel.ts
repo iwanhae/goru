@@ -1,9 +1,9 @@
 import { useCallback, useRef, useState, type RefObject } from 'react';
 import { patchSession } from '../api/client';
 import { errorMessage } from '../state/errors';
+import { deriveContextWindow } from '../state/timeline';
 import {
   createModelPickQueue,
-  deriveContextWindow,
   settleFailedPick,
   settlePersistedPick,
   type ModelPick,

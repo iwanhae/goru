@@ -17,6 +17,11 @@ interface CancelSettlement extends StreamSettlement {
   abort: boolean;
 }
 
+export interface CancelAnswer {
+  accepted: boolean;
+  sameRun: boolean;
+}
+
 export function createCancelRecord(): CancelRecord {
   return { status: 'none', swallowedFailure: null };
 }
@@ -44,14 +49,14 @@ export function settleFailedStream(
 export function settleCancel(
   state: TimelineState,
   kind: StreamKind,
-  accepted: boolean,
+  answer: CancelAnswer,
   cancel: CancelRecord,
 ): CancelSettlement {
-  if (accepted) {
+  if (answer.accepted) {
     return { state, cancel: { status: 'accepted', swallowedFailure: null }, abort: kind === 'compact' };
   }
   if (cancel.status !== 'pending') return { state, cancel, abort: false };
-  const released = cancel.swallowedFailure;
+  const released = answer.sameRun ? cancel.swallowedFailure : null;
   const releasedState = released === null ? state : appendErrorMessage(state, released);
   return { state: releasedState, cancel: createCancelRecord(), abort: false };
 }

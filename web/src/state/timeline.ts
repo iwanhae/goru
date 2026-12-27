@@ -140,6 +140,19 @@ export function setRunStatus(state: TimelineState, runStatus: RunStatus | null):
   return { ...state, runStatus };
 }
 
+export const DEFAULT_CONTEXT_WINDOW: ContextWindowUpdate = { contextWindow: 128000, isDefault: true };
+
+interface ContextWindowSource {
+  context_window: number;
+  context_window_default?: boolean;
+}
+
+export function deriveContextWindow(source: ContextWindowSource | undefined): ContextWindowUpdate {
+  return source
+    ? { contextWindow: source.context_window, isDefault: Boolean(source.context_window_default) }
+    : DEFAULT_CONTEXT_WINDOW;
+}
+
 const INTERRUPTED_TOOL_NOTE = '[Stream ended before the tool reported a result]';
 
 export function finalizeStream(state: TimelineState, now: number = Date.now()): TimelineState {
@@ -325,13 +338,14 @@ export function reduceAgentEvent(
         const total = usageTotal(event.usage);
         if (total > 0) contextTokens = total;
       }
-      let contextWindowUpdate: ContextWindowUpdate | undefined;
-      if (typeof event.context_window === 'number' && event.context_window > 0) {
-        contextWindowUpdate = {
-          contextWindow: event.context_window,
-          isDefault: Boolean(event.context_window_default),
-        };
-      }
+      const reportedWindow = event.context_window;
+      const contextWindowUpdate =
+        typeof reportedWindow === 'number' && reportedWindow > 0
+          ? deriveContextWindow({
+              context_window: reportedWindow,
+              context_window_default: event.context_window_default,
+            })
+          : undefined;
       const nextState = contextTokens === state.contextTokens ? state : { ...state, contextTokens };
       return contextWindowUpdate ? { state: nextState, contextWindowUpdate } : { state: nextState };
     }

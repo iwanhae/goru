@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_CONTEXT_WINDOW,
   applyIfNewest,
   createModelPickQueue,
   createRequestSequence,
-  deriveContextWindow,
   ensureActivation,
   initErrorMessage,
   isMobileViewport,
@@ -25,7 +23,7 @@ import {
   type RenameCommit,
   type RenameTarget,
 } from './workspace.ts';
-import type { ConfigLoad, ModelOption, SessionDetail, SessionSummary } from './types.ts';
+import type { ConfigLoad, SessionSummary } from './types.ts';
 
 const ACTIVATION_SUPERSEDED =
   'The active session changed while a new one was being created. Send the message again.';
@@ -336,39 +334,6 @@ test('a failed session list refresh names the completed action and what a reload
     'The session was renamed, but the session list could not be refreshed (HTTP 500: list failed). ' +
       'Reload the page to see the new title.',
   );
-});
-
-test('deriveContextWindow maps a server source and reports the default window without one', () => {
-  assert.deepEqual(DEFAULT_CONTEXT_WINDOW, { contextWindow: 128000, isDefault: true });
-
-  const detail: SessionDetail = {
-    id: 'a',
-    title: '',
-    created_at: '',
-    updated_at: '',
-    messages: [],
-    context_window: 64000,
-    context_window_default: false,
-  };
-  const option: ModelOption = {
-    id: 'fast',
-    name: 'Fast',
-    provider: 'p',
-    model: 'm',
-    context_window: 200000,
-    context_window_default: true,
-  };
-  assert.deepEqual(deriveContextWindow(detail), { contextWindow: 64000, isDefault: false });
-  assert.deepEqual(deriveContextWindow(option), { contextWindow: 200000, isDefault: true });
-  assert.deepEqual(deriveContextWindow({ context_window: 32000 }), {
-    contextWindow: 32000,
-    isDefault: false,
-  });
-  assert.deepEqual(deriveContextWindow({ context_window: 32000, context_window_default: false }), {
-    contextWindow: 32000,
-    isDefault: false,
-  });
-  assert.equal(deriveContextWindow(undefined), DEFAULT_CONTEXT_WINDOW);
 });
 
 test('pickInitialSession prefers the hash session, then the stored one, then the newest listed', () => {

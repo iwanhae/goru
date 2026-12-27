@@ -14,10 +14,9 @@ import {
   readHashSessionId,
   readLastSessionId,
 } from '../state/storage';
+import { DEFAULT_CONTEXT_WINDOW, deriveContextWindow } from '../state/timeline';
 import {
   createRequestSequence,
-  DEFAULT_CONTEXT_WINDOW,
-  deriveContextWindow,
   ensureActivation,
   initErrorMessage,
   isMobileViewport,

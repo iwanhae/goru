@@ -1,6 +1,5 @@
 import type {
   ConfigLoad,
-  ContextWindowUpdate,
   GlobalExpandState,
   SessionListRefresh,
   SessionSummary,
@@ -163,19 +162,6 @@ export async function settleDeletion(
     return;
   }
   if (wasActive) await effects.replaceActiveSession(refresh.sessions);
-}
-
-export const DEFAULT_CONTEXT_WINDOW: ContextWindowUpdate = { contextWindow: 128000, isDefault: true };
-
-interface ContextWindowSource {
-  context_window: number;
-  context_window_default?: boolean;
-}
-
-export function deriveContextWindow(source: ContextWindowSource | undefined): ContextWindowUpdate {
-  return source
-    ? { contextWindow: source.context_window, isDefault: Boolean(source.context_window_default) }
-    : DEFAULT_CONTEXT_WINDOW;
 }
 
 interface SessionModelTarget {
