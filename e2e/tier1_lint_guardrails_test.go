@@ -63,6 +63,43 @@ func TestTier1_GoLint_GolangciLintGosecRuleFiresUnderInternalTool(t *testing.T) 
 	}
 }
 
+func TestTier1_GoLint_MakeLintCoversEveryPackageAndRootGoFile(t *testing.T) {
+	t.Parallel()
+	golangciConfig, err := os.ReadFile(filepath.Join(findRepoRoot(t), ".golangci.yml"))
+	if err != nil {
+		t.Fatalf("read .golangci.yml: %v", err)
+	}
+	base := map[string]string{
+		"Makefile":               readMakefile(t),
+		".golangci.yml":          string(golangciConfig),
+		"go.mod":                 "module goru\n\ngo 1.26\n",
+		"main.go":                "package main\n\nfunc main() {}\n",
+		"internal/x/x.go":        "package x\n\nconst X = 1\n",
+		"tools/gorulint/main.go": "package main\n\nfunc main() {}\n",
+		"e2e/doc.go":             "package e2e\n\nconst X = 1\n",
+	}
+
+	t.Run("unformatted root go file", func(t *testing.T) {
+		unformatted := t.TempDir()
+		writeFixtureFiles(t, unformatted, base)
+		writeFixtureFiles(t, unformatted, map[string]string{"zz_wire.go": "package main\n\nvar _ = wired\n\nfunc  wired() {}\n"})
+		res := runCmd(t, unformatted, nil, "", 3*time.Minute, "make", "lint")
+		if res.ExitCode == 0 || !strings.Contains(res.Combined, "gofmt required for") || !strings.Contains(res.Combined, "zz_wire.go") {
+			t.Fatalf("an unformatted root go file must fail make lint, got exit %d:\n%s", res.ExitCode, res.Combined)
+		}
+	})
+
+	t.Run("lint violation in a new top-level package", func(t *testing.T) {
+		unlinted := t.TempDir()
+		writeFixtureFiles(t, unlinted, base)
+		writeFixtureFiles(t, unlinted, map[string]string{"cmd/zz/main.go": "package main\n\nvar unused = 1\n\nfunc main() {}\n"})
+		res := runCmd(t, unlinted, nil, "", 3*time.Minute, "make", "lint")
+		if res.ExitCode == 0 || !strings.Contains(res.Combined, "cmd/zz/main.go") {
+			t.Fatalf("a lint violation in a new top-level package must fail make lint, got exit %d:\n%s", res.ExitCode, res.Combined)
+		}
+	})
+}
+
 func TestTier1_GoLint_LayerImportsRejectsDAGViolation(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -177,6 +214,31 @@ func TestTier1_GoLint_NoAPIKeyJSONLeakRejectsServerAndRuntime(t *testing.T) {
 				"internal/runtime/dto.go": "package runtime\n\nimport . \"goru/internal/store\"\n\ntype Snapshot struct {\n\tCfg *Config\n}\n",
 			},
 		},
+		{
+			name: "runtime_alias_of_secret_type_declared_in_another_file",
+			files: map[string]string{
+				"internal/runtime/a.go": "package runtime\n\nimport \"goru/internal/store\"\n\ntype providerView struct{ Conf store.ProviderConfig }\n",
+				"internal/runtime/b.go": "package runtime\n\ntype wrapper struct{ P providerView }\n",
+			},
+		},
+		{
+			name: "runtime_generic_type_instantiated_with_secret_type",
+			files: map[string]string{
+				"internal/runtime/b.go": "package runtime\n\nimport \"goru/internal/store\"\n\ntype box[T any] struct{ Inner T }\n\ntype holder struct{ B box[store.ProviderConfig] }\n",
+			},
+		},
+		{
+			name: "server_provider_prefixed_api_key_name_and_tag",
+			files: map[string]string{
+				"internal/server/dto.go": "package server\n\ntype Resp struct {\n\tProviderAPIKey string `json:\"provider_api_key\"`\n}\n",
+			},
+		},
+		{
+			name: "server_unterminated_json_tag",
+			files: map[string]string{
+				"internal/server/dto.go": "package server\n\ntype Resp struct {\n\tKey string `json:\"api_key`\n}\n",
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -211,6 +273,20 @@ func TestTier1_GoLint_CoreRulesRejectHttpInitFatalAndExternalDeps(t *testing.T) 
 			rule: "arch/no-fatal-outside-main",
 			files: map[string]string{
 				"internal/runtime/r.go": "package runtime\n\nimport \"os\"\n\nfunc Stop() { os.Exit(1) }\n",
+			},
+		},
+		{
+			name: "fatal_on_logger_instance_outside_main",
+			rule: "arch/no-fatal-outside-main",
+			files: map[string]string{
+				"internal/runtime/r.go": "package runtime\n\nimport (\n\t\"log\"\n\t\"os\"\n)\n\nfunc Stop() { log.New(os.Stderr, \"\", 0).Fatalf(\"stopping: %v\", os.ErrNotExist) }\n",
+			},
+		},
+		{
+			name: "llm_imports_httputil_subpackage",
+			rule: "arch/no-http-in-core",
+			files: map[string]string{
+				"internal/llm/proxy.go": "package llm\n\nimport \"net/http/httputil\"\n\nvar _ *httputil.ReverseProxy\n",
 			},
 		},
 		{

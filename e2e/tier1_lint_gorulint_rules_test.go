@@ -161,13 +161,46 @@ func TestTier1_GoLint_NoDirectPersistenceRejectsAgentFilesystemWrites(t *testing
 			},
 			want: "internal/agent uses os.OpenFile, which is not in the read-only os allow list",
 		},
+		{
+			name: "agent_open_file",
+			files: map[string]string{
+				"internal/agent/w.go": "package agent\n\nimport \"os\"\n\nfunc f(p string) error { fh, err := os.Open(p); return fh.Close() }\n",
+			},
+			want: "internal/agent uses os.Open, which is not in the read-only os allow list",
+		},
+		{
+			name: "agent_syscall_import",
+			files: map[string]string{
+				"internal/agent/w.go": "package agent\n\nimport \"syscall\"\n\nfunc f(path string) error { fd, _ := syscall.Open(path, syscall.O_WRONLY|syscall.O_CREAT, 0o644); _, _ = syscall.Write(fd, nil); return nil }\n",
+			},
+			want: `internal/agent imports "syscall", which reaches filesystem, environment, or process state outside the read-only os allow list`,
+		},
+		{
+			name: "agent_os_exec_import",
+			files: map[string]string{
+				"internal/agent/w.go": "package agent\n\nimport \"os/exec\"\n\nfunc f(script string) error { return exec.Command(\"sh\", \"-c\", script).Run() }\n",
+			},
+			want: `internal/agent imports "os/exec", which reaches filesystem, environment, or process state outside the read-only os allow list`,
+		},
 	}
 
 	for _, tc := range cases {
 		res := runGorulintFixture(t, tc.files)
 		assertGorulintRejects(t, tc.name, res, "arch/no-direct-persistence")
-		if !strings.Contains(res.Combined, tc.want) || !strings.Contains(res.Combined, "report data through the agent callback so internal/runtime persists it through internal/store; extend readOnlyOSFunctions or readOnlyOSValues in tools/gorulint/rules_persistence.go only with pure reads") {
+		if !strings.Contains(res.Combined, tc.want) || !strings.Contains(res.Combined, "report data through the agent callback so internal/runtime persists it through internal/store") {
 			t.Fatalf("%s: expected output to contain %q and the callback fix, got:\n%s", tc.name, tc.want, res.Combined)
+		}
+	}
+	resFixes := runGorulintFixture(t, map[string]string{
+		"internal/agent/w.go": "package agent\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n)\n\nfunc f(p, script string) error { _, _ = os.Open(p); return exec.Command(\"sh\", \"-c\", script).Run() }\n",
+	})
+	assertGorulintReportsExactly(t, "agent_open_and_exec_fix_texts", resFixes, "arch/no-direct-persistence", 2)
+	for _, want := range []string{
+		"internal/agent uses os.Open, which is not in the read-only os allow list. Keep internal/agent free of filesystem, environment, and process side effects: report data through the agent callback so internal/runtime persists it through internal/store; extend readOnlyOSMembers in tools/gorulint/rules_persistence.go only with pure reads",
+		`internal/agent imports "os/exec", which reaches filesystem, environment, or process state outside the read-only os allow list. Keep internal/agent free of filesystem, environment, and process side effects: report data through the agent callback so internal/runtime persists it through internal/store and run subprocesses or syscalls through the tool registry in internal/tool`,
+	} {
+		if !strings.Contains(resFixes.Combined, want) {
+			t.Fatalf("agent_open_and_exec_fix_texts: expected output to contain %q, got:\n%s", want, resFixes.Combined)
 		}
 	}
 

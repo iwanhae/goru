@@ -5,8 +5,17 @@ import (
 	"go/ast"
 	"go/token"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+)
+
+const (
+	leakRule         = "security/no-apikey-json-leak"
+	leakStoreTypeFix = "Map store config onto an explicit runtime DTO that omits provider credentials instead of embedding or returning the store type"
+	leakFieldFix     = "Remove the API key field from HTTP/runtime DTOs or set json:\"-\"; persist api_key only in internal/store"
+	leakMapKeyFix    = "Remove api_key from response payloads and keep credentials confined to internal/store and internal/llm"
+	leakTagFix       = "Write the struct tag as key:\"value\" pairs such as `json:\"-\"` so the lint can verify that it does not expose api_key"
 )
 
 var secretBearingStoreTypes = map[string]bool{
@@ -19,7 +28,7 @@ func normalizeAPIKeyName(name string) string {
 }
 
 func isAPIKeyName(name string) bool {
-	return normalizeAPIKeyName(name) == "apikey"
+	return strings.Contains(normalizeAPIKeyName(name), "apikey")
 }
 
 func referencesSecretBearingType(expr ast.Expr, store importScope, local map[string]bool) bool {
@@ -40,28 +49,36 @@ func referencesSecretBearingType(expr ast.Expr, store importScope, local map[str
 	case *ast.MapType:
 		return referencesSecretBearingType(typed.Key, store, local) || referencesSecretBearingType(typed.Value, store, local)
 	case *ast.StructType:
-		if typed.Fields == nil {
-			return false
-		}
-		for _, field := range typed.Fields.List {
-			if referencesSecretBearingType(field.Type, store, local) {
-				return true
-			}
-		}
+		return typed.Fields != nil && slices.ContainsFunc(typed.Fields.List, func(field *ast.Field) bool {
+			return referencesSecretBearingType(field.Type, store, local)
+		})
+	case *ast.IndexExpr:
+		return referencesSecretBearingType(typed.Index, store, local)
+	case *ast.IndexListExpr:
+		return slices.ContainsFunc(typed.Indices, func(index ast.Expr) bool {
+			return referencesSecretBearingType(index, store, local)
+		})
 	}
 	return false
 }
 
-func secretBearingLocalTypes(file *ast.File, store importScope) map[string]bool {
-	var specs []*ast.TypeSpec
-	for _, decl := range file.Decls {
-		gen, ok := decl.(*ast.GenDecl)
-		if !ok || gen.Tok != token.TYPE {
-			continue
-		}
-		for _, spec := range gen.Specs {
-			if typeSpec, ok := spec.(*ast.TypeSpec); ok {
-				specs = append(specs, typeSpec)
+func secretBearingLocalTypes(files []*ast.File, storePath string) map[string]bool {
+	type localType struct {
+		spec  *ast.TypeSpec
+		store importScope
+	}
+	var specs []localType
+	for _, file := range files {
+		store := importScopeFor(file, storePath)
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				if typeSpec, ok := spec.(*ast.TypeSpec); ok {
+					specs = append(specs, localType{spec: typeSpec, store: store})
+				}
 			}
 		}
 	}
@@ -69,15 +86,136 @@ func secretBearingLocalTypes(file *ast.File, store importScope) map[string]bool 
 	local := make(map[string]bool)
 	for resolved := true; resolved; {
 		resolved = false
-		for _, spec := range specs {
-			if local[spec.Name.Name] || !referencesSecretBearingType(spec.Type, store, local) {
+		for _, t := range specs {
+			if local[t.spec.Name.Name] || !referencesSecretBearingType(t.spec.Type, t.store, local) {
 				continue
 			}
-			local[spec.Name.Name] = true
+			local[t.spec.Name.Name] = true
 			resolved = true
 		}
 	}
 	return local
+}
+
+func goStringLiteral(ctx fileContext, lit *ast.BasicLit) (string, []Violation) {
+	value, err := strconv.Unquote(lit.Value)
+	if err != nil {
+		return "", []Violation{ctx.violation(lit.Pos(), leakRule,
+			fmt.Sprintf("string literal %s in internal/%s is not a valid Go string literal, so it cannot be checked for api_key", lit.Value, ctx.layer),
+			"Quote the literal as a valid Go string so the lint can verify that it does not expose api_key")}
+	}
+	return value, nil
+}
+
+func isWellFormedStructTag(tag string) bool {
+	for tag != "" {
+		tag = strings.TrimLeft(tag, " ")
+		colon := 0
+		for colon < len(tag) && tag[colon] > ' ' && tag[colon] != ':' && tag[colon] != '"' && tag[colon] != 0x7f {
+			colon++
+		}
+		if colon == 0 || colon+1 >= len(tag) || tag[colon] != ':' || tag[colon+1] != '"' {
+			return false
+		}
+		value := tag[colon+1:]
+		end := -1
+		for i := 1; i < len(value); i++ {
+			if value[i] == '\\' {
+				i++
+			} else if value[i] == '"' {
+				end = i
+				break
+			}
+		}
+		if end < 0 {
+			return false
+		}
+		if _, err := strconv.Unquote(value[:end+1]); err != nil {
+			return false
+		}
+		tag = value[end+1:]
+	}
+	return true
+}
+
+func fieldJSONTag(ctx fileContext, tag *ast.BasicLit) (string, []Violation) {
+	if tag == nil {
+		return "", nil
+	}
+	raw, bad := goStringLiteral(ctx, tag)
+	if bad != nil {
+		return "", bad
+	}
+	name, found := reflect.StructTag(raw).Lookup("json")
+	if !found && !isWellFormedStructTag(raw) {
+		return "", []Violation{ctx.violation(tag.Pos(), leakRule,
+			fmt.Sprintf("struct tag %s in internal/%s is malformed, so its json name cannot be verified", tag.Value, ctx.layer),
+			leakTagFix)}
+	}
+	return name, nil
+}
+
+func checkAPIKeyField(ctx fileContext, field *ast.Field) []Violation {
+	jsonTag, malformed := fieldJSONTag(ctx, field.Tag)
+	if malformed != nil {
+		return malformed
+	}
+	if jsonTag == "-" {
+		return nil
+	}
+	if name := strings.Split(jsonTag, ",")[0]; jsonTag != "" && isAPIKeyName(name) {
+		return []Violation{ctx.violation(field.Tag.Pos(), leakRule,
+			fmt.Sprintf("struct JSON tag %q in internal/%s exposes api_key", jsonTag, ctx.layer),
+			leakFieldFix)}
+	}
+	var violations []Violation
+	for _, name := range field.Names {
+		if isAPIKeyName(name.Name) {
+			violations = append(violations, ctx.violation(name.Pos(), leakRule,
+				fmt.Sprintf("field %q in internal/%s serialises an API key under its own or a renamed JSON name", name.Name, ctx.layer),
+				leakFieldFix))
+		}
+	}
+	return violations
+}
+
+func checkStructFields(ctx fileContext, structType *ast.StructType, store importScope, local map[string]bool) []Violation {
+	var violations []Violation
+	for _, field := range structType.Fields.List {
+		if referencesSecretBearingType(field.Type, store, local) {
+			violations = append(violations, ctx.violation(field.Pos(), leakRule,
+				fmt.Sprintf("field in internal/%s carries a store config type whose JSON includes api_key", ctx.layer),
+				leakStoreTypeFix))
+			continue
+		}
+		violations = append(violations, checkAPIKeyField(ctx, field)...)
+	}
+	return violations
+}
+
+func checkMapLiteralKeys(ctx fileContext, literal *ast.CompositeLit) []Violation {
+	var violations []Violation
+	for _, elt := range literal.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		keyLit, ok := kv.Key.(*ast.BasicLit)
+		if !ok || keyLit.Kind != token.STRING {
+			continue
+		}
+		keyVal, bad := goStringLiteral(ctx, keyLit)
+		if bad != nil {
+			violations = append(violations, bad...)
+			continue
+		}
+		if isAPIKeyName(keyVal) {
+			violations = append(violations, ctx.violation(keyLit.Pos(), leakRule,
+				fmt.Sprintf("map literal key %q in internal/%s risks leaking api_key in API responses", keyVal, ctx.layer),
+				leakMapKeyFix))
+		}
+	}
+	return violations
 }
 
 func checkNoAPIKeyJSONLeak(ctx fileContext) []Violation {
@@ -85,98 +223,19 @@ func checkNoAPIKeyJSONLeak(ctx fileContext) []Violation {
 		return nil
 	}
 	store := importScopeFor(ctx.file, ctx.modulePath+"/internal/store")
-	local := secretBearingLocalTypes(ctx.file, store)
+	local := secretBearingLocalTypes(ctx.packageFiles, ctx.modulePath+"/internal/store")
 
 	var violations []Violation
 	ast.Inspect(ctx.file, func(n ast.Node) bool {
-		switch node := n.(type) {
+		switch typed := n.(type) {
 		case *ast.StructType:
-			if node.Fields == nil {
-				return true
-			}
-			for _, field := range node.Fields.List {
-				if referencesSecretBearingType(field.Type, store, local) {
-					pos := ctx.fset.Position(field.Pos())
-					violations = append(violations, Violation{
-						File:    ctx.displayPath,
-						Line:    pos.Line,
-						Col:     pos.Column,
-						Rule:    "security/no-apikey-json-leak",
-						Message: fmt.Sprintf("field in internal/%s carries a store config type whose JSON includes api_key", ctx.layer),
-						Fix:     "Map store config onto an explicit runtime DTO that omits provider credentials instead of embedding or returning the store type",
-					})
-					continue
-				}
-				excluded := false
-				if field.Tag != nil {
-					rawTag, err := strconv.Unquote(field.Tag.Value)
-					if err != nil {
-						continue
-					}
-					jsonTag, ok := reflect.StructTag(rawTag).Lookup("json")
-					if ok && jsonTag == "-" {
-						excluded = true
-					}
-					if ok && !excluded && isAPIKeyName(strings.Split(jsonTag, ",")[0]) {
-						pos := ctx.fset.Position(field.Tag.Pos())
-						violations = append(violations, Violation{
-							File:    ctx.displayPath,
-							Line:    pos.Line,
-							Col:     pos.Column,
-							Rule:    "security/no-apikey-json-leak",
-							Message: fmt.Sprintf("struct JSON tag %q in internal/%s exposes api_key", jsonTag, ctx.layer),
-							Fix:     "Remove the API key field from HTTP/runtime DTOs or set json:\"-\"; persist api_key only in internal/store",
-						})
-						continue
-					}
-				}
-				if excluded {
-					continue
-				}
-				for _, name := range field.Names {
-					if !isAPIKeyName(name.Name) {
-						continue
-					}
-					pos := ctx.fset.Position(name.Pos())
-					violations = append(violations, Violation{
-						File:    ctx.displayPath,
-						Line:    pos.Line,
-						Col:     pos.Column,
-						Rule:    "security/no-apikey-json-leak",
-						Message: fmt.Sprintf("field %q in internal/%s serialises an API key under its own or a renamed JSON name", name.Name, ctx.layer),
-						Fix:     "Remove the API key field from HTTP/runtime DTOs or set json:\"-\"; persist api_key only in internal/store",
-					})
-				}
+			if typed.Fields != nil {
+				violations = append(violations, checkStructFields(ctx, typed, store, local)...)
 			}
 		case *ast.CompositeLit:
-			for _, elt := range node.Elts {
-				kv, ok := elt.(*ast.KeyValueExpr)
-				if !ok {
-					continue
-				}
-				keyLit, ok := kv.Key.(*ast.BasicLit)
-				if !ok || keyLit.Kind != token.STRING {
-					continue
-				}
-				keyVal, err := strconv.Unquote(keyLit.Value)
-				if err != nil {
-					continue
-				}
-				if isAPIKeyName(keyVal) {
-					pos := ctx.fset.Position(keyLit.Pos())
-					violations = append(violations, Violation{
-						File:    ctx.displayPath,
-						Line:    pos.Line,
-						Col:     pos.Column,
-						Rule:    "security/no-apikey-json-leak",
-						Message: fmt.Sprintf("map literal key %q in internal/%s risks leaking api_key in API responses", keyVal, ctx.layer),
-						Fix:     "Remove api_key from response payloads and keep credentials confined to internal/store and internal/llm",
-					})
-				}
-			}
+			violations = append(violations, checkMapLiteralKeys(ctx, typed)...)
 		}
 		return true
 	})
-
 	return violations
 }

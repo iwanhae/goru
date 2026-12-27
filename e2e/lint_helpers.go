@@ -121,36 +121,67 @@ func assertGorulintPasses(t *testing.T, name string, res CmdResult) {
 	}
 }
 
-func makeLintGolangciArgs(t *testing.T) []string {
+func readMakefile(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(findRepoRoot(t), "Makefile"))
 	if err != nil {
 		t.Fatalf("read Makefile: %v", err)
 	}
-	packages, invocation := "", ""
-	for _, line := range strings.Split(string(raw), "\n") {
-		if value, ok := strings.CutPrefix(line, "GO_PACKAGES :="); ok {
-			packages = value
+	return string(raw)
+}
+
+func makefileVariable(t *testing.T, name string) string {
+	t.Helper()
+	raw := readMakefile(t)
+	for _, line := range strings.Split(raw, "\n") {
+		if value, ok := strings.CutPrefix(line, name+" :="); ok {
+			return strings.TrimSpace(value)
 		}
+	}
+	t.Fatalf("the Makefile must define %s :=, got:\n%s", name, raw)
+	return ""
+}
+
+func makeLintGolangciArgs(t *testing.T) []string {
+	t.Helper()
+	packages := strings.Fields(makefileVariable(t, "GO_PACKAGES"))
+	if len(packages) == 0 {
+		t.Fatalf("the Makefile must define a non-empty GO_PACKAGES")
+	}
+	invocation := ""
+	for _, line := range strings.Split(readMakefile(t), "\n") {
 		if value, ok := strings.CutPrefix(line, "\tgolangci-lint run "); ok {
 			invocation = value
 		}
 	}
-	if packages == "" || invocation == "" {
-		t.Fatalf("the Makefile must define GO_PACKAGES and a 'golangci-lint run' recipe line, got:\n%s", raw)
+	if invocation == "" {
+		t.Fatalf("the Makefile must define a 'golangci-lint run' recipe line, got:\n%s", readMakefile(t))
 	}
 	args := []string{"run"}
 	for _, field := range strings.Fields(invocation) {
 		if field == "$(GO_PACKAGES)" {
-			args = append(args, strings.Fields(packages)...)
+			args = append(args, packages...)
 			continue
 		}
 		args = append(args, field)
 	}
-	if !slices.Contains(args, "--build-tags=e2e") || !slices.Contains(args, "./e2e/...") {
-		t.Fatalf("the Makefile's golangci-lint invocation must lint e2e/ with the e2e build tag, got %v", args)
+	if !slices.Contains(args, "--build-tags=e2e") {
+		t.Fatalf("the Makefile's golangci-lint invocation must lint with the e2e build tag, got %v", args)
+	}
+	linted := goListImportPaths(t, packages...)
+	if every := goListImportPaths(t, "./..."); !slices.Equal(linted, every) {
+		t.Fatalf("the Makefile's GO_PACKAGES %v must lint exactly the packages of go list ./...; it resolves to %v while go list ./... reports %v", packages, linted, every)
 	}
 	return args
+}
+
+func goListImportPaths(t *testing.T, patterns ...string) []string {
+	t.Helper()
+	res := runCmd(t, findRepoRoot(t), nil, "", 2*time.Minute, "go", append([]string{"list", "-tags=e2e"}, patterns...)...)
+	if res.ExitCode != 0 {
+		t.Fatalf("go list -tags=e2e %v failed (exit %d):\n%s", patterns, res.ExitCode, res.Combined)
+	}
+	return strings.Fields(res.Stdout)
 }
 
 type ESLintMessage struct {

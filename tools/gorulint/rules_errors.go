@@ -15,6 +15,10 @@ var errorLogFunctions = map[string]bool{
 	"Println": true,
 }
 
+var processExitOSFunctions = map[string]bool{
+	"Exit": true,
+}
+
 func isErrorVariableName(name string) bool {
 	lower := strings.ToLower(name)
 	return lower == "e" || strings.HasPrefix(lower, "err") || strings.HasSuffix(lower, "err") || strings.HasSuffix(lower, "error")
@@ -74,15 +78,17 @@ func isErrorLogCall(call *ast.CallExpr, logScope importScope) bool {
 	return isImportedFunctionCall(call, logScope, errorLogFunctions)
 }
 
-var processExitOSFunctions = map[string]bool{
-	"Exit": true,
-}
-
-func isProcessExitCall(call *ast.CallExpr, osScope importScope) bool {
-	if ident, ok := call.Fun.(*ast.Ident); ok && ident.Name == "panic" {
+func isProcessExitCall(call *ast.CallExpr, osScope, logScope importScope) bool {
+	if isImportedFunctionCall(call, osScope, processExitOSFunctions) {
 		return true
 	}
-	return isImportedFunctionCall(call, osScope, processExitOSFunctions)
+	switch fun := call.Fun.(type) {
+	case *ast.Ident:
+		return fun.Name == "panic" || (logScope.dot && fatalMethods[fun.Name])
+	case *ast.SelectorExpr:
+		return fatalMethods[fun.Sel.Name]
+	}
+	return false
 }
 
 func bodyLogsError(body *ast.BlockStmt, logScope importScope) bool {
@@ -147,168 +153,6 @@ func isLoopStatement(stmt ast.Stmt) bool {
 	return false
 }
 
-func labelledLoops(body *ast.BlockStmt) map[string]bool {
-	labels := make(map[string]bool)
-	ast.Inspect(body, func(n ast.Node) bool {
-		switch typed := n.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.LabeledStmt:
-			labels[typed.Label.Name] = isLoopStatement(typed.Stmt)
-		}
-		return true
-	})
-	return labels
-}
-
-func branchBoundToLoop(branch *ast.BranchStmt, stack []ast.Stmt, labels map[string]bool) bool {
-	if branch.Label != nil {
-		return labels[branch.Label.Name]
-	}
-	for i := len(stack) - 1; i >= 0; i-- {
-		switch stack[i].(type) {
-		case *ast.ForStmt, *ast.RangeStmt:
-			return true
-		case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
-			return false
-		}
-	}
-	return false
-}
-
-type statementVisitor func(stmt ast.Stmt, stack []ast.Stmt, labels map[string]bool)
-
-type statementWalker struct {
-	visit         statementVisitor
-	enterFuncLits bool
-}
-
-func (w statementWalker) walkFunctionBody(body *ast.BlockStmt) {
-	w.walkList(body.List, []ast.Stmt{body}, labelledLoops(body))
-}
-
-func (w statementWalker) walkList(list []ast.Stmt, stack []ast.Stmt, labels map[string]bool) {
-	for _, stmt := range list {
-		w.visit(stmt, stack, labels)
-		if w.enterFuncLits {
-			w.walkFuncLits(stmt)
-		}
-		w.walkChildren(stmt, stack, labels)
-	}
-}
-
-func (w statementWalker) walkFuncLits(node ast.Node) {
-	ast.Inspect(node, func(n ast.Node) bool {
-		switch typed := n.(type) {
-		case *ast.FuncLit:
-			w.walkFunctionBody(typed.Body)
-			return false
-		case ast.Stmt:
-			return n == node
-		}
-		return true
-	})
-}
-
-func statementBody(stmt ast.Stmt) *ast.BlockStmt {
-	switch typed := stmt.(type) {
-	case *ast.BlockStmt:
-		return typed
-	case *ast.ForStmt:
-		return typed.Body
-	case *ast.RangeStmt:
-		return typed.Body
-	case *ast.SwitchStmt:
-		return typed.Body
-	case *ast.TypeSwitchStmt:
-		return typed.Body
-	case *ast.SelectStmt:
-		return typed.Body
-	}
-	return nil
-}
-
-func (w statementWalker) walkChildren(stmt ast.Stmt, stack []ast.Stmt, labels map[string]bool) {
-	inner := append(slices.Clone(stack), stmt)
-	switch node := stmt.(type) {
-	case *ast.LabeledStmt:
-		w.walkList([]ast.Stmt{node.Stmt}, inner, labels)
-	case *ast.IfStmt:
-		w.walkList(node.Body.List, append(inner, node.Body), labels)
-		if node.Else != nil {
-			w.walkList([]ast.Stmt{node.Else}, inner, labels)
-		}
-	case *ast.CaseClause:
-		w.walkList(node.Body, inner, labels)
-	case *ast.CommClause:
-		if node.Comm != nil {
-			w.walkList([]ast.Stmt{node.Comm}, inner, labels)
-		}
-		w.walkList(node.Body, inner, labels)
-	default:
-		if body := statementBody(stmt); body != nil {
-			w.walkList(body.List, append(inner, body), labels)
-		}
-	}
-}
-
-func statementsFollowing(stmt ast.Stmt, stack []ast.Stmt) ([]ast.Stmt, bool) {
-	if len(stack) == 0 {
-		return nil, false
-	}
-	anchor, container := stmt, stack[len(stack)-1]
-	if labeled, ok := container.(*ast.LabeledStmt); ok {
-		if len(stack) < 2 {
-			return nil, false
-		}
-		anchor, container = labeled, stack[len(stack)-2]
-	}
-	var list []ast.Stmt
-	switch typed := container.(type) {
-	case *ast.BlockStmt:
-		list = typed.List
-	case *ast.CaseClause:
-		list = typed.Body
-	case *ast.CommClause:
-		list = typed.Body
-	default:
-		return nil, false
-	}
-	for i, candidate := range list {
-		if candidate == anchor {
-			return list[i+1:], true
-		}
-	}
-	return nil, false
-}
-
-type errorExitVisitor struct {
-	osScope importScope
-	errName string
-	leaves  bool
-}
-
-func (v *errorExitVisitor) visit(stmt ast.Stmt, stack []ast.Stmt, labels map[string]bool) {
-	if v.leaves {
-		return
-	}
-	switch node := stmt.(type) {
-	case *ast.ReturnStmt:
-		v.leaves = returnsErrorValue(node, v.errName)
-	case *ast.BranchStmt:
-		if node.Tok == token.CONTINUE {
-			v.leaves = true
-		}
-		if node.Tok == token.BREAK {
-			v.leaves = branchBoundToLoop(node, stack, labels)
-		}
-	case *ast.ExprStmt:
-		if call, ok := node.X.(*ast.CallExpr); ok && isProcessExitCall(call, v.osScope) {
-			v.leaves = true
-		}
-	}
-}
-
 type swallowedErrorChecker struct {
 	ctx        fileContext
 	fn         *ast.FuncDecl
@@ -317,41 +161,103 @@ type swallowedErrorChecker struct {
 	violations []Violation
 }
 
-func (c *swallowedErrorChecker) leavesAfterLogging(ifStmt *ast.IfStmt, stack []ast.Stmt, errName string, labels map[string]bool) bool {
-	exit := &errorExitVisitor{osScope: c.osScope, errName: errName}
-	walker := statementWalker{visit: exit.visit}
-	walker.walkList(ifStmt.Body.List, stack, labels)
-	if exit.leaves {
-		return true
-	}
-	following, ok := statementsFollowing(ifStmt, stack)
-	if !ok {
+func branchLeavesControl(branch *ast.BranchStmt, ancestors []ast.Node) bool {
+	if branch.Tok != token.BREAK && branch.Tok != token.CONTINUE {
 		return false
 	}
-	walker.walkList(following, stack, labels)
-	return exit.leaves
+	for i := len(ancestors) - 1; i >= 0; i-- {
+		switch typed := ancestors[i].(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.LabeledStmt:
+			if branch.Label != nil && typed.Label.Name == branch.Label.Name {
+				return isLoopStatement(typed.Stmt)
+			}
+		case *ast.ForStmt, *ast.RangeStmt:
+			return true
+		case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+			if branch.Tok == token.BREAK {
+				return false
+			}
+		}
+	}
+	return false
 }
 
-func (c *swallowedErrorChecker) visit(stmt ast.Stmt, stack []ast.Stmt, labels map[string]bool) {
-	ifStmt, ok := stmt.(*ast.IfStmt)
-	if !ok {
-		return
+func (c *swallowedErrorChecker) controlLeaves(stmts []ast.Stmt, ancestors []ast.Node, errName string) bool {
+	leaves := false
+	ast.PreorderStack(&ast.BlockStmt{List: stmts}, ancestors, func(n ast.Node, stack []ast.Node) bool {
+		if leaves {
+			return false
+		}
+		switch typed := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			leaves = returnsErrorValue(typed, errName)
+		case *ast.BranchStmt:
+			leaves = branchLeavesControl(typed, stack)
+		case *ast.ExprStmt:
+			if call, ok := typed.X.(*ast.CallExpr); ok {
+				leaves = isProcessExitCall(call, c.osScope, c.logScope)
+			}
+		}
+		return !leaves
+	})
+	return leaves
+}
+
+func followingStatements(chain []ast.Node) []ast.Stmt {
+	for i := len(chain) - 2; i >= 0; i-- {
+		var list []ast.Stmt
+		switch container := chain[i].(type) {
+		case *ast.BlockStmt:
+			list = container.List
+		case *ast.CaseClause:
+			list = container.Body
+		case *ast.CommClause:
+			list = container.Body
+		default:
+			continue
+		}
+		for j, stmt := range list {
+			if ast.Node(stmt) == chain[i+1] {
+				return list[j+1:]
+			}
+		}
+		return nil
 	}
+	return nil
+}
+
+func (c *swallowedErrorChecker) leavesAfterLogging(ifStmt *ast.IfStmt, chain []ast.Node, errName string) bool {
+	if c.controlLeaves(ifStmt.Body.List, chain, errName) {
+		return true
+	}
+	return c.controlLeaves(followingStatements(chain), chain, errName)
+}
+
+func (c *swallowedErrorChecker) checkIfStatement(ifStmt *ast.IfStmt, stack []ast.Node) {
 	errIdent := errorIdentComparedToNil(ifStmt.Cond)
 	if errIdent == nil || !bodyLogsError(ifStmt.Body, c.logScope) {
 		return
 	}
-	if c.leavesAfterLogging(ifStmt, stack, errIdent.Name, labels) {
+	chain := append(slices.Clip(stack), ifStmt)
+	if c.leavesAfterLogging(ifStmt, chain, errIdent.Name) {
 		return
 	}
-	pos := c.ctx.fset.Position(ifStmt.If)
-	c.violations = append(c.violations, Violation{
-		File:    c.ctx.displayPath,
-		Line:    pos.Line,
-		Col:     pos.Column,
-		Rule:    "arch/no-swallowed-error",
-		Message: fmt.Sprintf("%s logs the error without returning it", functionDisplayName(c.fn)),
-		Fix:     "Return the error to the caller; only main.go may log and continue",
+	c.violations = append(c.violations, c.ctx.violation(ifStmt.If, "arch/no-swallowed-error",
+		fmt.Sprintf("%s logs the error without returning it", functionDisplayName(c.fn)),
+		"Return the error to the caller; only main.go may log and continue"))
+}
+
+func (c *swallowedErrorChecker) checkFunction(fn *ast.FuncDecl) {
+	c.fn = fn
+	ast.PreorderStack(fn.Body, nil, func(n ast.Node, stack []ast.Node) bool {
+		if ifStmt, ok := n.(*ast.IfStmt); ok {
+			c.checkIfStatement(ifStmt, stack)
+		}
+		return true
 	})
 }
 
@@ -363,15 +269,13 @@ func checkNoSwallowedError(ctx fileContext) []Violation {
 	if len(logScope.names) == 0 && !logScope.dot {
 		return nil
 	}
-	checker := &swallowedErrorChecker{ctx: ctx, logScope: logScope, osScope: importScopeFor(ctx.file, "os")}
-	walker := statementWalker{visit: checker.visit, enterFuncLits: true}
+	checker := swallowedErrorChecker{ctx: ctx, logScope: logScope, osScope: importScopeFor(ctx.file, "os")}
 	for _, decl := range ctx.file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Body == nil {
 			continue
 		}
-		checker.fn = fn
-		walker.walkFunctionBody(fn.Body)
+		checker.checkFunction(fn)
 	}
 	return checker.violations
 }

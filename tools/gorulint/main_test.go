@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -327,6 +330,37 @@ func TestNoHTTPInCore(t *testing.T) {
 		}
 	})
 
+	t.Run("llm prod rejects every net/http subpackage", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod":                 "module goru\n\ngo 1.26\n",
+			"internal/llm/zz.go":     "package llm\n\nimport \"net/http/httputil\"\n\nvar _ *httputil.ReverseProxy\n",
+			"internal/llm/pprof.go":  "package llm\n\nimport _ \"net/http/pprof\"\n",
+			"internal/llm/alias.go":  "package llm\n\nimport h \"net/http/httputil\"\n\nvar _ = h.NewSingleHostReverseProxy\n",
+			"internal/llm/c_test.go": "package llm\n\nimport \"net/http/httputil\"\n\nvar _ = httputil.DumpRequest\n",
+		})
+		requireRules(t, vs, []string{
+			"arch/no-http-in-core",
+			"arch/no-http-in-core",
+			"arch/no-http-in-core",
+		})
+		for i, want := range []string{`production file in internal/llm must not import "net/http/httputil"`, `production file in internal/llm must not import "net/http/pprof"`, `production file in internal/llm must not import "net/http/httputil"`} {
+			if !strings.HasPrefix(vs[i].Message, want) {
+				t.Errorf("violation[%d].Message = %q, want prefix %q", i, vs[i].Message, want)
+			}
+			if vs[i].Fix != "Move server-side net/http subpackages such as httputil, pprof, or expvar to internal/server" {
+				t.Errorf("violation[%d].Fix = %q", i, vs[i].Fix)
+			}
+		}
+		vs = lintFixture(t, map[string]string{
+			"go.mod":            "module goru\n\ngo 1.26\n",
+			"internal/llm/t.go": "package llm\n\nimport \"net/http/httptest\"\n\nvar _ = httptest.NewRecorder\n",
+		})
+		requireRules(t, vs, []string{"arch/no-http-in-core"})
+		if vs[0].Message != `production file in internal/llm must not import "net/http/httptest": net/http is client-only here` || vs[0].Fix != "Keep httptest usage strictly inside *_test.go files" {
+			t.Errorf("unexpected httptest diagnostic: %s", vs[0].String())
+		}
+	})
+
 	t.Run("core layers ban net/http and prod httptest", func(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
 			"go.mod":                   "module goru\n\ngo 1.26\n",
@@ -429,10 +463,12 @@ func TestNoHTTPInCore(t *testing.T) {
 func TestNoFatalOutsideMain(t *testing.T) {
 	t.Run("allowed usage", func(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
-			"go.mod":                 "module goru\n\ngo 1.26\n",
-			"main.go":                "package main\nimport (\n\t\"log\"\n\t\"os\"\n)\nfunc main() {\n\tlog.Fatal(\"a\")\n\tlog.Fatalf(\"%s\", \"b\")\n\tlog.Fatalln(\"c\")\n\tos.Exit(1)\n}\n",
-			"tools/gorulint/main.go": "package main\nimport \"os\"\nfunc main() { os.Exit(0) }\n",
-			"internal/agent/a.go":    "package agent\nimport (\n\t\"log\"\n\t\"os\"\n)\ntype logger struct{}\nfunc (logger) Fatal() {}\nfunc f() { log.Printf(\"ok\"); _, _ = os.ReadFile(\"x\"); logger{}.Fatal() }\n",
+			"go.mod":                   "module goru\n\ngo 1.26\n",
+			"main.go":                  "package main\nimport (\n\t\"log\"\n\t\"os\"\n)\nfunc main() {\n\tlog.Fatal(\"a\")\n\tlog.Fatalf(\"%s\", \"b\")\n\tlog.Fatalln(\"c\")\n\tos.Exit(1)\n}\n",
+			"tools/gorulint/main.go":   "package main\nimport \"os\"\nfunc main() { os.Exit(0) }\n",
+			"internal/agent/a.go":      "package agent\nimport (\n\t\"log\"\n\t\"os\"\n)\nfunc f() { log.Printf(\"ok\"); _, _ = os.ReadFile(\"x\") }\n",
+			"internal/agent/t_test.go": "package agent\nimport (\n\t\"testing\"\n)\nfunc TestX(t *testing.T) {\n\tt.Fatal(\"a\")\n\tt.Fatalf(\"%s\", \"b\")\n\tt.Fatalln(\"c\")\n\tcheck := func() { t.Fatalf(\"closure %s\", \"d\") }\n\t_ = check\n\tvar _ = t.Fatal\n}\nfunc BenchmarkX(b *testing.B) { b.Fatal(\"x\") }\nfunc FuzzX(f *testing.F) { f.Fatalf(\"%s\", \"x\") }\nfunc helper(tb testing.TB) { tb.Fatalf(\"%s\", \"x\") }\n",
+			"e2e/helper.go":            "package e2e\nimport \"testing\"\nfunc check(t *testing.T) bool {\n\tt.Fatalf(\"failed %s\", \"x\")\n\treturn true\n}\n",
 		})
 		requireRules(t, vs, nil)
 	})
@@ -440,7 +476,7 @@ func TestNoFatalOutsideMain(t *testing.T) {
 	t.Run("TestMain may exit from a test file", func(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
 			"go.mod":                   "module goru\n\ngo 1.26\n",
-			"internal/agent/a_test.go": "package agent\nimport (\n\t\"os\"\n\t\"testing\"\n)\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\nfunc TestX(t *testing.T) { _ = t }\n",
+			"internal/agent/a_test.go": "package agent\nimport (\n\t\"log\"\n\t\"os\"\n\t\"testing\"\n)\nfunc TestMain(m *testing.M) {\n\tlog.New(os.Stderr, \"\", 0).Fatalf(\"setup failed: %v\", m)\n\tos.Exit(m.Run())\n}\nfunc TestX(t *testing.T) { _ = t }\n",
 			"internal/agent/b_test.go": "package agent\nimport \"os\"\nfunc TestY(t *testing.T) { os.Exit(1) }\n",
 		})
 		requireRules(t, vs, []string{"arch/no-fatal-outside-main"})
@@ -453,7 +489,7 @@ func TestNoFatalOutsideMain(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
 			"go.mod":                          "module goru\n\ngo 1.26\n",
 			"internal/llm/a.go":               "package llm\nimport (\n\t\"log\"\n\t\"os\"\n)\nfunc f() {\n\tlog.Fatal(\"a\")\n\tlog.Fatalf(\"%s\", \"b\")\n\tlog.Fatalln(\"c\")\n\tos.Exit(1)\n\tfn := os.Exit\n\t_ = fn\n}\n",
-			"internal/server/s_test.go":       "package server\nimport \"os\"\nfunc f() { os.Exit(1) }\n",
+			"internal/server/s_test.go":       "package server\nimport (\n\t\"log\"\n\t\"os\"\n)\nfunc f() { os.Exit(1); log.Fatal(\"x\") }\n",
 			"helper.go":                       "package main\nimport \"os\"\nfunc h() { os.Exit(1) }\n",
 			"internal/runtime/nested/main.go": "package nested\nimport \"log\"\nfunc f() { log.Fatalf(\"boom\") }\n",
 			"internal/store/alias.go":         "package store\nimport (\n\tl \"log\"\n\to \"os\"\n)\nfunc f() { l.Fatalf(\"x\"); o.Exit(2) }\n",
@@ -469,7 +505,69 @@ func TestNoFatalOutsideMain(t *testing.T) {
 			"arch/no-fatal-outside-main",
 			"arch/no-fatal-outside-main",
 			"arch/no-fatal-outside-main",
+			"arch/no-fatal-outside-main",
 		})
+		for i, want := range []string{
+			"forbidden use of os.Exit outside a package main main.go entrypoint",
+			"forbidden use of log.Fatal outside a package main main.go entrypoint",
+			"forbidden use of log.Fatalf outside a package main main.go entrypoint",
+			"forbidden use of log.Fatalln outside a package main main.go entrypoint",
+			"forbidden use of os.Exit outside a package main main.go entrypoint",
+			"forbidden use of os.Exit outside a package main main.go entrypoint",
+			"forbidden use of log.Fatalf outside a package main main.go entrypoint",
+			"forbidden use of os.Exit outside a package main main.go entrypoint",
+			"forbidden use of log.Fatal outside a package main main.go entrypoint",
+			"forbidden use of l.Fatalf outside a package main main.go entrypoint",
+			"forbidden use of os.Exit outside a package main main.go entrypoint",
+		} {
+			if vs[i].Message != want {
+				t.Errorf("violation[%d].Message = %q, want %q (%s)", i, vs[i].Message, want, vs[i].String())
+			}
+		}
+	})
+
+	t.Run("logger instances, embedded loggers, and custom Fatal methods are rejected on any receiver", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod": "module goru\n\ngo 1.26\n",
+			"internal/runtime/r.go": strings.Join([]string{
+				"package runtime",
+				"import (",
+				"\t\"log\"",
+				"\t\"os\"",
+				")",
+				"type service struct{ *log.Logger }",
+				"func (s *service) stop() {",
+				"\ts.Fatal(\"x\")",
+				"\ts.Logger.Fatalf(\"%s\", \"y\")",
+				"\ts.Fatalln(\"z\")",
+				"}",
+				"func f() {",
+				"\tlg := log.New(os.Stderr, \"\", 0)",
+				"\tlg.Fatal(\"a\")",
+				"\tlg.Fatalf(\"%s\", \"b\")",
+				"\tlg.Fatalln(\"c\")",
+				"\tlog.Default().Fatal(\"d\")",
+				"\tlog.Default().Fatalln(\"e\")",
+				"\thandler := lg.Fatal",
+				"\t_ = handler",
+				"}",
+			}, "\n"),
+			"internal/runtime/custom.go": "package runtime\ntype logger struct{}\nfunc (logger) Fatal() {}\nfunc f() { logger{}.Fatal() }\n",
+		})
+		rules := make([]string, 10)
+		for i := range rules {
+			rules[i] = "arch/no-fatal-outside-main"
+		}
+		requireRules(t, vs, rules)
+		wantSymbols := []string{"logger{}.Fatal", "s.Fatal", "s.Logger.Fatalf", "s.Fatalln", "lg.Fatal", "lg.Fatalf", "lg.Fatalln", "log.Default().Fatal", "log.Default().Fatalln", "lg.Fatal"}
+		for i, symbol := range wantSymbols {
+			if wantMessage := fmt.Sprintf("forbidden use of %s outside a package main main.go entrypoint", symbol); vs[i].Message != wantMessage {
+				t.Errorf("violation[%d].Message = %q, want %q (%s)", i, vs[i].Message, wantMessage, vs[i].String())
+			}
+			if vs[i].Fix != "Return an error to the caller instead of terminating the process directly; handle fatal errors in main.go" {
+				t.Errorf("violation[%d].Fix = %q", i, vs[i].Fix)
+			}
+		}
 	})
 
 	t.Run("dot imports and syscall.Exit are rejected under the real package name", func(t *testing.T) {
@@ -810,6 +908,116 @@ func TestNoAPIKeyJSONLeak(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("aliases resolve across the package, generics instantiate, and names match by substring", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod": "module goru\n\ngo 1.26\n",
+			"internal/runtime/a.go": strings.Join([]string{
+				"package runtime",
+				"import \"goru/internal/store\"",
+				"type providerView struct{ Conf store.ProviderConfig }",
+				"type plain struct{ Name string }",
+			}, "\n"),
+			"internal/runtime/b.go": strings.Join([]string{
+				"package runtime",
+				"type wrapper struct{ P providerView; N plain }",
+				"func keep(providerView) {}",
+			}, "\n"),
+			"internal/runtime/g.go": strings.Join([]string{
+				"package runtime",
+				"import st \"goru/internal/store\"",
+				"type box[T any] struct{ Inner T }",
+				"type pair[K, V any] struct{ Key K; Value V }",
+				"type boxed = box[st.ProviderConfig]",
+				"type holder struct {",
+				"\tB boxed",
+				"\tP pair[string, st.Config]",
+				"\tS box[string]",
+				"}",
+			}, "\n"),
+			"internal/server/c.go": "package server\ntype Resp struct{ ProviderAPIKey string `json:\"provider_api_key\"` }\n",
+			"internal/server/d.go": "package server\ntype Resp2 struct{ ProviderAPIKey string }\ntype Resp3 struct{ Key string `json:\"key\"` }\nvar _ = map[string]any{\"provider_api_key\": \"x\", \"OpenAIKey\": \"y\"}\n",
+		})
+		requireRules(t, vs, []string{
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+		})
+		carriesStoreConfig := "field in internal/runtime carries a store config type whose JSON includes api_key"
+		wantPositions := []struct {
+			file    string
+			line    int
+			message string
+		}{
+			{"internal/runtime/a.go", 3, carriesStoreConfig},
+			{"internal/runtime/b.go", 2, carriesStoreConfig},
+			{"internal/runtime/g.go", 7, carriesStoreConfig},
+			{"internal/runtime/g.go", 8, carriesStoreConfig},
+			{"internal/server/c.go", 2, `struct JSON tag "provider_api_key" in internal/server exposes api_key`},
+			{"internal/server/d.go", 2, `field "ProviderAPIKey" in internal/server serialises an API key under its own or a renamed JSON name`},
+			{"internal/server/d.go", 4, `map literal key "provider_api_key" in internal/server risks leaking api_key in API responses`},
+		}
+		for i, want := range wantPositions {
+			if !strings.HasSuffix(vs[i].File, "/"+want.file) || vs[i].Line != want.line || vs[i].Message != want.message {
+				t.Errorf("violation[%d] = %s, want %q at %s:%d", i, vs[i].String(), want.message, want.file, want.line)
+			}
+		}
+	})
+
+	t.Run("malformed struct tags are reported instead of skipped", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod": "module goru\n\ngo 1.26\n",
+			"internal/server/s.go": strings.Join([]string{
+				"package server",
+				"type Unterminated struct { K string `json:\"api_key` }",
+				"type GarbageFirst struct { K string `foo:bar json:\"api_key\"` }",
+				"type Unquoted struct { K string `json:api_key` }",
+				"type WellFormed struct { K string `yaml:\"k\" xml:\"l\"`; L string `json:\"name\"` }",
+				"type Trailing struct { K string `json:\"api_key\" trailing` }",
+			}, "\n"),
+		})
+		requireRules(t, vs, []string{
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+			"security/no-apikey-json-leak",
+		})
+		for i, want := range []string{
+			"struct tag `json:\"api_key` in internal/server is malformed, so its json name cannot be verified",
+			"struct tag `foo:bar json:\"api_key\"` in internal/server is malformed, so its json name cannot be verified",
+			"struct tag `json:api_key` in internal/server is malformed, so its json name cannot be verified",
+			"struct JSON tag \"api_key\" in internal/server exposes api_key",
+		} {
+			if vs[i].Message != want {
+				t.Errorf("violation[%d].Message = %q, want %q (%s)", i, vs[i].Message, want, vs[i].String())
+			}
+		}
+		if vs[0].Fix != "Write the struct tag as key:\"value\" pairs such as `json:\"-\"` so the lint can verify that it does not expose api_key" {
+			t.Errorf("violation[0].Fix = %q", vs[0].Fix)
+		}
+	})
+
+	t.Run("an unreadable string literal is reported instead of skipped", func(t *testing.T) {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, "a.go", "package runtime\ntype A struct{}\n", 0)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		ctx := fileContext{displayPath: "internal/runtime/a.go", layer: "runtime", fset: fset, file: file}
+		tag := &ast.BasicLit{ValuePos: file.Pos(), Kind: token.STRING, Value: "`unterminated"}
+		field := &ast.Field{Names: []*ast.Ident{{NamePos: file.Pos(), Name: "K"}}, Tag: tag}
+		if vs := checkAPIKeyField(ctx, field); len(vs) != 1 || !strings.Contains(vs[0].Message, "is not a valid Go string literal") {
+			t.Errorf("an unreadable tag must be reported, got %v", vs)
+		}
+		key := &ast.BasicLit{ValuePos: file.Pos(), Kind: token.STRING, Value: "`unterminated"}
+		if vs := checkMapLiteralKeys(ctx, &ast.CompositeLit{Elts: []ast.Expr{&ast.KeyValueExpr{Key: key, Value: key}}}); len(vs) != 1 || !strings.Contains(vs[0].Message, "is not a valid Go string literal") {
+			t.Errorf("an unreadable map key must be reported, got %v", vs)
+		}
+	})
 }
 
 func TestMaxFileLines(t *testing.T) {
@@ -997,8 +1205,8 @@ func TestNoDirectPersistence(t *testing.T) {
 	t.Run("reads, other layers, tests, and main.go are unaffected", func(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
 			"go.mod":                   "module goru\n\ngo 1.26\n",
-			"internal/agent/prompt.go": "package agent\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\nfunc f(p string) any {\n\tinfo, _ := os.Stat(p)\n\tdata, _ := os.ReadFile(p)\n\tentries, _ := os.ReadDir(p)\n\tfh, _ := os.Open(p)\n\tdir, _ := os.UserHomeDir()\n\treturn []any{info, data, entries, fh, dir, filepath.Join(p, \"x\"), os.Stdout}\n}\n",
-			"internal/agent/w_test.go": "package agent\nimport \"os\"\nfunc f() { _ = os.WriteFile(\"x\", nil, 0o600) }\n",
+			"internal/agent/prompt.go": "package agent\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\nfunc f(p string) any {\n\tinfo, _ := os.Stat(p)\n\tdata, _ := os.ReadFile(p)\n\tentries, _ := os.ReadDir(p)\n\tdir, _ := os.UserHomeDir()\n\treturn []any{info, data, entries, dir, filepath.Join(p, \"x\"), os.IsNotExist(nil)}\n}\n",
+			"internal/agent/w_test.go": "package agent\nimport (\n\t\"os\"\n\t\"os/exec\"\n)\nfunc f() { _ = os.WriteFile(\"x\", nil, 0o600); _, _ = os.Open(\"x\"); c, _ := exec.Command(\"sh\").Output(); _ = c }\n",
 			"internal/agent/shadow.go": "package agent\ntype os struct{ Remove int }\nfunc f(s os) int { return s.Remove }\n",
 			"internal/store/s.go":      "package store\nimport \"os\"\nfunc f() { _ = os.MkdirAll(\"x\", 0o700) }\n",
 			"internal/tool/t.go":       "package tool\nimport \"os\"\nfunc f() { _ = os.Remove(\"x\") }\n",
@@ -1008,17 +1216,12 @@ func TestNoDirectPersistence(t *testing.T) {
 		requireRules(t, vs, nil)
 	})
 
-	t.Run("every read-only os symbol is accepted in agent production files", func(t *testing.T) {
-		functions := make([]string, 0, len(readOnlyOSFunctions))
-		for symbol := range readOnlyOSFunctions {
-			functions = append(functions, symbol)
+	t.Run("every read-only os member is accepted in agent production files", func(t *testing.T) {
+		members := make([]string, 0, len(readOnlyOSMembers))
+		for symbol := range readOnlyOSMembers {
+			members = append(members, symbol)
 		}
-		sort.Strings(functions)
-		values := make([]string, 0, len(readOnlyOSValues))
-		for symbol := range readOnlyOSValues {
-			values = append(values, symbol)
-		}
-		sort.Strings(values)
+		sort.Strings(members)
 
 		lines := []string{
 			"package agent",
@@ -1027,20 +1230,15 @@ func TestNoDirectPersistence(t *testing.T) {
 			"\to \"os\"",
 			")",
 			"func reads(p string) {",
-			"\tf, _ := os.Open(p)",
-			"\t_, _ = f.Seek(0, os.SEEK_SET)",
-			"\t_, _ = f.ReadDir(1)",
-			"\t_, _ = o.OpenFile(p, o.O_RDONLY, 0)",
-			"\t_, _ = os.OpenFile(p, os.O_RDONLY, 0)",
+			"\t_, _ = os.Stat(p)",
+			"\tdata, _ := o.ReadFile(p)",
+			"\t_ = data",
 		}
-		for _, symbol := range functions {
-			lines = append(lines, "\t_, _ = os."+symbol+"(p)")
+		for _, symbol := range members {
+			lines = append(lines, "\tvar _ = os."+symbol)
+			lines = append(lines, "\tvar _ o."+symbol)
 		}
-		lines = append(lines, "\tvar _ = os.FileMode(0)")
-		for _, symbol := range values {
-			lines = append(lines, "\tvar _ = o."+symbol)
-		}
-		lines = append(lines, "}", "func handle(f *os.File) int64 { info, _ := f.Stat(); _ = f.Close(); return info.Size() }")
+		lines = append(lines, "}")
 
 		vs := lintFixture(t, map[string]string{
 			"go.mod":              "module goru\n\ngo 1.26\n",
@@ -1049,70 +1247,28 @@ func TestNoDirectPersistence(t *testing.T) {
 		requireRules(t, vs, nil)
 	})
 
-	t.Run("every other os symbol and os handle method in agent production files is rejected", func(t *testing.T) {
-		lines := []string{
-			"package agent",
-			"",
-			"import \"os\"",
-			"",
-			"func openForWrite(name string) error {",
-			"\troot, _ := os.OpenRoot(name)",
-			"\t_, _ = root.Create(\"x\")",
-			"\t_ = os.Lchown(name, 0, 0)",
-			"\t_, _ = os.MkdirTemp(\"\", \"x\")",
-			"\t_ = os.CopyFS(name, nil)",
-			"\t_, _ = os.OpenFile(name, os.O_WRONLY, 0)",
-			"\t_, _ = os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o600)",
-			"\tf, _ := os.Open(name)",
-			"\t_ = f.Chmod(0o600)",
-			"\t_ = os.Setenv(\"GORU_X\", \"1\")",
-			"\treturn nil",
-			"}",
-			"",
-			"func truncate(f *os.File) error {",
-			"\treturn f.Truncate(0)",
-			"}",
-			"",
-			"type sink struct{ out *os.File }",
-			"",
-			"func (s sink) write() {",
-			"\t_, _ = s.out.WriteString(\"x\")",
-			"}",
-			"",
-			"var _ = os.Remove",
+	t.Run("every other os member in agent production files is rejected", func(t *testing.T) {
+		denied := []string{"Chmod", "CopyFS", "Create", "CreateTemp", "Lchown", "MkdirAll", "MkdirTemp", "Open", "OpenFile", "OpenInRoot", "OpenRoot", "Remove", "Rename", "Setenv", "Stderr", "Stdin", "Stdout", "Symlink", "WriteFile"}
+		lines := []string{"package agent", "", "import \"os\"", "", "func writes(name string) error {"}
+		for _, symbol := range denied {
+			lines = append(lines, "\t_ = os."+symbol)
 		}
-		want := []struct {
-			line   int
-			symbol string
-		}{
-			{6, "os.OpenRoot"},
-			{7, "(*os.Root).Create"},
-			{8, "os.Lchown"},
-			{9, "os.MkdirTemp"},
-			{10, "os.CopyFS"},
-			{11, "os.OpenFile"},
-			{12, "os.OpenFile"},
-			{14, "(*os.File).Chmod"},
-			{15, "os.Setenv"},
-			{20, "(*os.File).Truncate"},
-			{26, "(*os.File).WriteString"},
-			{29, "os.Remove"},
-		}
+		lines = append(lines, "\treturn nil", "}")
+
 		vs := lintFixture(t, map[string]string{
 			"go.mod":              "module goru\n\ngo 1.26\n",
 			"internal/agent/w.go": strings.Join(lines, "\n"),
 		})
-		rules := make([]string, len(want))
+		rules := make([]string, len(denied))
 		for i := range rules {
 			rules[i] = "arch/no-direct-persistence"
 		}
 		requireRules(t, vs, rules)
-		for i, expected := range want {
-			wantMessage := fmt.Sprintf("internal/agent uses %s, which is not in the read-only os allow list", expected.symbol)
-			if vs[i].Message != wantMessage || vs[i].Line != expected.line {
-				t.Errorf("violation[%d] = %s, want %q at line %d", i, vs[i].String(), wantMessage, expected.line)
+		for i, symbol := range denied {
+			if wantMessage := fmt.Sprintf("internal/agent uses os.%s, which is not in the read-only os allow list", symbol); vs[i].Message != wantMessage || vs[i].Line != 6+i {
+				t.Errorf("violation[%d] = %s, want %q at line %d", i, vs[i].String(), wantMessage, 6+i)
 			}
-			if vs[i].Fix != "Keep internal/agent free of filesystem, environment, and process side effects: report data through the agent callback so internal/runtime persists it through internal/store; extend readOnlyOSFunctions or readOnlyOSValues in tools/gorulint/rules_persistence.go only with pure reads" {
+			if vs[i].Fix != "Keep internal/agent free of filesystem, environment, and process side effects: report data through the agent callback so internal/runtime persists it through internal/store; extend readOnlyOSMembers in tools/gorulint/rules_persistence.go only with pure reads" {
 				t.Errorf("violation[%d].Fix = %q", i, vs[i].Fix)
 			}
 		}
@@ -1140,49 +1296,35 @@ func TestNoDirectPersistence(t *testing.T) {
 		}
 	})
 
-	t.Run("handles returned by wrapper functions stay tracked", func(t *testing.T) {
-		src := strings.Join([]string{
-			"package agent",
-			"",
-			"import \"os\"",
-			"",
-			"func open(name string) (*os.File, error) {",
-			"\treturn os.Open(name)",
-			"}",
-			"",
-			"func openRoot(dir string) *os.Root {",
-			"\troot, _ := os.OpenRoot(dir)",
-			"\treturn root",
-			"}",
-			"",
-			"func chmod(name string) error {",
-			"\tfh, _ := open(name)",
-			"\treturn fh.Chmod(0o600)",
-			"}",
-			"",
-			"func mkdir(dir string) error {",
-			"\troot := openRoot(dir)",
-			"\treturn root.Mkdir(\"x\", 0o700)",
-			"}",
-			"",
-			"func read(name string) (string, error) {",
-			"\tfh, _ := open(name)",
-			"\tdata, err := fh.ReadFile(\"x\")",
-			"\treturn string(data), err",
-			"}",
-		}, "\n")
+	t.Run("a handle handed into the agent is accepted because no handle can originate in the agent", func(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
 			"go.mod":              "module goru\n\ngo 1.26\n",
-			"internal/agent/w.go": src,
+			"internal/agent/w.go": "package agent\n\nimport \"os\"\n\nfunc size(f *os.File) int64 { info, _ := f.Stat(); _ = f.Close(); return info.Size() }\n\nfunc names(r *os.Root) ([]string, error) { return r.ReadDir(1) }\n",
+		})
+		requireRules(t, vs, nil)
+	})
+
+	t.Run("syscall and os/exec imports are rejected in agent production files only", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod":                   "module goru\n\ngo 1.26\n",
+			"internal/agent/s.go":      "package agent\n\nimport (\n\tsh \"os/exec\"\n\tsys \"syscall\"\n)\n\nfunc run(path, script string) error {\n\tfd, _ := sys.Open(path, sys.O_WRONLY|sys.O_CREAT, 0o644)\n\t_, _ = sys.Write(fd, nil)\n\treturn sh.Command(\"sh\", \"-c\", script).Run()\n}\n",
+			"internal/agent/t.go":      "package agent\n\nimport _ \"syscall\"\n",
+			"internal/agent/e_test.go": "package agent\n\nimport \"os/exec\"\n\nfunc TestX(t *testing.T) { _, _ = exec.Command(\"true\").Output() }\n",
+			"internal/tool/t.go":       "package tool\n\nimport \"os/exec\"\n\nfunc f() error { return exec.Command(\"sh\").Run() }\n",
 		})
 		requireRules(t, vs, []string{"arch/no-direct-persistence", "arch/no-direct-persistence", "arch/no-direct-persistence"})
-		want := []struct {
-			line   int
-			symbol string
-		}{{10, "os.OpenRoot"}, {16, "(*os.File).Chmod"}, {21, "(*os.Root).Mkdir"}}
-		for i, expected := range want {
-			if wantMessage := fmt.Sprintf("internal/agent uses %s, which is not in the read-only os allow list", expected.symbol); vs[i].Message != wantMessage || vs[i].Line != expected.line {
-				t.Errorf("violation[%d] = %s, want %q at line %d", i, vs[i].String(), wantMessage, expected.line)
+		wantFix := "Keep internal/agent free of filesystem, environment, and process side effects: report data through the agent callback so internal/runtime persists it through internal/store and run subprocesses or syscalls through the tool registry in internal/tool"
+		for i, want := range []struct {
+			file    string
+			line    int
+			message string
+		}{
+			{"internal/agent/s.go", 4, `internal/agent imports "os/exec", which reaches filesystem, environment, or process state outside the read-only os allow list`},
+			{"internal/agent/s.go", 5, `internal/agent imports "syscall", which reaches filesystem, environment, or process state outside the read-only os allow list`},
+			{"internal/agent/t.go", 3, `internal/agent imports "syscall", which reaches filesystem, environment, or process state outside the read-only os allow list`},
+		} {
+			if !strings.HasSuffix(vs[i].File, "/"+want.file) || vs[i].Line != want.line || vs[i].Message != want.message || vs[i].Fix != wantFix {
+				t.Errorf("violation[%d] = %s, want %q at %s:%d", i, vs[i].String(), want.message, want.file, want.line)
 			}
 		}
 	})
@@ -1300,6 +1442,41 @@ func TestNoSwallowedError(t *testing.T) {
 			"\t\t\tbreak outer",
 			"\t\t}",
 			"\t}",
+			"}",
+			"func elseIfChain(err error, node *int) error {",
+			"\tif node == nil {",
+			"\t\treturn nil",
+			"\t} else if err != nil {",
+			"\t\tlog.Printf(\"chain %v\", err)",
+			"\t}",
+			"\treturn err",
+			"}",
+			"func labelledContinue(err error) {",
+			"outer:",
+			"\tfor {",
+			"\t\tswitch {",
+			"\t\tcase true:",
+			"\t\t\tif err != nil {",
+			"\t\t\t\tlog.Printf(\"labelled %v\", err)",
+			"\t\t\t\tcontinue outer",
+			"\t\t\t}",
+			"\t\t}",
+			"\t}",
+			"}",
+			"func nestedInLoop(items []string) error {",
+			"\tfor _, item := range items {",
+			"\t\tif item == \"\" {",
+			"\t\t\tcontinue",
+			"\t\t}",
+			"\t\tif err := load(item); err != nil {",
+			"\t\t\tlog.Printf(\"retry %s: %v\", item, err)",
+			"\t\t\tif item == \"last\" {",
+			"\t\t\t\tbreak",
+			"\t\t\t}",
+			"\t\t\tcontinue",
+			"\t\t}",
+			"\t}",
+			"\treturn nil",
 			"}",
 		}, "\n")
 		unrelated := strings.Join([]string{
@@ -1518,7 +1695,23 @@ func TestNoSwallowedError(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("a Fatal call after logging is owned by arch/no-fatal-outside-main only", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod":                "module goru\n\ngo 1.26\n",
+			"internal/runtime/f.go": "package runtime\nimport \"log\"\nfunc f(err error) {\n\tif err != nil {\n\t\tlog.Printf(\"%v\", err)\n\t\tlog.Default().Fatal(err)\n\t}\n}\n",
+			"internal/runtime/g.go": "package runtime\nimport (\n\t\"log\"\n\t\"os\"\n)\nfunc g(err error) {\n\tlg := log.New(os.Stderr, \"\", 0)\n\tif err != nil {\n\t\tlog.Printf(\"%v\", err)\n\t\tlg.Fatalf(\"%v\", err)\n\t}\n}\n",
+			"internal/runtime/h.go": "package runtime\nimport . \"log\"\nfunc h(err error) {\n\tif err != nil {\n\t\tPrint(err)\n\t\tFatal(err)\n\t}\n}\n",
+		})
+		requireRules(t, vs, []string{"arch/no-fatal-outside-main", "arch/no-fatal-outside-main", "arch/no-fatal-outside-main"})
+		for i, want := range []string{"log.Default().Fatal", "lg.Fatalf", "log.Fatal"} {
+			if wantMessage := fmt.Sprintf("forbidden use of %s outside a package main main.go entrypoint", want); vs[i].Message != wantMessage {
+				t.Errorf("violation[%d].Message = %q, want %q (%s)", i, vs[i].Message, wantMessage, vs[i].String())
+			}
+		}
+	})
 }
+
 func TestArchitectureDoc(t *testing.T) {
 	t.Run("99 lines pass and 100 lines fail with or without trailing newline", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -1611,6 +1804,40 @@ func TestArchitectureDoc(t *testing.T) {
 					t.Errorf("violation position = %s:%d:%d, want ARCHITECTURE.md:1:1", vs[0].File, vs[0].Line, vs[0].Col)
 				}
 				if vs[0].Message != "ARCHITECTURE.md is empty" || vs[0].Fix != "Describe the layers, data flow, and conventions in under 100 lines" {
+					t.Errorf("unexpected diagnostic: %s", vs[0].String())
+				}
+			})
+		}
+	})
+
+	t.Run("a BOM-only or CR-only doc is empty and a BOM before content is ignored", func(t *testing.T) {
+		for name, content := range map[string]string{"bom only": "\xEF\xBB\xBF", "bom and carriage returns": "\xEF\xBB\xBF\r\r\n\r", "carriage returns only": "\r\r\r"} {
+			t.Run(name, func(t *testing.T) {
+				vs := lintFixture(t, map[string]string{
+					"go.mod":            "module goru\n\ngo 1.26\n",
+					"main.go":           "package main\n\nfunc main() {}\n",
+					architectureDocName: content,
+				})
+				requireRules(t, vs, []string{"docs/architecture-max-lines"})
+				if vs[0].Line != 1 || vs[0].Message != "ARCHITECTURE.md is empty" {
+					t.Errorf("unexpected diagnostic: %s", vs[0].String())
+				}
+			})
+		}
+
+		for name, content := range map[string]string{"bom and 99 lines": "\xEF\xBB\xBF" + strings.Repeat("line\n", 99), "bom and 100 lines": "\xEF\xBB\xBF" + strings.Repeat("line\n", 100)} {
+			t.Run(name, func(t *testing.T) {
+				vs := lintFixture(t, map[string]string{
+					"go.mod":            "module goru\n\ngo 1.26\n",
+					"main.go":           "package main\n\nfunc main() {}\n",
+					architectureDocName: content,
+				})
+				if strings.Contains(name, "99") {
+					requireRules(t, vs, nil)
+					return
+				}
+				requireRules(t, vs, []string{"docs/architecture-max-lines"})
+				if vs[0].Message != "ARCHITECTURE.md has 100 lines (maximum 99)" {
 					t.Errorf("unexpected diagnostic: %s", vs[0].String())
 				}
 			})
@@ -1737,58 +1964,76 @@ func TestCLIRunOrderingSkippedDirsAndErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("skipped directories ignored unless root target", func(t *testing.T) {
+	t.Run("node_modules and vendor are skipped only under web/ and .git everywhere unless root target", func(t *testing.T) {
 		root := t.TempDir()
 		writeFixture(t, root, map[string]string{
-			"go.mod":              "module goru\n\ngo 1.26\n",
-			"main.go":             "package main\nfunc main() {}\n",
-			".git/bad.go":         "package bad\n// ignored\n",
-			"vendor/bad.go":       "package bad\n// ignored\n",
-			"node_modules/bad.go": "package bad\n// ignored\n",
+			"go.mod":                                  "module goru\n\ngo 1.26\n",
+			"main.go":                                 "package main\nfunc main() {}\n",
+			".git/bad.go":                             "package bad\n// ignored\n",
+			"web/vendor/bad.go":                       "package bad\n// ignored\n",
+			"web/node_modules/bad.go":                 "package bad\n// ignored\n",
+			"web/deep/node_modules/bad.go":            "package bad\n// ignored\n",
+			"webx/node_modules/bad.go":                "package bad\n// not under web/\n",
+			"internal/server/web/node_modules/bad.go": "package web\n// embedded assets\n",
+			"e2e/node_modules/x/x.go":                 "package x\n// go list ./e2e/... includes this package\n",
+			"shim/vendor/v/v.go":                      "package v\n// vendored source is committed like any other package\n",
 		})
 		var stdout, stderr bytes.Buffer
-		if code := run([]string{root}, &stdout, &stderr); code != 0 {
-			t.Fatalf("expected skipped dirs ignored, got code %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		if code := run([]string{root}, &stdout, &stderr); code != 1 || strings.Count(stdout.String(), "style/no-comments") != 4 {
+			t.Fatalf("expected every non-web source to be linted, got code %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		for _, want := range []string{"/webx/node_modules/bad.go:", "/internal/server/web/node_modules/bad.go:", "/e2e/node_modules/x/x.go:", "/shim/vendor/v/v.go:"} {
+			if !strings.Contains(stdout.String(), root+want) {
+				t.Errorf("expected %s to be linted, got:\n%s", want, stdout.String())
+			}
+		}
+		for _, skipped := range []string{"/.git/bad.go:", "/web/vendor/bad.go:", "/web/node_modules/bad.go:", "/web/deep/node_modules/bad.go:"} {
+			if strings.Contains(stdout.String(), root+skipped) {
+				t.Errorf("expected %s to be skipped, got:\n%s", skipped, stdout.String())
+			}
 		}
 
-		root = t.TempDir()
-		writeFixture(t, root, map[string]string{
-			"go.mod":                       "module goru\n\ngo 1.26\n",
-			"internal/server/web/embed.go": "package web\n// embedded assets\n",
-			"tools/gorulint/x.go":          "package main\n// tool comment\n",
-		})
 		stdout.Reset()
 		stderr.Reset()
-		if code := run([]string{root}, &stdout, &stderr); code != 1 || strings.Count(stdout.String(), "style/no-comments") != 2 {
-			t.Fatalf("expected nested web and tools sources to be linted, got code %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		if code := run([]string{filepath.Join(root, "web", "node_modules")}, &stdout, &stderr); code != 1 || strings.Count(stdout.String(), "style/no-comments") != 1 {
+			t.Fatalf("a skipped directory named as the root target must still be linted, got code %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}
 	})
 
 	t.Run("usage io and parse errors exit 2", func(t *testing.T) {
 		root := t.TempDir()
 		writeFixture(t, root, map[string]string{
+			"go.mod":     "module goru\n\ngo 1.26\n",
 			"README.txt": "not go\n",
 			"broken.go":  "package broken\nfunc (\n",
 		})
 
-		cases := [][]string{
-			{"-unknown-flag"},
-			{""},
-			{filepath.Join(root, "does-not-exist")},
-			{filepath.Join(root, "README.txt")},
-			{filepath.Join(root, "broken.go")},
+		cases := []struct {
+			args       []string
+			wantStderr []string
+		}{
+			{args: []string{"-unknown-flag"}},
+			{args: []string{""}},
+			{args: []string{filepath.Join(root, "does-not-exist")}},
+			{args: []string{filepath.Join(root, "README.txt")}},
+			{args: []string{filepath.Join(root, "broken.go")}, wantStderr: []string{"parse", "broken.go"}},
 		}
-		for _, args := range cases {
+		for _, tc := range cases {
 			var stdout, stderr bytes.Buffer
-			code := run(args, &stdout, &stderr)
+			code := run(tc.args, &stdout, &stderr)
 			if code != 2 {
-				t.Errorf("args %v: code = %d, want 2 (stdout=%q stderr=%q)", args, code, stdout.String(), stderr.String())
+				t.Errorf("args %v: code = %d, want 2 (stdout=%q stderr=%q)", tc.args, code, stdout.String(), stderr.String())
 			}
 			if stdout.Len() != 0 {
-				t.Errorf("args %v: expected empty stdout, got %q", args, stdout.String())
+				t.Errorf("args %v: expected empty stdout, got %q", tc.args, stdout.String())
 			}
 			if stderr.Len() == 0 {
-				t.Errorf("args %v: expected non-empty stderr", args)
+				t.Errorf("args %v: expected non-empty stderr", tc.args)
+			}
+			for _, want := range tc.wantStderr {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("args %v: expected stderr to contain %q because an unparseable file must fail closed, got %q", tc.args, want, stderr.String())
+				}
 			}
 		}
 	})

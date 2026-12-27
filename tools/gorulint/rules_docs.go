@@ -39,6 +39,7 @@ func checkArchitectureDoc(cwd, modRoot string) ([]Violation, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", displayPath, err)
 	}
+	src = bytes.TrimPrefix(src, []byte{0xEF, 0xBB, 0xBF})
 	if len(bytes.TrimSpace(src)) == 0 {
 		return []Violation{architectureDocViolation(
 			displayPath,

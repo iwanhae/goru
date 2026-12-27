@@ -79,24 +79,28 @@ func TestTier2_GoLint_SkippedDirectoryNamesAreStillLintedUnderInternalAndTools(t
 func TestTier2_GoLint_AgentReadOnlyOSSurfacePassesAndEveryOtherSymbolIsRejected(t *testing.T) {
 	t.Parallel()
 	resRead := runGorulintFixture(t, map[string]string{
-		"internal/agent/prompt.go": "package agent\n\nimport (\n\t\"os\"\n\to \"os\"\n)\n\nfunc read(name string) error {\n\tfh, err := o.OpenFile(name, o.O_RDONLY, 0)\n\tif err != nil {\n\t\treturn err\n\t}\n\t_, _ = fh.Seek(0, os.SEEK_SET)\n\t_, _ = fh.ReadDir(1)\n\tinfo, _ := fh.Stat()\n\t_, _ = os.OpenInRoot(name, \"child.txt\")\n\t_ = os.FileMode(0)\n\t_ = info\n\treturn fh.Close()\n}\n",
+		"internal/agent/prompt.go": "package agent\n\nimport (\n\t\"os\"\n\to \"os\"\n)\n\nfunc read(name string, f *os.File) ([]byte, error) {\n\tinfo, err := os.Stat(name)\n\tif os.IsNotExist(err) || info.IsDir() {\n\t\treturn nil, err\n\t}\n\t_, _ = os.ReadDir(name)\n\t_, _ = os.UserHomeDir()\n\t_ = o.Getenv(\"HOME\")\n\tif f != nil {\n\t\tsub, _ := f.Stat()\n\t\t_ = sub\n\t}\n\treturn o.ReadFile(name)\n}\n",
 	})
-	assertGorulintPasses(t, "agent_read_only_os_surface_including_open_file_rdonly", resRead)
+	assertGorulintPasses(t, "agent_read_only_os_surface_and_handles_handed_in", resRead)
 
 	resGaps := runGorulintFixture(t, map[string]string{
-		"internal/agent/gaps.go": "package agent\n\nimport \"os\"\n\nfunc gaps(dir, name string) error {\n\troot, _ := os.OpenRoot(dir)\n\t_, _ = root.Create(name)\n\t_ = os.Lchown(name, 0, 0)\n\t_, _ = os.MkdirTemp(\"\", \"x\")\n\t_ = os.CopyFS(dir, nil)\n\tf, _ := os.Open(name)\n\t_ = f.Chmod(0o600)\n\t_, _ = os.OpenFile(name, os.O_WRONLY, 0)\n\treturn nil\n}\n",
+		"internal/agent/gaps.go": "package agent\n\nimport \"os\"\n\nfunc gaps(dir, name string) error {\n\troot, _ := os.OpenRoot(dir)\n\t_ = os.Lchown(name, 0, 0)\n\t_, _ = os.MkdirTemp(\"\", \"x\")\n\t_ = os.CopyFS(dir, nil)\n\tfh, _ := os.Open(name)\n\t_ = os.OpenInRoot(dir, name)\n\t_, _ = os.OpenFile(name, os.O_WRONLY, 0)\n\t_ = os.WriteFile(name, nil, 0o600)\n\t_ = os.Setenv(\"GORU_X\", \"1\")\n\t_ = os.Stdout\n\treturn nil\n}\n",
 	})
-	assertGorulintReportsExactly(t, "agent_os_gaps_outside_the_allow_list", resGaps, "arch/no-direct-persistence", 7)
-	for _, want := range []string{
+	rejected := []string{
 		"internal/agent uses os.OpenRoot, which is not in the read-only os allow list",
-		"internal/agent uses (*os.Root).Create, which is not in the read-only os allow list",
 		"internal/agent uses os.Lchown, which is not in the read-only os allow list",
 		"internal/agent uses os.MkdirTemp, which is not in the read-only os allow list",
 		"internal/agent uses os.CopyFS, which is not in the read-only os allow list",
-		"internal/agent uses (*os.File).Chmod, which is not in the read-only os allow list",
+		"internal/agent uses os.Open, which is not in the read-only os allow list",
+		"internal/agent uses os.OpenInRoot, which is not in the read-only os allow list",
 		"internal/agent uses os.OpenFile, which is not in the read-only os allow list",
-		"report data through the agent callback so internal/runtime persists it through internal/store; extend readOnlyOSFunctions or readOnlyOSValues in tools/gorulint/rules_persistence.go only with pure reads",
-	} {
+		"internal/agent uses os.O_WRONLY, which is not in the read-only os allow list",
+		"internal/agent uses os.WriteFile, which is not in the read-only os allow list",
+		"internal/agent uses os.Setenv, which is not in the read-only os allow list",
+		"internal/agent uses os.Stdout, which is not in the read-only os allow list",
+	}
+	assertGorulintReportsExactly(t, "agent_os_gaps_outside_the_allow_list", resGaps, "arch/no-direct-persistence", len(rejected))
+	for _, want := range append(rejected, "report data through the agent callback so internal/runtime persists it through internal/store; extend readOnlyOSMembers in tools/gorulint/rules_persistence.go only with pure reads") {
 		if !strings.Contains(resGaps.Combined, want) {
 			t.Fatalf("agent_os_gaps_outside_the_allow_list: expected output to contain %q, got:\n%s", want, resGaps.Combined)
 		}
@@ -122,15 +126,31 @@ func TestTier2_GoLint_FatalRuleCoversDotImportsAndSyscallExit(t *testing.T) {
 		}
 	}
 
+	resLogger := runGorulintFixture(t, map[string]string{
+		"internal/runtime/r.go": "package runtime\n\nimport (\n\t\"log\"\n\t\"os\"\n)\n\ntype service struct{ *log.Logger }\n\nfunc (s *service) stop() {\n\tlogger := log.New(os.Stderr, \"\", 0)\n\tlogger.Fatal(\"a\")\n\tlogger.Fatalf(\"%s\", \"b\")\n\tlogger.Fatalln(\"c\")\n\ts.Logger.Fatalln(\"d\")\n\tlog.Default().Fatalln(\"e\")\n}\n",
+	})
+	assertGorulintReportsExactly(t, "logger_instances_and_embedded_loggers", resLogger, "arch/no-fatal-outside-main", 5)
+	for _, want := range []string{
+		"forbidden use of logger.Fatal outside a package main main.go entrypoint",
+		"forbidden use of logger.Fatalf outside a package main main.go entrypoint",
+		"forbidden use of logger.Fatalln outside a package main main.go entrypoint",
+		"forbidden use of s.Logger.Fatalln outside a package main main.go entrypoint",
+		"forbidden use of log.Default().Fatalln outside a package main main.go entrypoint",
+	} {
+		if !strings.Contains(resLogger.Combined, want) {
+			t.Fatalf("logger_instances_and_embedded_loggers: expected output to contain %q, got:\n%s", want, resLogger.Combined)
+		}
+	}
+
 	resMain := runGorulintFixture(t, map[string]string{
-		"main.go": "package main\n\nimport (\n\t\"log\"\n\t\"os\"\n\t\"syscall\"\n)\n\nfunc main() {\n\tlog.Fatal(\"entrypoint may exit\")\n\t_ = os.Exit\n\t_ = syscall.Exit\n}\n",
+		"main.go": "package main\n\nimport (\n\t\"log\"\n\t\"os\"\n\t\"syscall\"\n)\n\nfunc main() {\n\tlog.Fatal(\"entrypoint may exit\")\n\tlog.New(os.Stderr, \"\", 0).Fatalf(\"so may a logger instance in main.go\")\n\t_ = os.Exit\n\t_ = syscall.Exit\n}\n",
 	})
 	assertGorulintPasses(t, "package_main_entrypoint_may_exit", resMain)
 }
 
 func TestTier2_GoLint_ArchitectureDocRejectsEmptyAndChecksSingleFileTargets(t *testing.T) {
 	t.Parallel()
-	for name, content := range map[string]string{"empty": "", "whitespace_only": "\n  \n\t\n"} {
+	for name, content := range map[string]string{"empty": "", "whitespace_only": "\n  \n\t\n", "bom_only": "\xEF\xBB\xBF", "bom_and_carriage_returns": "\xEF\xBB\xBF\r\n\r", "carriage_returns_only": "\r\r"} {
 		res := runGorulintFixture(t, map[string]string{
 			"ARCHITECTURE.md":     content,
 			"internal/agent/a.go": "package agent\n\nconst X = 1\n",

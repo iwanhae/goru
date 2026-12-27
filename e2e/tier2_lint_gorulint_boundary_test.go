@@ -61,7 +61,7 @@ func TestTier2_GoLint_MainAndInternalLayersMayImportInternalPackages(t *testing.
 func TestTier2_GoLint_AgentMayReadButNotWriteFilesystem(t *testing.T) {
 	t.Parallel()
 	resRead := runGorulintFixture(t, map[string]string{
-		"internal/agent/prompt.go":    "package agent\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\n\nfunc readInstruction(home string) (string, bool) {\n\tinfo, err := os.Stat(filepath.Join(home, \"SYSTEM.md\"))\n\tif err != nil || info.IsDir() {\n\t\treturn \"\", false\n\t}\n\tdata, err := os.ReadFile(info.Name())\n\tif err != nil {\n\t\treturn \"\", false\n\t}\n\tif fh, err := os.OpenFile(info.Name(), os.O_RDONLY, 0); err == nil {\n\t\t_ = fh.Close()\n\t}\n\treturn string(data), true\n}\n",
+		"internal/agent/prompt.go":    "package agent\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\n\nfunc readInstruction(home string) (string, bool) {\n\tinfo, err := os.Stat(filepath.Join(home, \"SYSTEM.md\"))\n\tif err != nil || info.IsDir() {\n\t\treturn \"\", false\n\t}\n\tdata, err := os.ReadFile(info.Name())\n\tif err != nil {\n\t\treturn \"\", false\n\t}\n\treturn string(data), true\n}\n",
 		"internal/agent/save_test.go": "package agent\n\nimport \"os\"\n\nfunc TestSave(t *testing.T) { _ = os.WriteFile(t.TempDir()+\"/x\", nil, 0o600) }\n",
 		"internal/tool/write.go":      "package tool\n\nimport \"os\"\n\nfunc f() { _ = os.WriteFile(\"x\", nil, 0o600) }\n",
 		"internal/store/store.go":     "package store\n\nimport \"os\"\n\nfunc f() { _ = os.MkdirAll(\"x\", 0o700) }\n",
@@ -69,9 +69,9 @@ func TestTier2_GoLint_AgentMayReadButNotWriteFilesystem(t *testing.T) {
 	assertGorulintPasses(t, "agent_reads_and_other_layers_write", resRead)
 
 	resWrite := runGorulintFixture(t, map[string]string{
-		"internal/agent/prompt.go": "package agent\n\nimport \"os\"\n\nfunc f() { _, _ = os.CreateTemp(\"\", \"x\") }\n",
+		"internal/agent/prompt.go": "package agent\n\nimport \"os\"\n\nfunc f() { _, _ = os.CreateTemp(\"\", \"x\"); fh, _ := os.Open(\"x\"); _ = fh.Close() }\n",
 	})
-	assertGorulintRejects(t, "agent_create_temp_rejected", resWrite, "arch/no-direct-persistence")
+	assertGorulintReportsExactly(t, "agent_create_temp_and_open_rejected", resWrite, "arch/no-direct-persistence", 2)
 }
 
 func TestTier2_GoLint_SwallowedErrorOnlyWhenLoggedWithoutLeaving(t *testing.T) {

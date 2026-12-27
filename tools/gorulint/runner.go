@@ -38,16 +38,26 @@ func (v Violation) String() string {
 }
 
 type fileContext struct {
-	absPath     string
-	relPath     string
-	displayPath string
-	layer       string
-	modulePath  string
-	modRoot     string
-	isTest      bool
-	src         []byte
-	fset        *token.FileSet
-	file        *ast.File
+	absPath      string
+	relPath      string
+	displayPath  string
+	layer        string
+	modulePath   string
+	modRoot      string
+	isTest       bool
+	src          []byte
+	fset         *token.FileSet
+	file         *ast.File
+	packageFiles []*ast.File
+}
+
+func (ctx fileContext) violationAt(line, col int, rule, message, fix string) Violation {
+	return Violation{File: ctx.displayPath, Line: line, Col: col, Rule: rule, Message: message, Fix: fix}
+}
+
+func (ctx fileContext) violation(pos token.Pos, rule, message, fix string) Violation {
+	p := ctx.fset.Position(pos)
+	return ctx.violationAt(p.Line, p.Column, rule, message, fix)
 }
 
 type collectedFile struct {
@@ -60,7 +70,7 @@ var skippedDirs = map[string]bool{
 	"node_modules": true,
 }
 
-var guardedSourceDirs = []string{"internal", "tools"}
+const webTreeDir = "web"
 
 func run(args []string, stdout, stderr io.Writer) int {
 	flagSet := flag.NewFlagSet("gorulint", flag.ContinueOnError)
@@ -114,13 +124,21 @@ func lintTargets(targets []string) ([]Violation, error) {
 		docRoots[filepath.Dir(modFile)] = true
 	}
 
+	contexts := make([]fileContext, 0, len(goFiles))
+	packages := make(map[string][]*ast.File)
 	for _, cf := range goFiles {
 		ctx, fileErr := resolveFileContext(cf, cwd, modCache)
 		if fileErr != nil {
 			return nil, fileErr
 		}
 		docRoots[ctx.modRoot] = true
-		violations = append(violations, lintFile(ctx)...)
+		key := packageKey(ctx.file, ctx.absPath)
+		packages[key] = append(packages[key], ctx.file)
+		contexts = append(contexts, ctx)
+	}
+	for i := range contexts {
+		contexts[i].packageFiles = packages[packageKey(contexts[i].file, contexts[i].absPath)]
+		violations = append(violations, lintFile(contexts[i])...)
 	}
 
 	for _, root := range slices.Sorted(maps.Keys(docRoots)) {
@@ -138,6 +156,10 @@ func lintTargets(targets []string) ([]Violation, error) {
 	slices.SortFunc(violations, compareViolation)
 	violations = slices.Compact(violations)
 	return violations, nil
+}
+
+func packageKey(file *ast.File, absPath string) string {
+	return filepath.Dir(absPath) + "\x00" + file.Name.Name
 }
 
 func incompleteViolationError(violations []Violation) error {
@@ -197,11 +219,11 @@ func collectTargets(targets []string, modCache map[string]modRootInfo) ([]collec
 			}
 			if d.IsDir() {
 				if path != absTarget && skippedDirs[d.Name()] {
-					guarded, guardErr := insideGuardedSourceTree(path, modCache)
-					if guardErr != nil {
-						return guardErr
+					skip, skipErr := skipDirectory(path, modCache)
+					if skipErr != nil {
+						return skipErr
 					}
-					if !guarded {
+					if skip {
 						return filepath.SkipDir
 					}
 				}
@@ -235,7 +257,10 @@ func collectTargets(targets []string, modCache map[string]modRootInfo) ([]collec
 	return goFiles, modFiles, nil
 }
 
-func insideGuardedSourceTree(dir string, cache map[string]modRootInfo) (bool, error) {
+func skipDirectory(dir string, cache map[string]modRootInfo) (bool, error) {
+	if filepath.Base(dir) == ".git" {
+		return true, nil
+	}
 	info, err := lookupModuleRoot(cache, dir)
 	if err != nil || !info.found {
 		return false, err
@@ -245,9 +270,7 @@ func insideGuardedSourceTree(dir string, cache map[string]modRootInfo) (bool, er
 		return false, fmt.Errorf("relativize %s against module root %s: %w", dir, info.root, err)
 	}
 	relSlash := filepath.ToSlash(rel)
-	return slices.ContainsFunc(guardedSourceDirs, func(guarded string) bool {
-		return relSlash == guarded || strings.HasPrefix(relSlash, guarded+"/")
-	}), nil
+	return relSlash == webTreeDir || strings.HasPrefix(relSlash, webTreeDir+"/"), nil
 }
 
 func normalizeTarget(arg string) (string, error) {

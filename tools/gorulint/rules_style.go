@@ -41,16 +41,9 @@ func checkMaxFileLines(ctx fileContext) []Violation {
 	if lines <= maxFileLines {
 		return nil
 	}
-	return []Violation{
-		{
-			File:    ctx.displayPath,
-			Line:    maxFileLines + 1,
-			Col:     1,
-			Rule:    "arch/max-file-lines",
-			Message: fmt.Sprintf("file has %d physical lines (maximum allowed is %d)", lines, maxFileLines),
-			Fix:     fmt.Sprintf("Split cohesive responsibilities into separate files within the same package (each <= %d lines)", maxFileLines),
-		},
-	}
+	return []Violation{ctx.violationAt(maxFileLines+1, 1, "arch/max-file-lines",
+		fmt.Sprintf("file has %d physical lines (maximum allowed is %d)", lines, maxFileLines),
+		fmt.Sprintf("Split cohesive responsibilities into separate files within the same package (each <= %d lines)", maxFileLines))}
 }
 
 var suppressionPatterns = []*regexp.Regexp{
@@ -74,7 +67,6 @@ func checkNoComments(ctx fileContext) []Violation {
 			if isGoDirective(comment.Text) {
 				continue
 			}
-			pos := ctx.fset.Position(comment.Pos())
 			msg := fmt.Sprintf("comments are forbidden in Go source files (only %s directives are allowed)", allowedDirectivesText())
 			fix := "Remove this comment and express intent via clear naming and structure"
 			if strings.HasPrefix(comment.Text, "//go:") {
@@ -86,14 +78,7 @@ func checkNoComments(ctx fileContext) []Violation {
 					fix = "Fix the underlying issue instead of suppressing the linter"
 				}
 			}
-			violations = append(violations, Violation{
-				File:    ctx.displayPath,
-				Line:    pos.Line,
-				Col:     pos.Column,
-				Rule:    "style/no-comments",
-				Message: msg,
-				Fix:     fix,
-			})
+			violations = append(violations, ctx.violation(comment.Pos(), "style/no-comments", msg, fix))
 		}
 	}
 	return violations
