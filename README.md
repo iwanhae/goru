@@ -4,16 +4,16 @@ A lightweight local AI agent harness written solely with the Go standard library
 
 - Multi-provider interface (`internal/llm.Provider`) with a built-in OpenAI-compatible implementation (`/chat/completions`, token usage tracking, and `/models` auto-discovery)
 - Auto-executing ReAct agent loop (`internal/agent`) with no approval prompts, structured system prompt assembly (`AGENTS.md` / `CLAUDE.md` / `SYSTEM.md` / `APPEND_SYSTEM.md`), and non-destructive context compaction (auto, overflow recovery, and manual `/compact`)
-- Persistent state management under `$HOME/.goru` (auto-created and hot-reloaded `config.json`, append-only per-session JSONL storage with compaction checkpoints, `bash` spill log cleanup)
-- Single-binary web server built on `net/http` + `go:embed` with a Vite/React SSE streaming UI (`internal/server`, `internal/runtime`, `web/`)
+- Persistent state under `$HOME/.goru` (overridable via `GORU_HOME`): an auto-created, hot-reloaded `config.json`, one session file per session, and expiring `bash` spill logs (layout below; the storage design is in `ARCHITECTURE.md`)
+- Single-binary web server with an embedded Vite/React UI that streams chat over SSE (`internal/server`, `internal/runtime`, `web/`)
 - Guardrails for agents and contributors: a custom Go linter (`tools/gorulint`) enforcing the layer DAG and repository rules, golangci-lint, ESLint/Stylelint rule packs, and an opaque-box end-to-end suite (`e2e/`) driven by a programmable OpenAI-compatible mock
 
 ## Repository Layout
 
 ```text
-main.go                  # Entrypoint: wires store -> tool -> agent -> runtime -> server
+main.go                  # Entrypoint (composition root)
 internal/
-  server/                # HTTP/SSE transport + embedded web UI (imports only internal/runtime)
+  server/                # HTTP/SSE transport + embedded web UI
   runtime/               # Orchestration: model catalog, session cache, chat/compact, API DTOs
   agent/                 # ReAct loop, system prompt assembly, context compaction
   store/                 # $GORU_HOME persistence: config.json and per-session JSONL
@@ -22,14 +22,14 @@ internal/
 tools/gorulint/          # Custom Go linter enforcing the layer DAG and repository guardrails
 e2e/                     # Opaque-box end-to-end suite (go test -tags=e2e ./e2e/...)
 web/src/
-  api/client.ts          # The only module that calls fetch
-  state/                 # Pure TypeScript: types, timeline reducer (node --test), errors.ts, workspace.ts, storage access
+  api/client.ts          # API client for the endpoints below
+  state/                 # Pure TypeScript: types, timeline reducer (node --test), workspace helpers, browser storage access
   hooks/                 # useTheme, useWorkspace, useChatStream, useSessionList, useSessionModel
-  components/            # React components (at most 12 props each) plus component-only hooks (usePopoverDismiss, useTicker, useCopyFeedback)
+  components/            # React components plus the hooks only they use (usePopoverDismiss, useTicker, useCopyFeedback)
   styles/                # Design tokens plus one stylesheet per UI surface
 ```
 
-Dependencies point strictly downward on both the backend and the frontend, and `tools/gorulint` plus the ESLint rule pack fail `make lint` on any violation; the layer rules, the data flow, and the full quality-gate table live in `ARCHITECTURE.md`.
+Every layer depends only on the layers below it, on both the backend and the frontend, and `make lint` fails on any violation; the layer rules, the data flow, and the conventions they enforce live in `ARCHITECTURE.md`.
 
 ## Built-in Tools
 
@@ -69,12 +69,12 @@ Open the URL Vite prints (by default `http://localhost:5173`); opening `http://l
 
 ```bash
 make lint                        # gofmt, go mod tidy, golangci-lint (incl. go vet), gorulint, tsc, eslint, stylelint
-make test                        # web unit tests (node --test) + go test -race
-make dist-check                  # fail when internal/server/web/dist is stale or has untracked build output
+make test                        # web unit tests (node --test) + go test -race ./...
+make dist-check                  # fail when internal/server/web/dist is stale or has untracked or ignored build output
 go test -tags=e2e ./e2e/...      # end-to-end suite against the compiled binary
 ```
 
-`make lint` fails closed when `golangci-lint` or `gofmt` is not on `PATH` (it needs `golangci-lint` v2; install it with `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`); `make dist-check` lists untracked output before failing; and `make test` must run as an unprivileged user: root bypasses file permissions, so the tests that force a write failure through them skip with an explicit message. The end-to-end suite additionally needs `rg`, `gofmt`, `golangci-lint`, and `web/node_modules`, and skips the first-run default-address test when port 8080 is busy. The web toolchain needs Node.js 22.18 or newer because unit tests and TypeScript stripping run directly on Node.
+`make lint` and `make test` cover every package (`./...`). `make lint` fails closed when `golangci-lint` or `gofmt` is not on `PATH` (it needs `golangci-lint` v2; install it with `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`), and `make dist-check` lists untracked or ignored output before failing. `make test` must run as an unprivileged user: root bypasses file permissions, so the tests that force a write failure through them skip with an explicit message, and the end-to-end suite skips its first-run default-address test when port 8080 is busy; in CI set `GORU_REQUIRE_PERMISSION_COVERAGE=1` to turn both kinds of skip into failures (any other value fails the tests that would skip). The end-to-end suite additionally needs `rg`, `gofmt`, `golangci-lint`, and `web/node_modules`. The web toolchain needs Node.js 22.18 or newer because unit tests and TypeScript stripping run directly on Node.
 
 ## `$HOME/.goru` Directory Layout
 
@@ -91,7 +91,7 @@ $HOME/.goru/                     # Overridable via GORU_HOME (0700)
         └── goru-bash-*.log      # Large bash output spill files (pruned after tools.bash.spill_retention_days)
 ```
 
-Session files are written one record per line; how a record torn by a crash is repaired on append and on load is described in `ARCHITECTURE.md`. The web UI stores the last session id, theme, and sidebar width under the `goru.lastSessionId`, `goru.theme`, and `goru.sidebarWidth` localStorage keys and mirrors the active session in the `#session=<id>` URL fragment.
+How a record torn by a crash is repaired on append and on load is described in `ARCHITECTURE.md`. The web UI stores the last session id, theme, and sidebar width under the `goru.lastSessionId`, `goru.theme`, and `goru.sidebarWidth` localStorage keys and mirrors the active session in the `#session=<id>` URL fragment.
 
 ## System Prompt & Instruction Discovery
 
@@ -175,12 +175,12 @@ On first run, `config.json` is generated with the following defaults:
 }
 ```
 
-- `api_key` supports literal strings or `"$ENV_VAR"` / `"${ENV_VAR}"` environment variable references; a variable that is not set resolves to an empty key. goru never emits the key itself in API responses or logs, but model output, tool output, and the agent's environment are returned and stored verbatim, so a provider that echoes the key back, or a `bash` call such as `env`, exposes it in the session transcript.
+- `api_key` supports literal strings or `"$ENV_VAR"` / `"${ENV_VAR}"` environment variable references; a variable that is not set resolves to an empty key. goru keeps the key itself out of API responses and logs (the mechanism is in `ARCHITECTURE.md`), but model output, tool output, and the agent's environment are returned and stored verbatim, so a provider that echoes the key back, or a `bash` call such as `env`, exposes it in the session transcript.
 - Providers with `auto_discover: true` query OpenAI-standard `GET {base_url}/models` and merge discovered models under `<provider>/<model_id>` keys. Discovery results are cached for 30 seconds (`GET /api/config?refresh=1` bypasses the cache); when a provider's `/models` call fails, its models are simply omitted, the failure is logged, and `GET /api/config` reports it under `discovery_errors` so the model picker can show the reason.
 - Models without an explicit `context_window` default to `128000` tokens; the context meter in the composer toolbar shows a warning triangle while the default is active and lets users set `context_window` directly.
 - `agent.max_steps` caps the steps per turn (`0` = unlimited). On the last allowed step tools are disabled and, with `max_steps` > 1, the model is asked to summarize, so the stream still ends with `done`.
-- `agent.compaction.reserve_tokens` is the headroom kept free: auto compaction runs before a step once the estimated context exceeds `context_window - reserve_tokens`. `agent.compaction.keep_recent_tokens` is the minimum tail kept verbatim, and `agent.compaction.enabled` (`true` by default) turns off both automatic triggers, the pre-step check and overflow recovery; manual `/compact` still works, and an oversized context then fails the turn with an `error` event.
-- `tools.bash.default_timeout_sec` / `max_timeout_sec` bound the `timeout` argument of the `bash` tool. Both must be positive: a missing or non-positive value in `config.json` receives the defaults shown above, and the `bash` tool validates them once at startup, so goru refuses to start instead of substituting a built-in timeout of its own. `tools.bash.spill_retention_days` is how long large-output spill logs are kept.
+- `agent.compaction.reserve_tokens` is the headroom kept free: auto compaction runs before a step once the estimated context exceeds `context_window - reserve_tokens`. `agent.compaction.keep_recent_tokens` is the minimum tail kept verbatim, and `agent.compaction.enabled` (`true` by default) gates both automatic triggers: `false` disables the pre-step check and overflow recovery, while manual `/compact` still works and an oversized context then fails the turn with an `error` event.
+- `tools.bash.default_timeout_sec` / `max_timeout_sec` bound the `timeout` argument of the `bash` tool. A missing or `0` value receives the defaults shown above; a negative value in any `tools.bash` number is a config error, so goru refuses to start (or keeps the previous config on hot reload). `tools.bash.spill_retention_days` is how long large-output spill logs are kept.
 - `provider.header_timeout_sec` and `provider.chunk_idle_timeout_sec` (both default to 300 seconds) bound how long goru waits for the provider's response headers and for the next streaming chunk. Model discovery calls time out after 3 seconds and are retried on the next request.
 - `agent.compaction.model` optionally overrides the model used for summarization (defaults to the active session model). An invalid value makes `config.json` invalid, so goru refuses to start (or keeps the previous config on hot reload) instead of silently falling back; a failed summarization call fails the turn with an `error` event instead of continuing with an oversized context.
 - `provider.base_url` must be a bare `http` or `https` URL without `user:password@`, query string, or fragment; such values are rejected with an explicit config error (the rationale is in `ARCHITECTURE.md`, "Security posture"). goru logs a warning when an `api_key` is sent over plain `http` to a non-loopback host.
@@ -188,11 +188,12 @@ On first run, `config.json` is generated with the following defaults:
 
 ## HTTP / SSE Endpoints
 
-All endpoints are JSON. Request bodies are capped at 1 MiB (`413`), trailing data after the JSON value is rejected (`400`), and the `Content-Type` header is ignored. A request body must arrive within 30 seconds of the request headers: a body that stalls past that is rejected (`400`, or `413` when it exceeds the cap) and the connection is closed. Errors are `text/plain` with a human-readable reason. goru deliberately performs no HTTP-level security validation or header hardening; see `ARCHITECTURE.md` ("Security posture").
+All endpoints are JSON. Request bodies are capped at 1 MiB (`413`), trailing data after the JSON value is rejected (`400`), and the `Content-Type` header is ignored. On every endpoint the request headers must arrive within 10 seconds (otherwise the connection is closed without a reply) and headers and body together within 30 seconds: a body that stalls past that deadline is answered then (`400`, or `413` above the cap, from the endpoints that parse it) and the connection is closed. Errors are `text/plain` with a human-readable reason. goru deliberately performs no HTTP-level security validation or header hardening; see `ARCHITECTURE.md` ("Security posture"). Existing static files are served by net/http's file server, and its `416` is the one reply that carries a security header, net/http's own `X-Content-Type-Options: nosniff`.
 
 | Status | Meaning |
 |---|---|
 | `201` / `204` | Session created / session deleted |
+| `206` / `412` / `416` | net/http's embedded file server on an existing static file: a satisfied `Range`, a failing `If-Match`, a malformed or unsatisfiable `Range` |
 | `400` | Invalid input: unknown model, blank or whitespace-only message, malformed JSON, `context_window` missing or negative, title over 200 runes, or nothing to compact |
 | `404` | Unknown session id, unknown API route, or an unsupported method on an API route |
 | `405` | A method other than `GET`/`HEAD` on a static path |
@@ -207,11 +208,11 @@ All endpoints are JSON. Request bodies are capped at 1 MiB (`413`), trailing dat
 - `GET /api/sessions` — List saved sessions (`updated_at` descending)
 - `POST /api/sessions` — Create a new session (optional `{"model": "..."}`); returns the session detail, including `context_window` and `context_window_default`
 - `GET /api/sessions/{id}` — Retrieve session metadata, message history, compaction checkpoints, and active `context_window`
-- `PATCH /api/sessions/{id}` — Update session `title` or `model`
+- `PATCH /api/sessions/{id}` — Update session `title` or `model`; either change advances `updated_at`, so the session moves to the top of the list
 - `DELETE /api/sessions/{id}` — Delete a session from disk, then drop it from the list and cancel its run; a failed deletion returns `500` and leaves the session listed and its running turn untouched
-- `POST /api/sessions/{id}/chat` — SSE (`text/event-stream`) chat streaming; a persistence failure surfaces as a plain `500`, never as a mid-stream event
+- `POST /api/sessions/{id}/chat` — SSE (`text/event-stream`) chat streaming; a persistence failure before the stream opens is a plain `500`, and a later one ends the stream with a terminal `error` event
 - `POST /api/sessions/{id}/compact` — Manually compact a session (optional `{"instructions": "..."}`); a manual compaction never splits a turn: once the transcript exceeds `keep_recent_tokens` the most recent turn is kept verbatim, a shorter session is summarized in full
-- `POST /api/sessions/{id}/cancel` — Cancel the running agent loop and child commands; `cancelled` is `false` when nothing was running. A cancelled turn ends with a terminal `error` event whose text contains `context canceled`; the web UI treats that as a stop and shows no error
+- `POST /api/sessions/{id}/cancel` — Cancel the running agent loop and child commands; `cancelled` is `false` when nothing was running. A cancelled turn ends with a terminal `error` event whose text contains `context canceled`; the web UI shows no error when the user stopped the turn in that same tab (Stop or Escape) and shows it when the cancellation came from elsewhere, such as another tab's `DELETE`
 
 ### SSE events
 

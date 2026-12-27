@@ -26,8 +26,8 @@ Prefer the `make` targets below over invoking `go` or `npm` commands directly.
 
 - `make build` — Build `web/` and compile `./goru`.
 - `make run` — Build `web/` and run `go run .`.
-- `make test` — Build `web/`, run the web unit tests (`node --test`), and run `go test -race` over `.`, `./internal/...`, and `./tools/...`. Run it as an unprivileged user: root bypasses file permissions, so the tests that force a write failure skip with an explicit message as root.
-- `make lint` — Check formatting and module tidiness, then run `golangci-lint` (which includes `go vet`) over every package including `e2e/`, `gorulint` over `./...`, the web typecheck, ESLint over `web/src` plus the root config files, and Stylelint over every stylesheet under `web/`. Requires `golangci-lint` v2 and `gofmt` on `PATH`; the target fails closed when either is missing.
-- `make dist-check` — Build `web/` and fail if the embedded bundle is stale or has untracked output (which it lists); run it before committing changes under `web/`.
+- `make test` — Build `web/`, run the web unit tests (`node --test`), and run `go test -race ./...`.
+- `make lint` — Check formatting and module tidiness, then run `golangci-lint` (including `go vet`) over every package, `gorulint`, and the web typecheck, ESLint, and Stylelint; fails closed when `golangci-lint` or `gofmt` is missing.
+- `make dist-check` — Build `web/` and fail when the embedded bundle is stale or its output is untracked or ignored.
 - `make dev-web` — Start the Vite dev server with HMR.
-- `go test -tags=e2e ./e2e/...` — Run the opaque-box end-to-end suite against the compiled binary (needs `rg`, `gofmt`, `golangci-lint`, and `web/node_modules`; the first-run default-address test is skipped when port 8080 is busy).
+- `go test -tags=e2e ./e2e/...` — Run the opaque-box end-to-end suite against the compiled binary.
