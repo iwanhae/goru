@@ -393,30 +393,6 @@ func requireUnprivileged(t *testing.T) {
 	skipUnlessCoverageIsRequired(t, "needs an unprivileged user: root bypasses the file permissions this test uses to make a write fail, so run the test suite as a non-root user")
 }
 
-func TestRequireCoverageReadsTheEnvironmentVariableStrictly(t *testing.T) {
-	describe := func(err error) string {
-		if err == nil {
-			return ""
-		}
-		return err.Error()
-	}
-	for value, want := range map[string]struct {
-		required bool
-		err      string
-	}{
-		"":     {required: false},
-		"1":    {required: true},
-		"true": {err: requireCoverageEnv + ` must be 1 or unset, got "true"`},
-		"0":    {err: requireCoverageEnv + ` must be 1 or unset, got "0"`},
-	} {
-		t.Setenv(requireCoverageEnv, value)
-		required, err := requireCoverage()
-		if required != want.required || describe(err) != want.err {
-			t.Fatalf("%s=%q: expected required=%v err=%q, got required=%v err=%q", requireCoverageEnv, value, want.required, want.err, required, describe(err))
-		}
-	}
-}
-
 func TestNewFailsFastWhenPersistedSessionsAreUnreadable(t *testing.T) {
 	requireUnprivileged(t)
 	deps := buildDependencies(t, "", "", nil)

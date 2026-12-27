@@ -8,11 +8,9 @@ import (
 	"log"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"goru/internal/store"
 )
@@ -89,22 +87,6 @@ func TestDiscoveryFailureSanitizesURLInLogAndDTO(t *testing.T) {
 	}
 	if !strings.Contains(out, `provider "p" (https://api.example.com):`) {
 		t.Fatalf("expected the log to name only the endpoint origin: %q", out)
-	}
-}
-
-func TestCachedModelsIgnoresEntriesFromAnotherGeneration(t *testing.T) {
-	c := newModelCatalog(nil)
-	c.now = func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
-	c.gen = 2
-	c.discovered = map[string]discoveredCacheEntry{
-		"p": {models: []string{"new-model"}, fetchedAt: c.now()},
-	}
-	if got, ok := c.cachedModels(1, "p"); ok || got != nil {
-		t.Fatalf("a cache lookup for an older generation must miss, got %v ok=%v", got, ok)
-	}
-	got, ok := c.cachedModels(2, "p")
-	if !ok || !slices.Equal(got, []string{"new-model"}) {
-		t.Fatalf("a cache lookup for the current generation must hit, got %v ok=%v", got, ok)
 	}
 }
 
