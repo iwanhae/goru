@@ -1,0 +1,31 @@
+import { useCallback, useEffect, useState } from 'react';
+import { cancelSession, compactSession, streamChat } from '../api/client';
+import { createInitialTimelineState } from '../state/timeline';
+import { createStreamController } from '../state/streamController';
+import type { TimelineState } from '../state/types';
+
+export function useChatStream() {
+  const [timeline, setTimeline] = useState<TimelineState>(createInitialTimelineState);
+  const [streaming, setStreamingState] = useState(false);
+
+  const commit = useCallback((next: TimelineState) => setTimeline(next), []);
+  const setStreaming = useCallback((next: boolean) => setStreamingState(next), []);
+  const [controller] = useState(() =>
+    createStreamController({ streamChat, compactSession, cancelSession, commit, setStreaming }),
+  );
+
+  useEffect(() => () => controller.dispose(), [controller]);
+
+  const { loadSession, reset, send, cancel } = controller;
+
+  return {
+    items: timeline.items,
+    runStatus: timeline.runStatus,
+    contextTokens: timeline.contextTokens,
+    streaming,
+    loadSession,
+    reset,
+    send,
+    cancel,
+  };
+}

@@ -15,7 +15,6 @@ type writeTool struct {
 	workdir string
 }
 
-// NewWriteTool creates a tool that creates or overwrites files, creating parent directories as needed.
 func NewWriteTool(workdir string) Tool {
 	return &writeTool{workdir: workdir}
 }
@@ -55,12 +54,13 @@ func (t *writeTool) Execute(_ context.Context, raw json.RawMessage) Result {
 		return Result{Output: "path is required", IsError: true}
 	}
 
-	resolved := ResolvePath(t.workdir, args.Path)
+	resolved := resolvePath(t.workdir, args.Path)
 	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
 		return Result{Output: fmt.Sprintf("mkdir %s: %v", filepath.Dir(resolved), err), IsError: true}
 	}
-	if err := os.WriteFile(resolved, []byte(args.Content), 0o644); err != nil {
+	target, err := writeFileAtomic(resolved, []byte(args.Content))
+	if err != nil {
 		return Result{Output: fmt.Sprintf("write %s: %v", resolved, err), IsError: true}
 	}
-	return Result{Output: fmt.Sprintf("Wrote %d bytes to %s", len(args.Content), resolved)}
+	return Result{Output: fmt.Sprintf("Wrote %d bytes to %s", len(args.Content), target)}
 }

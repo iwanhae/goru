@@ -1,0 +1,49 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+const (
+	architectureDocRule     = "docs/architecture-max-lines"
+	architectureDocName     = "ARCHITECTURE.md"
+	maxArchitectureDocLines = 99
+	architectureDocFix      = "Describe only the layers, package dependencies, and data flow in under 100 lines"
+)
+
+func checkArchitectureDoc(cwd, modRoot string) ([]Violation, error) {
+	absPath := filepath.Join(modRoot, architectureDocName)
+	displayPath := formatDisplayPath(cwd, absPath)
+	src, err := os.ReadFile(absPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return []Violation{violationAt(displayPath, 1, 1, architectureDocRule,
+			"ARCHITECTURE.md is missing",
+			architectureDocFix)}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", displayPath, err)
+	}
+	src = bytes.TrimPrefix(src, []byte{0xEF, 0xBB, 0xBF})
+	if len(bytes.TrimSpace(src)) == 0 {
+		return []Violation{violationAt(displayPath, 1, 1, architectureDocRule,
+			"ARCHITECTURE.md is empty",
+			architectureDocFix)}, nil
+	}
+
+	lines := countPhysicalLines(src)
+	if lines <= maxArchitectureDocLines {
+		return nil, nil
+	}
+	return []Violation{violationAt(
+		displayPath,
+		maxArchitectureDocLines+1,
+		1,
+		architectureDocRule,
+		fmt.Sprintf("ARCHITECTURE.md has %d lines (maximum %d)", lines, maxArchitectureDocLines),
+		architectureDocFix,
+	)}, nil
+}

@@ -1,0 +1,308 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"slices"
+	"strings"
+	"time"
+
+	"goru/internal/agent"
+	"goru/internal/llm"
+	"goru/internal/store"
+)
+
+func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), onEvent func(Event)) error {
+	sess, err := r.lookup(id)
+	if err != nil {
+		return err
+	}
+	if err := r.load(sess); err != nil {
+		return err
+	}
+	if strings.TrimSpace(message) == "" {
+		return fmt.Errorf("%w: message is required", ErrInvalidInput)
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if err := beginRun(sess, cancel); err != nil {
+		return err
+	}
+	defer releaseRun(sess)
+
+	cfg, gen := r.config.CurrentWithGeneration()
+	sess.mu.Lock()
+	sessionModel := sess.meta.Model
+	sess.mu.Unlock()
+
+	rm, err := r.catalog.resolve(runCtx, cfg, gen, sessionModel)
+	if err != nil {
+		return r.runStartError(runCtx, id, sess, err)
+	}
+	req, err := r.newRunRequest(runCtx, cfg, gen, rm)
+	if err != nil {
+		return r.runStartError(runCtx, id, sess, err)
+	}
+	req.OnStepMessages = func(records []agent.MessageRecord) error {
+		return r.appendStepMessages(sess, records)
+	}
+	req.OnCompaction = func(res agent.CompactionResult) error {
+		return r.appendCompaction(sess, res)
+	}
+
+	sess.mu.Lock()
+	err = r.openTurnLocked(sess, message, &req)
+	sess.mu.Unlock()
+	if err != nil {
+		return r.runStartError(runCtx, id, sess, err)
+	}
+
+	if onStart != nil {
+		onStart()
+	}
+	if err := r.agent.Run(runCtx, req, onEvent); err != nil {
+		return fmt.Errorf("run agent: %w", err)
+	}
+	return nil
+}
+
+func (r *Runtime) registered(id string, sess *session) bool {
+	current, err := r.lookup(id)
+	return err == nil && current == sess
+}
+
+func (r *Runtime) runStartError(ctx context.Context, id string, sess *session, err error) error {
+	if !r.registered(id, sess) || errors.Is(err, fs.ErrNotExist) {
+		return sessionNotFound(id)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+func (r *Runtime) openTurnLocked(sess *session, message string, req *agent.RunRequest) error {
+	now := time.Now().UTC()
+	userEntry := store.MessageEntry{
+		Message:   llm.Message{Role: llm.RoleUser, Content: message},
+		Timestamp: now,
+	}
+
+	pending := slices.Concat(sess.entries, []store.MessageEntry{userEntry})
+	raw, latest, baseIndex := activeWindow(pending, sess.compactions)
+	req.History = raw
+	req.BaseMessageIndex = baseIndex
+	req.PreviousCompaction = compactionState(latest)
+	req.UsageBaseline = usageBaseline(pending, baseIndex, latest)
+	if err := agent.ValidateRunRequest(*req); err != nil {
+		return err
+	}
+
+	meta := sess.meta
+	meta.UpdatedAt = now
+	var titled *store.SessionMeta
+	if sess.meta.Title == "" {
+		meta.Title = deriveSessionTitle(message)
+		titled = &meta
+	}
+
+	if err := r.store.AppendTurn(sess.meta.ID, titled, userEntry); err != nil {
+		return fmt.Errorf("persist turn: %w", err)
+	}
+	sess.entries = pending
+	sess.meta = meta
+	return nil
+}
+
+func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (Compaction, error) {
+	sess, err := r.lookup(id)
+	if err != nil {
+		return Compaction{}, err
+	}
+	if err := r.load(sess); err != nil {
+		return Compaction{}, err
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if err := beginRun(sess, cancel); err != nil {
+		return Compaction{}, err
+	}
+	defer releaseRun(sess)
+
+	sess.mu.Lock()
+	sessionModel := sess.meta.Model
+	raw, latest, baseIndex := activeWindow(sess.entries, sess.compactions)
+	tokens := tokensBefore(sess.entries, baseIndex, latest)
+	sess.mu.Unlock()
+
+	cfg, gen := r.config.CurrentWithGeneration()
+	rm, err := r.catalog.resolve(runCtx, cfg, gen, sessionModel)
+	if err != nil {
+		return Compaction{}, r.runStartError(runCtx, id, sess, err)
+	}
+	compactionModel, err := r.resolveCompactionModel(runCtx, cfg, gen, rm)
+	if err != nil {
+		return Compaction{}, r.runStartError(runCtx, id, sess, err)
+	}
+
+	res, err := agent.Compact(runCtx, agent.CompactRequest{
+		Provider:           compactionModel.Provider,
+		Model:              compactionModel.ModelID,
+		Messages:           raw,
+		BaseMessageIndex:   baseIndex,
+		PreviousCompaction: compactionState(latest),
+		KeepRecentTokens:   cfg.Agent.Compaction.KeepRecentTokens,
+		Trigger:            agent.TriggerManual,
+		CustomInstructions: strings.TrimSpace(instructions),
+		TokensBefore:       tokens,
+	})
+	if err != nil {
+		if errors.Is(err, ErrNothingToCompact) {
+			return Compaction{}, err
+		}
+		return Compaction{}, r.runStartError(runCtx, id, sess, fmt.Errorf("compaction failed: %w", err))
+	}
+
+	if err := r.appendCompaction(sess, res); err != nil {
+		return Compaction{}, r.runStartError(runCtx, id, sess, err)
+	}
+	return store.CompactionEntry(res), nil
+}
+
+func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint64, rm resolvedModel) (agent.RunRequest, error) {
+	compactionModel, err := r.resolveCompactionModel(ctx, cfg, gen, rm)
+	if err != nil {
+		return agent.RunRequest{}, err
+	}
+	ctxWindow, isDefault := resolveContextWindow(cfg, rm.Key)
+	return agent.RunRequest{
+		Provider:             rm.Provider,
+		Model:                rm.ModelID,
+		MaxSteps:             cfg.Agent.MaxSteps,
+		SystemPrompt:         cfg.Agent.SystemPrompt,
+		AppendSystemPrompt:   cfg.Agent.AppendSystemPrompt,
+		ContextWindow:        ctxWindow,
+		ContextWindowDefault: isDefault,
+		Compaction: &agent.CompactionRunConfig{
+			Enabled:          cfg.Agent.Compaction.IsEnabled(),
+			ReserveTokens:    cfg.Agent.Compaction.ReserveTokens,
+			KeepRecentTokens: cfg.Agent.Compaction.KeepRecentTokens,
+			Provider:         compactionModel.Provider,
+			Model:            compactionModel.ModelID,
+		},
+	}, nil
+}
+
+func (r *Runtime) resolveCompactionModel(ctx context.Context, cfg store.Config, gen uint64, fallback resolvedModel) (resolvedModel, error) {
+	key := strings.TrimSpace(cfg.Agent.Compaction.Model)
+	if key == "" {
+		return fallback, nil
+	}
+	rm, err := r.catalog.resolve(ctx, cfg, gen, key)
+	if err != nil {
+		return resolvedModel{}, fmt.Errorf("compaction model: %w", err)
+	}
+	return rm, nil
+}
+
+func (r *Runtime) appendStepMessages(sess *session, records []agent.MessageRecord) error {
+	if len(records) == 0 {
+		return nil
+	}
+	entries := make([]store.MessageEntry, len(records))
+	for i, rec := range records {
+		entries[i] = store.MessageEntry{
+			Message:    rec.Message,
+			IsError:    rec.IsError,
+			DurationMs: rec.DurationMs,
+			Usage:      rec.Usage,
+			Timestamp:  rec.Timestamp,
+		}
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if err := r.store.AppendMessages(sess.meta.ID, entries...); err != nil {
+		return err
+	}
+	sess.entries = append(sess.entries, entries...)
+	sess.meta.UpdatedAt = entries[len(entries)-1].Timestamp
+	return nil
+}
+
+func (r *Runtime) appendCompaction(sess *session, res agent.CompactionResult) error {
+	entry := store.CompactionEntry(res)
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if err := r.store.AppendCompaction(sess.meta.ID, entry); err != nil {
+		return fmt.Errorf("persist compaction: %w", err)
+	}
+	sess.compactions = append(sess.compactions, entry)
+	sess.meta.UpdatedAt = entry.Timestamp
+	return nil
+}
+
+func beginRun(sess *session, cancel context.CancelFunc) error {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.running {
+		return sessionRunning(sess.meta.ID)
+	}
+	sess.running = true
+	sess.cancel = cancel
+	return nil
+}
+
+func releaseRun(sess *session) {
+	sess.mu.Lock()
+	sess.running = false
+	sess.cancel = nil
+	sess.mu.Unlock()
+}
+
+func activeWindow(entries []store.MessageEntry, compactions []store.CompactionEntry) ([]llm.Message, *agent.CompactionResult, int) {
+	messages := make([]llm.Message, len(entries))
+	for i := range entries {
+		messages[i] = entries[i].Message
+	}
+	if len(compactions) == 0 {
+		return messages, nil, 0
+	}
+	latest := agent.CompactionResult(compactions[len(compactions)-1])
+	baseIndex := agent.FirstActiveIndex(&latest, len(messages))
+	return messages[baseIndex:], &latest, baseIndex
+}
+
+func tokensBefore(entries []store.MessageEntry, baseIndex int, latest *agent.CompactionResult) int {
+	if baseline := usageBaseline(entries, baseIndex, latest); baseline != nil {
+		return baseline.Usage.EffectiveTotal()
+	}
+	return 0
+}
+
+func usageBaseline(entries []store.MessageEntry, baseIndex int, latest *agent.CompactionResult) *agent.UsageBaseline {
+	from := baseIndex
+	if latest != nil && latest.AtMessageIndex > from {
+		from = latest.AtMessageIndex
+	}
+	for i := len(entries) - 1; i >= from; i-- {
+		if entries[i].Usage != nil && entries[i].Usage.EffectiveTotal() > 0 {
+			return &agent.UsageBaseline{Usage: *entries[i].Usage, Index: i - baseIndex}
+		}
+	}
+	return nil
+}
+
+func compactionState(latest *agent.CompactionResult) *agent.CompactionState {
+	if latest == nil {
+		return nil
+	}
+	return &agent.CompactionState{
+		Summary:       latest.Summary,
+		ReadFiles:     latest.ReadFiles,
+		ModifiedFiles: latest.ModifiedFiles,
+	}
+}

@@ -1,8 +1,9 @@
-import { isValidElement, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
+import { isValidElement, memo, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { Check, Copy } from 'lucide-react';
+import { useCopyFeedback } from './useCopyFeedback';
 
 function extractText(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') {
@@ -26,20 +27,14 @@ function extractLanguage(node: ReactNode): string {
   return match ? match[1] : '';
 }
 
-function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
-  const [copied, setCopied] = useState(false);
+interface CodeBlockProps {
+  children?: ReactNode;
+}
+
+function CodeBlock({ children }: CodeBlockProps) {
+  const { copied, copy } = useCopyFeedback();
   const lang = extractLanguage(children);
   const rawText = extractText(children).replace(/\n$/, '');
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(rawText);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard API may be unavailable in non-secure contexts.
-    }
-  };
 
   return (
     <div className="code-block">
@@ -48,7 +43,7 @@ function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
         <button
           type="button"
           className="code-copy-btn"
-          onClick={handleCopy}
+          onClick={() => void copy(rawText)}
           title="Copy code"
         >
           {copied ? <Check size={13} /> : <Copy size={13} />}
@@ -64,30 +59,32 @@ interface MarkdownViewProps {
   content: string;
 }
 
-export function MarkdownView({ content }: MarkdownViewProps) {
+const MARKDOWN_COMPONENTS = {
+  pre: CodeBlock,
+  table: ({ children }: { children?: ReactNode }) => (
+    <div className="md-table">
+      <div className="md-table-scroll">
+        <table>{children}</table>
+      </div>
+    </div>
+  ),
+  a: ({ href, children }: { href?: string; children?: ReactNode }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  ),
+};
+
+export const MarkdownView = memo(function MarkdownView({ content }: MarkdownViewProps) {
   return (
     <div className="markdown">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHighlight]}
-        components={{
-          pre: CodeBlock,
-          table: ({ children }) => (
-            <div className="md-table">
-              <div className="md-table-scroll">
-                <table>{children}</table>
-              </div>
-            </div>
-          ),
-          a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer">
-              {children}
-            </a>
-          ),
-        }}
+        components={MARKDOWN_COMPONENTS}
       >
         {content}
       </ReactMarkdown>
     </div>
   );
-}
+});

@@ -14,18 +14,48 @@ import (
 )
 
 const (
-	defaultRGLimit = 100
-	maxRGLimit     = 1000
-	maxRGLineBytes = 1000
-	rgTimeout      = 30 * time.Second
+	defaultRGLimit   = 100
+	maxRGLimit       = 1000
+	maxRGLineBytes   = 1000
+	rgTimeout        = 30 * time.Second
+	maxRGOutputBytes = 8 << 20
+	maxRGStderrBytes = 64 << 10
 )
+
+var rgOutputLimitNote = fmt.Sprintf("\n[rg output exceeded the %d MiB capture limit and was stopped; narrow the search with a path or glob]", maxRGOutputBytes>>20)
+
+type limitedBuffer struct {
+	buf     bytes.Buffer
+	limit   int64
+	exceeds bool
+	onLimit func()
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.exceeds {
+		return len(p), nil
+	}
+	remaining := b.limit - int64(b.buf.Len())
+	if int64(len(p)) > remaining {
+		_, _ = b.buf.Write(p[:remaining])
+		b.exceeds = true
+		if b.onLimit != nil {
+			b.onLimit()
+		}
+		return len(p), nil
+	}
+	return b.buf.Write(p)
+}
+
+func (b *limitedBuffer) String() string {
+	return b.buf.String()
+}
 
 type rgTool struct {
 	workdir string
 	rgPath  string
 }
 
-// NewRGTool creates a tool that searches files using ripgrep (rg).
 func NewRGTool(workdir, rgPath string) Tool {
 	if rgPath == "" {
 		rgPath = "rg"
@@ -62,7 +92,7 @@ func (t *rgTool) Spec() llm.ToolSpec {
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Maximum number of match lines to return (default: 100, max: 1000).",
+					"description": fmt.Sprintf("Maximum number of match lines to return (default: %d, max: %d).", defaultRGLimit, maxRGLimit),
 				},
 			},
 			"required": []string{"pattern"},
@@ -98,7 +128,7 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 
 	targetPath := "."
 	if strings.TrimSpace(args.Path) != "" {
-		targetPath = ResolvePath(t.workdir, args.Path)
+		targetPath = resolvePath(t.workdir, args.Path)
 	}
 
 	cmdArgs := []string{"--no-heading", "--line-number", "--color=never"}
@@ -121,14 +151,29 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		cmd.Dir = t.workdir
 	}
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedBuffer{limit: maxRGOutputBytes, onLimit: cancel}
+	stderr := &limitedBuffer{limit: maxRGStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	err := cmd.Run()
-	if err != nil {
+	output := stdout.String()
+	formatPartial := func() string {
+		if strings.TrimSpace(output) == "" {
+			return "(no output)"
+		}
+		return formatRGOutput(output, limit)
+	}
+	if err != nil && !stdout.exceeds {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			note := "[Command cancelled]"
+			if errors.Is(ctxErr, context.DeadlineExceeded) {
+				note = "[Command timed out]"
+			}
+			return Result{Output: formatPartial() + "\n" + note, IsError: true}
+		}
 		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
-			return Result{Output: "rg timed out after 30s", IsError: true}
+			return Result{Output: formatPartial() + "\n" + fmt.Sprintf("rg timed out after %s", rgTimeout), IsError: true}
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
@@ -141,11 +186,21 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		return Result{Output: fmt.Sprintf("rg error: %s", errMsg), IsError: true}
 	}
 
-	output := stdout.String()
 	if strings.TrimSpace(output) == "" {
+		if stdout.exceeds {
+			return Result{Output: "rg output exceeded the capture limit before producing a complete line" + rgOutputLimitNote}
+		}
 		return Result{Output: "No matches found"}
 	}
 
+	out := formatRGOutput(output, limit)
+	if stdout.exceeds {
+		out += rgOutputLimitNote
+	}
+	return Result{Output: out}
+}
+
+func formatRGOutput(output string, limit int) string {
 	lines := splitLines(output)
 	for i, line := range lines {
 		if len(line) > maxRGLineBytes {
@@ -154,9 +209,9 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	}
 	output = strings.Join(lines, "\n")
 
-	out, truncated, shown, total := TruncateHead(output, limit, DefaultMaxBytes)
+	out, truncated, shown, total := truncateHead(output, limit, defaultMaxBytes)
 	if truncated {
 		out += fmt.Sprintf("\n[Output truncated; showing first %d of %d lines.]", shown, total)
 	}
-	return Result{Output: out}
+	return out
 }

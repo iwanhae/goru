@@ -2,10 +2,12 @@ package agent
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -25,8 +27,7 @@ var toolDescriptions = map[string]string{
 	"rg":    "Search file contents fast using ripgrep.",
 }
 
-// PromptOptions specifies the inputs used to build the agent system prompt.
-type PromptOptions struct {
+type promptOptions struct {
 	Workdir            string
 	HomeDir            string
 	Model              string
@@ -40,9 +41,7 @@ type instructionFile struct {
 	content string
 }
 
-// BuildSystemPrompt assembles the system prompt in static-to-dynamic order
-// without injecting current date/time so KV prompt caches stay stable.
-func BuildSystemPrompt(opts PromptOptions) string {
+func buildSystemPrompt(opts promptOptions) string {
 	var sections []string
 
 	baseOverride := strings.TrimSpace(opts.CustomSystemPrompt)
@@ -129,27 +128,22 @@ func buildToolsSection(tools []string) string {
 }
 
 func buildGuidelinesSection(tools []string) string {
-	has := make(map[string]bool, len(tools))
-	for _, name := range tools {
-		has[name] = true
-	}
-
 	var rules []string
-	if has["read"] {
+	if slices.Contains(tools, "read") {
 		rules = append(rules, "Use read to inspect files instead of bash commands like cat, head, tail, or sed.")
 	}
-	if has["rg"] {
+	if slices.Contains(tools, "rg") {
 		rules = append(rules, "Use rg to search file contents and locate patterns instead of bash grep or find.")
-	} else if has["bash"] {
+	} else if slices.Contains(tools, "bash") {
 		rules = append(rules, "Use bash to list and search files when dedicated search tools are unavailable.")
 	}
-	if has["edit"] {
+	if slices.Contains(tools, "edit") {
 		rules = append(rules, "Use edit for targeted modifications to existing files; read a file before editing it.")
 	}
-	if has["write"] {
+	if slices.Contains(tools, "write") {
 		rules = append(rules, "Use write for creating new files or complete rewrites.")
 	}
-	if has["bash"] {
+	if slices.Contains(tools, "bash") {
 		rules = append(rules, "Use bash for running builds, tests, git, and shell commands.")
 	}
 	rules = append(rules,
@@ -184,12 +178,10 @@ func discoverInstructionFiles(homeDir, workdir string) []instructionFile {
 		})
 	}
 
-	// 1. Global instruction file: $HOME/.goru/AGENTS.md
 	if homeDir != "" {
 		addFile(filepath.Join(homeDir, "AGENTS.md"))
 	}
 
-	// 2. Project instruction files walking upward from workdir to git root (or $HOME).
 	if workdir == "" {
 		return out
 	}
@@ -209,7 +201,6 @@ func discoverInstructionFiles(homeDir, workdir string) []instructionFile {
 		}
 	}
 
-	// Collect directories from workdir up to stopDir inclusive.
 	var dirs []string
 	cur := absWorkdir
 	for {
@@ -224,7 +215,6 @@ func discoverInstructionFiles(homeDir, workdir string) []instructionFile {
 		cur = parent
 	}
 
-	// Reverse so root-most instructions come first and workdir instructions come last.
 	for i := len(dirs) - 1; i >= 0; i-- {
 		for _, candidate := range instructionCandidates {
 			p := filepath.Join(dirs[i], candidate)
@@ -233,7 +223,7 @@ func discoverInstructionFiles(homeDir, workdir string) []instructionFile {
 				continue
 			}
 			addFile(p)
-			break // First matching candidate wins per directory.
+			break
 		}
 	}
 
@@ -275,15 +265,32 @@ func canonicalPath(path string) string {
 
 func readBoundedFile(path string) (string, bool) {
 	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		return "", false
 	}
 	if info.Size() > maxInstructionFileBytes {
 		log.Printf("warning: skipping oversized instruction file %s (%d bytes > %d)", path, info.Size(), maxInstructionFileBytes)
 		return "", false
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	if info.Size() > maxInstructionFileBytes {
+		log.Printf("warning: skipping oversized instruction file %s (%d bytes > %d)", path, info.Size(), maxInstructionFileBytes)
+		return "", false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxInstructionFileBytes+1))
+	if err != nil {
+		return "", false
+	}
+	if len(data) > maxInstructionFileBytes {
+		log.Printf("warning: skipping oversized instruction file %s (> %d bytes)", path, maxInstructionFileBytes)
 		return "", false
 	}
 	content := strings.TrimSpace(string(data))

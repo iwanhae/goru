@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,15 +20,15 @@ import (
 )
 
 const (
-	defaultBashTimeoutSec  = 120
-	maxBashTimeoutSec      = 600
 	bashKillGrace          = 2 * time.Second
-	bashRollingCapBytes    = DefaultMaxBytes * 2
+	bashTailCapBytes       = defaultMaxBytes * 2
 	bashFlushInterval      = 100 * time.Millisecond
 	bashFlushThresholdByte = 4096
+	spillFilePrefix        = "goru-bash-"
+	spillFileSuffix        = ".log"
+	spillFilePattern       = spillFilePrefix + "*" + spillFileSuffix
 )
 
-// BashOptions configures bash execution behavior.
 type BashOptions struct {
 	Workdir           string
 	SpillDir          string
@@ -39,27 +41,83 @@ type bashTool struct {
 	spillDir          string
 	defaultTimeoutSec func() int
 	maxTimeoutSec     func() int
+	newSpillFile      func(dir string) (spillWriter, error)
 }
 
-// NewBashTool creates a tool that executes shell commands via sh -c with process-group cleanup.
-func NewBashTool(workdir string) Tool {
-	return NewBashToolWithOptions(BashOptions{Workdir: workdir})
+type spillWriter interface {
+	io.WriteCloser
+	Name() string
 }
 
-// NewBashToolWithOptions creates a bash tool with customizable spill dir and timeout providers.
-func NewBashToolWithOptions(opts BashOptions) Tool {
+func createSpillFile(dir string) (spillWriter, error) {
+	return os.CreateTemp(dir, spillFilePattern)
+}
+
+func PruneBashSpills(dir string, maxAge time.Duration) error {
+	if maxAge <= 0 {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read bash spill dir: %w", err)
+	}
+
+	cutoff := time.Now().Add(-maxAge)
+	var firstErr error
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, spillFilePrefix) || !strings.HasSuffix(name, spillFileSuffix) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	}
+	return firstErr
+}
+
+func NewBashToolWithOptions(opts BashOptions) (Tool, error) {
+	if opts.DefaultTimeoutSec == nil {
+		return nil, fmt.Errorf("bash tool: default_timeout_sec getter is required")
+	}
+	if opts.MaxTimeoutSec == nil {
+		return nil, fmt.Errorf("bash tool: max_timeout_sec getter is required")
+	}
 	return &bashTool{
 		workdir:           opts.Workdir,
 		spillDir:          opts.SpillDir,
 		defaultTimeoutSec: opts.DefaultTimeoutSec,
 		maxTimeoutSec:     opts.MaxTimeoutSec,
-	}
+		newSpillFile:      createSpillFile,
+	}, nil
+}
+
+func (t *bashTool) timeouts() (defaultTimeoutSec, maxTimeoutSec int) {
+	return t.defaultTimeoutSec(), t.maxTimeoutSec()
 }
 
 func (t *bashTool) Spec() llm.ToolSpec {
+	defaultTimeout, maxTimeout := t.timeouts()
 	return llm.ToolSpec{
 		Name:        "bash",
-		Description: "Execute a shell command in the working directory via 'sh -c'. Returns combined stdout and stderr (tail-truncated to 2000 lines / 50KB; full output is saved to a temp file when truncated).",
+		Description: fmt.Sprintf("Execute a shell command in the working directory via 'sh -c'. Returns combined stdout and stderr (tail-truncated to %d lines / %dKB; full output is saved to a temp file when truncated).", defaultMaxLines, defaultMaxBytes/1024),
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -69,7 +127,7 @@ func (t *bashTool) Spec() llm.ToolSpec {
 				},
 				"timeout": map[string]any{
 					"type":        "integer",
-					"description": "Timeout in seconds (default: 120, max: 600, 0 for no timeout).",
+					"description": fmt.Sprintf("Timeout in seconds (default: %d, max: %d, 0 for no timeout).", defaultTimeout, maxTimeout),
 				},
 			},
 			"required": []string{"command"},
@@ -82,28 +140,29 @@ type bashArgs struct {
 	Timeout *int   `json:"timeout"`
 }
 
-// syncBuffer is a goroutine-safe rolling tail buffer for combined stdout/stderr capture
-// with throttled live output streaming and temp file spill when exceeding DefaultMaxBytes.
 type syncBuffer struct {
 	ctx          context.Context
 	spillDir     string
+	newSpillFile func(dir string) (spillWriter, error)
 	mu           sync.Mutex
+	emitMu       sync.Mutex
 	tail         []byte
 	totalBytes   int
 	newlineCount int
 	lastByte     byte
-	spillFile    *os.File
+	spillFile    spillWriter
 	spillPath    string
 	spillErr     error
 	pending      []byte
 	lastFlush    time.Time
 }
 
-func newSyncBuffer(ctx context.Context, spillDir string) *syncBuffer {
+func newSyncBuffer(ctx context.Context, spillDir string, newSpillFile func(dir string) (spillWriter, error)) *syncBuffer {
 	return &syncBuffer{
-		ctx:       ctx,
-		spillDir:  spillDir,
-		lastFlush: time.Now(),
+		ctx:          ctx,
+		spillDir:     spillDir,
+		newSpillFile: newSpillFile,
+		lastFlush:    time.Now(),
 	}
 }
 
@@ -112,39 +171,23 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 		return 0, nil
 	}
 
-	var chunk string
 	b.mu.Lock()
-	if b.spillFile == nil && b.spillErr == nil && b.totalBytes+len(p) > DefaultMaxBytes {
-		f, err := os.CreateTemp(b.spillDir, "goru-bash-*.log")
-		if err != nil {
-			b.spillErr = err
-		} else {
-			if len(b.tail) > 0 {
-				if _, werr := f.Write(b.tail); werr != nil {
-					b.spillErr = werr
-					_ = f.Close()
-					_ = os.Remove(f.Name())
-				}
-			}
-			if b.spillErr == nil {
-				b.spillFile = f
-				b.spillPath = f.Name()
-			}
-		}
+	if b.spillFile == nil && b.spillErr == nil && b.totalBytes+len(p) > defaultMaxBytes {
+		b.openSpillLocked()
 	}
 	if b.spillFile != nil {
-		if _, werr := b.spillFile.Write(p); werr != nil {
-			b.spillErr = werr
+		if _, err := b.spillFile.Write(p); err != nil {
+			b.discardSpillLocked(err)
 		}
 	}
 
-	if len(p) >= bashRollingCapBytes {
-		b.tail = append(b.tail[:0], p[len(p)-bashRollingCapBytes:]...)
+	if len(p) >= bashTailCapBytes {
+		b.tail = append(b.tail[:0], p[len(p)-bashTailCapBytes:]...)
 	} else {
 		b.tail = append(b.tail, p...)
-		if len(b.tail) > bashRollingCapBytes {
-			trimmed := make([]byte, bashRollingCapBytes)
-			copy(trimmed, b.tail[len(b.tail)-bashRollingCapBytes:])
+		if len(b.tail) > bashTailCapBytes {
+			trimmed := make([]byte, bashTailCapBytes)
+			copy(trimmed, b.tail[len(b.tail)-bashTailCapBytes:])
 			b.tail = trimmed
 		}
 	}
@@ -154,19 +197,41 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.lastByte = p[len(p)-1]
 
 	b.pending = append(b.pending, p...)
-	if len(b.pending) >= bashFlushThresholdByte || time.Since(b.lastFlush) >= bashFlushInterval {
-		chunk = b.drainPendingLocked(false)
-	}
+	shouldFlush := len(b.pending) >= bashFlushThresholdByte || time.Since(b.lastFlush) >= bashFlushInterval
 	b.mu.Unlock()
 
-	if chunk != "" {
-		EmitOutput(b.ctx, chunk)
+	if shouldFlush {
+		b.emitPending(false)
 	}
 	return len(p), nil
 }
 
-// drainPendingLocked returns complete UTF-8 bytes from pending (or all bytes if force is true).
-// Must be called with b.mu held.
+func (b *syncBuffer) openSpillLocked() {
+	f, err := b.newSpillFile(b.spillDir)
+	if err != nil {
+		b.spillErr = err
+		return
+	}
+	b.spillFile, b.spillPath = f, f.Name()
+	if len(b.tail) > 0 {
+		if _, err := f.Write(b.tail); err != nil {
+			b.discardSpillLocked(err)
+		}
+	}
+}
+
+func (b *syncBuffer) discardSpillLocked(err error) {
+	b.spillErr = err
+	if b.spillFile != nil {
+		_ = b.spillFile.Close()
+		b.spillFile = nil
+	}
+	if b.spillPath != "" {
+		_ = os.Remove(b.spillPath)
+		b.spillPath = ""
+	}
+}
+
 func (b *syncBuffer) drainPendingLocked(force bool) string {
 	if len(b.pending) == 0 {
 		return ""
@@ -195,36 +260,41 @@ func (b *syncBuffer) drainPendingLocked(force bool) string {
 	return chunk
 }
 
-// Flush emits any complete buffered output immediately.
-func (b *syncBuffer) Flush(force bool) {
+func (b *syncBuffer) flush(force bool) {
+	b.emitPending(force)
+}
+
+func (b *syncBuffer) emitPending(force bool) {
+	b.emitMu.Lock()
+	defer b.emitMu.Unlock()
 	b.mu.Lock()
 	chunk := b.drainPendingLocked(force)
 	b.mu.Unlock()
 	if chunk != "" {
-		EmitOutput(b.ctx, chunk)
+		emitOutput(b.ctx, chunk)
 	}
 }
 
-// Close closes the spill file (if any) and returns its path.
-func (b *syncBuffer) Close() string {
+func (b *syncBuffer) close() (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.spillFile != nil {
-		_ = b.spillFile.Close()
+		err := b.spillFile.Close()
 		b.spillFile = nil
+		if err != nil {
+			b.discardSpillLocked(err)
+		}
 	}
-	return b.spillPath
+	return b.spillPath, b.spillErr
 }
 
-// TailString returns the buffered tail bytes as a string.
-func (b *syncBuffer) TailString() string {
+func (b *syncBuffer) tailString() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return string(b.tail)
 }
 
-// TotalLines returns the total number of logical lines observed across all writes.
-func (b *syncBuffer) TotalLines() int {
+func (b *syncBuffer) totalLines() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.totalBytes == 0 {
@@ -245,25 +315,15 @@ func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		return Result{Output: "command is required", IsError: true}
 	}
 
-	timeoutSec := defaultBashTimeoutSec
-	if t.defaultTimeoutSec != nil {
-		if v := t.defaultTimeoutSec(); v > 0 {
-			timeoutSec = v
-		}
-	}
-	maxTimeoutSec := maxBashTimeoutSec
-	if t.maxTimeoutSec != nil {
-		if v := t.maxTimeoutSec(); v > 0 {
-			maxTimeoutSec = v
-		}
-	}
+	timeoutSec, maxTimeoutSec := t.timeouts()
 	hasTimeout := true
 	if args.Timeout != nil {
-		if *args.Timeout <= 0 {
+		switch {
+		case *args.Timeout <= 0:
 			hasTimeout = false
-		} else if *args.Timeout > maxTimeoutSec {
+		case *args.Timeout > maxTimeoutSec:
 			timeoutSec = maxTimeoutSec
-		} else {
+		default:
 			timeoutSec = *args.Timeout
 		}
 	}
@@ -275,13 +335,15 @@ func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		defer cancel()
 	}
 
-	cmd := exec.Command("sh", "-c", args.Command)
+	cmd := exec.CommandContext(cmdCtx, "sh", "-c", args.Command)
+	cmd.Cancel = func() error { return os.ErrProcessDone }
+	cmd.WaitDelay = bashKillGrace
 	if t.workdir != "" {
 		cmd.Dir = t.workdir
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	buf := newSyncBuffer(ctx, t.spillDir)
+	buf := newSyncBuffer(ctx, t.spillDir, t.newSpillFile)
 	cmd.Stdout = buf
 	cmd.Stderr = buf
 
@@ -305,7 +367,7 @@ loop:
 		case waitErr = <-done:
 			break loop
 		case <-ticker.C:
-			buf.Flush(false)
+			buf.flush(false)
 		case <-cmdCtx.Done():
 			killed = true
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
@@ -318,32 +380,24 @@ loop:
 			break loop
 		}
 	}
-	buf.Flush(true)
-	spillPath := buf.Close()
+	buf.flush(true)
+	spillPath, spillErr := buf.close()
 
-	tailOut := buf.TailString()
-	out, truncated, kept, tailLines := TruncateTail(tailOut, DefaultMaxLines, DefaultMaxBytes)
-	totalLines := buf.TotalLines()
-	if totalLines < tailLines {
-		totalLines = tailLines
-	}
+	tailOut := buf.tailString()
+	out, truncated, kept, tailLines := truncateTail(tailOut, defaultMaxLines, defaultMaxBytes)
+	total := max(buf.totalLines(), tailLines)
 	if truncated || spillPath != "" {
-		if spillPath == "" {
-			if f, err := os.CreateTemp(t.spillDir, "goru-bash-*.log"); err == nil {
-				_, werr := f.WriteString(tailOut)
-				cerr := f.Close()
-				if werr == nil && cerr == nil {
-					spillPath = f.Name()
-				} else {
-					_ = os.Remove(f.Name())
-				}
-			}
+		if spillPath == "" && spillErr == nil {
+			spillPath, spillErr = t.saveTail(tailOut)
 		}
-		if spillPath != "" {
-			out = fmt.Sprintf("[Output truncated; showing last %d lines of %d. Full output saved to %s]\n%s", kept, totalLines, spillPath, out)
-		} else {
-			out = fmt.Sprintf("[Output truncated; showing last %d lines of %d.]\n%s", kept, totalLines, out)
+		detail := ".]"
+		switch {
+		case spillErr != nil:
+			detail = fmt.Sprintf(".] (saving the full output failed: %v)", spillErr)
+		case spillPath != "":
+			detail = fmt.Sprintf(". Full output saved to %s]", spillPath)
 		}
+		out = fmt.Sprintf("[Output truncated; showing last %d lines of %d%s\n%s", kept, total, detail, out)
 	}
 	if out == "" {
 		out = "(no output)"
@@ -358,6 +412,11 @@ loop:
 		return Result{Output: out, IsError: true}
 	}
 
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		out += "\n[Background processes still hold the output pipe; output capture stopped]"
+		return Result{Output: out}
+	}
+
 	if waitErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(waitErr, &exitErr) {
@@ -369,4 +428,18 @@ loop:
 	}
 
 	return Result{Output: out}
+}
+
+func (t *bashTool) saveTail(tail string) (string, error) {
+	f, err := t.newSpillFile(t.spillDir)
+	if err != nil {
+		return "", err
+	}
+	_, werr := io.WriteString(f, tail)
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(f.Name())
+		return "", errors.Join(werr, cerr)
+	}
+	return f.Name(), nil
 }

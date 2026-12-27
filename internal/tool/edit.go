@@ -14,7 +14,6 @@ type editTool struct {
 	workdir string
 }
 
-// NewEditTool creates a tool that performs exact string replacement inside a file.
 func NewEditTool(workdir string) Tool {
 	return &editTool{workdir: workdir}
 }
@@ -67,10 +66,19 @@ func (t *editTool) Execute(_ context.Context, raw json.RawMessage) Result {
 		return Result{Output: "old_text must be non-empty", IsError: true}
 	}
 
-	resolved := ResolvePath(t.workdir, args.Path)
+	resolved := resolvePath(t.workdir, args.Path)
 	info, err := os.Stat(resolved)
 	if err != nil {
 		return Result{Output: fmt.Sprintf("stat %s: %v", resolved, err), IsError: true}
+	}
+	if !info.Mode().IsRegular() {
+		return Result{Output: fmt.Sprintf("%s is not a regular file; edit only rewrites regular files", resolved), IsError: true}
+	}
+	if info.Size() > maxReadFileBytes {
+		return Result{
+			Output:  fmt.Sprintf("%s is %d bytes, above the %d MiB limit of edit; use bash with sed or a script to change slices of it", resolved, info.Size(), maxReadFileBytes>>20),
+			IsError: true,
+		}
 	}
 	data, err := os.ReadFile(resolved)
 	if err != nil {
@@ -98,8 +106,9 @@ func (t *editTool) Execute(_ context.Context, raw json.RawMessage) Result {
 		replaced = 1
 	}
 
-	if err := os.WriteFile(resolved, []byte(updated), info.Mode().Perm()); err != nil {
+	target, err := writeFileAtomic(resolved, []byte(updated))
+	if err != nil {
 		return Result{Output: fmt.Sprintf("write %s: %v", resolved, err), IsError: true}
 	}
-	return Result{Output: fmt.Sprintf("Edited %s (%d replacement(s))", resolved, replaced)}
+	return Result{Output: fmt.Sprintf("Edited %s (%d replacement(s))", target, replaced)}
 }

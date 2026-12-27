@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -20,7 +21,7 @@ func writeTestFile(t *testing.T, path, content string) {
 }
 
 func TestBuildSystemPromptDefaultWithAndWithoutRG(t *testing.T) {
-	withoutRG := BuildSystemPrompt(PromptOptions{
+	withoutRG := buildSystemPrompt(promptOptions{
 		Workdir: "/tmp/proj",
 		Model:   "test-model",
 		Tools:   []string{"read", "write", "edit", "bash"},
@@ -42,7 +43,7 @@ func TestBuildSystemPromptDefaultWithAndWithoutRG(t *testing.T) {
 		t.Fatalf("system prompt must not include current date for KV cache stability, got:\n%s", withoutRG)
 	}
 
-	withRG := BuildSystemPrompt(PromptOptions{
+	withRG := buildSystemPrompt(promptOptions{
 		Workdir: "/tmp/proj",
 		Tools:   []string{"read", "write", "edit", "bash", "rg"},
 	})
@@ -56,8 +57,7 @@ func TestBuildSystemPromptOverridesAndAddendum(t *testing.T) {
 	writeTestFile(t, filepath.Join(home, systemPromptFileName), "from SYSTEM.md")
 	writeTestFile(t, filepath.Join(home, appendPromptFileName), "from APPEND_SYSTEM.md")
 
-	// SYSTEM.md replaces default preamble, tools, and guidelines.
-	p1 := BuildSystemPrompt(PromptOptions{
+	p1 := buildSystemPrompt(promptOptions{
 		HomeDir:            home,
 		Tools:              []string{"read", "bash"},
 		AppendSystemPrompt: "from config append",
@@ -72,8 +72,7 @@ func TestBuildSystemPromptOverridesAndAddendum(t *testing.T) {
 		t.Fatalf("expected both addendum parts, got:\n%s", p1)
 	}
 
-	// Config custom prompt takes precedence over SYSTEM.md.
-	p2 := BuildSystemPrompt(PromptOptions{
+	p2 := buildSystemPrompt(promptOptions{
 		HomeDir:            home,
 		CustomSystemPrompt: "from config system_prompt",
 		Tools:              []string{"read"},
@@ -103,7 +102,7 @@ func TestBuildSystemPromptDiscoveryGitBoundaryAndPrecedence(t *testing.T) {
 	writeTestFile(t, filepath.Join(repoRoot, "pkg", "CLAUDE.md"), "PKG_CLAUDE_RULE")
 	writeTestFile(t, filepath.Join(subDir, "AGENTS.md"), "SUB_AGENTS_RULE")
 
-	got := BuildSystemPrompt(PromptOptions{
+	got := buildSystemPrompt(promptOptions{
 		HomeDir: goruHome,
 		Workdir: subDir,
 		Tools:   []string{"read"},
@@ -115,8 +114,8 @@ func TestBuildSystemPromptDiscoveryGitBoundaryAndPrecedence(t *testing.T) {
 	if strings.Contains(got, "REPO_CLAUDE_SHOULD_LOSE") {
 		t.Fatalf("expected AGENTS.md to win over CLAUDE.md in same dir, got:\n%s", got)
 	}
-	if !strings.Contains(got, "Git repository: yes") {
-		t.Fatalf("expected Git repository: yes, got:\n%s", got)
+	if !strings.Contains(got, "<project_context>") || !strings.Contains(got, "<environment>") || !strings.Contains(got, "Git repository: yes") {
+		t.Fatalf("expected project_context and git environment metadata, got:\n%s", got)
 	}
 
 	globalIdx := strings.Index(got, "GLOBAL_RULE")
@@ -126,7 +125,7 @@ func TestBuildSystemPromptDiscoveryGitBoundaryAndPrecedence(t *testing.T) {
 	if globalIdx == -1 || repoIdx == -1 || pkgIdx == -1 || subIdx == -1 {
 		t.Fatalf("missing expected instruction rules in:\n%s", got)
 	}
-	if !(globalIdx < repoIdx && repoIdx < pkgIdx && pkgIdx < subIdx) {
+	if globalIdx >= repoIdx || repoIdx >= pkgIdx || pkgIdx >= subIdx {
 		t.Fatalf("expected order global < repo < pkg < sub, got indices %d, %d, %d, %d", globalIdx, repoIdx, pkgIdx, subIdx)
 	}
 }
@@ -139,7 +138,7 @@ func TestBuildSystemPromptDiscoveryStopsAtHomeWithoutGit(t *testing.T) {
 	writeTestFile(t, filepath.Join(fakeHome, "AGENTS.md"), "HOME_AGENTS_RULE")
 	writeTestFile(t, filepath.Join(workSub, "AGENTS.md"), "APP_AGENTS_RULE")
 
-	got := BuildSystemPrompt(PromptOptions{
+	got := buildSystemPrompt(promptOptions{
 		HomeDir: filepath.Join(fakeHome, ".goru"),
 		Workdir: workSub,
 	})
@@ -164,12 +163,11 @@ func TestBuildSystemPromptDiscoverySymlinkDedupAndSizeCap(t *testing.T) {
 	globalAgents := filepath.Join(goruHome, "AGENTS.md")
 	writeTestFile(t, globalAgents, "UNIQUE_SHARED_RULE")
 
-	// Symlink repo AGENTS.md to global AGENTS.md so canonicalPath matches.
 	if err := os.Symlink(globalAgents, filepath.Join(repo, "AGENTS.md")); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	got := BuildSystemPrompt(PromptOptions{
+	got := buildSystemPrompt(promptOptions{
 		HomeDir: goruHome,
 		Workdir: repo,
 	})
@@ -177,16 +175,47 @@ func TestBuildSystemPromptDiscoverySymlinkDedupAndSizeCap(t *testing.T) {
 		t.Fatalf("expected symlinked instruction file to be deduplicated (count 1), got %d:\n%s", count, got)
 	}
 
-	// Oversized file should be skipped.
 	sub := filepath.Join(repo, "big")
 	oversized := strings.Repeat("a", maxInstructionFileBytes+10)
 	writeTestFile(t, filepath.Join(sub, "AGENTS.md"), oversized)
 
-	gotBig := BuildSystemPrompt(PromptOptions{
+	gotBig := buildSystemPrompt(promptOptions{
 		HomeDir: goruHome,
 		Workdir: sub,
 	})
 	if strings.Contains(gotBig, oversized[:64]) {
 		t.Fatalf("expected oversized instruction file to be skipped")
+	}
+}
+
+func TestReadBoundedFileRejectsNonRegularFilesWithoutReading(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "instruction.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo unavailable: %v", err)
+	}
+	paths := []string{fifo}
+	if _, err := os.Stat("/dev/zero"); err == nil {
+		link := filepath.Join(dir, "instruction.zero")
+		if err := os.Symlink("/dev/zero", link); err == nil {
+			paths = append(paths, link)
+		}
+	}
+	for _, path := range paths {
+		done := make(chan struct{})
+		var content string
+		var ok bool
+		go func() {
+			content, ok = readBoundedFile(path)
+			close(done)
+		}()
+		select {
+		case <-done:
+			if ok || content != "" {
+				t.Fatalf("expected %s to be rejected as a non-regular file, got ok=%v content=%q", path, ok, content)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("readBoundedFile blocked reading non-regular file %s", path)
+		}
 	}
 }

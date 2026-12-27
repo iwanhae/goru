@@ -2,156 +2,67 @@
 
 A lightweight local AI agent harness written solely with the Go standard library.
 
-- Multi-provider interface (`internal/llm.Provider`) with a built-in OpenAI-compatible implementation (`/chat/completions`, token usage tracking, and `/models` auto-discovery)
-- Auto-executing ReAct agent loop (`internal/agent`) with no approval prompts, structured system prompt assembly (`AGENTS.md` / `CLAUDE.md` / `SYSTEM.md` / `APPEND_SYSTEM.md`), and non-destructive context compaction (auto, overflow recovery, and manual `/compact`)
-- Persistent state management under `$HOME/.goru` (auto-created and hot-reloaded `config.json`, append-only per-session JSONL storage with compaction checkpoints, `bash` spill log cleanup)
-- Single-binary web server built on `net/http` + `go:embed` with a Vite/React SSE streaming UI (`internal/server`, `web/`)
+## Features
 
-## Built-in Tools
+- Multi-provider model access through an OpenAI-compatible client with model auto-discovery
+- Auto-executing ReAct agent loop with tool calling, system prompt assembly, and context compaction
+- Single-binary web server serving an embedded React UI with streaming chat over SSE
+- Persistent config and per-session transcript storage under the goru home directory
+- Guardrails: a custom Go linter, golangci-lint, ESLint/Stylelint, and an opaque-box end-to-end suite
 
-- `read` — Read text files (with line numbers and `offset`/`limit` pagination) and list directory contents
-- `write` — Create or overwrite files (creating parent directories automatically)
-- `edit` — Exact string replacement (unique single match by default, with `replace_all` support)
-- `bash` — Execute commands via `sh -c` (process group isolation, tree termination on timeout/cancel, real-time output streaming, tail truncation, spill logs in `$HOME/.goru/tmp/bash`)
-- `rg` — Automatically exposed if `rg` (ripgrep) is present on `PATH` at server startup
+## Quick Start
 
-All tools enforce a `2000 lines / 50KB` output cap and impose no path access restrictions.
-
-## Build and Run
-
-### Build (React UI + Go binary)
+Requirements: Go 1.26+ and Node.js 22.18+ for the web build.
 
 ```bash
-cd web && npm install && cd ..
 make build
 ./goru
 ```
 
-The current working directory (`cwd`) is used as `workdir`, and all persistent state is stored under `$HOME/.goru` (overridable via the `GORU_HOME` environment variable). There are no CLI flags; all configuration lives in `$HOME/.goru/config.json`.
+Open `http://127.0.0.1:8080`. Persistent state lives under `$HOME/.goru` (override with `GORU_HOME`); the config schema and defaults are defined in `internal/store/config.go` (`DefaultConfig()`). By default goru listens on loopback only and has no authentication: do not expose it to untrusted networks.
 
-### Frontend Dev Mode (HMR)
+## Development
 
-With the backend running on `:8080` (`go run .`), start the dev server in a separate terminal. Requests to `/api` are automatically proxied to `http://127.0.0.1:8080`.
+- `make build` — build the web bundle and compile `./goru`.
+- `make run` — ensure the web bundle is current and run from source.
+- `make test` — run web unit tests and Go tests with the race detector.
+- `make lint` — run all Go and web formatters, linters, and type checks.
+- `make e2e` — run the end-to-end suite against the compiled binary.
+- `make clean` — remove generated binaries, web bundle, and `node_modules`.
 
-```bash
-cd web && npm run dev
-```
+For frontend development, run the backend on `:8080` and start `cd web && npm run dev` in another terminal; `/api` requests proxy to `http://127.0.0.1:8080`. See `AGENTS.md` for workflow details and repository rules.
 
-Open `http://localhost:8080` in your browser.
-
-## `$HOME/.goru` Directory Layout
+## Repository Layout
 
 ```text
-$HOME/.goru/                     # Overridable via GORU_HOME (0700)
-├── config.json                  # Auto-created on first run (0600), hot-reloaded on change
-├── AGENTS.md                    # Optional global instructions injected into system prompt
-├── SYSTEM.md                    # Optional base system prompt override
-├── APPEND_SYSTEM.md             # Optional addendum appended to the system prompt
-├── sessions/
-│   └── <session-id>.jsonl       # Append-only per-session JSONL (meta, messages, compactions)
-└── tmp/
-    └── bash/
-        └── goru-bash-*.log      # Large bash output spill files (pruned on startup)
+main.go              # Entrypoint (composition root)
+internal/
+  server/            # HTTP/SSE transport and embedded web UI
+  runtime/           # Session registry, model catalog, orchestration
+  agent/             # ReAct loop, system prompt, context compaction
+  store/             # Config and per-session JSONL persistence
+  llm/               # Provider interface and OpenAI-compatible client
+  tool/              # Built-in tools
+tools/gorulint/      # Custom Go linter for layers and repository rules
+e2e/                 # Opaque-box end-to-end suite
+web/src/
+  api/               # API client
+  state/             # Pure TypeScript state, reducers, stream controller
+  hooks/             # React bindings for state
+  components/        # React UI components
+  styles/            # Design tokens and stylesheets
 ```
 
-## System Prompt & Instruction Discovery
+## Documentation
 
-Each turn builds a KV-cache-friendly system prompt (static to dynamic, omitting current date/time):
+- `ARCHITECTURE.md` — packages, dependency direction, and data flow.
+- `AGENTS.md` — workflow, commands, and repository rules.
 
-1. Base override (`agent.system_prompt` in `config.json`, then `$HOME/.goru/SYSTEM.md`), or the built-in default prompt with active `<tools>` and dynamic `<guidelines>`.
-2. Optional `<addendum>` combining `$HOME/.goru/APPEND_SYSTEM.md` and `agent.append_system_prompt`.
-3. `<project_context>` discovering `$HOME/.goru/AGENTS.md` followed by ancestor `AGENTS.md` / `CLAUDE.md` files (first match per directory, root-most to `workdir`, deduplicated by canonical path, capped at 256 KiB per file). The upward walk stops at the enclosing `.git` root (or `$HOME` when outside a git repo).
-4. `<environment>` containing `Working directory`, `Platform`, `Git repository`, and `Model`.
+Behavior contracts live in code and tests; enforceable rules live in lint messages.
 
-## `config.json` Configuration
+## Using the Web UI
 
-On first run, `config.json` is generated with the following defaults:
-
-```json
-{
-  "version": 1,
-  "server": {
-    "addr": ":8080"
-  },
-  "agent": {
-    "default_model": "",
-    "max_steps": 0,
-    "compaction": {
-      "enabled": true,
-      "reserve_tokens": 16384,
-      "keep_recent_tokens": 20000
-    }
-  },
-  "providers": {
-    "ollama": {
-      "type": "openai",
-      "base_url": "http://localhost:11434/v1",
-      "api_key": "",
-      "auto_discover": true
-    }
-  },
-  "models": {},
-  "tools": {
-    "bash": {
-      "default_timeout_sec": 120,
-      "max_timeout_sec": 600,
-      "spill_retention_days": 7
-    }
-  }
-}
-```
-
-### Multi-Provider / Model Alias Example
-
-```json
-{
-  "version": 1,
-  "server": { "addr": ":8080" },
-  "agent": { "default_model": "fast", "max_steps": 0 },
-  "providers": {
-    "ollama": {
-      "type": "openai",
-      "base_url": "http://localhost:11434/v1",
-      "api_key": "",
-      "auto_discover": true
-    },
-    "openai": {
-      "type": "openai",
-      "base_url": "https://api.openai.com/v1",
-      "api_key": "$OPENAI_API_KEY",
-      "auto_discover": false
-    }
-  },
-  "models": {
-    "fast": { "provider": "ollama", "model": "gemma4:cloud", "name": "Gemma 4", "context_window": 131072 },
-    "smart": { "provider": "openai", "model": "gpt-4o-mini", "name": "GPT-4o mini", "context_window": 128000 }
-  },
-  "tools": {
-    "bash": {
-      "default_timeout_sec": 120,
-      "max_timeout_sec": 600,
-      "spill_retention_days": 7
-    }
-  }
-}
-```
-
-- `api_key` supports literal strings or `"$ENV_VAR"` / `"${ENV_VAR}"` environment variable references and is never exposed in API responses.
-- Providers with `auto_discover: true` query OpenAI-standard `GET {base_url}/models` and merge discovered models under `<provider>/<model_id>` keys.
-- Models without an explicit `context_window` default to `128000` tokens with a warning badge in the web UI; users can set `context_window` directly from the header context meter popover.
-- `agent.compaction.model` optionally overrides the model used for summarization (defaults to the active session model).
-- Edits to `config.json` are hot-reloaded without restarting the server (only `server.addr` requires a restart). If parsing or validation fails, a warning is logged and the previous valid configuration is retained.
-
-## HTTP / SSE Endpoints
-
-- `GET /` — Embedded web UI
-- `GET /api/config` (`?refresh=1`) — Data directory, working directory, active tools, and model list (including auto-discovery and `context_window`)
-- `PATCH /api/config/models` — Persist `context_window` for a model in `config.json`
-- `GET /api/sessions` — List saved sessions (`updated_at` descending)
-- `POST /api/sessions` — Create a new session (optional `{"model": "..."}`)
-- `GET /api/sessions/{id}` — Retrieve session metadata, message history, compaction checkpoints, and active `context_window`
-- `PATCH /api/sessions/{id}` — Update session `title` or `model`
-- `DELETE /api/sessions/{id}` — Cancel and delete a session from disk
-- `POST /api/sessions/{id}/chat` — SSE (`text/event-stream`) chat streaming (emits `usage`, `compaction_start`, and `compaction_end` events)
-- `POST /api/sessions/{id}/compact` — Manually compact a session (optional `{"instructions": "..."}`)
-- `POST /api/sessions/{id}/cancel` — Cancel the running agent loop and child commands
+- Enter sends; Shift+Enter inserts a newline; Esc stops the running turn.
+- Ctrl+O expands or collapses tool cards; Ctrl+B toggles the sidebar.
+- `/compact` (with optional instructions) compacts the session context.
+- Sessions are titled from their first message and can be renamed or deleted from the sidebar.

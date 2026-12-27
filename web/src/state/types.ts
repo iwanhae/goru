@@ -1,0 +1,239 @@
+export interface ModelOption {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+  context_window: number;
+  context_window_default?: boolean;
+  discovered?: boolean;
+}
+
+export interface DiscoveryError {
+  provider: string;
+  error: string;
+}
+
+export interface Config {
+  default_model: string;
+  workdir: string;
+  home_dir?: string;
+  tools: string[];
+  max_steps: number;
+  models?: ModelOption[];
+  discovery_errors?: DiscoveryError[];
+}
+
+export type ConfigLoad =
+  | { status: 'pending' }
+  | { status: 'ready'; config: Config }
+  | { status: 'failed'; error: string };
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  workdir?: string;
+  model?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type SessionListRefresh =
+  | { ok: true; sessions: SessionSummary[] }
+  | { ok: false; reason: string };
+
+export interface StoredToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export interface Usage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+}
+
+export interface CompactionEntry {
+  id: string;
+  trigger: string;
+  first_kept_index: number;
+  at_message_index: number;
+  tokens_before: number;
+  summary: string;
+  read_files?: string[];
+  modified_files?: string[];
+  ts?: string;
+}
+
+export interface StoredMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content?: string;
+  reasoning?: string;
+  tool_calls?: StoredToolCall[];
+  tool_call_id?: string;
+  tool_name?: string;
+  is_error?: boolean;
+  duration_ms?: number;
+  usage?: Usage;
+  ts?: string;
+}
+
+export interface SessionDetail {
+  id: string;
+  title: string;
+  workdir?: string;
+  model?: string;
+  context_window: number;
+  context_window_default?: boolean;
+  created_at: string;
+  updated_at: string;
+  messages: StoredMessage[];
+  compactions?: CompactionEntry[];
+}
+
+interface StepFields {
+  step?: number;
+  max_steps?: number;
+}
+
+interface ToolCallFields {
+  tool_call_id?: string;
+  tool_name?: string;
+}
+
+interface ContextUsageFields {
+  usage?: Usage;
+  context_tokens?: number;
+  context_window?: number;
+  context_window_default?: boolean;
+}
+
+export type AgentEvent =
+  | ({ type: 'step_start' } & StepFields)
+  | ({ type: 'reasoning_delta' | 'assistant_delta'; text?: string })
+  | ({ type: 'tool_call'; arguments?: string } & ToolCallFields)
+  | ({ type: 'tool_output_delta'; output?: string } & ToolCallFields)
+  | ({
+      type: 'tool_result';
+      output?: string;
+      is_error?: boolean;
+      duration_ms?: number;
+    } & ToolCallFields)
+  | ({ type: 'usage' } & ContextUsageFields)
+  | { type: 'compaction_start' }
+  | { type: 'compaction_end'; compaction?: CompactionEntry }
+  | { type: 'done' }
+  | { type: 'error'; error?: string };
+
+interface UserItem {
+  id: string;
+  kind: 'user';
+  text: string;
+}
+
+export interface ActiveThinkingItem {
+  id: string;
+  kind: 'thinking';
+  text: string;
+  active: true;
+  startedAt: number;
+}
+
+export interface ClosedThinkingItem {
+  id: string;
+  kind: 'thinking';
+  text: string;
+  active: false;
+  startedAt: number;
+  endedAt: number;
+}
+
+export type ThinkingItem = ActiveThinkingItem | ClosedThinkingItem;
+
+interface AssistantItem {
+  id: string;
+  kind: 'assistant';
+  text: string;
+  streaming: boolean;
+}
+
+export interface ToolItem {
+  id: string;
+  kind: 'tool';
+  toolCallId: string;
+  toolName: string;
+  arguments: string;
+  output: string;
+  status: 'running' | 'ok' | 'error';
+  durationMs?: number;
+  startedAt: number;
+}
+
+export interface CompactionItem {
+  id: string;
+  kind: 'compaction';
+  trigger: string;
+  tokensBefore: number;
+  summary: string;
+  readFiles?: string[];
+  modifiedFiles?: string[];
+}
+
+interface ErrorItem {
+  id: string;
+  kind: 'error';
+  text: string;
+}
+
+export type TimelineItem =
+  | UserItem
+  | ThinkingItem
+  | AssistantItem
+  | ToolItem
+  | CompactionItem
+  | ErrorItem;
+
+export interface RunStatus {
+  step: number;
+  maxSteps: number;
+  phase: 'model' | 'tool' | 'compact';
+  toolName?: string;
+  startedAt: number;
+}
+
+export type ThemeMode = 'system' | 'light' | 'dark';
+
+export interface GlobalExpandState {
+  version: number;
+  open: boolean;
+}
+
+export interface ContextWindowUpdate {
+  contextWindow: number;
+  isDefault: boolean;
+}
+
+export interface WorkspaceAlert {
+  id: number;
+  message: string;
+}
+
+export interface TimelineState {
+  items: TimelineItem[];
+  runStatus: RunStatus | null;
+  activeThinkingId: string | null;
+  activeAssistantId: string | null;
+  toolItemIdByCallId: Record<string, string>;
+  contextTokens: number;
+  nextSeq: number;
+}
+
+export interface ReduceEventOptions {
+  now?: number;
+  defaultMaxSteps?: number;
+}
+
+export interface ReduceEventResult {
+  state: TimelineState;
+  contextWindowUpdate?: ContextWindowUpdate;
+}

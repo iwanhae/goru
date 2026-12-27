@@ -1,29 +1,44 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Monitor, Moon, PanelLeftClose, Pencil, Plus, Sun, Trash2 } from 'lucide-react';
-import type { SessionSummary } from '../types';
+import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../state/storage';
+import type { SessionSummary, ThemeMode } from '../state/types';
+import { renameCommit } from '../state/workspace';
 
-export type ThemeMode = 'system' | 'light' | 'dark';
-
-const MIN_SIDEBAR_WIDTH = 180;
-const MAX_SIDEBAR_WIDTH = 400;
-
-interface SessionSidebarProps {
+interface SidebarLayoutProps {
   open: boolean;
   width: number;
   onWidthChange: (width: number) => void;
   onClose: () => void;
-  sessions: SessionSummary[];
+}
+
+interface SidebarSessionsProps {
+  items: SessionSummary[];
   activeId: string | null;
   disabled: boolean;
-  workdir: string;
-  tools: string[];
-  themeMode: ThemeMode;
-  onCycleTheme: () => void;
   onSelect: (id: string) => void;
   onCreate: () => void;
   onRename: (id: string, title: string) => Promise<void>;
   onDelete: (id: string) => void;
 }
+
+interface SidebarEnvProps {
+  workdir: string;
+  tools: string[];
+}
+
+interface SidebarThemeProps {
+  mode: ThemeMode;
+  onCycle: () => void;
+}
+
+interface SessionSidebarProps {
+  layout: SidebarLayoutProps;
+  sessions: SidebarSessionsProps;
+  env: SidebarEnvProps;
+  theme: SidebarThemeProps;
+}
+
+const NEW_SESSION_TITLE = 'New session';
 
 function clampWidth(w: number): number {
   return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(w)));
@@ -35,38 +50,35 @@ function shortenPath(p: string): string {
   return `…/${parts.slice(-2).join('/')}`;
 }
 
-export function SessionSidebar({
-  open,
-  width,
-  onWidthChange,
-  onClose,
+export const SessionSidebar = memo(function SessionSidebar({
+  layout,
   sessions,
-  activeId,
-  disabled,
-  workdir,
-  tools,
-  themeMode,
-  onCycleTheme,
-  onSelect,
-  onCreate,
-  onRename,
-  onDelete,
+  env,
+  theme,
 }: SessionSidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [dragging, setDragging] = useState(false);
 
   const editInputRef = useRef<HTMLInputElement | null>(null);
+  const editingIdRef = useRef<string | null>(null);
+  const refocusAfterRenameRef = useRef<string | null>(null);
+  const [titleButtons] = useState(() => new Map<string, HTMLButtonElement>());
   const dragStartRef = useRef<{ x: number; startWidth: number } | null>(null);
-  const onWidthChangeRef = useRef(onWidthChange);
-  onWidthChangeRef.current = onWidthChange;
+  const onWidthChangeRef = useRef(layout.onWidthChange);
+  onWidthChangeRef.current = layout.onWidthChange;
 
   useEffect(() => {
-    if (editingId && editInputRef.current) {
-      editInputRef.current.focus();
-      editInputRef.current.select();
+    if (editingId) {
+      editInputRef.current?.focus();
+      editInputRef.current?.select();
+      return;
     }
-  }, [editingId]);
+    const refocusId = refocusAfterRenameRef.current;
+    if (!refocusId) return;
+    refocusAfterRenameRef.current = null;
+    titleButtons.get(refocusId)?.focus();
+  }, [editingId, titleButtons]);
 
   useEffect(() => {
     if (!dragging) return;
@@ -96,41 +108,48 @@ export function SessionSidebar({
     };
   }, [dragging]);
 
-  if (!open) return null;
+  if (!layout.open) return null;
 
   const beginRename = (sess: SessionSummary) => {
-    if (disabled) return;
+    if (sessions.disabled) return;
+    editingIdRef.current = sess.id;
     setEditingId(sess.id);
-    setEditingTitle(sess.title || 'New session');
+    setEditingTitle(sess.title || NEW_SESSION_TITLE);
   };
 
-  const commitRename = async (sess: SessionSummary) => {
-    const trimmed = editingTitle.trim();
+  const finishRename = (refocusTitle: boolean) => {
+    refocusAfterRenameRef.current = refocusTitle ? editingIdRef.current : null;
+    editingIdRef.current = null;
     setEditingId(null);
-    if (!trimmed || trimmed === (sess.title || '')) return;
-    await onRename(sess.id, trimmed);
+  };
+
+  const commitRename = async (sess: SessionSummary, refocusTitle: boolean) => {
+    const outcome = renameCommit(editingIdRef.current, editingTitle, sess);
+    if (outcome.status === 'ignored') return;
+    finishRename(refocusTitle);
+    if (outcome.status === 'committed') await sessions.onRename(sess.id, outcome.title);
   };
 
   const handleResizeStart = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
-    dragStartRef.current = { x: e.clientX, startWidth: width };
+    dragStartRef.current = { x: e.clientX, startWidth: layout.width };
     setDragging(true);
   };
 
-  const ThemeIcon = themeMode === 'light' ? Sun : themeMode === 'dark' ? Moon : Monitor;
+  const ThemeIcon = theme.mode === 'light' ? Sun : theme.mode === 'dark' ? Moon : Monitor;
   const themeLabel =
-    themeMode === 'light' ? 'Light' : themeMode === 'dark' ? 'Dark' : 'System';
+    theme.mode === 'light' ? 'Light' : theme.mode === 'dark' ? 'Dark' : 'System';
 
   return (
     <>
-      <div className="sidebar-backdrop" onClick={onClose} aria-hidden="true" />
-      <aside className="session-sidebar" style={{ width: `${width}px` }}>
+      <div className="sidebar-backdrop" onClick={layout.onClose} aria-hidden="true" />
+      <aside className="session-sidebar" style={{ width: `${layout.width}px` }}>
         <div className="sidebar-top">
           <span className="sidebar-brand">goru</span>
           <button
             type="button"
-            className="ghost-icon-btn"
-            onClick={onClose}
+            className="icon-btn ghost-icon-btn"
+            onClick={layout.onClose}
             title="Hide sidebar (Ctrl+B)"
             aria-label="Hide sidebar"
           >
@@ -141,9 +160,9 @@ export function SessionSidebar({
         <div className="sidebar-primary-action">
           <button
             type="button"
-            className="sidebar-new-row"
-            onClick={onCreate}
-            disabled={disabled}
+            className="row-btn sidebar-new-row"
+            onClick={sessions.onCreate}
+            disabled={sessions.disabled}
           >
             <Plus size={16} />
             <span>New chat</span>
@@ -153,22 +172,17 @@ export function SessionSidebar({
         <div className="sidebar-section-label">Recent</div>
 
         <div className="session-list">
-          {sessions.length === 0 ? (
+          {sessions.items.length === 0 ? (
             <div className="session-empty">No saved sessions</div>
           ) : (
-            sessions.map((sess) => {
-              const active = sess.id === activeId;
+            sessions.items.map((sess) => {
+              const active = sess.id === sessions.activeId;
               const isEditing = sess.id === editingId;
-              const displayTitle = sess.title || 'New session';
+              const displayTitle = sess.title || NEW_SESSION_TITLE;
               return (
                 <div
                   key={sess.id}
-                  className={`session-item${active ? ' active' : ''}${disabled ? ' disabled' : ''}`}
-                  onClick={() => {
-                    if (!disabled && !active && !isEditing) {
-                      onSelect(sess.id);
-                    }
-                  }}
+                  className={`session-item${active ? ' active' : ''}${sessions.disabled ? ' disabled' : ''}`}
                 >
                   {isEditing ? (
                     <input
@@ -176,46 +190,55 @@ export function SessionSidebar({
                       type="text"
                       className="session-rename-input"
                       value={editingTitle}
-                      onClick={(e) => e.stopPropagation()}
                       onChange={(e) => setEditingTitle(e.target.value)}
                       onBlur={() => {
-                        void commitRename(sess);
+                        void commitRename(sess, false);
                       }}
                       onKeyDown={(e) => {
                         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === 'Enter') {
                           e.preventDefault();
-                          void commitRename(sess);
+                          void commitRename(sess, true);
                         } else if (e.key === 'Escape') {
                           e.preventDefault();
-                          setEditingId(null);
+                          e.stopPropagation();
+                          finishRename(true);
                         }
                       }}
                       aria-label="Rename session"
                     />
                   ) : (
                     <>
-                      <span
-                        className="session-title"
-                        title={displayTitle}
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          beginRename(sess);
+                      <button
+                        ref={(el) => {
+                          if (el) {
+                            titleButtons.set(sess.id, el);
+                          } else {
+                            titleButtons.delete(sess.id);
+                          }
                         }}
+                        type="button"
+                        className="row-btn session-title-btn"
+                        title={displayTitle}
+                        aria-current={active ? 'true' : undefined}
+                        disabled={sessions.disabled}
+                        onClick={() => {
+                          if (!active) {
+                            sessions.onSelect(sess.id);
+                          }
+                        }}
+                        onDoubleClick={() => beginRename(sess)}
                       >
-                        {displayTitle}
-                      </span>
+                        <span className="session-title ellipsis">{displayTitle}</span>
+                      </button>
                       <div className="session-item-actions">
                         <button
                           type="button"
                           className="session-action-btn"
                           title="Rename session"
                           aria-label="Rename session"
-                          disabled={disabled}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            beginRename(sess);
-                          }}
+                          disabled={sessions.disabled}
+                          onClick={() => beginRename(sess)}
                         >
                           <Pencil size={13} />
                         </button>
@@ -224,13 +247,8 @@ export function SessionSidebar({
                           className="session-action-btn danger"
                           title="Delete session"
                           aria-label="Delete session"
-                          disabled={disabled}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!disabled) {
-                              onDelete(sess.id);
-                            }
-                          }}
+                          disabled={sessions.disabled}
+                          onClick={() => sessions.onDelete(sess.id)}
                         >
                           <Trash2 size={13} />
                         </button>
@@ -244,17 +262,17 @@ export function SessionSidebar({
         </div>
 
         <div className="sidebar-footer">
-          {workdir && (
+          {env.workdir && (
             <div className="sidebar-env">
-              <span className="sidebar-workdir" title={workdir}>
-                {shortenPath(workdir)}
+              <span className="sidebar-workdir ellipsis" title={env.workdir}>
+                {shortenPath(env.workdir)}
               </span>
-              {tools.length > 0 && (
+              {env.tools.length > 0 && (
                 <span
-                  className="sidebar-tools-pill"
-                  title={`Active tools: ${tools.join(', ')}`}
+                  className="tag sidebar-tools-pill"
+                  title={`Active tools: ${env.tools.join(', ')}`}
                 >
-                  {tools.length} tools
+                  {env.tools.length} tools
                 </span>
               )}
             </div>
@@ -262,8 +280,8 @@ export function SessionSidebar({
 
           <button
             type="button"
-            className="sidebar-theme-btn"
-            onClick={onCycleTheme}
+            className="row-btn sidebar-theme-btn"
+            onClick={theme.onCycle}
             title={`Theme: ${themeLabel} (click to cycle System / Light / Dark)`}
           >
             <ThemeIcon size={15} />
@@ -282,4 +300,4 @@ export function SessionSidebar({
       </aside>
     </>
   );
-}
+});

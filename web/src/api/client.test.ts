@@ -1,0 +1,288 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  cancelSession,
+  compactSession,
+  createSession,
+  deleteSession,
+  fetchConfig,
+  getSession,
+  listSessions,
+  patchSession,
+  streamChat,
+  updateModelContextWindow,
+} from './client.ts';
+import type { AgentEvent, Config } from '../state/types.ts';
+
+interface FetchCall {
+  url: string;
+  init: RequestInit | undefined;
+}
+
+type FetchStub = (url: string, init?: RequestInit) => Response | Promise<Response>;
+
+const CONFIG: Config = {
+  default_model: 'fast',
+  workdir: '/tmp',
+  tools: ['read'],
+  max_steps: 12,
+};
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status });
+}
+
+async function withFetch(
+  stub: FetchStub,
+  run: (calls: FetchCall[]) => Promise<void>,
+): Promise<void> {
+  const calls: FetchCall[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    calls.push({ url, init });
+    return Promise.resolve(stub(url, init));
+  }) as typeof fetch;
+  try {
+    await run(calls);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+function chunkedResponse(chunks: string[]): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200 });
+}
+
+async function collectEvents(): Promise<AgentEvent[]> {
+  const events: AgentEvent[] = [];
+  await streamChat('abc', 'hello', (event) => events.push(event));
+  return events;
+}
+
+test('JSON requests parse the body, hit the expected URL, and default to GET', async () => {
+  await withFetch(
+    () => jsonResponse(200, CONFIG),
+    async (calls) => {
+      assert.deepEqual(await fetchConfig(), CONFIG);
+      await fetchConfig(true);
+      assert.deepEqual(
+        calls.map((call) => [call.url, call.init?.method, call.init?.body, call.init?.headers]),
+        [
+          ['/api/config', 'GET', undefined, undefined],
+          ['/api/config?refresh=1', 'GET', undefined, undefined],
+        ],
+      );
+    },
+  );
+
+  const sessions = [{ id: 'a' }, { id: 'b' }];
+  await withFetch(
+    () => jsonResponse(200, sessions),
+    async (calls) => {
+      assert.deepEqual(await listSessions(), sessions);
+      assert.equal(calls[0].url, '/api/sessions');
+      assert.equal(calls[0].init?.method, 'GET');
+    },
+  );
+});
+
+test('non-2xx responses surface the trimmed server error text for every endpoint', async () => {
+  const failure = () => new Response('session store is locked\n', { status: 500 });
+  const expected = { message: 'HTTP 500: session store is locked' };
+
+  await withFetch(failure, async () => {
+    await assert.rejects(fetchConfig(), expected);
+    await assert.rejects(listSessions(), expected);
+    await assert.rejects(createSession('fast'), expected);
+    await assert.rejects(getSession('abc'), expected);
+    await assert.rejects(patchSession('abc', { title: 't' }), expected);
+    await assert.rejects(deleteSession('abc'), expected);
+    await assert.rejects(cancelSession('abc'), expected);
+    await assert.rejects(compactSession('abc'), expected);
+    await assert.rejects(updateModelContextWindow('fast', 64000), expected);
+  });
+
+  await withFetch(
+    () => new Response('run already active', { status: 409 }),
+    async () => {
+      await assert.rejects(collectEvents(), { message: 'HTTP 409: run already active' });
+    },
+  );
+});
+
+test('an empty error body falls back to the failure label of the request', async () => {
+  await withFetch(
+    () => new Response('', { status: 502 }),
+    async () => {
+      await assert.rejects(fetchConfig(), { message: 'HTTP 502: failed to load config' });
+      await assert.rejects(getSession('abc'), { message: 'HTTP 502: failed to load session' });
+      await assert.rejects(cancelSession('abc'), { message: 'HTTP 502: failed to cancel the run' });
+      await assert.rejects(collectEvents(), {
+        message: 'HTTP 502: failed to send the message',
+      });
+    },
+  );
+});
+
+test('requests with a body send JSON while bodyless requests send no content type', async () => {
+  await withFetch(
+    () => jsonResponse(200, {}),
+    async (calls) => {
+      await createSession('fast');
+      await createSession();
+      await patchSession('a b', { model: 'fast' });
+      await cancelSession('a b');
+      await compactSession('abc', 'focus on tests');
+      await compactSession('abc');
+      await updateModelContextWindow('fast', 64000);
+      await deleteSession('a b');
+
+      assert.deepEqual(
+        calls.map((call) => [
+          call.url,
+          call.init?.method,
+          call.init?.headers,
+          call.init?.body,
+        ]),
+        [
+          ['/api/sessions', 'POST', { 'Content-Type': 'application/json' }, '{"model":"fast"}'],
+          ['/api/sessions', 'POST', { 'Content-Type': 'application/json' }, '{}'],
+          [
+            '/api/sessions/a%20b',
+            'PATCH',
+            { 'Content-Type': 'application/json' },
+            '{"model":"fast"}',
+          ],
+          ['/api/sessions/a%20b/cancel', 'POST', undefined, undefined],
+          [
+            '/api/sessions/abc/compact',
+            'POST',
+            { 'Content-Type': 'application/json' },
+            '{"instructions":"focus on tests"}',
+          ],
+          ['/api/sessions/abc/compact', 'POST', { 'Content-Type': 'application/json' }, '{}'],
+          [
+            '/api/config/models',
+            'PATCH',
+            { 'Content-Type': 'application/json' },
+            '{"model":"fast","context_window":64000}',
+          ],
+          ['/api/sessions/a%20b', 'DELETE', undefined, undefined],
+        ],
+      );
+    },
+  );
+});
+
+test('deleteSession treats 404 as already gone and other statuses as failures', async () => {
+  await withFetch(
+    () => new Response('session not found', { status: 404 }),
+    async (calls) => {
+      await deleteSession('abc');
+      assert.equal(calls[0].url, '/api/sessions/abc');
+      assert.equal(calls[0].init?.method, 'DELETE');
+    },
+  );
+  await withFetch(
+    () => new Response('disk full', { status: 500 }),
+    async () => {
+      await assert.rejects(deleteSession('abc'), { message: 'HTTP 500: disk full' });
+    },
+  );
+});
+
+test('cancelSession reports whether the server actually cancelled an active run', async () => {
+  await withFetch(
+    () => jsonResponse(200, { cancelled: true }),
+    async () => {
+      assert.equal(await cancelSession('abc'), true);
+    },
+  );
+  await withFetch(
+    () => jsonResponse(200, { cancelled: false }),
+    async () => {
+      assert.equal(await cancelSession('abc'), false);
+    },
+  );
+});
+
+test('compactSession forwards its abort signal so Stop can cancel a manual compaction', async () => {
+  const controller = new AbortController();
+  const entry = { id: 'c1', trigger: 'manual', first_kept_index: 1, at_message_index: 2, tokens_before: 10, summary: 's' };
+  await withFetch(
+    () => jsonResponse(200, entry),
+    async (calls) => {
+      assert.deepEqual(await compactSession('abc', 'focus', controller.signal), entry);
+      assert.equal(calls[0].init?.signal, controller.signal);
+      assert.equal(calls[0].init?.body, '{"instructions":"focus"}');
+      await compactSession('abc');
+      assert.equal(calls[1].init?.signal, undefined);
+      assert.equal(calls[1].init?.body, '{}');
+    },
+  );
+});
+
+test('streamChat parses SSE frames split across chunk boundaries and forwards the signal', async () => {
+  const controller = new AbortController();
+  const seen: FetchCall[] = [];
+  await withFetch(
+    (url, init) => {
+      seen.push({ url, init });
+      return chunkedResponse([
+        ': keep-alive\n\n',
+        'data: {"type":"step_',
+        'start","step":1,"max_steps":4}\n',
+        '\ndata: {"type":"tool_output_delta","tool_call_id":"c1","output":"a\\nb"}\r\n\r\n',
+        'data: {"type":"error",\ndata: "error":"boom"}\n\n',
+        'data: {"type":"done"}',
+      ]);
+    },
+    async () => {
+      const events: AgentEvent[] = [];
+      await streamChat('a b', 'hello', (event) => events.push(event), controller.signal);
+      assert.deepEqual(events, [
+        { type: 'step_start', step: 1, max_steps: 4 },
+        { type: 'tool_output_delta', tool_call_id: 'c1', output: 'a\nb' },
+        { type: 'error', error: 'boom' },
+        { type: 'done' },
+      ]);
+      assert.equal(seen[0].url, '/api/sessions/a%20b/chat');
+      assert.equal(seen[0].init?.method, 'POST');
+      assert.equal(seen[0].init?.body, '{"message":"hello"}');
+      assert.equal(seen[0].init?.signal, controller.signal);
+    },
+  );
+});
+
+test('streamChat rejects a stream that closes without a terminal event and malformed payloads', async () => {
+  await withFetch(
+    () => chunkedResponse(['data: {"type":"step_start"}\n\n', 'data: {"type":"done"}\n\n']),
+    async () => {
+      assert.deepEqual(await collectEvents(), [{ type: 'step_start' }, { type: 'done' }]);
+    },
+  );
+  await withFetch(
+    () => chunkedResponse(['data: {"type":"assistant_delta","text":"partial"}\n\n']),
+    async () => {
+      await assert.rejects(collectEvents(), {
+        message: 'Stream closed before the run finished',
+      });
+    },
+  );
+  await withFetch(
+    () => chunkedResponse(['data: {"type":"done"}\n\ndata: {nope}\n\n']),
+    async () => {
+      await assert.rejects(collectEvents(), { message: 'Malformed server event: {nope}' });
+    },
+  );
+});

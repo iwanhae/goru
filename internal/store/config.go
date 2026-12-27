@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,17 +15,43 @@ import (
 )
 
 const (
-	defaultServerAddr               = ":8080"
-	defaultBashTimeoutSec           = 120
-	defaultBashMaxTimeoutSec        = 600
-	defaultSpillRetentionDays       = 7
-	defaultOllamaBaseURL            = "http://localhost:11434/v1"
-	DefaultContextWindow            = 128000
-	DefaultCompactionReserveTokens  = 16384
-	DefaultCompactionKeepRecentToks = 20000
+	defaultServerAddr                 = "127.0.0.1:8080"
+	defaultBashTimeoutSec             = 120
+	defaultBashMaxTimeoutSec          = 600
+	defaultSpillRetentionDays         = 7
+	defaultOllamaBaseURL              = "http://localhost:11434/v1"
+	DefaultContextWindow              = 128000
+	defaultCompactionReserveTokens    = 16384
+	defaultCompactionKeepRecentTokens = 20000
+	configVersion                     = 1
+	providerTypeOpenAI                = "openai"
 )
 
-// Config represents the persistent config.json structure.
+var (
+	ErrUnknownModel    = errors.New("unknown model")
+	ErrUnknownProvider = errors.New("unknown provider")
+)
+
+type ModelRef struct {
+	Provider string
+	Model    string
+	Alias    bool
+}
+
+func ResolveModelRef(cfg Config, ref string) (ModelRef, error) {
+	if mc, ok := cfg.Models[ref]; ok {
+		return ModelRef{Provider: mc.Provider, Model: mc.Model, Alias: true}, nil
+	}
+	prov, modelID, hasSlash := strings.Cut(ref, "/")
+	if !hasSlash || modelID == "" {
+		return ModelRef{}, fmt.Errorf("%w %q (define it under models or write it as <provider>/<model>)", ErrUnknownModel, ref)
+	}
+	if _, exists := cfg.Providers[prov]; !exists {
+		return ModelRef{}, fmt.Errorf("%w %q in model %q", ErrUnknownProvider, prov, ref)
+	}
+	return ModelRef{Provider: prov, Model: modelID}, nil
+}
+
 type Config struct {
 	Version   int                       `json:"version"`
 	Server    ServerConfig              `json:"server"`
@@ -33,12 +61,10 @@ type Config struct {
 	Tools     ToolsConfig               `json:"tools"`
 }
 
-// ServerConfig configures the HTTP server.
 type ServerConfig struct {
 	Addr string `json:"addr"`
 }
 
-// CompactionConfig configures automatic and manual context compaction.
 type CompactionConfig struct {
 	Enabled          *bool  `json:"enabled,omitempty"`
 	ReserveTokens    int    `json:"reserve_tokens,omitempty"`
@@ -46,15 +72,10 @@ type CompactionConfig struct {
 	Model            string `json:"model,omitempty"`
 }
 
-// IsEnabled reports whether auto-compaction is enabled (defaults to true).
 func (c CompactionConfig) IsEnabled() bool {
-	if c.Enabled == nil {
-		return true
-	}
 	return *c.Enabled
 }
 
-// AgentConfig configures default agent behavior.
 type AgentConfig struct {
 	DefaultModel       string           `json:"default_model"`
 	MaxSteps           int              `json:"max_steps"`
@@ -63,7 +84,6 @@ type AgentConfig struct {
 	Compaction         CompactionConfig `json:"compaction,omitempty"`
 }
 
-// ProviderConfig configures an LLM provider endpoint.
 type ProviderConfig struct {
 	Type                string `json:"type"`
 	BaseURL             string `json:"base_url"`
@@ -73,7 +93,6 @@ type ProviderConfig struct {
 	ChunkIdleTimeoutSec int    `json:"chunk_idle_timeout_sec,omitempty"`
 }
 
-// ModelConfig defines a named model alias bound to a provider.
 type ModelConfig struct {
 	Provider      string `json:"provider"`
 	Model         string `json:"model"`
@@ -81,58 +100,28 @@ type ModelConfig struct {
 	ContextWindow int    `json:"context_window,omitempty"`
 }
 
-// ToolsConfig configures built-in tools.
 type ToolsConfig struct {
 	Bash BashToolConfig `json:"bash"`
 }
 
-// BashToolConfig configures bash execution timeouts and spill log retention.
 type BashToolConfig struct {
 	DefaultTimeoutSec  int `json:"default_timeout_sec"`
 	MaxTimeoutSec      int `json:"max_timeout_sec"`
 	SpillRetentionDays int `json:"spill_retention_days"`
 }
 
-// DefaultConfig returns the initial config.json written on first startup.
 func DefaultConfig() Config {
-	enabled := true
 	return Config{
-		Version: 1,
-		Server: ServerConfig{
-			Addr: defaultServerAddr,
-		},
-		Agent: AgentConfig{
-			DefaultModel: "",
-			MaxSteps:     0,
-			Compaction: CompactionConfig{
-				Enabled:          &enabled,
-				ReserveTokens:    DefaultCompactionReserveTokens,
-				KeepRecentTokens: DefaultCompactionKeepRecentToks,
-			},
-		},
+		Version: configVersion,
 		Providers: map[string]ProviderConfig{
-			"ollama": {
-				Type:         "openai",
-				BaseURL:      defaultOllamaBaseURL,
-				APIKey:       "",
-				AutoDiscover: true,
-			},
-		},
-		Models: map[string]ModelConfig{},
-		Tools: ToolsConfig{
-			Bash: BashToolConfig{
-				DefaultTimeoutSec:  defaultBashTimeoutSec,
-				MaxTimeoutSec:      defaultBashMaxTimeoutSec,
-				SpillRetentionDays: defaultSpillRetentionDays,
-			},
+			"ollama": {BaseURL: defaultOllamaBaseURL, AutoDiscover: true},
 		},
 	}
 }
 
-// NormalizeAndValidate fills default values and validates config invariants.
-func NormalizeAndValidate(cfg *Config) error {
+func normalizeAndValidate(cfg *Config) error {
 	if cfg.Version == 0 {
-		cfg.Version = 1
+		cfg.Version = configVersion
 	}
 	if strings.TrimSpace(cfg.Server.Addr) == "" {
 		cfg.Server.Addr = defaultServerAddr
@@ -148,21 +137,30 @@ func NormalizeAndValidate(cfg *Config) error {
 		return fmt.Errorf("agent.compaction.reserve_tokens must be >= 0")
 	}
 	if cfg.Agent.Compaction.ReserveTokens == 0 {
-		cfg.Agent.Compaction.ReserveTokens = DefaultCompactionReserveTokens
+		cfg.Agent.Compaction.ReserveTokens = defaultCompactionReserveTokens
 	}
 	if cfg.Agent.Compaction.KeepRecentTokens < 0 {
 		return fmt.Errorf("agent.compaction.keep_recent_tokens must be >= 0")
 	}
 	if cfg.Agent.Compaction.KeepRecentTokens == 0 {
-		cfg.Agent.Compaction.KeepRecentTokens = DefaultCompactionKeepRecentToks
+		cfg.Agent.Compaction.KeepRecentTokens = defaultCompactionKeepRecentTokens
 	}
-	if cfg.Tools.Bash.DefaultTimeoutSec <= 0 {
+	if cfg.Tools.Bash.DefaultTimeoutSec < 0 {
+		return fmt.Errorf("tools.bash.default_timeout_sec must be >= 0")
+	}
+	if cfg.Tools.Bash.DefaultTimeoutSec == 0 {
 		cfg.Tools.Bash.DefaultTimeoutSec = defaultBashTimeoutSec
 	}
-	if cfg.Tools.Bash.MaxTimeoutSec <= 0 {
+	if cfg.Tools.Bash.MaxTimeoutSec < 0 {
+		return fmt.Errorf("tools.bash.max_timeout_sec must be >= 0")
+	}
+	if cfg.Tools.Bash.MaxTimeoutSec == 0 {
 		cfg.Tools.Bash.MaxTimeoutSec = defaultBashMaxTimeoutSec
 	}
-	if cfg.Tools.Bash.SpillRetentionDays <= 0 {
+	if cfg.Tools.Bash.SpillRetentionDays < 0 {
+		return fmt.Errorf("tools.bash.spill_retention_days must be >= 0")
+	}
+	if cfg.Tools.Bash.SpillRetentionDays == 0 {
 		cfg.Tools.Bash.SpillRetentionDays = defaultSpillRetentionDays
 	}
 
@@ -178,14 +176,23 @@ func NormalizeAndValidate(cfg *Config) error {
 			return fmt.Errorf("provider name cannot be empty")
 		}
 		if strings.TrimSpace(p.Type) == "" {
-			p.Type = "openai"
+			p.Type = providerTypeOpenAI
 		}
-		if p.Type != "openai" {
-			return fmt.Errorf("provider %q has unsupported type %q (only \"openai\" is supported)", name, p.Type)
+		if p.Type != providerTypeOpenAI {
+			return fmt.Errorf("provider %q has unsupported type %q (only %q is supported)", name, p.Type, providerTypeOpenAI)
 		}
 		p.BaseURL = strings.TrimSpace(p.BaseURL)
 		if p.BaseURL == "" {
 			return fmt.Errorf("provider %q is missing base_url", name)
+		}
+		if err := validateBaseURL(p.BaseURL); err != nil {
+			return fmt.Errorf("provider %q has an invalid base_url: %w", name, err)
+		}
+		if p.HeaderTimeoutSec < 0 {
+			return fmt.Errorf("provider %q header_timeout_sec must be >= 0", name)
+		}
+		if p.ChunkIdleTimeoutSec < 0 {
+			return fmt.Errorf("provider %q chunk_idle_timeout_sec must be >= 0", name)
 		}
 		cfg.Providers[name] = p
 	}
@@ -208,15 +215,8 @@ func NormalizeAndValidate(cfg *Config) error {
 	}
 
 	validateModelRef := func(field, ref string) error {
-		if _, ok := cfg.Models[ref]; ok {
-			return nil
-		}
-		prov, modelID, hasSlash := strings.Cut(ref, "/")
-		if !hasSlash || modelID == "" {
-			return fmt.Errorf("%s %q is not defined in models and is not in <provider>/<model> format", field, ref)
-		}
-		if _, ok := cfg.Providers[prov]; !ok {
-			return fmt.Errorf("%s %q references unknown provider %q", field, ref, prov)
+		if _, err := ResolveModelRef(*cfg, ref); err != nil {
+			return fmt.Errorf("%s: %w", field, err)
 		}
 		return nil
 	}
@@ -237,8 +237,26 @@ func NormalizeAndValidate(cfg *Config) error {
 	return nil
 }
 
-// ResolveAPIKey expands "$VAR" or "${VAR}" references via os.Getenv,
-// otherwise returning raw verbatim.
+func validateBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("the base URL is not a valid URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("only http and https base URLs are supported")
+	}
+	if u.Host == "" {
+		return errors.New("the base URL must include a host")
+	}
+	if u.User != nil {
+		return errors.New("credentials belong in api_key, not in base_url")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+		return errors.New("query strings and fragments are not supported in base_url")
+	}
+	return nil
+}
+
 func ResolveAPIKey(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if strings.HasPrefix(trimmed, "${") && strings.HasSuffix(trimmed, "}") && len(trimmed) > 3 {
@@ -274,9 +292,6 @@ func isEnvVarName(s string) bool {
 	return true
 }
 
-// EnsureConfig creates config.json with DefaultConfig() if missing,
-// then loads and validates the configuration.
-// It returns (cfg, created, err).
 func (s *Store) EnsureConfig() (Config, bool, error) {
 	cfgPath := s.ConfigPath()
 	_, err := os.Stat(cfgPath)
@@ -289,7 +304,7 @@ func (s *Store) EnsureConfig() (Config, bool, error) {
 	}
 
 	cfg := DefaultConfig()
-	if err := NormalizeAndValidate(&cfg); err != nil {
+	if err := normalizeAndValidate(&cfg); err != nil {
 		return Config{}, false, err
 	}
 	if err := writeConfigAtomic(cfgPath, cfg); err != nil {
@@ -298,7 +313,6 @@ func (s *Store) EnsureConfig() (Config, bool, error) {
 	return cfg, true, nil
 }
 
-// LoadConfig reads, parses, normalizes, and validates config.json.
 func (s *Store) LoadConfig() (Config, error) {
 	return loadConfigFile(s.ConfigPath())
 }
@@ -312,7 +326,7 @@ func loadConfigFile(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
 	}
-	if err := NormalizeAndValidate(&cfg); err != nil {
+	if err := normalizeAndValidate(&cfg); err != nil {
 		return Config{}, fmt.Errorf("invalid config %s: %w", path, err)
 	}
 	return cfg, nil
@@ -344,6 +358,10 @@ func writeConfigAtomic(path string, cfg Config) error {
 		cleanup()
 		return fmt.Errorf("chmod temp config: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("sync temp config: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("close temp config: %w", err)
@@ -355,7 +373,6 @@ func writeConfigAtomic(path string, cfg Config) error {
 	return nil
 }
 
-// ConfigManager watches config.json via stat checks and hot-reloads valid updates.
 type ConfigManager struct {
 	path        string
 	initialAddr string
@@ -367,7 +384,6 @@ type ConfigManager struct {
 	size    int64
 }
 
-// NewConfigManager creates a ConfigManager initialized with initial.
 func NewConfigManager(path string, initial Config) (*ConfigManager, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -383,103 +399,83 @@ func NewConfigManager(path string, initial Config) (*ConfigManager, error) {
 	}, nil
 }
 
-// Current returns the active Config, reloading from disk if the file changed.
-// On parse/validation error, it logs a warning and retains the previous valid Config.
 func (m *ConfigManager) Current() Config {
+	cfg, _ := m.current()
+	return cfg
+}
+
+func (m *ConfigManager) current() (Config, uint64) {
 	info, err := os.Stat(m.path)
 	if err == nil {
 		m.mu.RLock()
 		unchanged := info.ModTime().Equal(m.modTime) && info.Size() == m.size
 		if unchanged {
-			cfg := cloneConfig(m.cfg)
-			m.mu.RUnlock()
-			return cfg
+			defer m.mu.RUnlock()
+			return cloneConfig(m.cfg), m.gen
 		}
 		m.mu.RUnlock()
 
 		m.mu.Lock()
 		defer m.mu.Unlock()
 
-		// Re-check under write lock.
-		if info.ModTime().Equal(m.modTime) && info.Size() == m.size {
-			return cloneConfig(m.cfg)
-		}
-		m.modTime = info.ModTime()
-		m.size = info.Size()
-
-		nextCfg, loadErr := loadConfigFile(m.path)
-		if loadErr != nil {
-			log.Printf("config reload failed (keeping previous config): %v", loadErr)
-			return cloneConfig(m.cfg)
-		}
-		if nextCfg.Server.Addr != m.initialAddr {
-			log.Printf("config reloaded: server.addr changed (%q -> %q); restart required to apply new listen address", m.initialAddr, nextCfg.Server.Addr)
-		} else {
-			log.Printf("config reloaded from %s", m.path)
-		}
-		m.cfg = nextCfg
-		m.gen++
-		return cloneConfig(m.cfg)
+		m.reloadIfChanged()
+		return cloneConfig(m.cfg), m.gen
 	}
 
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return cloneConfig(m.cfg)
+	return cloneConfig(m.cfg), m.gen
 }
 
-// Generation returns the monotonically increasing reload generation counter.
-func (m *ConfigManager) Generation() uint64 {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.gen
+func (m *ConfigManager) reloadIfChanged() {
+	info, err := os.Stat(m.path)
+	if err != nil || (info.ModTime().Equal(m.modTime) && info.Size() == m.size) {
+		return
+	}
+	m.modTime = info.ModTime()
+	m.size = info.Size()
+
+	nextCfg, loadErr := loadConfigFile(m.path)
+	if loadErr != nil {
+		log.Printf("config reload failed (keeping previous config): %v", loadErr)
+		return
+	}
+	if nextCfg.Server.Addr != m.initialAddr {
+		log.Printf("config reloaded: server.addr changed (%q -> %q); restart required to apply new listen address", m.initialAddr, nextCfg.Server.Addr)
+	} else {
+		log.Printf("config reloaded from %s", m.path)
+	}
+	m.cfg = nextCfg
+	m.gen++
 }
 
-// CurrentWithGeneration checks for reload and returns both Config and its generation.
 func (m *ConfigManager) CurrentWithGeneration() (Config, uint64) {
-	cfg := m.Current()
-	m.mu.RLock()
-	gen := m.gen
-	m.mu.RUnlock()
-	return cfg, gen
+	return m.current()
 }
 
-// UpdateModelContextWindow sets context_window for modelKey in config.json and persists it atomically.
-// If modelKey is in <provider>/<model> form for a known provider and not yet defined in models,
-// an explicit model entry is created.
 func (m *ConfigManager) UpdateModelContextWindow(modelKey string, contextWindow int) (Config, error) {
 	key := strings.TrimSpace(modelKey)
-	if key == "" {
-		return Config{}, fmt.Errorf("model is required")
-	}
-	if contextWindow < 0 {
-		return Config{}, fmt.Errorf("context_window must be >= 0")
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.reloadIfChanged()
+	ref, err := ResolveModelRef(m.cfg, key)
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := cloneConfig(m.cfg)
 	if cfg.Models == nil {
 		cfg.Models = map[string]ModelConfig{}
 	}
-
-	if mc, ok := cfg.Models[key]; ok {
+	if ref.Alias {
+		mc := cfg.Models[key]
 		mc.ContextWindow = contextWindow
 		cfg.Models[key] = mc
-	} else if prov, modelID, hasSlash := strings.Cut(key, "/"); hasSlash && modelID != "" {
-		if _, exists := cfg.Providers[prov]; !exists {
-			return Config{}, fmt.Errorf("unknown provider %q in model %q", prov, key)
-		}
-		cfg.Models[key] = ModelConfig{
-			Provider:      prov,
-			Model:         modelID,
-			ContextWindow: contextWindow,
-		}
 	} else {
-		return Config{}, fmt.Errorf("unknown model %q", key)
+		cfg.Models[key] = ModelConfig{Provider: ref.Provider, Model: ref.Model, ContextWindow: contextWindow}
 	}
 
-	if err := NormalizeAndValidate(&cfg); err != nil {
+	if err := normalizeAndValidate(&cfg); err != nil {
 		return Config{}, err
 	}
 	if err := writeConfigAtomic(m.path, cfg); err != nil {
@@ -500,17 +496,7 @@ func cloneConfig(in Config) Config {
 		v := *in.Agent.Compaction.Enabled
 		out.Agent.Compaction.Enabled = &v
 	}
-	if in.Providers != nil {
-		out.Providers = make(map[string]ProviderConfig, len(in.Providers))
-		for k, v := range in.Providers {
-			out.Providers[k] = v
-		}
-	}
-	if in.Models != nil {
-		out.Models = make(map[string]ModelConfig, len(in.Models))
-		for k, v := range in.Models {
-			out.Models[k] = v
-		}
-	}
+	out.Providers = maps.Clone(in.Providers)
+	out.Models = maps.Clone(in.Models)
 	return out
 }

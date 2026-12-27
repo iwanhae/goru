@@ -1,9 +1,15 @@
 package store
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,7 +36,7 @@ func TestStoreOpenAndEnsureConfig(t *testing.T) {
 	if !created {
 		t.Fatalf("expected created=true on first EnsureConfig")
 	}
-	if cfg.Server.Addr != ":8080" || cfg.Providers["ollama"].BaseURL != "http://localhost:11434/v1" {
+	if cfg.Server.Addr != "127.0.0.1:8080" || cfg.Providers["ollama"].BaseURL != "http://localhost:11434/v1" {
 		t.Fatalf("unexpected default config: %+v", cfg)
 	}
 	if !cfg.Providers["ollama"].AutoDiscover {
@@ -71,12 +77,44 @@ func TestResolveAPIKey(t *testing.T) {
 	if got := ResolveAPIKey("$not-an-env"); got != "$not-an-env" {
 		t.Fatalf("non-env = %q", got)
 	}
+	t.Setenv("GORU_TEST_UNSET_KEY", "")
+	if got := ResolveAPIKey("$GORU_TEST_UNSET_KEY"); got != "" {
+		t.Fatalf("unset env = %q", got)
+	}
+}
+
+func TestEnsureConfigFailsFastOnCorruptOrInvalidConfigWithoutOverwriting(t *testing.T) {
+	for name, raw := range map[string]string{
+		"corrupt json":   `{"version": 1, "broken": [`,
+		"invalid config": `{"version": 1, "server": {"addr": "127.0.0.1:8080"}, "agent": {"max_steps": -1}, "providers": {"p": {"type": "openai", "base_url": "http://p/v1"}}, "models": {}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, err := Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(st.ConfigPath(), []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := st.EnsureConfig(); err == nil {
+				t.Fatalf("expected EnsureConfig to reject %s", name)
+			}
+			after, err := os.ReadFile(st.ConfigPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != raw {
+				t.Fatalf("a rejected config must not be overwritten, got %q", after)
+			}
+		})
+	}
 }
 
 func TestNormalizeAndValidateErrors(t *testing.T) {
 	cases := []struct {
-		name string
-		cfg  Config
+		name   string
+		cfg    Config
+		wantIn string
 	}{
 		{
 			name: "no providers",
@@ -115,15 +153,94 @@ func TestNormalizeAndValidateErrors(t *testing.T) {
 				Providers: map[string]ProviderConfig{"a": {BaseURL: "http://a"}},
 			},
 		},
+		{
+			name: "compaction model unknown",
+			cfg: Config{
+				Agent:     AgentConfig{Compaction: CompactionConfig{Model: "nonexistent/model"}},
+				Providers: map[string]ProviderConfig{"a": {BaseURL: "http://a"}},
+			},
+		},
+		{
+			name: "negative header_timeout_sec",
+			cfg: Config{
+				Providers: map[string]ProviderConfig{"p": {BaseURL: "http://a", HeaderTimeoutSec: -1}},
+			},
+			wantIn: `provider "p" header_timeout_sec must be >= 0`,
+		},
+		{
+			name: "negative chunk_idle_timeout_sec",
+			cfg: Config{
+				Providers: map[string]ProviderConfig{"p": {BaseURL: "http://a", ChunkIdleTimeoutSec: -1}},
+			},
+			wantIn: `provider "p" chunk_idle_timeout_sec must be >= 0`,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.cfg
-			if err := NormalizeAndValidate(&cfg); err == nil {
+			err := normalizeAndValidate(&cfg)
+			if err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
+			if tc.wantIn != "" && !strings.Contains(err.Error(), tc.wantIn) {
+				t.Fatalf("expected error for %s to contain %q, got %v", tc.name, tc.wantIn, err)
+			}
 		})
+	}
+}
+
+func TestNormalizeAndValidateFillsZeroBashNumbersWithDefaults(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := normalizeAndValidate(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	want := BashToolConfig{DefaultTimeoutSec: defaultBashTimeoutSec, MaxTimeoutSec: defaultBashMaxTimeoutSec, SpillRetentionDays: defaultSpillRetentionDays}
+	if cfg.Tools.Bash != want {
+		t.Fatalf("zero or missing bash numbers must receive the defaults, got %+v", cfg.Tools.Bash)
+	}
+
+	explicit := BashToolConfig{DefaultTimeoutSec: 30, MaxTimeoutSec: 45, SpillRetentionDays: 2}
+	cfg = DefaultConfig()
+	cfg.Tools.Bash = explicit
+	if err := normalizeAndValidate(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools.Bash != explicit {
+		t.Fatalf("positive bash numbers must be kept, got %+v", cfg.Tools.Bash)
+	}
+}
+
+func TestLoadConfigRejectsNegativeBashNumbers(t *testing.T) {
+	for field, bash := range map[string]BashToolConfig{
+		"tools.bash.default_timeout_sec":  {DefaultTimeoutSec: -5},
+		"tools.bash.max_timeout_sec":      {MaxTimeoutSec: -600},
+		"tools.bash.spill_retention_days": {SpillRetentionDays: -7},
+	} {
+		cfg := DefaultConfig()
+		cfg.Tools.Bash = bash
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := loadConfigFile(path); err == nil || !strings.Contains(err.Error(), field+" must be >= 0") {
+			t.Errorf("%s: a negative value must fail loading the config by naming the field, got %v", field, err)
+		}
+	}
+}
+
+func writeConfigAt(t *testing.T, path, content string, mtime time.Time) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -140,9 +257,8 @@ func TestConfigManagerHotReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initialGen := mgr.Generation()
+	_, initialGen := mgr.CurrentWithGeneration()
 
-	// Write a valid updated config with a newer mtime.
 	updated := `{
   "version": 1,
   "server": {"addr": ":8080"},
@@ -150,11 +266,8 @@ func TestConfigManagerHotReload(t *testing.T) {
   "providers": {"ollama": {"type": "openai", "base_url": "http://localhost:11434/v1"}},
   "models": {"fast": {"provider": "ollama", "model": "gemma4:cloud", "name": "Gemma 4"}}
 }`
-	if err := os.WriteFile(st.ConfigPath(), []byte(updated), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	future := time.Now().Add(2 * time.Second)
-	_ = os.Chtimes(st.ConfigPath(), future, future)
+	writeConfigAt(t, st.ConfigPath(), updated, future)
 
 	got, gen := mgr.CurrentWithGeneration()
 	if gen <= initialGen {
@@ -164,19 +277,39 @@ func TestConfigManagerHotReload(t *testing.T) {
 		t.Fatalf("unexpected reloaded config: %+v", got.Agent)
 	}
 
-	// Write an invalid config; manager must keep previous valid config.
-	if err := os.WriteFile(st.ConfigPath(), []byte(`{invalid json`), 0o600); err != nil {
-		t.Fatal(err)
+	invalid := []struct {
+		name string
+		file string
+	}{
+		{name: "invalid json", file: `{invalid json`},
+		{name: "negative default_timeout_sec", file: `{
+  "version": 1,
+  "server": {"addr": ":8080"},
+  "agent": {"default_model": "fast", "max_steps": 12},
+  "providers": {"ollama": {"type": "openai", "base_url": "http://localhost:11434/v1"}},
+  "models": {"fast": {"provider": "ollama", "model": "gemma4:cloud", "name": "Gemma 4"}},
+  "tools": {"bash": {"default_timeout_sec": -5}}
+}`},
 	}
-	future2 := future.Add(2 * time.Second)
-	_ = os.Chtimes(st.ConfigPath(), future2, future2)
+	for i, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			writeConfigAt(t, st.ConfigPath(), tc.file, future.Add(time.Duration(i+1)*2*time.Second))
 
-	kept, gen2 := mgr.CurrentWithGeneration()
-	if gen2 != gen {
-		t.Fatalf("expected generation unchanged on invalid reload: %d != %d", gen2, gen)
+			kept, keptGen := mgr.CurrentWithGeneration()
+			if keptGen != gen {
+				t.Fatalf("expected generation unchanged on invalid reload: %d != %d", keptGen, gen)
+			}
+			if !reflect.DeepEqual(kept, got) {
+				t.Fatalf("expected previous config retained after an invalid reload, got %+v", kept)
+			}
+		})
 	}
-	if kept.Agent.DefaultModel != "fast" || kept.Agent.MaxSteps != 12 {
-		t.Fatalf("expected previous config retained, got %+v", kept.Agent)
+
+	recovered := strings.Replace(updated, `"max_steps": 12`, `"max_steps": 13`, 1)
+	writeConfigAt(t, st.ConfigPath(), recovered, future.Add(time.Minute))
+	recoveredCfg, recoveredGen := mgr.CurrentWithGeneration()
+	if recoveredGen <= gen || recoveredCfg.Agent.MaxSteps != 13 {
+		t.Fatalf("expected a later valid write to reload after invalid attempts, got generation %d -> %d max_steps=%d", gen, recoveredGen, recoveredCfg.Agent.MaxSteps)
 	}
 }
 
@@ -186,7 +319,6 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Invalid session ID rejected.
 	if err := st.CreateSession(SessionMeta{ID: "../escape"}); err == nil {
 		t.Fatalf("expected invalid session id error")
 	}
@@ -204,7 +336,6 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Append large >100KB tool output message to test bufio.Reader (no 64KB scanner cap).
 	big := strings.Repeat("x", 120*1024)
 	if err := st.AppendMessages("aaaa1111",
 		MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "run"}, Timestamp: t1.Add(10 * time.Second)},
@@ -213,12 +344,10 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Update metadata title.
 	if err := st.UpdateSessionMeta("aaaa1111", SessionMeta{ID: "aaaa1111", Title: "updated title", CreatedAt: t0, UpdatedAt: t1.Add(12 * time.Second)}); err != nil {
 		t.Fatal(err)
 	}
 
-	// Simulate truncated trailing line (crash mid-write).
 	p := filepath.Join(st.SessionsDir(), "aaaa1111.jsonl")
 	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -231,7 +360,7 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
-	if loaded.Meta.Title != "updated title" || loaded.Meta.MessageCount != 2 {
+	if loaded.Meta.Title != "updated title" {
 		t.Fatalf("unexpected meta: %+v", loaded.Meta)
 	}
 	if len(loaded.Messages) != 2 || len(loaded.Messages[1].Content) != len(big) {
@@ -241,13 +370,15 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 		t.Fatalf("expected tool metadata restored, got %+v", loaded.Messages[1])
 	}
 
-	// ListSessions sorts by UpdatedAt desc (aaaa1111 was updated after bbbb2222).
+	if err := os.WriteFile(filepath.Join(st.SessionsDir(), "notes.txt"), []byte("not a session\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	list, err := st.ListSessions()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || list[0].ID != "aaaa1111" || list[1].ID != "bbbb2222" {
-		t.Fatalf("unexpected session list order: %+v", list)
+	if got := sessionIDs(list); !slices.Equal(got, []string{"aaaa1111", "bbbb2222"}) {
+		t.Fatalf("unexpected session list: %v", got)
 	}
 
 	if err := st.DeleteSession("bbbb2222"); err != nil {
@@ -257,43 +388,21 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list2) != 1 || list2[0].ID != "aaaa1111" {
-		t.Fatalf("unexpected list after delete: %+v", list2)
+	if got := sessionIDs(list2); !slices.Equal(got, []string{"aaaa1111"}) {
+		t.Fatalf("unexpected list after delete: %v", got)
 	}
 }
 
-func TestPruneBashSpills(t *testing.T) {
-	st, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+func sessionIDs(list []SessionMeta) []string {
+	ids := make([]string, len(list))
+	for i, meta := range list {
+		ids[i] = meta.ID
 	}
-	oldFile := filepath.Join(st.BashSpillDir(), "goru-bash-old.log")
-	newFile := filepath.Join(st.BashSpillDir(), "goru-bash-new.log")
-	otherFile := filepath.Join(st.BashSpillDir(), "keep-me.txt")
-	for _, p := range []string{oldFile, newFile, otherFile} {
-		if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	oldTime := time.Now().Add(-10 * 24 * time.Hour)
-	_ = os.Chtimes(oldFile, oldTime, oldTime)
-	_ = os.Chtimes(otherFile, oldTime, oldTime)
-
-	if err := st.PruneBashSpills(7 * 24 * time.Hour); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
-		t.Fatalf("expected old spill file removed")
-	}
-	if _, err := os.Stat(newFile); err != nil {
-		t.Fatalf("expected new spill file retained: %v", err)
-	}
-	if _, err := os.Stat(otherFile); err != nil {
-		t.Fatalf("expected non-spill file retained: %v", err)
-	}
+	slices.Sort(ids)
+	return ids
 }
 
-func TestSessionCompactionRoundTripAndBuildActiveHistory(t *testing.T) {
+func TestSessionCompactionRoundTrip(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -330,28 +439,106 @@ func TestSessionCompactionRoundTripAndBuildActiveHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.MessageCount != 4 {
-		t.Fatalf("message_count = %d, want 4", loaded.Meta.MessageCount)
+	if len(loaded.Messages) != 4 {
+		t.Fatalf("expected the four appended messages, got %d", len(loaded.Messages))
 	}
 	if loaded.Messages[1].Usage == nil || loaded.Messages[1].Usage.TotalTokens != 120 {
 		t.Fatalf("expected usage persisted on message[1], got %+v", loaded.Messages[1].Usage)
 	}
-	if len(loaded.Compactions) != 1 || loaded.Compactions[0].ID != cmp.ID || loaded.Compactions[0].FirstKeptIndex != 2 {
+	if len(loaded.Compactions) != 1 {
 		t.Fatalf("unexpected compactions: %+v", loaded.Compactions)
 	}
+	got := loaded.Compactions[0]
+	if got.ID != cmp.ID || got.Trigger != cmp.Trigger || got.FirstKeptIndex != cmp.FirstKeptIndex || got.AtMessageIndex != cmp.AtMessageIndex || got.TokensBefore != cmp.TokensBefore || got.Summary != cmp.Summary {
+		t.Fatalf("compaction mismatch: got=%+v want=%+v", got, cmp)
+	}
+	if len(got.ReadFiles) != 1 || got.ReadFiles[0] != "a.go" {
+		t.Fatalf("read_files mismatch: %+v", got.ReadFiles)
+	}
+	if len(got.ModifiedFiles) != 1 || got.ModifiedFiles[0] != "b.go" {
+		t.Fatalf("modified_files mismatch: %+v", got.ModifiedFiles)
+	}
+	if !got.Timestamp.Equal(cmp.Timestamp) {
+		t.Fatalf("timestamp mismatch: got=%v want=%v", got.Timestamp, cmp.Timestamp)
+	}
+}
 
-	active, latest, offset := BuildActiveHistory(loaded.Messages, loaded.Compactions)
-	if latest == nil || offset != 2 {
-		t.Fatalf("expected latest compaction and offset=2, got latest=%v offset=%d", latest, offset)
+func TestLoadSessionStopsAtTornRecordInTheMiddle(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(active) != 3 {
-		t.Fatalf("expected 3 active messages (checkpoint + u2 + a2), got %d", len(active))
+	if err := st.CreateSession(SessionMeta{ID: "cccc3333", Title: "torn"}); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(active[0].Content, "## Goal\nTest compaction") {
-		t.Fatalf("unexpected checkpoint content: %q", active[0].Content)
+	if err := st.AppendMessages("cccc3333",
+		MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}},
+		MessageEntry{Message: llm.Message{Role: llm.RoleAssistant, Content: "second"}},
+	); err != nil {
+		t.Fatal(err)
 	}
-	if active[1].Content != "u2" || active[2].Content != "a2" {
-		t.Fatalf("unexpected kept messages: %+v", active[1:])
+	p := filepath.Join(st.SessionsDir(), "cccc3333.jsonl")
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"type":"message","message":{"role":"user","content":"tor`)
+	_, _ = f.WriteString(`{"type":"message","message":{"role":"user","content":"after"}}` + "\n")
+	_ = f.Close()
+
+	loaded, err := st.LoadSession("cccc3333")
+	if err != nil {
+		t.Fatalf("expected records before the torn line to load, got %v", err)
+	}
+	if loaded.Meta.Title != "torn" || len(loaded.Messages) != 2 || loaded.Messages[1].Content != "second" {
+		t.Fatalf("unexpected recovered session: %+v", loaded)
+	}
+	list, err := st.ListSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ID != "cccc3333" {
+		t.Fatalf("expected the session to stay listed, got %+v", list)
+	}
+}
+
+func TestUpdateModelContextWindowKeepsExternalEdits(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := st.EnsureConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewConfigManager(st.ConfigPath(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	edited := cfg
+	edited.Models = map[string]ModelConfig{"external": {Provider: "ollama", Model: "external-model"}}
+	raw, err := json.Marshal(edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.ConfigPath(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(st.ConfigPath(), future, future); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.UpdateModelContextWindow("external", 32000); err != nil {
+		t.Fatalf("UpdateModelContextWindow: %v", err)
+	}
+	reloaded, err := st.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mc := reloaded.Models["external"]; mc.ContextWindow != 32000 || mc.Model != "external-model" {
+		t.Fatalf("expected the external edit and the update to coexist, got %+v", reloaded.Models)
 	}
 }
 
@@ -369,7 +556,6 @@ func TestConfigManagerUpdateModelContextWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Discovered model form creates an explicit entry in config.json.
 	updated, err := mgr.UpdateModelContextWindow("ollama/qwen3:32b", 65536)
 	if err != nil {
 		t.Fatalf("UpdateModelContextWindow: %v", err)
@@ -378,8 +564,14 @@ func TestConfigManagerUpdateModelContextWindow(t *testing.T) {
 	if !ok || mc.ContextWindow != 65536 || mc.Provider != "ollama" || mc.Model != "qwen3:32b" {
 		t.Fatalf("unexpected updated model config: %+v", mc)
 	}
+	info, err := os.Stat(st.ConfigPath())
+	if err != nil {
+		t.Fatalf("stat config.json: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected config.json mode 0600 after atomic rewrite, got %o", info.Mode().Perm())
+	}
 
-	// Reload from disk to confirm persistence.
 	reloaded, err := st.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -388,11 +580,425 @@ func TestConfigManagerUpdateModelContextWindow(t *testing.T) {
 		t.Fatalf("expected persisted context_window=65536, got %+v", reloaded.Models)
 	}
 
-	// Invalid inputs rejected.
-	if _, err := mgr.UpdateModelContextWindow("unknown", 32000); err == nil {
-		t.Fatalf("expected error for unknown model")
+	for _, tc := range []struct {
+		name   string
+		model  string
+		window int
+	}{
+		{name: "unknown model", model: "unknown", window: 32000},
+		{name: "negative context_window", model: "ollama/qwen3:32b", window: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, gen := mgr.CurrentWithGeneration()
+			rawBefore, err := os.ReadFile(st.ConfigPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.UpdateModelContextWindow(tc.model, tc.window); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+			rawAfter, err := os.ReadFile(st.ConfigPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(rawAfter, rawBefore) {
+				t.Fatalf("a rejected update must leave config.json byte for byte unchanged, got %s", rawAfter)
+			}
+			after, afterGen := mgr.CurrentWithGeneration()
+			if afterGen != gen {
+				t.Fatalf("a rejected update must not bump the generation, got %d want %d", afterGen, gen)
+			}
+			if !reflect.DeepEqual(after, before) {
+				t.Fatalf("a rejected update must leave the current config unchanged, got %+v want %+v", after, before)
+			}
+		})
 	}
-	if _, err := mgr.UpdateModelContextWindow("ollama/qwen3:32b", -1); err == nil {
-		t.Fatalf("expected error for negative context_window")
+}
+
+func TestAppendRecordsEdgeCases(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(SessionMeta{ID: "aaaa1111", Title: "init"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.AppendMessages("aaaa1111"); err != nil {
+		t.Fatalf("empty AppendMessages: %v", err)
+	}
+	if err := st.UpdateSessionMeta("aaaa1111", SessionMeta{Title: "auto-id"}); err != nil {
+		t.Fatalf("UpdateSessionMeta with empty ID: %v", err)
+	}
+	if err := st.AppendMessages("aaaa1111", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "hello"}}); err != nil {
+		t.Fatalf("AppendMessages zero ts: %v", err)
+	}
+	if err := st.AppendCompaction("aaaa1111", CompactionEntry{ID: "cmp_1", Trigger: "manual", Summary: "sum"}); err != nil {
+		t.Fatalf("AppendCompaction zero ts: %v", err)
+	}
+
+	loaded, err := st.LoadSession("aaaa1111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.ID != "aaaa1111" || loaded.Meta.Title != "auto-id" {
+		t.Fatalf("unexpected meta: %+v", loaded.Meta)
+	}
+	if len(loaded.Messages) != 1 || loaded.Messages[0].Timestamp.IsZero() {
+		t.Fatalf("expected non-zero message timestamp, got %+v", loaded.Messages)
+	}
+	if len(loaded.Compactions) != 1 || loaded.Compactions[0].Timestamp.IsZero() {
+		t.Fatalf("expected non-zero compaction timestamp, got %+v", loaded.Compactions)
+	}
+
+	err = st.AppendMessages("eeee5555", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "missing"}})
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist for missing session, got %v", err)
+	}
+}
+
+func transcriptLines(t *testing.T, path string) int {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return bytes.Count(raw, []byte{'\n'})
+}
+
+func TestAppendTurnWritesOneAtomicRecordAndRejectsUnknownSessions(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(SessionMeta{ID: "aaaa1111"}); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(st.SessionsDir(), "aaaa1111.jsonl")
+	entry := MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}}
+
+	if err := st.AppendTurn("aaaa1111", &SessionMeta{Title: "derived"}, entry); err != nil {
+		t.Fatalf("AppendTurn with meta: %v", err)
+	}
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,turn"; got != want {
+		t.Fatalf("expected the create meta plus one combined turn record, got %q", got)
+	}
+
+	if err := st.AppendTurn("aaaa1111", nil, MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "second"}}); err != nil {
+		t.Fatalf("AppendTurn without meta: %v", err)
+	}
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,turn,messages"; got != want {
+		t.Fatalf("expected a turn without meta to append one messages record, got %q", got)
+	}
+
+	loaded, err := st.LoadSession("aaaa1111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.ID != "aaaa1111" || loaded.Meta.Title != "derived" || len(loaded.Messages) != 2 {
+		t.Fatalf("unexpected session after two turns: %+v", loaded)
+	}
+	if loaded.Messages[0].Content != "first" || loaded.Messages[0].Timestamp.IsZero() {
+		t.Fatalf("expected the turn message with a timestamp, got %+v", loaded.Messages[0])
+	}
+
+	before := readTranscript(t, p)
+	if err := st.UpdateSessionMeta("aaaa1111", SessionMeta{ID: "bbbb2222", Title: "hijack"}); err == nil || !strings.Contains(err.Error(), "session id mismatch") {
+		t.Fatalf("expected UpdateSessionMeta with a mismatched id to fail, got %v", err)
+	}
+	if err := st.AppendTurn("aaaa1111", &SessionMeta{ID: "bbbb2222", Title: "hijack"}, entry); err == nil || !strings.Contains(err.Error(), "session id mismatch") {
+		t.Fatalf("expected AppendTurn with a mismatched meta id to fail, got %v", err)
+	}
+	if got := readTranscript(t, p); !bytes.Equal(got, before) {
+		t.Fatalf("a rejected metadata update must leave the transcript unchanged, got %q", got)
+	}
+	afterMismatch, err := st.LoadSession("aaaa1111")
+	if err != nil {
+		t.Fatalf("LoadSession after rejected mismatches: %v", err)
+	}
+	if afterMismatch.Meta.Title != "derived" || len(afterMismatch.Messages) != 2 {
+		t.Fatalf("rejected mismatches must leave the session loadable and unchanged, got %+v", afterMismatch)
+	}
+
+	if err := st.AppendTurn("bbbb2222", &SessionMeta{Title: "orphan"}, entry); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist for a missing session, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(st.SessionsDir(), "bbbb2222.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a turn must never create its transcript, got %v", err)
+	}
+}
+
+func TestAppendTurnWritesTheMetaAndTheMessageAllOrNothing(t *testing.T) {
+	unencodable := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	entry := MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}}
+
+	cases := []struct {
+		name  string
+		meta  *SessionMeta
+		entry MessageEntry
+	}{
+		{
+			name:  "message cannot be encoded",
+			meta:  &SessionMeta{Title: "derived"},
+			entry: MessageEntry{Message: entry.Message, Timestamp: unencodable},
+		},
+		{
+			name:  "meta cannot be encoded",
+			meta:  &SessionMeta{Title: "derived", UpdatedAt: unencodable},
+			entry: entry,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.CreateSession(SessionMeta{ID: "aaaa1111", Title: "shape"}); err != nil {
+				t.Fatal(err)
+			}
+			p := filepath.Join(st.SessionsDir(), "aaaa1111.jsonl")
+			before := readTranscript(t, p)
+
+			err = st.AppendTurn("aaaa1111", tc.meta, tc.entry)
+			if err == nil || !strings.Contains(err.Error(), "marshal session record") {
+				t.Fatalf("expected the encoding failure to fail the turn, got %v", err)
+			}
+			if got := readTranscript(t, p); !bytes.Equal(got, before) {
+				t.Fatalf("a turn whose %s must leave no record behind, got %q", tc.name, got)
+			}
+			loaded, err := st.LoadSession("aaaa1111")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if loaded.Meta.Title != "shape" || len(loaded.Messages) != 0 {
+				t.Fatalf("nothing of the rejected turn may load, got %+v", loaded)
+			}
+		})
+	}
+
+	t.Run("a torn turn record commits neither meta nor message", func(t *testing.T) {
+		st, p := newSessionStore(t, "aaaa1111")
+		if err := st.AppendTurn("aaaa1111", &SessionMeta{ID: "aaaa1111", Title: "derived"}, entry); err != nil {
+			t.Fatal(err)
+		}
+		raw := readTranscript(t, p)
+		metaEnd := bytes.Index(raw, []byte("\n")) + 1
+		turnBytes := len(raw) - metaEnd
+		if turnBytes <= 1 {
+			t.Fatalf("fixture turn record too small to tear: %d bytes", turnBytes)
+		}
+		if err := os.Truncate(p, int64(metaEnd+turnBytes/2)); err != nil {
+			t.Fatal(err)
+		}
+
+		loaded, err := st.LoadSession("aaaa1111")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.Meta.Title != "shape" || len(loaded.Messages) != 0 {
+			t.Fatalf("a torn turn must keep neither derived meta nor its message, got meta=%+v messages=%+v", loaded.Meta, loaded.Messages)
+		}
+	})
+}
+
+func TestDeleteSessionCleansUpSessionLock(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasLock := func(id string) bool {
+		st.locksMu.Lock()
+		defer st.locksMu.Unlock()
+		_, ok := st.sessionLocks[id]
+		return ok
+	}
+
+	if err := st.CreateSession(SessionMeta{ID: "dddd4444", Title: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendMessages("dddd4444", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasLock("dddd4444") {
+		t.Fatalf("expected session lock to exist before delete")
+	}
+
+	if err := st.DeleteSession("dddd4444"); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if hasLock("dddd4444") {
+		t.Fatalf("expected session lock to be cleaned up after delete")
+	}
+
+	err = st.DeleteSession("eeee5555")
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist for missing session delete, got %v", err)
+	}
+	if hasLock("eeee5555") {
+		t.Fatalf("expected missing session delete not to leak lock")
+	}
+
+	if err := st.CreateSession(SessionMeta{ID: "dddd4444", Title: "recreated"}); err != nil {
+		t.Fatalf("recreate session: %v", err)
+	}
+	if err := st.AppendMessages("dddd4444", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "again"}}); err != nil {
+		t.Fatalf("append recreated session: %v", err)
+	}
+	loaded, err := st.LoadSession("dddd4444")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.Title != "recreated" || len(loaded.Messages) != 1 {
+		t.Fatalf("unexpected recreated session: %+v", loaded)
+	}
+
+	if err := st.DeleteSession("dddd4444"); err != nil {
+		t.Fatalf("second DeleteSession: %v", err)
+	}
+	if hasLock("dddd4444") {
+		t.Fatalf("expected session lock cleaned up after second delete")
+	}
+}
+
+func TestDeleteSessionConcurrentAccess(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasLock := func(id string) bool {
+		st.locksMu.Lock()
+		defer st.locksMu.Unlock()
+		_, ok := st.sessionLocks[id]
+		return ok
+	}
+
+	for range 20 {
+		if err := st.CreateSession(SessionMeta{ID: "ffff6666", Title: "concurrent"}); err != nil {
+			t.Fatal(err)
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var delErr error
+
+		wg.Add(6)
+		go func() {
+			defer wg.Done()
+			<-start
+			delErr = st.DeleteSession("ffff6666")
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = st.AppendMessages("ffff6666", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "race"}})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = st.UpdateSessionMeta("ffff6666", SessionMeta{ID: "ffff6666", Title: "race"})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = st.AppendCompaction("ffff6666", CompactionEntry{ID: "cmp_1", Trigger: "manual", Summary: "s"})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = st.LoadSession("ffff6666")
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = st.ListSessions()
+		}()
+
+		close(start)
+		wg.Wait()
+
+		if delErr != nil {
+			t.Fatalf("concurrent DeleteSession failed: %v", delErr)
+		}
+		err := st.DeleteSession("ffff6666")
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("final DeleteSession failed: %v", err)
+		}
+		if hasLock("ffff6666") {
+			t.Fatalf("expected session lock cleaned up after concurrent round")
+		}
+	}
+}
+
+func TestNormalizeAndValidateRejectsCredentialBearingBaseURLs(t *testing.T) {
+	const placeholder = "placeholder"
+	for name, baseURL := range map[string]string{
+		"userinfo":     "http://user:" + placeholder + "@127.0.0.1:11434/v1",
+		"query":        "http://127.0.0.1:11434/v1?api_key=" + placeholder,
+		"empty query":  "http://127.0.0.1:11434/v1?",
+		"fragment":     "http://127.0.0.1:11434/v1#frag",
+		"other scheme": "ftp://127.0.0.1/v1",
+		"missing host": "http:///v1",
+		"not a url":    "127.0.0.1:11434/v1",
+		"malformed":    "http://user:" + placeholder + "@127.0.0.1:11434/%zz",
+	} {
+		cfg := DefaultConfig()
+		cfg.Providers = map[string]ProviderConfig{"p": {Type: "openai", BaseURL: baseURL}}
+		err := normalizeAndValidate(&cfg)
+		if err == nil {
+			t.Errorf("%s: expected base_url %q to be rejected", name, baseURL)
+			continue
+		}
+		if strings.Contains(err.Error(), placeholder) {
+			t.Errorf("%s: validation error leaked the URL credential: %v", name, err)
+		}
+		if name == "userinfo" && !strings.Contains(err.Error(), "credentials belong in api_key") {
+			t.Errorf("userinfo: expected the config error to explain where credentials go, got %v", err)
+		}
+	}
+	for _, baseURL := range []string{"http://localhost:11434/v1", "https://api.example.com/v1", "http://127.0.0.1:11434"} {
+		cfg := DefaultConfig()
+		cfg.Providers = map[string]ProviderConfig{"p": {Type: "openai", BaseURL: baseURL}}
+		if err := normalizeAndValidate(&cfg); err != nil {
+			t.Errorf("expected base_url %q to be accepted, got %v", baseURL, err)
+		}
+	}
+}
+
+func TestAppendRecordsKeepsATornTailFromFusingWithNewRecords(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(SessionMeta{ID: "dddd4444"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendMessages("dddd4444", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}}); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(st.SessionsDir(), "dddd4444.jsonl")
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"type":"message","message":{"role":"assistant","con`)
+	_ = f.Close()
+
+	if err := st.AppendMessages("dddd4444", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "after the tear"}}); err != nil {
+		t.Fatalf("append after a torn tail: %v", err)
+	}
+	if err := st.AppendCompaction("dddd4444", CompactionEntry{ID: "cmp1", Trigger: "manual", Summary: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateSessionMeta("dddd4444", SessionMeta{ID: "dddd4444", Title: "renamed"}); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := st.LoadSession("dddd4444")
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if loaded.Meta.Title != "renamed" || len(loaded.Messages) != 2 || loaded.Messages[1].Content != "after the tear" || len(loaded.Compactions) != 1 {
+		t.Fatalf("records appended after a torn tail must stay readable: %+v", loaded)
 	}
 }

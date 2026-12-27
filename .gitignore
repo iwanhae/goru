@@ -1,4 +1,6 @@
 web/node_modules/
+internal/server/web/dist/
 *.tsbuildinfo
 /goru
+/gorulint
 .DS_Store

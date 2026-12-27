@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { diffLines } from 'diff';
 import {
   ChevronRight,
@@ -10,11 +10,12 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import type { ToolItem } from '../types';
+import { LoadingDots } from './LoadingDots';
+import type { GlobalExpandState, ToolItem } from '../state/types';
 
 interface ToolCardProps {
   item: ToolItem;
-  globalExpand: { version: number; open: boolean };
+  globalExpand: GlobalExpandState;
 }
 
 function getToolIcon(toolName: string) {
@@ -109,7 +110,6 @@ function buildDiffLines(oldText: string, newText: string): DiffLine[] {
   for (const part of parts) {
     const kind: DiffLine['kind'] = part.added ? 'add' : part.removed ? 'del' : 'ctx';
     const rawLines = part.value.split('\n');
-    // Remove only the single trailing empty element produced by a final newline.
     if (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
       rawLines.pop();
     }
@@ -120,7 +120,7 @@ function buildDiffLines(oldText: string, newText: string): DiffLine[] {
   return lines;
 }
 
-export function ToolCard({ item, globalExpand }: ToolCardProps) {
+export const ToolCard = memo(function ToolCard({ item, globalExpand }: ToolCardProps) {
   const [open, setOpen] = useState(false);
   const [showRawArgs, setShowRawArgs] = useState(false);
 
@@ -157,10 +157,11 @@ export function ToolCard({ item, globalExpand }: ToolCardProps) {
   }, [item.status, item.durationMs]);
 
   const Icon = getToolIcon(item.toolName);
+  const statusModifier = item.status === 'ok' ? '' : ` ${item.status}`;
 
   return (
     <details
-      className={`tool-card${item.status === 'error' ? ' error' : ''}${item.status === 'running' ? ' running' : ''}`}
+      className={`detail-card tool-card${statusModifier}`}
       open={open}
       onToggle={(e) => {
         setOpen((e.currentTarget as HTMLDetailsElement).open);
@@ -170,18 +171,12 @@ export function ToolCard({ item, globalExpand }: ToolCardProps) {
         <span className="tool-title">
           <ChevronRight size={14} className="chevron" />
           <Icon size={14} className="tool-icon" />
-          <span className="tool-summary-text">{summaryText}</span>
+          <span className="ellipsis">{summaryText}</span>
         </span>
         <span
           className={`tool-status ${item.status === 'ok' ? 'ok' : item.status === 'error' ? 'err' : 'running'}`}
         >
-          {item.status === 'running' && (
-            <span className="loading-dots" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
-          )}
+          {item.status === 'running' && <LoadingDots />}
           <span>{statusText}</span>
         </span>
       </summary>
@@ -201,7 +196,7 @@ export function ToolCard({ item, globalExpand }: ToolCardProps) {
         </div>
 
         {editDiff && !showRawArgs ? (
-          <div className="diff-view" role="region" aria-label="Edit diff">
+          <div className="code-panel" role="region" aria-label="Edit diff">
             {editDiff.map((line, i) => (
               <div key={i} className={`diff-line ${line.kind}`}>
                 <span className="diff-marker">
@@ -212,7 +207,7 @@ export function ToolCard({ item, globalExpand }: ToolCardProps) {
             ))}
           </div>
         ) : (
-          <pre className="tool-code">{prettyJSON(item.arguments)}</pre>
+          <pre className="code-panel tool-code">{prettyJSON(item.arguments)}</pre>
         )}
 
         <div className="tool-section-header">
@@ -220,7 +215,7 @@ export function ToolCard({ item, globalExpand }: ToolCardProps) {
             Output{item.status === 'running' && item.output ? ' (live)' : ''}
           </span>
         </div>
-        <pre className="tool-code">
+        <pre className="code-panel tool-code">
           {item.output
             ? item.output
             : item.status === 'running'
@@ -230,4 +225,4 @@ export function ToolCard({ item, globalExpand }: ToolCardProps) {
       </div>
     </details>
   );
-}
+});
