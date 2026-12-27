@@ -106,6 +106,10 @@ func lintTargets(targets []string) ([]Violation, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve working directory: %w", err)
 	}
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return nil, fmt.Errorf("resolve the symlinks of the working directory %q: %w", cwd, err)
+	}
 
 	modCache := make(map[string]modRootInfo)
 	goFiles, modFiles, err := collectTargets(targets, cwd, modCache)
@@ -178,6 +182,10 @@ func incompleteViolationError(violations []Violation) error {
 	return nil
 }
 
+func isGoFileName(name string) bool {
+	return strings.HasSuffix(name, ".go")
+}
+
 func collectTargets(targets []string, cwd string, modCache map[string]modRootInfo) (goFiles, modFiles []string, err error) {
 	seen := make(map[string]bool)
 	add := func(path string, strict bool) error {
@@ -188,7 +196,7 @@ func collectTargets(targets []string, cwd string, modCache map[string]modRootInf
 		switch {
 		case name == "go.mod":
 			modFiles = append(modFiles, path)
-		case strings.HasSuffix(name, ".go"):
+		case isGoFileName(name):
 			goFiles = append(goFiles, path)
 		case strict:
 			return fmt.Errorf("unsupported target file %q: expected .go file or go.mod", formatDisplayPath(cwd, path))
@@ -209,7 +217,10 @@ func collectTargets(targets []string, cwd string, modCache map[string]modRootInf
 		if err != nil {
 			return nil, nil, fmt.Errorf("resolve %q: %w", arg, err)
 		}
-		absTarget = filepath.Clean(absTarget)
+		absTarget, err = filepath.EvalSymlinks(filepath.Clean(absTarget))
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolve the symlinks of %q: %w", arg, err)
+		}
 
 		info, err := os.Stat(absTarget)
 		if err != nil {
@@ -223,11 +234,15 @@ func collectTargets(targets []string, cwd string, modCache map[string]modRootInf
 			continue
 		}
 
+		found := 0
 		walkErr := filepath.WalkDir(absTarget, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if !d.IsDir() {
+				if isGoFileName(d.Name()) || d.Name() == "go.mod" {
+					found++
+				}
 				return add(filepath.Clean(path), false)
 			}
 			if path == absTarget {
@@ -250,6 +265,9 @@ func collectTargets(targets []string, cwd string, modCache map[string]modRootInf
 		})
 		if walkErr != nil {
 			return nil, nil, fmt.Errorf("walk %q: %w", arg, walkErr)
+		}
+		if found == 0 {
+			return nil, nil, fmt.Errorf("directory target %q holds neither a Go file nor a go.mod, so there is nothing to lint; pass the module root, a directory with .go files, a go.mod, or a .go file", formatDisplayPath(cwd, absTarget))
 		}
 	}
 

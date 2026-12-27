@@ -2108,6 +2108,86 @@ func TestCLIRunOrderingSkippedDirsAndErrors(t *testing.T) {
 			t.Fatalf("expected only the sources under internal/ and tools/ to be linted, got code %d stdout=%q stderr=%q", code, out, stderr.String())
 		}
 	})
+
+	t.Run("a symlinked root target is linted like the directory it points at", func(t *testing.T) {
+		link := symlinkedFixture(t, symlinkedProbeSources)
+		for _, target := range []string{link, link + string(filepath.Separator), link + "/..."} {
+			var stdout, stderr bytes.Buffer
+			code := run([]string{target}, &stdout, &stderr)
+			if code != 1 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "/internal/runtime/zz_probe.go:3:1: [style/no-comments]") {
+				t.Errorf("target %q: a symlinked directory must be linted like its target, got code %d stdout=%q stderr=%q", target, code, stdout.String(), stderr.String())
+			}
+		}
+	})
+
+	t.Run("a symlinked working directory reports relative paths like the real one", func(t *testing.T) {
+		link := symlinkedFixture(t, symlinkedProbeSources)
+		t.Setenv("PWD", link)
+		t.Chdir(link)
+		var stdout, stderr bytes.Buffer
+		code := run([]string{".", "./..."}, &stdout, &stderr)
+		if code != 1 || stderr.Len() != 0 || !strings.HasPrefix(stdout.String(), "internal/runtime/zz_probe.go:3:1: [style/no-comments]") {
+			t.Fatalf("gorulint started through a symlinked working directory must report the violation under its relative path, got code %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("a symlinked file target is linted like the file it points at", func(t *testing.T) {
+		real := t.TempDir()
+		writeFixture(t, real, map[string]string{
+			"go.mod": "module goru\n\ngo 1.26\n",
+			"a.go":   "package main\n\n// probe comment\n\nfunc main() {}\n",
+		})
+		link := filepath.Join(t.TempDir(), "probe.go")
+		if err := os.Symlink(filepath.Join(real, "a.go"), link); err != nil {
+			t.Fatalf("symlink the fixture file: %v", err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := run([]string{link}, &stdout, &stderr)
+		if code != 1 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "/a.go:3:1: [style/no-comments]") {
+			t.Fatalf("a symlinked file target must be linted like its target, got code %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("a directory target with neither a Go file nor a go.mod exits 2 instead of passing silently", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, map[string]string{
+			"go.mod":         "module goru\n\ngo 1.26\n",
+			"web/index.html": "<!doctype html>\n",
+		})
+		for _, target := range []string{filepath.Join(root, "web"), filepath.Join(root, "web") + "/..."} {
+			var stdout, stderr bytes.Buffer
+			code := run([]string{target}, &stdout, &stderr)
+			if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "holds neither a Go file nor a go.mod, so there is nothing to lint") || !strings.Contains(stderr.String(), "pass the module root, a directory with .go files, a go.mod, or a .go file") {
+				t.Errorf("target %q: a directory without a Go file or go.mod must exit 2 with the reason and the fix, got code %d stdout=%q stderr=%q", target, code, stdout.String(), stderr.String())
+			}
+		}
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{root}, &stdout, &stderr); code != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Fatalf("a module root that holds only a go.mod is a valid target (the zero-external-deps check applies to it), got code %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		writeFixture(t, root, map[string]string{"web/embed.go": "package web\n\nconst X = 1\n"})
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{filepath.Join(root, "web")}, &stdout, &stderr); code != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Fatalf("the same directory must pass once it holds a Go file, got code %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+	})
+}
+
+var symlinkedProbeSources = map[string]string{
+	"go.mod":                       "module goru\n\ngo 1.26\n",
+	"internal/runtime/zz_probe.go": "package runtime\n\n// probe comment\n\nconst probe = 1\n",
+}
+
+func symlinkedFixture(t *testing.T, sources map[string]string) string {
+	t.Helper()
+	real := t.TempDir()
+	writeFixture(t, real, sources)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink the fixture root: %v", err)
+	}
+	return link
 }
 
 func TestSelfLint(t *testing.T) {
