@@ -5,14 +5,15 @@ const noCommentsName = 'goru/no-comments';
 const noRawColorsName = 'goru/no-raw-colors';
 
 const MAX_LINES = 400;
-const RAW_COLOR_FUNCTION_PATTERN = /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color)\(/i;
-const URL_PATTERN = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\)/gi;
-const STRING_PATTERN = /"[^"]*"|'[^']*'/g;
+const HEX_COLOR = /#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{4}|[\da-f]{3})\b/i;
+const DATA_URL = /url\(\s*(?:"data:[^"]*"|'data:[^']*'|data:[^)]*)\)/gi;
+const RAW_COLOR_FUNCTION_OPENING =
+  /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|device-cmyk)\s*(?:\/\*.*?\*\/)?\s*\(/i;
 
-const rawColorIn = (value) => {
-  const sanitized = value.replace(URL_PATTERN, 'url()').replace(STRING_PATTERN, '""');
-  return RAW_COLOR_FUNCTION_PATTERN.test(sanitized);
-};
+const dataUrlHasHex = (value) =>
+  value.match(DATA_URL)?.some((url) => HEX_COLOR.test(url.replaceAll('%23', '#')));
+
+const rawColorIn = (value) => RAW_COLOR_FUNCTION_OPENING.test(value) || Boolean(dataUrlHasHex(value));
 
 const TOKENS_FIX =
   'Declare the color once in web/src/styles/tokens.css and reference it here with var(--token) so light and dark themes stay consistent.';
@@ -30,7 +31,10 @@ const noRawColorsMessages = stylelint.utils.ruleMessages(noRawColorsName, {
   found: (prop) => `Raw color in "${prop}". ${TOKENS_FIX}`,
 });
 
-const countPhysicalLines = (css) => css.split('\n').length - (css.endsWith('\n') ? 1 : 0);
+const countPhysicalLines = (css) => {
+  const lines = css.replace(/\r\n?/g, '\n');
+  return lines.split('\n').length - (lines.endsWith('\n') ? 1 : 0);
+};
 
 const maxLines = () => (root, result) => {
   const lines = countPhysicalLines(root.source.input.css);
@@ -56,17 +60,19 @@ const noComments = () => (root, result) => {
 };
 
 const noRawColors = () => (root, result) => {
-  root.walkDecls((decl) => {
-    if (!rawColorIn(decl.value)) {
+  const check = (node, value, label) => {
+    if (!rawColorIn(value)) {
       return;
     }
     stylelint.utils.report({
       ruleName: noRawColorsName,
       result,
-      node: decl,
-      message: noRawColorsMessages.found(decl.prop),
+      node,
+      message: noRawColorsMessages.found(label),
     });
-  });
+  };
+  root.walkDecls((decl) => check(decl, decl.value, decl.prop));
+  root.walkAtRules((atRule) => check(atRule, atRule.params, `@${atRule.name}`));
 };
 
 export default {

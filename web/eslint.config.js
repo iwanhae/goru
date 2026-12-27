@@ -26,18 +26,25 @@ const FETCH_BAN = {
   names: ['fetch'],
   holders: ['window', 'globalThis', 'self', 'top', 'parent', 'frames'],
   message: FETCH_FIX,
+  frameMessage: `Reading 'fetch' off a frame (frames[0].fetch) bypasses the ban on calling it outside web/src/api/client.ts. ${FETCH_FIX}`,
 };
 const STORAGE_BAN = {
   names: ['localStorage', 'sessionStorage', 'location', 'history'],
   holders: ['window', 'globalThis', 'self', 'document', 'top', 'parent', 'frames'],
   message: STORAGE_FIX,
+  frameMessage: `Reading storage, location, or history off a frame (frames[0].localStorage) bypasses the ban on touching it outside web/src/state/storage.ts. ${STORAGE_FIX}`,
 };
+const frameMemberSyntax = (ban) =>
+  `MemberExpression[object.type='MemberExpression'][object.object.name='frames'][property.name=/^(${ban.names.join('|')})$/]`;
+const CONCURRENT_FUNCTIONS = 'startTransition|useTransition|useDeferredValue';
 const CONCURRENT_IMPORTS = ['startTransition', 'useTransition', 'useDeferredValue', 'Suspense'];
+const CONCURRENT_NAME = `/^(${CONCURRENT_FUNCTIONS}|Suspense)$/`;
 const CONCURRENT_SYNTAX = [
-  'CallExpression[callee.name=/^(startTransition|useTransition|useDeferredValue)$/]',
-  'CallExpression[callee.property.name=/^(startTransition|useTransition|useDeferredValue)$/]',
+  `CallExpression[callee.name=/^(${CONCURRENT_FUNCTIONS})$/]`,
+  `MemberExpression[property.name=${CONCURRENT_NAME}]`,
+  `ObjectPattern > Property[key.name=${CONCURRENT_NAME}]`,
   'JSXOpeningElement[name.name="Suspense"]',
-  'JSXOpeningElement[name.type="JSXMemberExpression"][name.property.name="Suspense"]',
+  'JSXOpeningElement[name.property.name="Suspense"]',
 ].join(', ');
 const CONCURRENT_FIX =
   'Concurrent React features are banned here: latest-value refs are assigned during render, so a render that React discards would leave them stale. Keep updates synchronous (no startTransition, useTransition, useDeferredValue, or Suspense) and see ARCHITECTURE.md.';
@@ -51,11 +58,17 @@ const REACT_ALIAS_FIX =
 const TIMELINE_UPDATER_SYNTAX = [
   "CallExpression[callee.name='setTimeline'] > :matches(ArrowFunctionExpression, FunctionExpression):first-child",
   "CallExpression[callee.property.name='setTimeline'] > :matches(ArrowFunctionExpression, FunctionExpression):first-child",
-  "VariableDeclarator[init.name='setTimeline']",
-  "AssignmentExpression[right.name='setTimeline']",
 ].join(', ');
 const TIMELINE_UPDATER_FIX =
-  'Timeline state is reduced in state/timeline.ts and applied as a whole value: compute the next state from timelineRef.current and call setTimeline(next) directly. Do not pass an updater function and do not alias the setter (const set = setTimeline), which would hide an updater function from this check.';
+  'Timeline state is reduced in state/timeline.ts and applied as a whole value: compute the next state from timelineRef.current and call setTimeline(next) directly instead of passing an updater function.';
+const TIMELINE_ALIAS_SYNTAX = [
+  "VariableDeclarator[init.name='setTimeline']",
+  "AssignmentExpression[right.name='setTimeline']",
+  "VariableDeclarator[init.callee.name='useState']:has(ArrayPattern > Identifier[name='timeline']) > ArrayPattern > Identifier:nth-child(2):not([name='setTimeline'])",
+  "ObjectExpression > Property[value.name='setTimeline']",
+].join(', ');
+const TIMELINE_ALIAS_FIX =
+  'Keep the timeline setter under the name setTimeline: an alias (const set = setTimeline, const [timeline, update] = useState(...), or { s: setTimeline }) would hide an updater function from this check. Compute the next state from timelineRef.current and call setTimeline(next) directly.';
 const NAMED_COLORS = new Set(
   (
     'aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown ' +
@@ -76,27 +89,33 @@ const NAMED_COLORS = new Set(
     'whitesmoke yellow yellowgreen'
   ).split(' '),
 );
-const URL_REFERENCE = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\)/gi;
+const URL_FRAGMENT_REFERENCE = /url\(\s*(['"]?)#[^)'"]*\1\s*\)/gi;
 const HEX_COLOR = /#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{4}|[\da-f]{3})\b/i;
-const COLOR_FUNCTION =
-  /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix|color-contrast|light-dark)\((?:[^()]*|\([^()]*\))*\)/i;
+const CSS_ESCAPE = /\\(?:[\da-f]{6}|[\da-f]{1,5}\s)/i;
+const COLOR_FUNCTION_OPENING =
+  /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix|color-contrast|light-dark|device-cmyk)\s*(?:\/\*.*?\*\/)?\s*\(/i;
 const COMPONENT_NAME = /^[A-Z]/;
-const MEMO_WRAPPER = 'memo';
 
 const rawColorIn = (value) => {
   const color = value.trim();
-  const body = color.replace(URL_REFERENCE, '');
-  return (
-    body.match(HEX_COLOR)?.[0] ??
-    body.match(COLOR_FUNCTION)?.[0] ??
-    (NAMED_COLORS.has(color.toLowerCase()) ? color : null)
-  );
+  const body = color.replace(URL_FRAGMENT_REFERENCE, '').replaceAll('%23', '#');
+  const hex = body.match(HEX_COLOR)?.[0];
+  if (hex) return hex;
+  if (CSS_ESCAPE.test(body) || COLOR_FUNCTION_OPENING.test(body)) return color;
+  return NAMED_COLORS.has(color.toLowerCase()) ? color : null;
 };
 
 const topLevelDeclarations = (sourceCode) =>
   sourceCode.ast.body.map((statement) =>
     statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement,
   );
+
+const RESTRICTED_SYNTAX = [
+  { selector: CONCURRENT_SYNTAX, message: CONCURRENT_FIX },
+  { selector: REACT_ALIAS_SYNTAX, message: REACT_ALIAS_FIX },
+  { selector: TIMELINE_UPDATER_SYNTAX, message: TIMELINE_UPDATER_FIX },
+  { selector: TIMELINE_ALIAS_SYNTAX, message: TIMELINE_ALIAS_FIX },
+];
 
 const restrictAccess = (...bans) => ({
   'no-restricted-globals': [
@@ -110,6 +129,11 @@ const restrictAccess = (...bans) => ({
         ban.names.map((property) => ({ object, property, message: ban.message })),
       ),
     ),
+  ],
+  'no-restricted-syntax': [
+    'error',
+    ...RESTRICTED_SYNTAX,
+    ...bans.map((ban) => ({ selector: frameMemberSyntax(ban), message: ban.frameMessage })),
   ],
 });
 
@@ -135,17 +159,19 @@ function locateSource(filename) {
 }
 
 function resolveImportLayer(relFile, source) {
-  const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(relFile), source));
+  const target = source.startsWith('/') ? source.slice(1) : path.posix.join(path.posix.dirname(relFile), source);
+  const resolved = path.posix.normalize(target);
   if (!resolved.startsWith('src/')) return 'a path outside src/';
   const segment = resolved.slice('src/'.length).split('/')[0];
   return LAYERS.includes(segment) ? segment : 'the App/root layer';
 }
 
-const isTestFile = (relFile) => /\.(test|spec)\.tsx?$/.test(relFile) || relFile.includes('__tests__/');
+const isTestFile = (relFile) => /\.test\.tsx?$/.test(relFile);
 
 function countPhysicalLines(text) {
-  if (text.length === 0) return 0;
-  return text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
+  const lines = text.replace(/\r\n?/g, '\n');
+  if (lines.length === 0) return 0;
+  return lines.split('\n').length - (lines.endsWith('\n') ? 1 : 0);
 }
 
 const colorContext = (node) => {
@@ -166,7 +192,7 @@ const isClass = (node) => node?.type === 'ClassDeclaration' || node?.type === 'C
 const memoizedFunction = (node) =>
   node?.type === 'CallExpression' &&
   node.callee.type === 'Identifier' &&
-  node.callee.name === MEMO_WRAPPER &&
+  node.callee.name === 'memo' &&
   isFunction(node.arguments[0])
     ? node.arguments[0]
     : null;
@@ -272,7 +298,7 @@ const goruPlugin = {
           const source = sourceNode.value;
           if (typeof source !== 'string') return;
           let target = null;
-          if (source.startsWith('.')) {
+          if (source.startsWith('.') || source.startsWith('/src/')) {
             target = resolveImportLayer(relFile, source);
           } else if (layer === 'state' && !source.startsWith('node:')) {
             target = 'an external package';
@@ -308,7 +334,7 @@ const goruPlugin = {
           ExportNamedDeclaration: (node) => node.source && check(node.source),
           ExportAllDeclaration: (node) => check(node.source),
           ImportExpression: (node) => checkDynamicSource(node, node.source),
-          "CallExpression[callee.object.type='MetaProperty'][callee.property.name='glob']": (node) =>
+          "CallExpression[callee.object.type='MetaProperty']:matches([callee.property.name=/^glob(Eager)?$/], [callee.property.value=/^glob(Eager)?$/])": (node) =>
             checkDynamicSource(node, node.arguments[0]),
         };
       },
@@ -322,17 +348,17 @@ const goruPlugin = {
           tooMany:
             "Component '{{name}}' takes {{count}} props (maximum {{max}}). Group related props into a domain object like ComposerProps in web/src/components/Composer.tsx ({ draft, model, context, tools }).",
           unresolvable:
-            "Component '{{name}}' declares props through a form that cannot be counted here (imported, generic, inherited, or utility type; React.FC; a class; or a wrapper other than a single memo(function ...)). Declare the component as a plain function or memo(function ...) whose props interface is declared directly in the component file so max-component-props can verify it stays at or below {{max}}.",
+            "Component '{{name}}' declares props through a form that cannot be counted here (imported, merged, generic, inherited, or utility type; React.FC; a class; or a wrapper other than a single memo(function ...)). Declare the component as a plain function or memo(function ...) whose props interface is declared directly in the component file so max-component-props can verify it stays at or below {{max}}.",
         },
       },
       create(context) {
         const { relFile } = locateSource(context.filename);
         if (!context.filename.endsWith('.tsx') && !relFile.startsWith('src/components/')) return {};
-        const interfaces = new Map(
-          topLevelDeclarations(context.sourceCode)
-            .filter((declaration) => declaration?.type === 'TSInterfaceDeclaration')
-            .map((declaration) => [declaration.id.name, declaration]),
-        );
+        const interfaces = new Map();
+        for (const statement of topLevelDeclarations(context.sourceCode)) {
+          if (statement?.type !== 'TSInterfaceDeclaration') continue;
+          interfaces.set(statement.id.name, interfaces.has(statement.id.name) ? null : statement);
+        }
         const declaredProps = (typeNode) => {
           if (typeNode.type === 'TSTypeLiteral') return typeNode.members.length;
           if (typeNode.type !== 'TSTypeReference' || typeNode.typeArguments) return null;
@@ -474,16 +500,11 @@ const SOURCE_RULES = {
   'goru/no-comments': 'error',
   'goru/max-file-lines': 'error',
   'goru/no-raw-colors': 'error',
-  'no-restricted-syntax': [
-    'error',
-    { selector: CONCURRENT_SYNTAX, message: CONCURRENT_FIX },
-    { selector: REACT_ALIAS_SYNTAX, message: REACT_ALIAS_FIX },
-    { selector: TIMELINE_UPDATER_SYNTAX, message: TIMELINE_UPDATER_FIX },
-  ],
   'no-restricted-imports': [
     'error',
     {
       paths: [{ name: 'react', importNames: CONCURRENT_IMPORTS, message: CONCURRENT_FIX, allowTypeImports: true }],
+      patterns: [{ regex: '^(?!react$)', importNames: CONCURRENT_IMPORTS, message: CONCURRENT_FIX, allowTypeImports: true }],
     },
   ],
   ...restrictAccess(FETCH_BAN, STORAGE_BAN),
@@ -500,7 +521,7 @@ const typescriptSources = (files, environment) => ({
 
 export default tseslint.config(
   { ignores: ['dist/**', 'node_modules/**'] },
-  typescriptSources(['src/**/*.{js,jsx,mjs,cjs,ts,tsx}'], globals.browser),
+  typescriptSources(['src/**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}'], globals.browser),
   { files: FETCH_OWNER_FILES, rules: restrictAccess(STORAGE_BAN) },
   { files: STORAGE_OWNER_FILES, rules: restrictAccess(FETCH_BAN) },
   {
@@ -515,5 +536,5 @@ export default tseslint.config(
     plugins: { goru: goruPlugin },
     rules: { 'goru/no-comments': 'error' },
   },
-  typescriptSources(['*.{ts,tsx}'], globals.node),
+  typescriptSources(['*.{ts,tsx,mts,cts}'], globals.node),
 );

@@ -3,8 +3,58 @@
 package e2e
 
 import (
+	"os"
+	"path"
+	"path/filepath"
 	"testing"
 )
+
+func TestTier2_WebLint_StylelintTokenOverrideCoversOnlyTokensCSS(t *testing.T) {
+	t.Parallel()
+	sheets, err := os.ReadDir(filepath.Join(findRepoRoot(t), "web", "src", "styles"))
+	if err != nil {
+		t.Fatalf("read web/src/styles: %v", err)
+	}
+	const rawForms = ".probe-box {\n  color: #fff;\n  border-color: white;\n  outline-color: rgb(0 0 0);\n}\n"
+	checked := 0
+	for _, sheet := range sheets {
+		name := sheet.Name()
+		if path.Ext(name) != ".css" || name == "tokens.css" {
+			continue
+		}
+		checked++
+		res := runStylelintStdin(t, "src/styles/"+name, rawForms)
+		assertStylelintHasRules(t, name, res, "color-no-hex", "color-named", "goru/no-raw-colors")
+	}
+	if checked == 0 {
+		t.Fatalf("expected at least one stylesheet other than tokens.css under web/src/styles")
+	}
+}
+
+func TestTier2_WebLint_StylelintIgnoresFragmentsRemoteUrlsAndColorlessDataUrls(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		css  string
+	}{
+		{
+			name: "fragment_reference_and_content_string",
+			css:  ".probe-box {\n  color: var(--fg);\n  mask: url(\"#fade\");\n  content: '#abc';\n}\n",
+		},
+		{
+			name: "remote_url_with_a_hex_looking_fragment",
+			css:  ".probe-box {\n  mask-image: url(\"https://example.com/icons.svg#fade\");\n  color: var(--fg);\n}\n",
+		},
+		{
+			name: "data_url_without_a_color",
+			css:  ".probe-box {\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cpath fill='currentColor'/%3E%3C/svg%3E\");\n  color: var(--fg);\n}\n",
+		},
+	}
+	for _, tc := range cases {
+		res := runStylelintStdin(t, "src/styles/chat.css", tc.css)
+		assertStylelintPasses(t, tc.name, res)
+	}
+}
 
 func TestTier2_WebLint_StylelintAllowsRelativeColorsInsideTokensCSS(t *testing.T) {
 	t.Parallel()

@@ -196,6 +196,21 @@ func buildTypedReactComponentWithNProps(n int) string {
 	)
 }
 
+func TestTier2_WebLint_LineCapsCountCarriageReturnSeparatedLines(t *testing.T) {
+	t.Parallel()
+	resTS401, parsedTS401 := runESLintStdin(t, "src/state/exact.ts", strings.ReplaceAll(generateTSLines(401), "\n", "\r"))
+	assertESLintHasRules(t, "ts_cr_separated_401", resTS401, parsedTS401, "goru/max-file-lines")
+
+	resTS400, parsedTS400 := runESLintStdin(t, "src/state/exact.ts", strings.ReplaceAll(generateTSLines(400), "\n", "\r"))
+	assertESLintPasses(t, "ts_cr_separated_400", resTS400, parsedTS400)
+
+	resCSS401 := runStylelintStdin(t, "src/styles/exact.css", strings.ReplaceAll(generateCSSLines(401), "\n", "\r"))
+	assertStylelintHasRules(t, "css_cr_separated_401", resCSS401, "goru/max-lines")
+
+	resCSS400 := runStylelintStdin(t, "src/styles/exact.css", strings.ReplaceAll(generateCSSLines(400), "\n", "\r"))
+	assertStylelintPasses(t, "css_cr_separated_400", resCSS400)
+}
+
 func TestTier2_WebLint_Component12PropsPasses13PropsFails(t *testing.T) {
 	t.Parallel()
 	res12, parsed12 := runESLintStdin(t, "src/components/Card.tsx", buildReactComponentWithNProps(12))

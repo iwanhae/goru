@@ -16,11 +16,12 @@ import (
 const (
 	fetchFixMessage    = "Add a function in web/src/api/client.ts and call that instead so every request shares error handling."
 	storageFixMessage  = "Add an accessor in web/src/state/storage.ts and call that instead so storage keys and URLs stay in one place."
-	uncountableProps   = "declares props through a form that cannot be counted here (imported, generic, inherited, or utility type; React.FC; a class; or a wrapper other than a single memo(function ...)). Declare the component as a plain function or memo(function ...) whose props interface is declared directly in the component file so max-component-props can verify it stays at or below 12."
+	uncountableProps   = "declares props through a form that cannot be counted here (imported, merged, generic, inherited, or utility type; React.FC; a class; or a wrapper other than a single memo(function ...)). Declare the component as a plain function or memo(function ...) whose props interface is declared directly in the component file so max-component-props can verify it stays at or below 12."
 	domainObjectFix    = "Group related props into a domain object like ComposerProps in web/src/components/Composer.tsx ({ draft, model, context, tools })."
 	concurrentBanFix   = "Concurrent React features are banned here: latest-value refs are assigned during render, so a render that React discards would leave them stale. Keep updates synchronous (no startTransition, useTransition, useDeferredValue, or Suspense) and see ARCHITECTURE.md."
 	reactAliasFix      = "Import 'react' only through named specifiers or a type-only namespace (import { useState } from 'react'; import type * as React from 'react') so the ban on startTransition, useTransition, useDeferredValue, and Suspense cannot be bypassed through aliases such as const { startTransition: st } = React."
-	timelineUpdaterFix = "Timeline state is reduced in state/timeline.ts and applied as a whole value: compute the next state from timelineRef.current and call setTimeline(next) directly. Do not pass an updater function and do not alias the setter (const set = setTimeline), which would hide an updater function from this check."
+	timelineUpdaterFix = "Timeline state is reduced in state/timeline.ts and applied as a whole value: compute the next state from timelineRef.current and call setTimeline(next) directly instead of passing an updater function."
+	timelineAliasFix   = "Keep the timeline setter under the name setTimeline: an alias (const set = setTimeline, const [timeline, update] = useState(...), or { s: setTimeline }) would hide an updater function from this check. Compute the next state from timelineRef.current and call setTimeline(next) directly."
 	rawColorFixMessage = "Use a class from web/src/styles backed by a var(--token) from web/src/styles/tokens.css so light and dark themes stay consistent."
 	layerGuide         = "state <- api/client.ts <- hooks <- App.tsx and state <- components <- App.tsx"
 	layerDownwardFix   = "Dependencies must point downward (" + layerGuide + ")"
@@ -28,6 +29,8 @@ const (
 	layerLiteralFix    = "Pass a single literal path so layer-boundaries can verify it (" + layerGuide + ")."
 	fileLinesFix       = "File has 401 lines (maximum 400). Split it by responsibility (as web/src/state/timeline.ts and web/src/state/restore.ts do) and keep each module focused."
 	effectDepsFix      = "in effect dependency arrays; inline the logic in the effect or read via a ref to prevent refetch/render cycles."
+	frameFetchFix      = "Reading 'fetch' off a frame (frames[0].fetch) bypasses the ban on calling it outside web/src/api/client.ts. " + fetchFixMessage
+	frameStorageFix    = "Reading storage, location, or history off a frame (frames[0].localStorage) bypasses the ban on touching it outside web/src/state/storage.ts. " + storageFixMessage
 )
 
 func assertESLintReports(t *testing.T, name string, res CmdResult, parsed []ESLintFileResult, ruleID, messagePart string) {
@@ -455,16 +458,6 @@ func TestTier1_WebLint_ESLintRejectsTimelineUpdaterFunctions(t *testing.T) {
 			name:   "member_callee_updater_in_tsx",
 			file:   "src/components/Probe.tsx",
 			source: "export function Probe({ hooks }: { hooks: { setTimeline: (update: (prev: number) => number) => void } }) {\n  hooks.setTimeline((prev) => prev + 1);\n  return null;\n}\n",
-		},
-		{
-			name:   "declarator_alias_of_the_setter",
-			file:   "src/hooks/probe.ts",
-			source: "export function useProbe(setTimeline: (next: number) => void) {\n  const set = setTimeline;\n  set((prev) => prev);\n  return null;\n}\n",
-		},
-		{
-			name:   "assignment_alias_of_the_setter",
-			file:   "src/hooks/probe.ts",
-			source: "export function useProbe(setTimeline: (next: number) => void, sink: { current: (next: number) => void }) {\n  let set: (next: number) => void;\n  set = setTimeline;\n  sink.current = setTimeline;\n  return null;\n}\n",
 		},
 	}
 	for _, tc := range cases {

@@ -60,7 +60,7 @@ func TestTier1_WebLint_StylelintRejectsRelativeColorsOutsideTokensCSS(t *testing
 	assertStylelintMessageContains(t, "relative_color_fix_hint", resRelativeFix, "goru/no-raw-colors", "Raw color in \"color\". "+stylelintTokensFix)
 }
 
-func TestTier1_WebLint_StylelintRejectsCommentsAndOversizeInTokensAndMarkdownCSS(t *testing.T) {
+func TestTier1_WebLint_StylelintRejectsCommentsOversizeAndHexInTokensAndMarkdownCSS(t *testing.T) {
 	t.Parallel()
 	resTokensComment := runStylelintStdin(t, "src/styles/tokens.css", "/* token note */\n:root {\n  --probe-fg: #fff;\n}\n")
 	assertStylelintMessageContains(t, "comment_in_tokens_css", resTokensComment, "goru/no-comments", "Comments are forbidden in CSS.")
@@ -73,6 +73,60 @@ func TestTier1_WebLint_StylelintRejectsCommentsAndOversizeInTokensAndMarkdownCSS
 
 	resMarkdownLines := runStylelintStdin(t, "src/styles/markdown.css", generateCSSLines(401))
 	assertStylelintMessageContains(t, "oversize_markdown_css", resMarkdownLines, "goru/max-lines", "File has 401 lines (maximum 400).")
+
+	resMarkdownHex := runStylelintStdin(t, "src/styles/markdown.css", ".probe-box {\n  color: #fff;\n}\n")
+	assertStylelintMessageContains(t, "hex_in_markdown_css", resMarkdownHex, "color-no-hex", "Hex colors are raw colors. "+stylelintTokensFix)
+}
+
+func TestTier1_WebLint_StylelintRejectsRawColorEvasions(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		file    string
+		css     string
+		message string
+	}{
+		{
+			name:    "device_cmyk",
+			file:    "src/styles/chat.css",
+			css:     ".probe-box {\n  color: device-cmyk(0 0 0 1);\n}\n",
+			message: `Raw color in "color". ` + stylelintTokensFix,
+		},
+		{
+			name:    "comment_between_the_name_and_the_parenthesis",
+			file:    "src/styles/chat.css",
+			css:     ".probe-box {\n  color: rgb/**/(0 0 0);\n}\n",
+			message: `Raw color in "color". ` + stylelintTokensFix,
+		},
+		{
+			name:    "color_function_inside_a_data_url",
+			file:    "src/styles/chat.css",
+			css:     ".probe-box {\n  background-image: url(\"data:image/svg+xml,<svg><rect width='4' height='4' fill='rgb(255,0,0)'/></svg>\");\n}\n",
+			message: `Raw color in "background-image". ` + stylelintTokensFix,
+		},
+		{
+			name:    "url_encoded_hex_inside_a_data_url",
+			file:    "src/styles/chat.css",
+			css:     ".probe-box {\n  background-image: url(\"data:image/svg+xml,%3Csvg%3E%3Cpath fill='%23fff'/%3E%3C/svg%3E\");\n}\n",
+			message: `Raw color in "background-image". ` + stylelintTokensFix,
+		},
+		{
+			name:    "stylesheet_inside_an_imported_data_url",
+			file:    "src/styles/index.css",
+			css:     "@import url(\"data:text/css,.probe-box{color:rgb(255,0,0)}\");\n\n.probe-box {\n  color: var(--fg);\n}\n",
+			message: `Raw color in "@import". ` + stylelintTokensFix,
+		},
+		{
+			name:    "color_inside_a_container_style_query",
+			file:    "src/styles/chat.css",
+			css:     "@container style(--probe-accent: rgb(0 0 0)) {\n  .probe-box {\n    color: var(--fg);\n  }\n}\n",
+			message: `Raw color in "@container". ` + stylelintTokensFix,
+		},
+	}
+	for _, tc := range cases {
+		res := runStylelintStdin(t, tc.file, tc.css)
+		assertStylelintMessageContains(t, tc.name, res, "goru/no-raw-colors", tc.message)
+	}
 }
 
 func TestTier1_WebLint_StylelintRejectsRawLiteralInsideColorMixAndLightDark(t *testing.T) {
@@ -130,8 +184,18 @@ func TestTier1_WebLint_StylelintCustomRuleMessagesStateTheFix(t *testing.T) {
 
 func TestTier1_WebLint_StylelintClassPatternRejectsNonKebabCaseClasses(t *testing.T) {
 	t.Parallel()
-	res := runStylelintStdin(t, "src/styles/chat.css", ".probeBox,\n.probe-box__title,\n._probe-box {\n  color: var(--fg);\n}\n")
-	assertStylelintMessageContains(t, "non_kebab_case_classes", res, "selector-class-pattern", "Expected class selector to be kebab-case (a trailing _suffix is reserved for highlight.js scopes). Rename the class in the TSX and the stylesheet together.")
+	cases := []struct {
+		name     string
+		selector string
+	}{
+		{name: "camel_case_class", selector: ".probeBox"},
+		{name: "block_element_modifier_class", selector: ".probe-box__title"},
+		{name: "leading_underscore_class", selector: "._probe-box"},
+	}
+	for _, tc := range cases {
+		res := runStylelintStdin(t, "src/styles/chat.css", tc.selector+" {\n  color: var(--fg);\n}\n")
+		assertStylelintMessageContains(t, tc.name, res, "selector-class-pattern", "Expected class selector to be kebab-case (a trailing _suffix is reserved for highlight.js scopes). Rename the class in the TSX and the stylesheet together.")
+	}
 }
 
 func TestTier1_WebLint_StylelintLintsRootStylesheets(t *testing.T) {

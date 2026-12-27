@@ -6,7 +6,7 @@
   "scripts": {
     "build": "npm run typecheck && vite build",
     "dev": "vite",
-    "lint": "eslint src \"*.{js,mjs,cjs,ts,tsx,jsx}\"",
+    "lint": "eslint src \"*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
     "lint:css": "stylelint \"**/*.css\"",
     "preview": "vite preview",
     "test": "node --test --test-reporter=tap \"src/**/*.test.ts\"",
