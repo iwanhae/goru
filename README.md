@@ -68,13 +68,13 @@ Open the URL Vite prints (by default `http://localhost:5173`); opening `http://l
 ### Quality Checks
 
 ```bash
-make lint                        # gofmt, go mod tidy, golangci-lint (incl. go vet), gorulint, tsc, eslint, stylelint
-make test                        # web unit tests (node --test) + go test -race ./...
-make dist-check                  # fail when internal/server/web/dist is stale or has untracked or ignored build output
+make lint                        # every formatter and linter, Go and web (AGENTS.md lists what each target runs)
+make test                        # the web unit tests and the Go tests with the race detector
+make dist-check                  # fail when the embedded bundle is stale, untracked, or the build wrote outside it
 go test -tags=e2e ./e2e/...      # end-to-end suite against the compiled binary
 ```
 
-`make lint` and `make test` cover every package (`./...`). `make lint` fails closed when `golangci-lint` or `gofmt` is not on `PATH` (it needs `golangci-lint` v2; install it with `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`), and `make dist-check` lists untracked or ignored output before failing. `make test` must run as an unprivileged user: root bypasses file permissions, so the tests that force a write failure through them skip with an explicit message, and the end-to-end suite skips its first-run default-address test when port 8080 is busy; in CI set `GORU_REQUIRE_PERMISSION_COVERAGE=1` to turn both kinds of skip into failures (any other value fails the tests that would skip). The end-to-end suite additionally needs `rg`, `gofmt`, `golangci-lint`, and `web/node_modules`. The web toolchain needs Node.js 22.18 or newer because unit tests and TypeScript stripping run directly on Node.
+`make lint` and `make test` cover every package (`./...`); `golangci-lint` skips `web/node_modules/` (`.golangci.yml`), where dependencies such as `flatted` ship Go files that `go list ./...` picks up once `web/node_modules` is a real directory. `make lint` needs `golangci-lint` v2 and `gofmt` on `PATH` (install the former with `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`). `make dist-check` lists stale, untracked, or stray build output before failing. Run `make lint` from the repository root (`make -C <repo-root> lint` elsewhere): started in a subdirectory it stops immediately, because there `./...` would cover only that subtree. `make test` must run as an unprivileged user: root bypasses file permissions, so the tests that force a write failure through them skip with an explicit message, and the end-to-end suite skips its first-run default-address test when port 8080 is busy; in CI set `GORU_REQUIRE_PERMISSION_COVERAGE=1` to turn both kinds of skip into failures (any other value fails `internal/runtime` and `e2e` before any test runs: their `TestMain` prints the reason and exits 2). The end-to-end suite additionally needs `rg`, `gofmt`, `golangci-lint`, and `web/node_modules`. The web toolchain needs Node.js 22.18 or newer because unit tests and TypeScript stripping run directly on Node.
 
 ## `$HOME/.goru` Directory Layout
 
@@ -181,19 +181,27 @@ On first run, `config.json` is generated with the following defaults:
 - `agent.max_steps` caps the steps per turn (`0` = unlimited). On the last allowed step tools are disabled and, with `max_steps` > 1, the model is asked to summarize, so the stream still ends with `done`.
 - `agent.compaction.reserve_tokens` is the headroom kept free: auto compaction runs before a step once the estimated context exceeds `context_window - reserve_tokens`. `agent.compaction.keep_recent_tokens` is the minimum tail kept verbatim, and `agent.compaction.enabled` (`true` by default) gates both automatic triggers: `false` disables the pre-step check and overflow recovery, while manual `/compact` still works and an oversized context then fails the turn with an `error` event.
 - `tools.bash.default_timeout_sec` / `max_timeout_sec` bound the `timeout` argument of the `bash` tool. A missing or `0` value receives the defaults shown above; a negative value in any `tools.bash` number is a config error, so goru refuses to start (or keeps the previous config on hot reload). `tools.bash.spill_retention_days` is how long large-output spill logs are kept.
-- `provider.header_timeout_sec` and `provider.chunk_idle_timeout_sec` (both default to 300 seconds) bound how long goru waits for the provider's response headers and for the next streaming chunk. Model discovery calls time out after 3 seconds and are retried on the next request.
+- `provider.header_timeout_sec` and `provider.chunk_idle_timeout_sec` (both default to 300 seconds) bound how long goru waits for the provider's response headers and for the next streaming chunk. Model discovery calls time out after 3 seconds and are retried on the next request. When a provider rejects a call, goru reads at most 10 MiB of the error body for a chat request and 1 MiB for a model listing, and the text it reports (the `error` event, `discovery_errors`, and the log) is cut to its first 512 bytes.
 - `agent.compaction.model` optionally overrides the model used for summarization (defaults to the active session model). An invalid value makes `config.json` invalid, so goru refuses to start (or keeps the previous config on hot reload) instead of silently falling back; a failed summarization call fails the turn with an `error` event instead of continuing with an oversized context.
 - `provider.base_url` must be a bare `http` or `https` URL without `user:password@`, query string, or fragment; such values are rejected with an explicit config error (the rationale is in `ARCHITECTURE.md`, "Security posture"). goru logs a warning when an `api_key` is sent over plain `http` to a non-loopback host.
 - Edits to `config.json` are hot-reloaded without restarting the server (only `server.addr` requires a restart). If parsing or validation fails, a warning is logged and the previous valid configuration is retained.
 
 ## HTTP / SSE Endpoints
 
-All endpoints are JSON. Request bodies are capped at 1 MiB (`413`), trailing data after the JSON value is rejected (`400`), and the `Content-Type` header is ignored. On every endpoint the request headers must arrive within 10 seconds (otherwise the connection is closed without a reply) and headers and body together within 30 seconds: a body that stalls past that deadline is answered then (`400`, or `413` above the cap, from the endpoints that parse it) and the connection is closed. Errors are `text/plain` with a human-readable reason. goru deliberately performs no HTTP-level security validation or header hardening; see `ARCHITECTURE.md` ("Security posture"). Existing static files are served by net/http's file server, and its `416` is the one reply that carries a security header, net/http's own `X-Content-Type-Options: nosniff`.
+All endpoints are JSON. Errors are `text/plain` with a human-readable reason.
+
+- Request bodies are capped at 1 MiB (`413`), trailing data after the JSON value is rejected (`400`), and the `Content-Type` header is ignored.
+- On every endpoint the request headers must arrive within 10 seconds (otherwise the connection is closed without a reply) and headers and body together within 30 seconds: a body that stalls past that deadline is answered then (`400`, or `413` above the cap, from the endpoints that parse it) and the connection is closed. An endpoint that never reads the body still handles the request at once, but net/http sends its response only once that body has been consumed or the same deadline has passed, and closes the connection in the latter case.
+- An idle keep-alive connection is closed after 2 minutes. On `SIGINT` or `SIGTERM` goru cancels every running turn and waits at most 5 seconds for in-flight requests to end before it closes their connections and exits with an error.
+- goru performs no HTTP-level security validation or header hardening (why: `ARCHITECTURE.md`, "Security posture"). In the table below every row marked net/http is written by net/http itself — the embedded file server and the request mux — and their `416` is the one reply that carries a security header, net/http's own `X-Content-Type-Options: nosniff`; requests net/http rejects before they reach a handler are not listed.
 
 | Status | Meaning |
 |---|---|
 | `201` / `204` | Session created / session deleted |
 | `206` / `412` / `416` | net/http's embedded file server on an existing static file: a satisfied `Range`, a failing `If-Match`, a malformed or unsatisfiable `Range` |
+| `301` | net/http redirecting to a canonical URL (empty body): `/index.html` to `./`, or an existing static file addressed with a trailing slash to the path without it |
+| `304` | net/http's file server on an existing static file requested with `If-None-Match: *`; embedded files have no ETag or modification time, so no other conditional request is honoured |
+| `307` | net/http's mux redirecting a non-canonical request path such as `/api//sessions` to its cleaned form, with an HTML body |
 | `400` | Invalid input: unknown model, blank or whitespace-only message, malformed JSON, `context_window` missing or negative, title over 200 runes, or nothing to compact |
 | `404` | Unknown session id, unknown API route, or an unsupported method on an API route |
 | `405` | A method other than `GET`/`HEAD` on a static path |
@@ -203,16 +211,16 @@ All endpoints are JSON. Request bodies are capped at 1 MiB (`413`), trailing dat
 | `500` | Server-side failure, including a transcript or config write that could not be persisted |
 
 - `GET /` — Embedded web UI (unknown paths fall back to the SPA shell; missing `/assets/*` files return `404`)
-- `GET /api/config` (`?refresh=1` or `?refresh=true` bypasses the discovery cache) — Data directory, working directory, active tools, and model list (including auto-discovery and `context_window`); `discovery_errors` lists providers whose `/models` call failed
+- `GET /api/config` (`?refresh=1` or `?refresh=true` bypasses the discovery cache) — Default model, data directory, working directory, active tools, `max_steps`, and model list (including auto-discovery and `context_window`); `discovery_errors` lists providers whose `/models` call failed
 - `PATCH /api/config/models` — Persist `context_window` for a model in `config.json` (`{"model": "...", "context_window": 64000}`; `0` resets to the default)
 - `GET /api/sessions` — List saved sessions (`updated_at` descending)
 - `POST /api/sessions` — Create a new session (optional `{"model": "..."}`); returns the session detail, including `context_window` and `context_window_default`
 - `GET /api/sessions/{id}` — Retrieve session metadata, message history, compaction checkpoints, and active `context_window`
 - `PATCH /api/sessions/{id}` — Update session `title` or `model`; either change advances `updated_at`, so the session moves to the top of the list
 - `DELETE /api/sessions/{id}` — Delete a session from disk, then drop it from the list and cancel its run; a failed deletion returns `500` and leaves the session listed and its running turn untouched
-- `POST /api/sessions/{id}/chat` — SSE (`text/event-stream`) chat streaming; a persistence failure before the stream opens is a plain `500`, and a later one ends the stream with a terminal `error` event
+- `POST /api/sessions/{id}/chat` — SSE (`text/event-stream`) chat streaming, with the headers and every event flushed to the client as they are produced; a persistence failure before the stream opens is a plain `500`, and a later one ends the stream with a terminal `error` event
 - `POST /api/sessions/{id}/compact` — Manually compact a session (optional `{"instructions": "..."}`); a manual compaction never splits a turn: once the transcript exceeds `keep_recent_tokens` the most recent turn is kept verbatim, a shorter session is summarized in full
-- `POST /api/sessions/{id}/cancel` — Cancel the running agent loop and child commands; `cancelled` is `false` when nothing was running. A cancelled turn ends with a terminal `error` event whose text contains `context canceled`; the web UI shows no error when the user stopped the turn in that same tab (Stop or Escape) and shows it when the cancellation came from elsewhere, such as another tab's `DELETE`
+- `POST /api/sessions/{id}/cancel` — Cancel the running agent loop and child commands; `cancelled` is `false` when nothing was running. A cancelled turn ends with a terminal `error` event whose text contains `context canceled`; the web UI shows no error when the user stopped the turn in that same tab (Stop or Escape) and shows it when the cancellation came from elsewhere, such as another tab's `DELETE`; if the Stop request itself fails, a failure that arrived while it was pending is shown after all
 
 ### SSE events
 

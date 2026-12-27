@@ -27,7 +27,7 @@ Prefer the `make` targets below over invoking `go` or `npm` commands directly.
 - `make build` — Build `web/` and compile `./goru`.
 - `make run` — Build `web/` and run `go run .`.
 - `make test` — Build `web/`, run the web unit tests (`node --test`), and run `go test -race ./...`.
-- `make lint` — Check formatting and module tidiness, then run `golangci-lint` (including `go vet`) over every package, `gorulint`, and the web typecheck, ESLint, and Stylelint; fails closed when `golangci-lint` or `gofmt` is missing.
-- `make dist-check` — Build `web/` and fail when the embedded bundle is stale or its output is untracked or ignored.
+- `make lint` — Check formatting and module tidiness, then run `golangci-lint` (including `go vet`) over every package, `gorulint`, and the web typecheck, ESLint, and Stylelint; run it from the repository root (`make -C <repo-root> lint` from elsewhere; a subdirectory is refused because `./...` would narrow the checks); fails closed when `golangci-lint` or `gofmt` is missing.
+- `make dist-check` — Build `web/` and fail when the embedded bundle is stale, its output is untracked or ignored, or the build wrote an untracked file elsewhere.
 - `make dev-web` — Start the Vite dev server with HMR.
 - `go test -tags=e2e ./e2e/...` — Run the opaque-box end-to-end suite against the compiled binary.
