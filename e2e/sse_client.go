@@ -50,55 +50,12 @@ type ModelConfigSpec struct {
 	ContextWindow int    `json:"context_window,omitempty"`
 }
 
-type BashToolConfigSpec struct {
-	DefaultTimeoutSec  int `json:"default_timeout_sec,omitempty"`
-	MaxTimeoutSec      int `json:"max_timeout_sec,omitempty"`
-	SpillRetentionDays int `json:"spill_retention_days,omitempty"`
-}
-
-type ToolsConfigSpec struct {
-	Bash BashToolConfigSpec `json:"bash"`
-}
-
 type ConfigSpec struct {
 	Version   int                           `json:"version"`
 	Server    ServerConfigSpec              `json:"server"`
 	Agent     AgentConfigSpec               `json:"agent"`
 	Providers map[string]ProviderConfigSpec `json:"providers"`
 	Models    map[string]ModelConfigSpec    `json:"models"`
-	Tools     *ToolsConfigSpec              `json:"tools,omitempty"`
-}
-
-type ModelOption struct {
-	ID                   string `json:"id"`
-	Name                 string `json:"name"`
-	Provider             string `json:"provider"`
-	Model                string `json:"model"`
-	ContextWindow        int    `json:"context_window"`
-	ContextWindowDefault bool   `json:"context_window_default"`
-	Discovered           bool   `json:"discovered"`
-}
-
-type DiscoveryErrorDTO struct {
-	Provider string `json:"provider"`
-	Error    string `json:"error"`
-}
-
-type ConfigResponse struct {
-	Model           string              `json:"model"`
-	DefaultModel    string              `json:"default_model"`
-	Workdir         string              `json:"workdir"`
-	HomeDir         string              `json:"home_dir"`
-	Tools           []string            `json:"tools"`
-	MaxSteps        int                 `json:"max_steps"`
-	Models          []ModelOption       `json:"models"`
-	DiscoveryErrors []DiscoveryErrorDTO `json:"discovery_errors"`
-}
-
-type ModelContextResponse struct {
-	Model                string `json:"model"`
-	ContextWindow        int    `json:"context_window"`
-	ContextWindowDefault bool   `json:"context_window_default"`
 }
 
 type UsageDTO struct {
@@ -136,15 +93,6 @@ type CompactionEntryResponse struct {
 	ReadFiles      []string `json:"read_files"`
 	ModifiedFiles  []string `json:"modified_files"`
 	TS             string   `json:"ts"`
-}
-
-type SessionSummaryResponse struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Workdir   string `json:"workdir"`
-	Model     string `json:"model"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
 }
 
 type SessionDetailResponse struct {
@@ -332,19 +280,6 @@ func collectEventText(events []AgentEventDTO, typ string) string {
 	return b.String()
 }
 
-func assertNoSecretLeak(t *testing.T, label string, body []byte, secrets ...string) {
-	t.Helper()
-	text := string(body)
-	if strings.Contains(text, `"api_key"`) {
-		t.Fatalf("%s leaked api_key JSON key: %s", label, text)
-	}
-	for _, s := range secrets {
-		if s != "" && strings.Contains(text, s) {
-			t.Fatalf("%s leaked sensitive value %q: %s", label, s, text)
-		}
-	}
-}
-
 func (ts *TestServer) DoRequest(t *testing.T, method, path string, body io.Reader, contentType string) (int, http.Header, []byte) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -383,19 +318,6 @@ func (ts *TestServer) DoJSON(t *testing.T, method, path string, payload any) (in
 	return ts.DoRequest(t, method, path, body, ct)
 }
 
-func (ts *TestServer) GetConfig(t *testing.T, query string) (ConfigResponse, []byte) {
-	t.Helper()
-	status, _, raw := ts.DoRequest(t, http.MethodGet, "/api/config"+query, nil, "")
-	if status != http.StatusOK {
-		t.Fatalf("GET /api/config%s status=%d body=%s", query, status, string(raw))
-	}
-	var cfg ConfigResponse
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		t.Fatalf("unmarshal /api/config: %v\nbody=%s", err, string(raw))
-	}
-	return cfg, raw
-}
-
 func (ts *TestServer) CreateSession(t *testing.T, model string) (SessionDetailResponse, []byte) {
 	t.Helper()
 	var payload any
@@ -413,19 +335,6 @@ func (ts *TestServer) CreateSession(t *testing.T, model string) (SessionDetailRe
 	return sess, raw
 }
 
-func (ts *TestServer) ListSessions(t *testing.T) ([]SessionSummaryResponse, []byte) {
-	t.Helper()
-	status, _, raw := ts.DoRequest(t, http.MethodGet, "/api/sessions", nil, "")
-	if status != http.StatusOK {
-		t.Fatalf("GET /api/sessions status=%d body=%s", status, string(raw))
-	}
-	var list []SessionSummaryResponse
-	if err := json.Unmarshal(raw, &list); err != nil {
-		t.Fatalf("unmarshal list sessions: %v\nbody=%s", err, string(raw))
-	}
-	return list, raw
-}
-
 func (ts *TestServer) GetSession(t *testing.T, id string) (SessionDetailResponse, []byte) {
 	t.Helper()
 	status, _, raw := ts.DoRequest(t, http.MethodGet, "/api/sessions/"+id, nil, "")
@@ -437,44 +346,6 @@ func (ts *TestServer) GetSession(t *testing.T, id string) (SessionDetailResponse
 		t.Fatalf("unmarshal get session: %v\nbody=%s", err, string(raw))
 	}
 	return sess, raw
-}
-
-func (ts *TestServer) PatchSession(t *testing.T, id string, patch map[string]any) (SessionSummaryResponse, []byte) {
-	t.Helper()
-	status, _, raw := ts.DoJSON(t, http.MethodPatch, "/api/sessions/"+id, patch)
-	if status != http.StatusOK {
-		t.Fatalf("PATCH /api/sessions/%s status=%d body=%s", id, status, string(raw))
-	}
-	var meta SessionSummaryResponse
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		t.Fatalf("unmarshal patch session: %v\nbody=%s", err, string(raw))
-	}
-	return meta, raw
-}
-
-func (ts *TestServer) DeleteSession(t *testing.T, id string) {
-	t.Helper()
-	status, _, raw := ts.DoRequest(t, http.MethodDelete, "/api/sessions/"+id, nil, "")
-	if status != http.StatusNoContent {
-		t.Fatalf("DELETE /api/sessions/%s status=%d body=%s", id, status, string(raw))
-	}
-}
-
-func (ts *TestServer) CompactSession(t *testing.T, id string, instructions string) (CompactionEntryResponse, []byte) {
-	t.Helper()
-	var payload any
-	if instructions != "" {
-		payload = map[string]string{"instructions": instructions}
-	}
-	status, _, raw := ts.DoJSON(t, http.MethodPost, "/api/sessions/"+id+"/compact", payload)
-	if status != http.StatusOK {
-		t.Fatalf("POST /api/sessions/%s/compact status=%d body=%s", id, status, string(raw))
-	}
-	var entry CompactionEntryResponse
-	if err := json.Unmarshal(raw, &entry); err != nil {
-		t.Fatalf("unmarshal compact response: %v\nbody=%s", err, string(raw))
-	}
-	return entry, raw
 }
 
 func (ts *TestServer) CancelSession(t *testing.T, id string) CancelResponse {

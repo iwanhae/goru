@@ -166,6 +166,12 @@ func TestChatRunsToolLoopStreamsEventsAndPersists(t *testing.T) {
 	if got, want := requestRoles(p.requests[1]), "system,user,assistant,tool"; got != want {
 		t.Fatalf("step 2 request roles: got %s want %s", got, want)
 	}
+
+	p.setQueue(textReply("second reply", llm.Usage{}))
+	h.chat(t, detail.ID, "second prompt")
+	if stored, err := h.rt.GetSession(detail.ID); err != nil || stored.Title != "write hi.txt" {
+		t.Fatalf("expected the first derived title to survive a second turn, got %+v err=%v", stored.Title, err)
+	}
 }
 
 func TestChatRejectsBlankMessageBeforeTouchingProvider(t *testing.T) {
@@ -303,6 +309,12 @@ func TestManualCompactSummarizesHistoryAndInjectsCheckpoint(t *testing.T) {
 
 	h.chat(t, detail.ID, "turn one")
 	h.chat(t, detail.ID, "turn two")
+	if got, want := requestRoles(p.requests[1]), "system,user,assistant,user"; got != want {
+		t.Fatalf("expected second-turn history order, got roles %s want %s", got, want)
+	}
+	if p.requests[1].Messages[1].Content != "turn one" || p.requests[1].Messages[2].Content != "reply" || p.requests[1].Messages[3].Content != "turn two" {
+		t.Fatalf("unexpected second-turn history contents: %s", messageContents(p.requests[1]))
+	}
 
 	entry, err := h.rt.CompactSession(context.Background(), detail.ID, "focus on goal")
 	if err != nil {
@@ -344,6 +356,17 @@ func TestManualCompactSummarizesHistoryAndInjectsCheckpoint(t *testing.T) {
 	}
 	if strings.Contains(messageContents(req), "turn one") || strings.Contains(messageContents(req), "turn two") {
 		t.Fatalf("raw compacted history must not be resent: %s", messageContents(req))
+	}
+
+	p.setQueue(textReply("reply", llm.Usage{}))
+	restarted := h.restart(t)
+	restarted.chat(t, detail.ID, "turn four")
+	req = p.lastRequest()
+	if got, want := requestRoles(req), "system,user,user,assistant,user"; got != want {
+		t.Fatalf("expected the persisted checkpoint after restart, got roles %s want %s", got, want)
+	}
+	if !strings.Contains(req.Messages[1].Content, "SUMMARY") {
+		t.Fatalf("expected the checkpoint summary injected after restart: %s", messageContents(req))
 	}
 }
 
@@ -523,6 +546,48 @@ func TestChatReturnsTheCallersCancellationWhenModelResolutionFailsAfterIt(t *tes
 	}
 }
 
+func TestSecondManualCompactionMergesPreviousSummary(t *testing.T) {
+	cfg := testConfig()
+	cfg.Agent.Compaction.KeepRecentTokens = 20
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	compactCalls := 0
+	var secondPrompt string
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if isCompactionRequest(req) {
+			compactCalls++
+			if compactCalls == 1 {
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "ITER_SUMMARY_ONE"}}, nil
+			}
+			if len(req.Messages) > 1 {
+				secondPrompt = req.Messages[1].Content
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "ITER_SUMMARY_TWO"}}, nil
+		}
+		return respond(ctx, textReply("reply "+strings.Repeat("r", 150), llm.Usage{}), onDelta)
+	})
+	detail := h.createSession(t, "local")
+	h.chat(t, detail.ID, "turn 1 "+strings.Repeat("a", 150))
+	h.chat(t, detail.ID, "turn 2 "+strings.Repeat("b", 150))
+	first, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+	if err != nil || !strings.Contains(first.Summary, "ITER_SUMMARY_ONE") {
+		t.Fatalf("unexpected first compaction: %+v err=%v", first, err)
+	}
+	h.chat(t, detail.ID, "turn 3 "+strings.Repeat("c", 150))
+	h.chat(t, detail.ID, "turn 4 "+strings.Repeat("d", 150))
+	second, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+	if err != nil || !strings.Contains(second.Summary, "ITER_SUMMARY_TWO") {
+		t.Fatalf("unexpected second compaction: %+v err=%v", second, err)
+	}
+	if !strings.Contains(secondPrompt, "<previous-summary>") || !strings.Contains(secondPrompt, "ITER_SUMMARY_ONE") {
+		t.Fatalf("expected the previous summary in the iterative compaction prompt, got:\n%s", secondPrompt)
+	}
+	stored, err := h.rt.GetSession(detail.ID)
+	if err != nil || len(stored.Compactions) != 2 {
+		t.Fatalf("expected two persisted compactions, got %+v err=%v", stored.Compactions, err)
+	}
+}
+
 func TestCompactionUsesDedicatedModelAndNeverFallsBack(t *testing.T) {
 	cfg := testConfig()
 	cfg.Providers["cmp"] = store.ProviderConfig{Type: "openai", BaseURL: "http://cmp/v1"}
@@ -657,5 +722,227 @@ func TestUsageEventCarriesSessionContextWindow(t *testing.T) {
 	}
 	if usage == nil || usage.ContextWindow != 64000 || usage.ContextWindowDefault || usage.ContextTokens != 9 {
 		t.Fatalf("unexpected usage event: %+v", usage)
+	}
+}
+
+func TestPatchedContextWindowTriggersAutoCompactionForExistingSession(t *testing.T) {
+	cfg := testConfig()
+	cfg.Agent.Compaction.ReserveTokens = 200
+	cfg.Agent.Compaction.KeepRecentTokens = 50
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	h.providers["p"].setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if isCompactionRequest(req) {
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "PATCHED_WINDOW_SUMMARY"}}, nil
+		}
+		return respond(ctx, textReply("reply "+strings.Repeat("r", 300), llm.Usage{PromptTokens: 500, CompletionTokens: 350, TotalTokens: 850}), onDelta)
+	})
+	detail := h.createSession(t, "local")
+
+	first := h.chat(t, detail.ID, "turn 1 "+strings.Repeat("u", 300))
+	if hasEventType(first, agent.EventCompactionStart) {
+		t.Fatalf("first turn must not compact: %v", eventTypes(first))
+	}
+	if _, err := h.rt.UpdateModelContextWindow("local", 1000); err != nil {
+		t.Fatalf("update context window: %v", err)
+	}
+
+	second := h.chat(t, detail.ID, "turn 2 "+strings.Repeat("v", 300))
+	found := false
+	for _, ev := range second {
+		if ev.Type == agent.EventCompactionEnd && ev.Trigger == "auto" && ev.Compaction != nil && ev.Compaction.Summary == "PATCHED_WINDOW_SUMMARY" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected the patched context window to trigger auto compaction, got %v", eventTypes(second))
+	}
+}
+
+func TestCompactionDedicatedModelFailureFailsWithoutFallback(t *testing.T) {
+	cfg := testConfig()
+	cfg.Providers["cmp"] = store.ProviderConfig{Type: "openai", BaseURL: "http://cmp/v1"}
+	cfg.Models["small"] = store.ModelConfig{Provider: "cmp", Model: "s1"}
+	cfg.Agent.Compaction.Model = "small"
+	cfg.Agent.Compaction.KeepRecentTokens = 20
+
+	chat := &scriptedProvider{}
+	chat.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if isCompactionRequest(req) {
+			return llm.ChatResponse{}, errors.New("chat provider must not handle compaction")
+		}
+		return respond(ctx, textReply("chat reply "+strings.Repeat("c", 120), llm.Usage{}), onDelta)
+	})
+	compactor := &scriptedProvider{}
+	compactor.setHandler(func(context.Context, int, llm.ChatRequest, func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		return llm.ChatResponse{}, errors.New("dedicated compactor unavailable")
+	})
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": chat, "cmp": compactor})
+	detail := h.createSession(t, "local")
+	h.chat(t, detail.ID, "turn 1 "+strings.Repeat("a", 150))
+	h.chat(t, detail.ID, "turn 2 "+strings.Repeat("b", 150))
+
+	if _, err := h.rt.CompactSession(context.Background(), detail.ID, ""); err == nil || !strings.Contains(err.Error(), "dedicated compactor unavailable") {
+		t.Fatalf("expected the dedicated compactor failure to surface, got %v", err)
+	}
+	if len(compactor.requests) == 0 {
+		t.Fatal("expected the compaction attempt on the dedicated provider")
+	}
+	for _, req := range chat.requests {
+		if isCompactionRequest(req) {
+			t.Fatal("compaction silently fell back to the chat provider")
+		}
+	}
+}
+
+func TestManualCompactUsesPatchedSessionModel(t *testing.T) {
+	cfg := testConfig()
+	cfg.Agent.Compaction.KeepRecentTokens = 20
+	p := &scriptedProvider{}
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if isCompactionRequest(req) {
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "COMPACTED_BY_" + req.Model}}, nil
+		}
+		return respond(ctx, textReply("reply "+strings.Repeat("r", 120), llm.Usage{}), onDelta)
+	})
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": p})
+	detail := h.createSession(t, "local")
+	h.chat(t, detail.ID, "turn 1 "+strings.Repeat("x", 150))
+	h.chat(t, detail.ID, "turn 2 "+strings.Repeat("y", 150))
+
+	model := "alt"
+	if _, err := h.rt.PatchSession(context.Background(), detail.ID, PatchSessionInput{Model: &model}); err != nil {
+		t.Fatalf("patch session model: %v", err)
+	}
+	entry, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+	if err != nil || !strings.Contains(entry.Summary, "COMPACTED_BY_m2") {
+		t.Fatalf("expected compaction via the patched session model alt/m2, got %+v err=%v", entry, err)
+	}
+	if last := p.lastRequest(); !isCompactionRequest(last) || last.Model != "m2" {
+		t.Fatalf("expected the compaction request routed to model m2, got %+v", last)
+	}
+}
+
+func TestAutoCompactionUsesDedicatedCompactionModel(t *testing.T) {
+	cfg := testConfig()
+	cfg.Providers["cmp"] = store.ProviderConfig{Type: "openai", BaseURL: "http://cmp/v1"}
+	cfg.Models["local"] = store.ModelConfig{Provider: "p", Model: "m1", ContextWindow: 1000}
+	cfg.Models["small"] = store.ModelConfig{Provider: "cmp", Model: "s1"}
+	cfg.Agent.Compaction = store.CompactionConfig{Model: "small", ReserveTokens: 200, KeepRecentTokens: 50}
+
+	chat := &scriptedProvider{}
+	chat.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if isCompactionRequest(req) {
+			return llm.ChatResponse{}, errors.New("chat provider must not handle compaction")
+		}
+		return respond(ctx, textReply("reply "+strings.Repeat("r", 300), llm.Usage{PromptTokens: 500, CompletionTokens: 350, TotalTokens: 850}), onDelta)
+	})
+	compactor := &scriptedProvider{}
+	compactor.setHandler(func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if !isCompactionRequest(req) {
+			return llm.ChatResponse{}, errors.New("compactor must only receive compaction requests")
+		}
+		return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "DEDICATED_AUTO_SUMMARY"}}, nil
+	})
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": chat, "cmp": compactor})
+	detail := h.createSession(t, "local")
+	h.chat(t, detail.ID, "turn 1 "+strings.Repeat("u", 300))
+
+	events := h.chat(t, detail.ID, "turn 2 "+strings.Repeat("v", 300))
+	found := false
+	for _, ev := range events {
+		if ev.Type == agent.EventCompactionEnd && ev.Trigger == "auto" && ev.Compaction != nil && ev.Compaction.Summary == "DEDICATED_AUTO_SUMMARY" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected auto compaction from the dedicated model, got %v", eventTypes(events))
+	}
+	if len(compactor.requests) != 1 || compactor.requests[0].Model != "s1" {
+		t.Fatalf("expected one compaction request on model s1, got %+v", compactor.requests)
+	}
+	for _, req := range chat.requests {
+		if isCompactionRequest(req) {
+			t.Fatal("auto compaction silently fell back to the chat provider")
+		}
+	}
+}
+
+func TestConcurrentChatAndCompactionStayIsolatedPerSession(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	started := make(chan struct{})
+	gate := newReleaseGate(t)
+	var startOnce sync.Once
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if isCompactionRequest(req) {
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "B_SUMMARY"}}, nil
+		}
+		last := req.Messages[len(req.Messages)-1]
+		if last.Role == llm.RoleUser && last.Content == "hold-A" {
+			startOnce.Do(func() { close(started) })
+			gate.wait()
+			return respond(ctx, textReply("done-A", llm.Usage{}), onDelta)
+		}
+		return respond(ctx, textReply("reply-B "+strings.Repeat("b", 150), llm.Usage{}), onDelta)
+	})
+	detailA := h.createSession(t, "local")
+	detailB := h.createSession(t, "local")
+	h.chat(t, detailB.ID, "turn 1 B")
+	h.chat(t, detailB.ID, "turn 2 B")
+
+	held := startChat(h, detailA.ID, "hold-A")
+	awaitSignal(t, started)
+	entry, err := h.rt.CompactSession(context.Background(), detailB.ID, "")
+	if err != nil || entry.Summary != "B_SUMMARY" {
+		t.Fatalf("expected session B compaction while A runs, got %+v err=%v", entry, err)
+	}
+	gate.release()
+	first := await(t, "the held session A chat", held)
+	if first.err != nil || !hasEventType(first.events, agent.EventDone) {
+		t.Fatalf("session A failed during concurrent compaction on B: err=%v events=%v", first.err, eventTypes(first.events))
+	}
+	storedA, err := h.rt.GetSession(detailA.ID)
+	if err != nil {
+		t.Fatalf("get session A: %v", err)
+	}
+	storedB, err := h.rt.GetSession(detailB.ID)
+	if err != nil {
+		t.Fatalf("get session B: %v", err)
+	}
+	if len(storedA.Compactions) != 0 || len(storedB.Compactions) != 1 {
+		t.Fatalf("unexpected cross-session compactions: A=%d B=%d", len(storedA.Compactions), len(storedB.Compactions))
+	}
+}
+
+func TestManualCompactionWorksWhileAutoCompactionIsDisabled(t *testing.T) {
+	disabled := false
+	cfg := testConfig()
+	cfg.Models["local"] = store.ModelConfig{Provider: "p", Model: "m1", ContextWindow: 1000}
+	cfg.Agent.Compaction = store.CompactionConfig{Enabled: &disabled, ReserveTokens: 200, KeepRecentTokens: 50}
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	h.providers["p"].setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if isCompactionRequest(req) {
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "MANUAL_WHILE_DISABLED"}}, nil
+		}
+		return respond(ctx, textReply("reply "+strings.Repeat("r", 300), llm.Usage{PromptTokens: 500, CompletionTokens: 350, TotalTokens: 850}), onDelta)
+	})
+	detail := h.createSession(t, "local")
+	h.chat(t, detail.ID, "turn 1 "+strings.Repeat("u", 300))
+	second := h.chat(t, detail.ID, "turn 2 "+strings.Repeat("v", 300))
+	if hasEventType(second, agent.EventCompactionStart) {
+		t.Fatalf("auto compaction must stay disabled, got %v", eventTypes(second))
+	}
+
+	entry, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+	if err != nil || entry.Trigger != "manual" || entry.Summary != "MANUAL_WHILE_DISABLED" {
+		t.Fatalf("manual compaction must keep working while disabled, got %+v err=%v", entry, err)
+	}
+	third := h.chat(t, detail.ID, "turn 3 "+strings.Repeat("w", 300))
+	if hasEventType(third, agent.EventCompactionStart) {
+		t.Fatalf("auto compaction must remain disabled after manual compaction, got %v", eventTypes(third))
+	}
+	stored, err := h.rt.GetSession(detail.ID)
+	if err != nil || len(stored.Compactions) != 1 || stored.Compactions[0].Trigger != "manual" {
+		t.Fatalf("expected only the manual compaction persisted, got %+v err=%v", stored.Compactions, err)
 	}
 }

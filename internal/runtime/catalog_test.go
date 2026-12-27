@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -42,9 +43,9 @@ func captureLog(t *testing.T) *logCapture {
 }
 
 func TestDiscoveryFailureLogOmitsTheBaseURLPath(t *testing.T) {
-	const token = "sk-live-0123456789"
+	const pathMarker = "path-marker-0123456789"
 	cfg := testConfig()
-	cfg.Providers["p"] = store.ProviderConfig{Type: "openai", BaseURL: "https://api.example.com/" + token + "/v1", AutoDiscover: true}
+	cfg.Providers["p"] = store.ProviderConfig{Type: "openai", BaseURL: "https://api.example.com/" + pathMarker + "/v1", AutoDiscover: true}
 	p := &scriptedProvider{listErr: errors.New("upstream 503")}
 	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": p})
 	logs := captureLog(t)
@@ -53,7 +54,7 @@ func TestDiscoveryFailureLogOmitsTheBaseURLPath(t *testing.T) {
 		t.Fatalf("expected the discovery failure to be reported: %+v", snapshot.DiscoveryErrors)
 	}
 	out := logs.String()
-	if strings.Contains(out, token) {
+	if strings.Contains(out, pathMarker) {
 		t.Fatalf("the base URL path reached the log: %q", out)
 	}
 	if !strings.Contains(out, `provider "p" (https://api.example.com): upstream 503`) {
@@ -62,8 +63,8 @@ func TestDiscoveryFailureLogOmitsTheBaseURLPath(t *testing.T) {
 }
 
 func TestDiscoveryFailureSanitizesURLInLogAndDTO(t *testing.T) {
-	const token = "sk-live-path-secret-0123456789"
-	const baseURL = "https://api.example.com/" + token + "/v1"
+	const pathMarker = "path-marker-0123456789"
+	const baseURL = "https://api.example.com/" + pathMarker + "/v1"
 	cfg := testConfig()
 	cfg.Providers["p"] = store.ProviderConfig{Type: "openai", BaseURL: baseURL, AutoDiscover: true}
 	urlErr := &url.Error{Op: "Get", URL: baseURL + "/models", Err: errors.New("dial tcp: connection refused")}
@@ -76,14 +77,14 @@ func TestDiscoveryFailureSanitizesURLInLogAndDTO(t *testing.T) {
 		t.Fatalf("expected the discovery failure to be reported: %+v", snapshot.DiscoveryErrors)
 	}
 	dtoError := snapshot.DiscoveryErrors[0].Error
-	if strings.Contains(dtoError, token) {
+	if strings.Contains(dtoError, pathMarker) {
 		t.Fatalf("the base URL path reached discovery_errors: %q", dtoError)
 	}
 	if !strings.Contains(dtoError, "https://api.example.com") || !strings.Contains(dtoError, "dial tcp: connection refused") {
 		t.Fatalf("expected the sanitized DTO error to keep the origin and cause: %q", dtoError)
 	}
 	out := logs.String()
-	if strings.Contains(out, token) {
+	if strings.Contains(out, pathMarker) {
 		t.Fatalf("the base URL path reached the log: %q", out)
 	}
 	if !strings.Contains(out, `provider "p" (https://api.example.com):`) {
@@ -125,6 +126,20 @@ func TestWarnInsecureProviderLogsOnlyTheEndpointOrigin(t *testing.T) {
 	warnInsecureProvider("nokey", "http://10.0.0.5/v1", "")
 	if after := logs.String(); strings.Contains(after, "quiet") || strings.Contains(after, "nokey") {
 		t.Fatalf("no warning expected for https, loopback, or keyless providers: %q", after)
+	}
+}
+
+func TestConfigSnapshotDoesNotExposeProviderSecrets(t *testing.T) {
+	const snapshotValue = "snapshot-marker-123"
+	cfg := testConfig()
+	cfg.Providers["p"] = store.ProviderConfig{Type: "openai", BaseURL: "http://p/v1", APIKey: snapshotValue}
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	raw, err := json.Marshal(h.mustConfig(t, false))
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	if strings.Contains(string(raw), snapshotValue) || strings.Contains(fmt.Sprintf("%+v", h.mustConfig(t, false)), snapshotValue) {
+		t.Fatalf("config snapshot exposed the provider API key: %s", raw)
 	}
 }
 

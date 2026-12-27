@@ -300,18 +300,26 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("overflow recovery retries once", func(t *testing.T) {
+	t.Run("overflow recovery retries once on the dedicated compaction model", func(t *testing.T) {
 		chatAttempts := 0
-		p := &mockProvider{
+		chat := &mockProvider{
 			fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
 				if req.Messages[0].Content == summarizationSystemPrompt {
-					return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "## Goal\nRecovered summary"}}, nil
+					t.Fatal("the chat provider must never handle compaction")
 				}
 				chatAttempts++
 				if chatAttempts == 1 {
 					return llm.ChatResponse{}, errors.New("openai provider: HTTP 400: context_length_exceeded")
 				}
 				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "recovered"}}, nil
+			},
+		}
+		compactor := &mockProvider{
+			fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+				if req.Messages[0].Content != summarizationSystemPrompt {
+					t.Fatal("the dedicated compactor must only receive compaction requests")
+				}
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "## Goal\nRecovered summary"}}, nil
 			},
 		}
 
@@ -324,14 +332,14 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 		var trigger string
 		steps := &stepRecorder{}
 		err := ag.Run(context.Background(), RunRequest{
-			Provider:       p,
+			Provider:       chat,
 			Model:          "m",
 			History:        history,
 			OnStepMessages: steps.onStep,
 			Compaction: &CompactionRunConfig{
 				Enabled:          true,
-				Provider:         p,
-				Model:            "m",
+				Provider:         compactor,
+				Model:            "compact-m",
 				ReserveTokens:    100,
 				KeepRecentTokens: 1000,
 			},
@@ -343,8 +351,8 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected overflow recovery to succeed, got: %v", err)
 		}
-		if chatAttempts != 2 || trigger != "overflow" {
-			t.Fatalf("expected 2 chat attempts and trigger=overflow, got attempts=%d trigger=%q", chatAttempts, trigger)
+		if chatAttempts != 2 || compactor.calls != 1 || trigger != "overflow" {
+			t.Fatalf("expected 2 chat attempts, 1 compaction call and trigger=overflow, got attempts=%d compactions=%d trigger=%q", chatAttempts, compactor.calls, trigger)
 		}
 		if last := steps.last(); last.Message.Role != llm.RoleAssistant || last.Message.Content != "recovered" {
 			t.Fatalf("unexpected final message: %+v", steps.records)

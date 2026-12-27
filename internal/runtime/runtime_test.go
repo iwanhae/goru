@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -453,8 +454,9 @@ func TestCreateSessionResolvesDefaultAndExplicitModel(t *testing.T) {
 
 	implicit := h.createSession(t, "")
 	explicit := h.createSession(t, "alt")
-	if implicit.ID == "" || explicit.ID == "" || implicit.ID == explicit.ID {
-		t.Fatalf("expected distinct session ids, got %q and %q", implicit.ID, explicit.ID)
+	hexID := regexp.MustCompile(`^[0-9a-f]{16}$`)
+	if !hexID.MatchString(implicit.ID) || !hexID.MatchString(explicit.ID) || implicit.ID == explicit.ID {
+		t.Fatalf("expected distinct 16-char lowercase hex session ids, got %q and %q", implicit.ID, explicit.ID)
 	}
 	if implicit.Model != "local" || explicit.Model != "alt" {
 		t.Fatalf("unexpected models: implicit=%q explicit=%q", implicit.Model, explicit.Model)

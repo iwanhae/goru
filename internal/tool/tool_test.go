@@ -80,6 +80,18 @@ func TestReadTool(t *testing.T) {
 	if !miss.IsError {
 		t.Fatalf("expected error for missing file")
 	}
+	empty := rt.Execute(context.Background(), json.RawMessage(`{"path":"   "}`))
+	if !empty.IsError || !strings.Contains(empty.Output, "path is required") {
+		t.Fatalf("expected error for blank path, got %+v", empty)
+	}
+}
+
+func TestRegistryUnknownToolReturnsError(t *testing.T) {
+	reg := NewRegistry(NewReadTool(t.TempDir()))
+	res := reg.Execute(context.Background(), "nonexistent_tool", json.RawMessage(`{"x":1}`))
+	if !res.IsError || !strings.Contains(res.Output, `unknown tool: "nonexistent_tool"`) {
+		t.Fatalf("expected an unknown-tool error result, got %+v", res)
+	}
 }
 
 func TestWriteAndEditTools(t *testing.T) {
@@ -100,6 +112,10 @@ func TestWriteAndEditTools(t *testing.T) {
 	res = et.Execute(context.Background(), json.RawMessage(`{"path":"nested/dir/hello.txt","old_text":"nope","new_text":"baz"}`))
 	if !res.IsError {
 		t.Fatalf("expected not found error")
+	}
+	unchanged, err := os.ReadFile(filepath.Join(dir, "nested/dir/hello.txt"))
+	if err != nil || string(unchanged) != "foo bar foo" {
+		t.Fatalf("failed edit modified the file: got %q err=%v", string(unchanged), err)
 	}
 
 	res = et.Execute(context.Background(), json.RawMessage(`{"path":"nested/dir/hello.txt","old_text":"foo","new_text":"baz","replace_all":true}`))

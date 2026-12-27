@@ -19,6 +19,8 @@ Guidelines and principles for working in this repository. For project overview, 
 5. **Test Admission**
    Every test owns one realistic failure scenario: before adding a test, name the observable bug it prevents, confirm no existing test, type, or lint already catches it, and assert the contract rather than the implementation. Extend an existing test over creating a new file; fix a bug with the smallest focused regression test at the cheapest layer; use unit tests over e2e duplicates; and delete or merge tests that only mirror branches, pin internal details, or chase coverage or mutation scores. If none of those answers names a real failure, do not add the test.
 
+   Keep e2e minimal: e2e verifies only what unit tests, lint, and types cannot observe (the real binary, process signals and child cleanup, filesystem permissions, CLI/Makefile exit behavior, and embedded-asset serving). Every other behavior contract belongs in the cheapest unit test, never duplicated in e2e.
+
 ## Technical Constraints & Conventions
 
 - The Go backend uses only the standard library (zero external Go dependencies in `go.mod`).

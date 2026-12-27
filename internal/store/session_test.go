@@ -65,7 +65,7 @@ func transcriptTypes(t *testing.T, path string) []string {
 func toolStepEntries() []MessageEntry {
 	now := time.Now().UTC()
 	return []MessageEntry{
-		{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+		{Message: llm.Message{Role: llm.RoleAssistant, Reasoning: "plan step", ToolCalls: []llm.ToolCall{
 			{ID: "c1", Name: "read", Arguments: `{"path":"a.txt"}`},
 			{ID: "c2", Name: "bash", Arguments: `{"command":"echo hi"}`},
 		}}, Usage: &llm.Usage{TotalTokens: 42}, Timestamp: now},
@@ -96,7 +96,7 @@ func TestAppendMessagesPersistsAStepAsOneRecord(t *testing.T) {
 	if len(rec.Messages) != 3 {
 		t.Fatalf("expected the three step messages in one record, got %+v", rec.Messages)
 	}
-	if rec.Messages[0].Role != llm.RoleAssistant || len(rec.Messages[0].ToolCalls) != 2 || rec.Messages[0].Usage == nil || rec.Messages[0].Usage.TotalTokens != 42 {
+	if rec.Messages[0].Role != llm.RoleAssistant || rec.Messages[0].Reasoning != "plan step" || len(rec.Messages[0].ToolCalls) != 2 || rec.Messages[0].Usage == nil || rec.Messages[0].Usage.TotalTokens != 42 {
 		t.Fatalf("assistant entry mismatch: %+v", rec.Messages[0])
 	}
 	if rec.Messages[1].ToolCallID != "c1" || rec.Messages[1].ToolName != "read" || rec.Messages[1].IsError {
@@ -113,8 +113,8 @@ func TestAppendMessagesPersistsAStepAsOneRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Messages) != 3 {
-		t.Fatalf("loading must count messages, not records: %+v", loaded.Messages)
+	if len(loaded.Messages) != 3 || loaded.Messages[0].Reasoning != "plan step" {
+		t.Fatalf("loading must count messages and keep reasoning: %+v", loaded.Messages)
 	}
 	if !loaded.Messages[2].IsError || loaded.Messages[2].DurationMs != 7 || !loaded.Messages[2].Timestamp.Equal(entries[2].Timestamp) {
 		t.Fatalf("tool metadata must survive the round trip: %+v", loaded.Messages[2])

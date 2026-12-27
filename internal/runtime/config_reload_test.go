@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +166,10 @@ func TestConfigHotReloadRebuildsProvidersAndDiscoveryCache(t *testing.T) {
 
 func strPtr(s string) *string { return &s }
 
+func envRef(name string) string { return "$" + name }
+
+func envBraceRef(name string) string { return "${" + name + "}" }
+
 func TestUpdateModelContextWindowValidatesAndPersists(t *testing.T) {
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 
@@ -184,6 +189,10 @@ func TestUpdateModelContextWindowValidatesAndPersists(t *testing.T) {
 	}
 	if option := findOption(h.mustConfig(t, false), "local"); option == nil || option.ContextWindow != 64000 || option.ContextWindowDefault {
 		t.Fatalf("expected config snapshot to reflect the update: %+v", option)
+	}
+	restarted := h.restart(t)
+	if option := findOption(restarted.mustConfig(t, false), "local"); option == nil || option.ContextWindow != 64000 || option.ContextWindowDefault {
+		t.Fatalf("expected the updated context window to survive a restart: %+v", option)
 	}
 
 	discovered, err := h.rt.UpdateModelContextWindow("p/dynamic", 4096)
@@ -281,6 +290,124 @@ func TestConfigReportsDiscoveryFailuresWithoutCachingThem(t *testing.T) {
 	}
 	if p.requestCount() != 0 {
 		t.Fatalf("discovery must never call the chat endpoint, got %d chat requests", p.requestCount())
+	}
+}
+
+func TestCreateSessionAndChatOnDiscoveredModel(t *testing.T) {
+	cfg := testConfig()
+	cfg.Agent.DefaultModel = ""
+	cfg.Models = map[string]store.ModelConfig{}
+	cfg.Providers["p"] = store.ProviderConfig{Type: "openai", BaseURL: "http://p/v1", AutoDiscover: true}
+	p := &scriptedProvider{models: []string{"dynamic"}}
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": p})
+	p.setQueue(textReply("dynamic reply", llm.Usage{TotalTokens: 5}))
+
+	if option := findOption(h.mustConfig(t, true), "p/dynamic"); option == nil || !option.Discovered || option.Model != "dynamic" {
+		t.Fatalf("expected the discovered model option, got %+v", h.mustConfig(t, false).Models)
+	}
+	detail := h.createSession(t, "p/dynamic")
+	if detail.Model != "p/dynamic" {
+		t.Fatalf("expected the discovered model key on the session, got %q", detail.Model)
+	}
+	events := h.chat(t, detail.ID, "chat on discovered model")
+	if !hasEventType(events, "done") || p.lastRequest().Model != "dynamic" {
+		t.Fatalf("expected the request routed to upstream model dynamic, got events=%v request=%+v", eventTypes(events), p.lastRequest())
+	}
+}
+
+func TestConfigHotReloadRebuildsProviderFromUpdatedConfig(t *testing.T) {
+	cfg := testConfig()
+	swapRef := envRef("GORU_TEST_SWAP_KEY")
+	cfg.Providers["p"] = store.ProviderConfig{Type: "openai", BaseURL: "http://one/v1", APIKey: swapRef}
+	var seen []store.ProviderConfig
+	p := &scriptedProvider{}
+	deps := buildDependencies(t, "", "", map[string]*scriptedProvider{"p": p})
+	deps.factory = func(name string, pcfg store.ProviderConfig) provider {
+		if name != "p" {
+			t.Errorf("unexpected provider %q", name)
+		}
+		seen = append(seen, pcfg)
+		return p
+	}
+	deps.writeConfig(t, cfg)
+	h := startHarness(t, deps, map[string]*scriptedProvider{"p": p})
+	h.mustConfig(t, false)
+
+	bracedRef := envBraceRef("GORU_TEST_SWAP_KEY")
+	updated := cfg
+	updated.Providers = map[string]store.ProviderConfig{
+		"p": {Type: "openai", BaseURL: "http://two/v1", APIKey: bracedRef},
+	}
+	raw, err := json.Marshal(updated)
+	if err != nil {
+		t.Fatalf("marshal updated config: %v", err)
+	}
+	if err := os.WriteFile(h.st.ConfigPath(), raw, 0o600); err != nil {
+		t.Fatalf("write updated config: %v", err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(h.st.ConfigPath(), future, future); err != nil {
+		t.Fatalf("bump config mtime: %v", err)
+	}
+	h.mustConfig(t, false)
+
+	if len(seen) < 2 {
+		t.Fatalf("expected the factory to rebuild on reload, calls=%d", len(seen))
+	}
+	last := seen[len(seen)-1]
+	if last.BaseURL != "http://two/v1" || last.APIKey != bracedRef {
+		t.Fatalf("expected the reloaded provider config passed to the factory, got %+v", last)
+	}
+}
+
+func chatRequestSystemPrompt(req llm.ChatRequest) string {
+	for _, m := range req.Messages {
+		if m.Role == llm.RoleSystem {
+			return m.Content
+		}
+	}
+	return ""
+}
+
+func TestSystemPromptTracksInstructionFileAndConfigHotReloadBetweenTurns(t *testing.T) {
+	cfg := testConfig()
+	cfg.Agent.AppendSystemPrompt = "APPEND_V1_RULE"
+	providers := map[string]*scriptedProvider{"p": {}}
+	h := newHarness(t, cfg, providers)
+	p := providers["p"]
+	p.setQueue(textReply("turn 1", llm.Usage{TotalTokens: 5}), textReply("turn 2", llm.Usage{TotalTokens: 5}))
+	agentsPath := filepath.Join(h.workdir, "AGENTS.md")
+	if err := os.WriteFile(agentsPath, []byte("AGENTS_V1_RULE\n"), 0o600); err != nil {
+		t.Fatalf("write AGENTS.md v1: %v", err)
+	}
+	detail := h.createSession(t, "local")
+	h.chat(t, detail.ID, "turn 1 prompt")
+
+	if err := os.WriteFile(agentsPath, []byte("AGENTS_V2_RULE\n"), 0o600); err != nil {
+		t.Fatalf("write AGENTS.md v2: %v", err)
+	}
+	updated := cfg
+	updated.Agent.AppendSystemPrompt = "APPEND_V2_RULE"
+	raw, err := json.Marshal(updated)
+	if err != nil {
+		t.Fatalf("marshal updated config: %v", err)
+	}
+	if err := os.WriteFile(h.st.ConfigPath(), raw, 0o600); err != nil {
+		t.Fatalf("write updated config: %v", err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(h.st.ConfigPath(), future, future); err != nil {
+		t.Fatalf("bump config mtime: %v", err)
+	}
+	h.chat(t, detail.ID, "turn 2 prompt")
+
+	sys1 := chatRequestSystemPrompt(p.requests[0])
+	sys2 := chatRequestSystemPrompt(p.requests[1])
+	if !strings.Contains(sys1, "AGENTS_V1_RULE") || !strings.Contains(sys1, "APPEND_V1_RULE") || strings.Contains(sys1, "V2") {
+		t.Fatalf("turn 1 system prompt mismatch:\n%s", sys1)
+	}
+	if !strings.Contains(sys2, "AGENTS_V2_RULE") || !strings.Contains(sys2, "APPEND_V2_RULE") || strings.Contains(sys2, "V1") {
+		t.Fatalf("turn 2 system prompt must pick up the updated AGENTS.md and config without restart:\n%s", sys2)
 	}
 }
 

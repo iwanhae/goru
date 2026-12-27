@@ -328,6 +328,7 @@ func TestIsContextOverflowError(t *testing.T) {
 		{"openai provider: HTTP 400: prompt is too long: 150000 tokens > 128000", true},
 		{"openai provider: HTTP 413: request too large", true},
 		{"openai provider: HTTP 429: rate limit exceeded", false},
+		{"openai provider: HTTP 429: rate limit exceeded: context length quota", false},
 		{"openai provider: HTTP 429: too many requests", false},
 		{"openai provider: HTTP 500: internal server error", false},
 	}

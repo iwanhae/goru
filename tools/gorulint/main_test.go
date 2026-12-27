@@ -648,18 +648,21 @@ func TestZeroExternalDeps(t *testing.T) {
 	})
 
 	t.Run("malformed or empty module directive fails closed", func(t *testing.T) {
-		cases := map[string]string{
-			"missing directive": "go 1.26\n",
-			"empty directive":   "module\n\ngo 1.26\n",
-			"empty quoted path": "module \"\"\n\ngo 1.26\n",
-			"block syntax":      "module (\n\tgoru\n)\n",
-			"extra tokens":      "module goru extra\n\ngo 1.26\n",
+		cases := []struct {
+			name    string
+			content string
+		}{
+			{name: "missing directive", content: "go 1.26\n"},
+			{name: "empty directive", content: "module\n\ngo 1.26\n"},
+			{name: "empty quoted path", content: "module \"\"\n\ngo 1.26\n"},
+			{name: "block syntax", content: "module (\n\tgoru\n)\n"},
+			{name: "extra trailing text", content: "module goru extra\n\ngo 1.26\n"},
 		}
-		for name, content := range cases {
-			t.Run(name, func(t *testing.T) {
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
 				root := t.TempDir()
 				writeFixture(t, root, map[string]string{
-					"go.mod":  content,
+					"go.mod":  tc.content,
 					"main.go": "package main\n\nfunc main() {}\n",
 				})
 				for _, target := range []string{root, filepath.Join(root, "go.mod")} {

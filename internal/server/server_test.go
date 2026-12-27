@@ -283,6 +283,12 @@ func TestEmbeddedWebUIAndSPAFallback(t *testing.T) {
 			t.Fatalf("%s / expected 405 with Allow header, got %d allow=%q", method, resp.Status, resp.Header.Get("Allow"))
 		}
 	}
+	for _, path := range []string{"/../../go.mod", "/..%2F..%2Fgo.mod", "/..%2F..%2Fetc%2Fpasswd"} {
+		resp := doRequest(t, ts, http.MethodGet, path, "")
+		if strings.Contains(resp.Body, "module goru") || strings.Contains(resp.Body, "root:x:0:0") {
+			t.Fatalf("path traversal %s leaked host file contents", path)
+		}
+	}
 }
 
 func TestEmbeddedIndexHTMLThemeKeyMatchesStorageThemeKey(t *testing.T) {
@@ -381,6 +387,12 @@ func TestConfigRoutesDelegateToService(t *testing.T) {
 	}
 	if got := svc.callCount(); got != before {
 		t.Fatalf("service must not be called on malformed JSON, calls=%d", got)
+	}
+
+	svc.updateModelErr = fmt.Errorf("%w: unknown model", runtime.ErrInvalidModel)
+	resp = doRequest(t, ts, http.MethodPatch, "/api/config/models", `{"model":"ghost","context_window":4096}`)
+	if resp.Status != http.StatusBadRequest || !strings.Contains(resp.Body, "unknown model") {
+		t.Fatalf("expected 400 for an invalid model update, got %d %q", resp.Status, resp.Body)
 	}
 }
 
@@ -500,13 +512,16 @@ func TestErrorStatusMapping(t *testing.T) {
 	routes := []struct {
 		method string
 		path   string
+		body   string
 		inject func(svc *fakeService, err error)
 	}{
 		{method: http.MethodGet, path: "/api/sessions/abc", inject: func(svc *fakeService, err error) { svc.getErr = err }},
 		{method: http.MethodPost, path: "/api/sessions", inject: func(svc *fakeService, err error) { svc.createErr = err }},
+		{method: http.MethodPatch, path: "/api/sessions/abc", body: `{}`, inject: func(svc *fakeService, err error) { svc.patchErr = err }},
 		{method: http.MethodPost, path: "/api/sessions/abc/compact", inject: func(svc *fakeService, err error) { svc.compactErr = err }},
 		{method: http.MethodPost, path: "/api/sessions/abc/cancel", inject: func(svc *fakeService, err error) { svc.cancelErr = err }},
 		{method: http.MethodDelete, path: "/api/sessions/abc", inject: func(svc *fakeService, err error) { svc.deleteErr = err }},
+		{method: http.MethodPost, path: "/api/sessions/abc/chat", body: `{"message":"hi"}`, inject: func(svc *fakeService, err error) { svc.chatErr = err }},
 	}
 	for _, tc := range []struct {
 		name   string
@@ -525,7 +540,7 @@ func TestErrorStatusMapping(t *testing.T) {
 			svc := &fakeService{}
 			route.inject(svc, tc.err)
 			ts := newTestServer(t, svc)
-			resp := doRequest(t, ts, route.method, route.path, "")
+			resp := doRequest(t, ts, route.method, route.path, route.body)
 			if resp.Status != tc.status {
 				t.Errorf("%s %s: %s expected status %d, got %d body=%q", route.method, route.path, tc.name, tc.status, resp.Status, resp.Body)
 			}
@@ -617,6 +632,16 @@ func TestChatReportsPreStreamErrorsAndKeepsStartedStreams(t *testing.T) {
 		t.Fatalf("expected service error text, got %q", resp.Body)
 	}
 
+	svc.chatErr = nil
+	svc.chatFn = func(_ context.Context, onStart func(), onEvent func(runtime.Event)) error {
+		return fmt.Errorf("%w: message is required", runtime.ErrInvalidInput)
+	}
+	resp = doRequest(t, ts, http.MethodPost, "/api/sessions/abc/chat", `{"message":"   "}`)
+	if resp.Status != http.StatusBadRequest || strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("expected 400 plain-text error for a blank message, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
+	}
+
+	svc.chatErr = nil
 	svc.chatFn = func(_ context.Context, onStart func(), onEvent func(runtime.Event)) error {
 		onStart()
 		onEvent(runtime.Event{Type: "error", Error: "boom"})

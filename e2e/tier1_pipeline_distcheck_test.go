@@ -111,7 +111,7 @@ func TestTier1_Pipeline_DistCheckFailsOnStaleUntrackedIgnoredAndStrayOutput(t *t
 			if res.ExitCode == 0 {
 				t.Fatalf("make dist-check must fail when %s, got exit 0:\n%s", tc.name, res.Combined)
 			}
-			if !strings.Contains(res.Stderr, ": dist-check] Error 1") {
+			if !strings.Contains(res.Stderr, "dist-check] Error 1") {
 				t.Fatalf("the failure must come from the dist-check recipe, got exit %d:\n%s", res.ExitCode, res.Combined)
 			}
 			if !strings.HasSuffix(res.Stdout, tc.stdoutTail+"\n") {

@@ -114,8 +114,8 @@ func TestBuildSystemPromptDiscoveryGitBoundaryAndPrecedence(t *testing.T) {
 	if strings.Contains(got, "REPO_CLAUDE_SHOULD_LOSE") {
 		t.Fatalf("expected AGENTS.md to win over CLAUDE.md in same dir, got:\n%s", got)
 	}
-	if !strings.Contains(got, "Git repository: yes") {
-		t.Fatalf("expected Git repository: yes, got:\n%s", got)
+	if !strings.Contains(got, "<project_context>") || !strings.Contains(got, "<environment>") || !strings.Contains(got, "Git repository: yes") {
+		t.Fatalf("expected project_context and git environment metadata, got:\n%s", got)
 	}
 
 	globalIdx := strings.Index(got, "GLOBAL_RULE")

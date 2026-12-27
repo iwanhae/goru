@@ -10,28 +10,22 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 )
 
 type MockToolCall struct {
 	ID        string
 	Name      string
-	ArgChunks []string
 	Arguments string
-	OmitID    bool
 }
 
 type MockResponse struct {
 	StatusCode         int
 	ErrorBody          string
-	NonStreaming       bool
-	ReasoningChunks    []string
 	ContentChunks      []string
 	ToolCalls          []MockToolCall
 	Usage              *UsageDTO
 	StartedCh          chan struct{}
-	ReleaseCh          <-chan struct{}
 	BlockUntilCanceled bool
 }
 
@@ -82,13 +76,7 @@ func (r RecordedChatRequest) IsCompactionRequest() bool {
 type MockOpenAIServer struct {
 	srv *httptest.Server
 
-	mu             sync.Mutex
-	models         []string
-	modelsStatus   int
-	modelsErrBody  string
-	lastModelsAuth string
-	modelsCalls    atomic.Int32
-
+	mu       sync.Mutex
 	queue    []MockResponse
 	onChat   func(RecordedChatRequest) MockResponse
 	requests []RecordedChatRequest
@@ -96,9 +84,7 @@ type MockOpenAIServer struct {
 
 func newMockOpenAI(t *testing.T) *MockOpenAIServer {
 	t.Helper()
-	m := &MockOpenAIServer{
-		models: []string{"mock-primary"},
-	}
+	m := &MockOpenAIServer{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/models", m.handleModels)
 	mux.HandleFunc("/v1/models", m.handleModels)
@@ -111,31 +97,6 @@ func newMockOpenAI(t *testing.T) *MockOpenAIServer {
 
 func (m *MockOpenAIServer) BaseURL() string {
 	return m.srv.URL + "/v1"
-}
-
-func (m *MockOpenAIServer) SetModels(ids []string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.models = append([]string(nil), ids...)
-	m.modelsStatus = 0
-	m.modelsErrBody = ""
-}
-
-func (m *MockOpenAIServer) SetModelsError(status int, body string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.modelsStatus = status
-	m.modelsErrBody = body
-}
-
-func (m *MockOpenAIServer) ModelsCalls() int {
-	return int(m.modelsCalls.Load())
-}
-
-func (m *MockOpenAIServer) LastModelsAuth() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.lastModelsAuth
 }
 
 func (m *MockOpenAIServer) Enqueue(responses ...MockResponse) {
@@ -158,53 +119,14 @@ func (m *MockOpenAIServer) Requests() []RecordedChatRequest {
 	return out
 }
 
-func (m *MockOpenAIServer) ResetRequests() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.requests = nil
-}
-
 func writeBytes(w io.Writer, b []byte) {
 	_, _ = w.Write(b)
 }
 
-func (m *MockOpenAIServer) handleModels(w http.ResponseWriter, r *http.Request) {
-	m.modelsCalls.Add(1)
-	m.mu.Lock()
-	m.lastModelsAuth = r.Header.Get("Authorization")
-	status := m.modelsStatus
-	errBody := m.modelsErrBody
-	ids := append([]string(nil), m.models...)
-	m.mu.Unlock()
-
-	if status != 0 && status != http.StatusOK {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		writeBytes(w, []byte(errBody))
-		return
-	}
-
-	type item struct {
-		ID string `json:"id"`
-	}
-	payload := struct {
-		Object string `json:"object"`
-		Data   []item `json:"data"`
-	}{
-		Object: "list",
-		Data:   make([]item, 0, len(ids)),
-	}
-	for _, id := range ids {
-		payload.Data = append(payload.Data, item{ID: id})
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
+func (m *MockOpenAIServer) handleModels(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	writeBytes(w, raw)
+	writeBytes(w, []byte(`{"object":"list","data":[{"id":"mock-primary"}]}`))
 }
 
 func (m *MockOpenAIServer) nextResponse(rec RecordedChatRequest) MockResponse {
@@ -273,70 +195,7 @@ func (m *MockOpenAIServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if resp.NonStreaming {
-		m.writeNonStreaming(w, resp)
-		signalStarted(resp.StartedCh)
-		return
-	}
-
 	m.writeStreaming(w, r, resp)
-}
-
-func (m *MockOpenAIServer) writeNonStreaming(w http.ResponseWriter, resp MockResponse) {
-	type tcFunc struct {
-		Name      string `json:"name"`
-		Arguments string `json:"arguments"`
-	}
-	type tcObj struct {
-		ID       string `json:"id"`
-		Type     string `json:"type"`
-		Function tcFunc `json:"function"`
-	}
-	tcs := make([]tcObj, 0, len(resp.ToolCalls))
-	for i, tc := range resp.ToolCalls {
-		id := tc.ID
-		if id == "" && !tc.OmitID {
-			id = fmt.Sprintf("call_%d", i+1)
-		}
-		args := tc.Arguments
-		if args == "" && len(tc.ArgChunks) > 0 {
-			args = strings.Join(tc.ArgChunks, "")
-		}
-		tcs = append(tcs, tcObj{
-			ID:   id,
-			Type: "function",
-			Function: tcFunc{
-				Name:      tc.Name,
-				Arguments: args,
-			},
-		})
-	}
-	msg := map[string]any{
-		"role":    "assistant",
-		"content": strings.Join(resp.ContentChunks, ""),
-	}
-	if len(resp.ReasoningChunks) > 0 {
-		msg["reasoning_content"] = strings.Join(resp.ReasoningChunks, "")
-	}
-	if len(tcs) > 0 {
-		msg["tool_calls"] = tcs
-	}
-	body := map[string]any{
-		"choices": []map[string]any{
-			{"message": msg},
-		},
-	}
-	if resp.Usage != nil {
-		body["usage"] = resp.Usage
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	writeBytes(w, raw)
 }
 
 func writeSSEChunk(w http.ResponseWriter, flusher http.Flusher, payload any) {
@@ -369,15 +228,6 @@ func (m *MockOpenAIServer) writeStreaming(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	for _, rc := range resp.ReasoningChunks {
-		writeSSEChunk(w, flusher, map[string]any{
-			"choices": []map[string]any{
-				{"delta": map[string]any{"reasoning_content": rc}},
-			},
-		})
-		markStarted()
-	}
-
 	for _, cc := range resp.ContentChunks {
 		writeSSEChunk(w, flusher, map[string]any{
 			"choices": []map[string]any{
@@ -389,30 +239,17 @@ func (m *MockOpenAIServer) writeStreaming(w http.ResponseWriter, r *http.Request
 
 	for i, tc := range resp.ToolCalls {
 		id := tc.ID
-		if id == "" && !tc.OmitID {
+		if id == "" {
 			id = fmt.Sprintf("call_%d", i+1)
 		}
-		chunks := tc.ArgChunks
-		if len(chunks) == 0 {
-			chunks = []string{tc.Arguments}
-		}
-		for ci, chunk := range chunks {
-			fn := map[string]any{"arguments": chunk}
-			deltaTC := map[string]any{"index": i, "function": fn}
-			if ci == 0 {
-				if id != "" {
-					deltaTC["id"] = id
-				}
-				deltaTC["type"] = "function"
-				fn["name"] = tc.Name
-			}
-			writeSSEChunk(w, flusher, map[string]any{
-				"choices": []map[string]any{
-					{"delta": map[string]any{"tool_calls": []map[string]any{deltaTC}}},
-				},
-			})
-			markStarted()
-		}
+		fn := map[string]any{"name": tc.Name, "arguments": tc.Arguments}
+		deltaTC := map[string]any{"index": i, "id": id, "type": "function", "function": fn}
+		writeSSEChunk(w, flusher, map[string]any{
+			"choices": []map[string]any{
+				{"delta": map[string]any{"tool_calls": []map[string]any{deltaTC}}},
+			},
+		})
+		markStarted()
 	}
 
 	markStarted()
@@ -420,14 +257,6 @@ func (m *MockOpenAIServer) writeStreaming(w http.ResponseWriter, r *http.Request
 	if resp.BlockUntilCanceled {
 		<-r.Context().Done()
 		return
-	}
-
-	if resp.ReleaseCh != nil {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-resp.ReleaseCh:
-		}
 	}
 
 	if resp.Usage != nil {

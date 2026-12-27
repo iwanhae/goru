@@ -26,10 +26,6 @@ var (
 	goruBinPath string
 	goruBinErr  error
 
-	lintBinOnce sync.Once
-	lintBinPath string
-	lintBinErr  error
-
 	tempDirsMu sync.Mutex
 	tempDirs   []string
 )
@@ -121,34 +117,6 @@ func ensureGoruBinary(t *testing.T) string {
 	return goruBinPath
 }
 
-func ensureGorulintBinary(t *testing.T) string {
-	t.Helper()
-	repoRoot := findRepoRoot(t)
-	lintBinOnce.Do(func() {
-		tmpDir, err := os.MkdirTemp("", "goru-e2e-lint-*")
-		if err != nil {
-			lintBinErr = fmt.Errorf("create temp lint bin dir: %w", err)
-			return
-		}
-		trackTempDir(tmpDir)
-		outPath := filepath.Join(tmpDir, "gorulint")
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "go", "build", "-o", outPath, "./tools/gorulint")
-		cmd.Dir = repoRoot
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			lintBinErr = fmt.Errorf("build gorulint binary: %w\n%s", err, string(out))
-			return
-		}
-		lintBinPath = outPath
-	})
-	if lintBinErr != nil {
-		t.Fatalf("%v", lintBinErr)
-	}
-	return lintBinPath
-}
-
 func allocateFreeAddr(t *testing.T) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -197,7 +165,6 @@ type ServerOptions struct {
 	Config             *ConfigSpec
 	RawConfig          string
 	SkipWriteConfig    bool
-	ExtraEnv           []string
 	OverridePATH       string
 	ExpectStartupFail  bool
 	RetryWhenPortTaken bool
@@ -210,20 +177,18 @@ type TestServer struct {
 	Workdir  string
 	Client   *http.Client
 
-	cmd          *exec.Cmd
-	logs         *lockedBuffer
-	stopped      chan struct{}
-	exitErr      error
-	exitCode     int
-	readyErr     error
-	stopOnce     sync.Once
-	extraEnv     []string
-	overridePATH string
+	cmd      *exec.Cmd
+	logs     *lockedBuffer
+	stopped  chan struct{}
+	exitErr  error
+	exitCode int
+	readyErr error
+	stopOnce sync.Once
 }
 
-func buildServerEnv(goruHome string, extraEnv []string, overridePATH string) []string {
+func buildServerEnv(goruHome string, overridePATH string) []string {
 	base := os.Environ()
-	env := make([]string, 0, len(base)+len(extraEnv)+2)
+	env := make([]string, 0, len(base)+2)
 	for _, kv := range base {
 		if strings.HasPrefix(kv, "GORU_HOME=") {
 			continue
@@ -237,32 +202,7 @@ func buildServerEnv(goruHome string, extraEnv []string, overridePATH string) []s
 	if overridePATH != "" {
 		env = append(env, "PATH="+overridePATH)
 	}
-	env = append(env, extraEnv...)
 	return env
-}
-
-func writeConfigFileAtomic(path string, data []byte) error {
-	var prevMod time.Time
-	if info, err := os.Stat(path); err == nil {
-		prevMod = info.ModTime()
-	}
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	if !prevMod.IsZero() {
-		nextMod := time.Now().Add(15 * time.Millisecond)
-		if !nextMod.After(prevMod) {
-			nextMod = prevMod.Add(15 * time.Millisecond)
-		}
-		if err := os.Chtimes(path, nextMod, nextMod); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func startServer(t *testing.T, opts ServerOptions) *TestServer {
@@ -347,7 +287,7 @@ func launchServer(t *testing.T, opts ServerOptions) *TestServer {
 
 	cmd := exec.CommandContext(context.Background(), binPath)
 	cmd.Dir = workdir
-	cmd.Env = buildServerEnv(goruHome, opts.ExtraEnv, opts.OverridePATH)
+	cmd.Env = buildServerEnv(goruHome, opts.OverridePATH)
 	logs := &lockedBuffer{}
 	cmd.Stdout = logs
 	cmd.Stderr = logs
@@ -357,16 +297,14 @@ func launchServer(t *testing.T, opts ServerOptions) *TestServer {
 	}
 
 	ts := &TestServer{
-		Addr:         addr,
-		BaseURL:      "http://" + addr,
-		GoruHome:     goruHome,
-		Workdir:      workdir,
-		Client:       &http.Client{Timeout: 30 * time.Second},
-		cmd:          cmd,
-		logs:         logs,
-		stopped:      make(chan struct{}),
-		extraEnv:     append([]string(nil), opts.ExtraEnv...),
-		overridePATH: opts.OverridePATH,
+		Addr:     addr,
+		BaseURL:  "http://" + addr,
+		GoruHome: goruHome,
+		Workdir:  workdir,
+		Client:   &http.Client{Timeout: 30 * time.Second},
+		cmd:      cmd,
+		logs:     logs,
+		stopped:  make(chan struct{}),
 	}
 
 	go func() {
@@ -441,14 +379,6 @@ func (ts *TestServer) waitReady() error {
 	return fmt.Errorf("timed out waiting for goru at %s", ts.BaseURL)
 }
 
-func envRef(name string) string {
-	return "$" + name
-}
-
-func envBraceRef(name string) string {
-	return "${" + name + "}"
-}
-
 func (ts *TestServer) stopInternal() {
 	ts.stopOnce.Do(func() {
 		select {
@@ -485,30 +415,7 @@ func (ts *TestServer) ExitCode() int {
 	return ts.exitCode
 }
 
-func (ts *TestServer) WriteConfigRaw(t *testing.T, raw string) {
-	t.Helper()
-	cfgPath := filepath.Join(ts.GoruHome, "config.json")
-	if err := writeConfigFileAtomic(cfgPath, []byte(raw)); err != nil {
-		t.Fatalf("write hot-reload config.json: %v", err)
-	}
-}
-
-func (ts *TestServer) WriteConfigSpec(t *testing.T, spec ConfigSpec) {
-	t.Helper()
-	if spec.Version == 0 {
-		spec.Version = 1
-	}
-	if spec.Server.Addr == "" {
-		spec.Server.Addr = ts.Addr
-	}
-	raw, err := json.MarshalIndent(spec, "", "  ")
-	if err != nil {
-		t.Fatalf("marshal hot-reload config: %v", err)
-	}
-	ts.WriteConfigRaw(t, string(raw))
-}
-
-func (ts *TestServer) Restart(t *testing.T, extraEnv ...string) *TestServer {
+func (ts *TestServer) Restart(t *testing.T) *TestServer {
 	t.Helper()
 	code := ts.Stop(t)
 	if code != 0 {
@@ -524,15 +431,9 @@ func (ts *TestServer) Restart(t *testing.T, extraEnv ...string) *TestServer {
 		t.Fatalf("unmarshal config.json for restart: %v", err)
 	}
 	cfg.Server = ServerConfigSpec{}
-	env := ts.extraEnv
-	if len(extraEnv) > 0 {
-		env = extraEnv
-	}
 	return startServer(t, ServerOptions{
-		GoruHome:     ts.GoruHome,
-		Workdir:      ts.Workdir,
-		Config:       &cfg,
-		ExtraEnv:     env,
-		OverridePATH: ts.overridePATH,
+		GoruHome: ts.GoruHome,
+		Workdir:  ts.Workdir,
+		Config:   &cfg,
 	})
 }

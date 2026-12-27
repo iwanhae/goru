@@ -93,6 +93,37 @@ func TestResolveAPIKey(t *testing.T) {
 	if got := ResolveAPIKey("$not-an-env"); got != "$not-an-env" {
 		t.Fatalf("non-env = %q", got)
 	}
+	t.Setenv("GORU_TEST_UNSET_KEY", "")
+	if got := ResolveAPIKey("$GORU_TEST_UNSET_KEY"); got != "" {
+		t.Fatalf("unset env = %q", got)
+	}
+}
+
+func TestEnsureConfigFailsFastOnCorruptOrInvalidConfigWithoutOverwriting(t *testing.T) {
+	for name, raw := range map[string]string{
+		"corrupt json":   `{"version": 1, "broken": [`,
+		"invalid config": `{"version": 1, "server": {"addr": "127.0.0.1:8080"}, "agent": {"max_steps": -1}, "providers": {"p": {"type": "openai", "base_url": "http://p/v1"}}, "models": {}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, err := Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(st.ConfigPath(), []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := st.EnsureConfig(); err == nil {
+				t.Fatalf("expected EnsureConfig to reject %s", name)
+			}
+			after, err := os.ReadFile(st.ConfigPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != raw {
+				t.Fatalf("a rejected config must not be overwritten, got %q", after)
+			}
+		})
+	}
 }
 
 func TestNormalizeAndValidateErrors(t *testing.T) {
@@ -134,6 +165,13 @@ func TestNormalizeAndValidateErrors(t *testing.T) {
 			name: "negative max_steps",
 			cfg: Config{
 				Agent:     AgentConfig{MaxSteps: -1},
+				Providers: map[string]ProviderConfig{"a": {BaseURL: "http://a"}},
+			},
+		},
+		{
+			name: "compaction model unknown",
+			cfg: Config{
+				Agent:     AgentConfig{Compaction: CompactionConfig{Model: "nonexistent/model"}},
 				Providers: map[string]ProviderConfig{"a": {BaseURL: "http://a"}},
 			},
 		},
@@ -263,6 +301,13 @@ func TestConfigManagerHotReload(t *testing.T) {
 			}
 		})
 	}
+
+	recovered := strings.Replace(updated, `"max_steps": 12`, `"max_steps": 13`, 1)
+	writeConfigAt(t, st.ConfigPath(), recovered, future.Add(time.Minute))
+	recoveredCfg, recoveredGen := mgr.CurrentWithGeneration()
+	if recoveredGen <= gen || recoveredCfg.Agent.MaxSteps != 13 {
+		t.Fatalf("expected a later valid write to reload after invalid attempts, got generation %d -> %d max_steps=%d", gen, recoveredGen, recoveredCfg.Agent.MaxSteps)
+	}
 }
 
 func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
@@ -322,6 +367,9 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 		t.Fatalf("expected tool metadata restored, got %+v", loaded.Messages[1])
 	}
 
+	if err := os.WriteFile(filepath.Join(st.SessionsDir(), "notes.txt"), []byte("not a session\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	list, err := st.ListSessions()
 	if err != nil {
 		t.Fatal(err)
@@ -543,6 +591,13 @@ func TestConfigManagerUpdateModelContextWindow(t *testing.T) {
 	mc, ok := updated.Models["ollama/qwen3:32b"]
 	if !ok || mc.ContextWindow != 65536 || mc.Provider != "ollama" || mc.Model != "qwen3:32b" {
 		t.Fatalf("unexpected updated model config: %+v", mc)
+	}
+	info, err := os.Stat(st.ConfigPath())
+	if err != nil {
+		t.Fatalf("stat config.json: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected config.json mode 0600 after atomic rewrite, got %o", info.Mode().Perm())
 	}
 
 	reloaded, err := st.LoadConfig()
@@ -898,8 +953,16 @@ func TestNormalizeAndValidateRejectsCredentialBearingBaseURLs(t *testing.T) {
 	} {
 		cfg := DefaultConfig()
 		cfg.Providers = map[string]ProviderConfig{"p": {Type: "openai", BaseURL: baseURL}}
-		if err := normalizeAndValidate(&cfg); err == nil {
+		err := normalizeAndValidate(&cfg)
+		if err == nil {
 			t.Errorf("%s: expected base_url %q to be rejected", name, baseURL)
+			continue
+		}
+		if strings.Contains(err.Error(), placeholder) {
+			t.Errorf("%s: validation error leaked the URL credential: %v", name, err)
+		}
+		if name == "userinfo" && !strings.Contains(err.Error(), "credentials belong in api_key") {
+			t.Errorf("userinfo: expected the config error to explain where credentials go, got %v", err)
 		}
 	}
 	for _, baseURL := range []string{"http://localhost:11434/v1", "https://api.example.com/v1", "http://127.0.0.1:11434"} {
