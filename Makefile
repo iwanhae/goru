@@ -1,5 +1,6 @@
 GO_PACKAGES := ./...
 DIST_DIR := internal/server/web/dist
+REPO_ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 
 .PHONY: build run test lint dist-check web-build dev-web
 
@@ -17,6 +18,7 @@ test: web-build
 	go test -race $(GO_PACKAGES)
 
 lint:
+	@test "$(CURDIR)" = "$(REPO_ROOT)" || { echo "make lint must run from the repository root: it was started from $(CURDIR), so ./... would check only that subtree; run 'make -C $(REPO_ROOT) lint' or cd to $(REPO_ROOT) and rerun 'make lint'"; exit 1; }
 	@command -v golangci-lint >/dev/null 2>&1 || { echo "golangci-lint v2 is not on PATH: install it with 'go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest' and add $$(go env GOPATH)/bin to PATH"; exit 1; }
 	@command -v gofmt >/dev/null 2>&1 || { echo "gofmt is not on PATH: it ships with the Go toolchain next to the go binary (add $$(go env GOROOT)/bin to PATH)"; exit 1; }
 	@sources="$$(find . -name '*.go' -not -path './web/node_modules/*' -not -path './.git/*')" || { echo "find failed to list the Go files; fix the filesystem error reported above"; exit 1; }; \

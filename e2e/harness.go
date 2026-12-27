@@ -167,16 +167,27 @@ func allocateFreeAddr(t *testing.T) string {
 
 const requireCoverageEnv = "GORU_REQUIRE_PERMISSION_COVERAGE"
 
-func skipUnlessCoverageIsRequired(t *testing.T, reason string) {
-	t.Helper()
+func requireCoverage() (bool, error) {
 	switch mode := os.Getenv(requireCoverageEnv); mode {
 	case "":
-		t.Skip(reason)
+		return false, nil
 	case "1":
-		t.Fatalf("%s=1 forbids skipping this test: %s", requireCoverageEnv, reason)
+		return true, nil
 	default:
-		t.Fatalf("%s must be 1 or unset, got %q", requireCoverageEnv, mode)
+		return false, fmt.Errorf("%s must be 1 or unset, got %q", requireCoverageEnv, mode)
 	}
+}
+
+func skipUnlessCoverageIsRequired(t *testing.T, reason string) {
+	t.Helper()
+	required, err := requireCoverage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if required {
+		t.Fatalf("%s=1 forbids skipping this test: %s", requireCoverageEnv, reason)
+	}
+	t.Skip(reason)
 }
 
 type ServerOptions struct {

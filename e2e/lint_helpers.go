@@ -168,20 +168,25 @@ func makeLintGolangciArgs(t *testing.T) []string {
 	if !slices.Contains(args, "--build-tags=e2e") {
 		t.Fatalf("the Makefile's golangci-lint invocation must lint with the e2e build tag, got %v", args)
 	}
-	linted := goListImportPaths(t, packages...)
-	if every := goListImportPaths(t, "./..."); !slices.Equal(linted, every) {
-		t.Fatalf("the Makefile's GO_PACKAGES %v must lint exactly the packages of go list ./...; it resolves to %v while go list ./... reports %v", packages, linted, every)
+	repoRoot := findRepoRoot(t)
+	linted := goListImportPaths(t, repoRoot, packages...)
+	if every := goListImportPaths(t, repoRoot, "./..."); !slices.Equal(linted, every) {
+		t.Fatalf("the Makefile's GO_PACKAGES %v must lint exactly the packages of go list ./... (outside web/node_modules); it resolves to %v while go list ./... reports %v", packages, linted, every)
 	}
 	return args
 }
 
-func goListImportPaths(t *testing.T, patterns ...string) []string {
+const webNodeModulesImportPathFragment = "/web/node_modules/"
+
+func goListImportPaths(t *testing.T, dir string, patterns ...string) []string {
 	t.Helper()
-	res := runCmd(t, findRepoRoot(t), nil, "", 2*time.Minute, "go", append([]string{"list", "-tags=e2e"}, patterns...)...)
+	res := runCmd(t, dir, nil, "", 2*time.Minute, "go", append([]string{"list", "-tags=e2e"}, patterns...)...)
 	if res.ExitCode != 0 {
-		t.Fatalf("go list -tags=e2e %v failed (exit %d):\n%s", patterns, res.ExitCode, res.Combined)
+		t.Fatalf("go list -tags=e2e %v failed in %s (exit %d):\n%s", patterns, dir, res.ExitCode, res.Combined)
 	}
-	return strings.Fields(res.Stdout)
+	return slices.DeleteFunc(strings.Fields(res.Stdout), func(path string) bool {
+		return strings.Contains(path, webNodeModulesImportPathFragment)
+	})
 }
 
 type ESLintMessage struct {
