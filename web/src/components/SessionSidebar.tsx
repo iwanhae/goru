@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEve
 import { Monitor, Moon, PanelLeftClose, Pencil, Plus, Sun, Trash2 } from 'lucide-react';
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../state/storage';
 import type { SessionSummary, ThemeMode } from '../state/types';
+import { renameCommit } from '../state/workspace';
 
 interface SidebarLayoutProps {
   open: boolean;
@@ -123,11 +124,10 @@ export const SessionSidebar = memo(function SessionSidebar({
   };
 
   const commitRename = async (sess: SessionSummary, refocusTitle: boolean) => {
-    if (editingIdRef.current !== sess.id) return;
-    const trimmed = editingTitle.trim();
+    const outcome = renameCommit(editingIdRef.current, editingTitle, sess);
+    if (outcome.status === 'ignored') return;
     finishRename(refocusTitle);
-    if (!trimmed || trimmed === (sess.title || '')) return;
-    await sessions.onRename(sess.id, trimmed);
+    if (outcome.status === 'committed') await sessions.onRename(sess.id, outcome.title);
   };
 
   const handleResizeStart = (e: ReactPointerEvent<HTMLDivElement>) => {

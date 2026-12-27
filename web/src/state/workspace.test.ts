@@ -11,6 +11,7 @@ import {
   isMobileViewport,
   isSameSessionModel,
   pickInitialSession,
+  renameCommit,
   reportedWorkspaceAlert,
   runActivation,
   sessionListRefreshFailed,
@@ -21,6 +22,8 @@ import {
   type ModelPick,
   type ModelSettlement,
   type ModelView,
+  type RenameCommit,
+  type RenameTarget,
 } from './workspace.ts';
 import type { ConfigLoad, ModelOption, SessionDetail, SessionSummary } from './types.ts';
 
@@ -699,4 +702,72 @@ test('settlePersistedPick refreshes the persisted model only for the active sess
     assert.deepEqual(settlePersistedPick(current, pick, persistedModel, latest), expected, name);
     assert.deepEqual(current, before, `${name}: leaves the view untouched`);
   }
+});
+
+const sessionRow = (id: string, title = ''): SessionSummary => ({
+  id,
+  title,
+  created_at: '',
+  updated_at: '',
+});
+
+test('renameCommit commits only the session being edited, and only a title that changed and is not blank', () => {
+  const target = sessionRow('a', 'First message');
+  const cases: Array<[string, string | null, string, RenameTarget, RenameCommit]> = [
+    ['nothing is being edited', null, 'Renamed', target, { status: 'ignored' }],
+    ['another session is being edited', 'b', 'Renamed', target, { status: 'ignored' }],
+    ['blank title', 'a', ' \t ', target, { status: 'dismissed' }],
+    ['unchanged title', 'a', ' First message ', target, { status: 'dismissed' }],
+    ['blank title for an untitled session', 'a', '', { id: 'a' }, { status: 'dismissed' }],
+    [
+      'first title for an untitled session',
+      'a',
+      'Title',
+      { id: 'a' },
+      { status: 'committed', title: 'Title' },
+    ],
+    ['changed title', 'a', '  Renamed  ', target, { status: 'committed', title: 'Renamed' }],
+  ];
+  for (const [name, editingId, editingTitle, sess, expected] of cases) {
+    assert.deepEqual(renameCommit(editingId, editingTitle, sess), expected, name);
+  }
+});
+
+test('Enter followed by blur renames once, a blank title only ends the editing, and another session is left alone', () => {
+  const renameFlow = (initiallyEditing: string | null, editingTitle: string) => {
+    const committed: string[] = [];
+    const outcomes: RenameCommit['status'][] = [];
+    let editingId = initiallyEditing;
+    const commitRename = (sess: RenameTarget) => {
+      const outcome = renameCommit(editingId, editingTitle, sess);
+      outcomes.push(outcome.status);
+      if (outcome.status === 'ignored') return editingId;
+      editingId = null;
+      if (outcome.status === 'committed') committed.push(`${sess.id}:${outcome.title}`);
+      return editingId;
+    };
+    return { commitRename, committed, outcomes };
+  };
+  const target = sessionRow('a', 'First message');
+
+  const enterThenBlur = renameFlow('a', 'Renamed');
+  enterThenBlur.commitRename(target);
+  enterThenBlur.commitRename(target);
+  assert.deepEqual(enterThenBlur.committed, ['a:Renamed'], 'Enter followed by blur must rename once');
+  assert.deepEqual(enterThenBlur.outcomes, ['committed', 'ignored']);
+
+  const blankThenBlur = renameFlow('a', '   ');
+  blankThenBlur.commitRename(target);
+  blankThenBlur.commitRename(target);
+  assert.deepEqual(blankThenBlur.committed, [], 'a blank title ends the editing without a rename');
+  assert.deepEqual(blankThenBlur.outcomes, ['dismissed', 'ignored']);
+
+  const foreignBlur = renameFlow('b', 'Renamed');
+  assert.equal(
+    foreignBlur.commitRename(target),
+    'b',
+    'a commit for a session that is not being edited must leave the editing alone',
+  );
+  assert.deepEqual(foreignBlur.committed, []);
+  assert.deepEqual(foreignBlur.outcomes, ['ignored']);
 });

@@ -227,6 +227,39 @@ func TestUnreadRequestBodyIsAnsweredWithinReadTimeoutAndConnectionReleased(t *te
 	}
 }
 
+func TestLargeUnreadRequestBodyIsAnsweredAtOnceAndConnectionClosed(t *testing.T) {
+	const readTimeout = time.Second
+	const handledBound = readTimeout / 4
+	const tolerance = 10 * readTimeout
+	svc := &fakeService{list: []runtime.SessionSummary{}, reached: make(chan time.Time, 1)}
+	ts := newTestServerWithReadTimeout(t, svc, readTimeout)
+	conn := dialTestServer(t, ts.Listener.Addr().String())
+	reader := bufio.NewReader(conn)
+
+	sentAt := time.Now()
+	writeRequest(t, conn, "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 262144\r\n\r\n{}")
+	select {
+	case at := <-svc.reached:
+		if handled := at.Sub(sentAt); handled > handledBound {
+			t.Fatalf("the endpoint must be handled at once despite the unread body, the service was reached after %v (bound %v)", handled, handledBound)
+		}
+	case <-time.After(handledBound):
+		t.Fatalf("the endpoint must be handled at once despite the unread body, the service was not reached within %v", handledBound)
+	}
+
+	resp := readResponse(t, conn, reader, handledBound)
+	if answered := time.Since(sentAt); answered > handledBound {
+		t.Fatalf("net/http must answer at once instead of waiting for the %v read deadline or draining a body of 256 KiB or more, the response arrived after %v (bound %v)", readTimeout, answered, handledBound)
+	}
+	if resp.status != http.StatusOK || resp.body != "[]\n" {
+		t.Fatalf("expected the normal 200 %q response despite the unread body, got %d %q", "[]\n", resp.status, resp.body)
+	}
+	if !resp.closeAfter {
+		t.Fatalf("net/http must announce Connection: close instead of draining an unread body of 256 KiB or more, got %+v", resp)
+	}
+	assertConnectionReleased(t, conn, reader, tolerance)
+}
+
 func TestRejectedCompleteBodyKeepsTheKeepAliveConnectionUsable(t *testing.T) {
 	const readTimeout = shortReadTimeout
 	const tolerance = 10 * readTimeout

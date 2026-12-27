@@ -125,6 +125,27 @@ export function initErrorMessage(load: ConfigLoad, sessionError: string | null):
   return load.status === 'failed' ? load.error : sessionError;
 }
 
+export interface RenameTarget {
+  id: string;
+  title?: string;
+}
+
+export type RenameCommit =
+  | { status: 'ignored' }
+  | { status: 'dismissed' }
+  | { status: 'committed'; title: string };
+
+export function renameCommit(
+  editingId: string | null,
+  editingTitle: string,
+  sess: RenameTarget,
+): RenameCommit {
+  if (editingId !== sess.id) return { status: 'ignored' };
+  const trimmed = editingTitle.trim();
+  if (!trimmed || trimmed === (sess.title ?? '')) return { status: 'dismissed' };
+  return { status: 'committed', title: trimmed };
+}
+
 interface DeletionEffects {
   clearActiveSession: () => void;
   report: (message: string) => void;
