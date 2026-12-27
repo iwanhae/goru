@@ -78,8 +78,8 @@ func TestTier1_Sessions_ListSortedByUpdatedAtDesc(t *testing.T) {
 	if list[0].ID != s1.ID {
 		t.Fatalf("expected bumped session %s first, got order [%s, %s, %s]", s1.ID, list[0].ID, list[1].ID, list[2].ID)
 	}
-	if list[0].MessageCount != 2 {
-		t.Fatalf("expected message_count 2 on chatted session, got %d", list[0].MessageCount)
+	if chatted, _ := ts.GetSession(t, s1.ID); len(chatted.Messages) != 2 {
+		t.Fatalf("expected 2 messages on the chatted session, got %+v", chatted.Messages)
 	}
 	if list[1].ID != s3.ID || list[2].ID != s2.ID {
 		t.Fatalf("expected remaining order [%s, %s], got [%s, %s]", s3.ID, s2.ID, list[1].ID, list[2].ID)
@@ -183,7 +183,7 @@ func TestTier1_Sessions_JSONLPersistenceSurvivesServerRestart(t *testing.T) {
 
 	ts2 := ts.Restart(t)
 	list, _ := ts2.ListSessions(t)
-	if len(list) != 1 || list[0].ID != sess.ID || list[0].Title != "Restarted Session" || list[0].MessageCount != 2 {
+	if len(list) != 1 || list[0].ID != sess.ID || list[0].Title != "Restarted Session" {
 		t.Fatalf("unexpected session list after restart: %+v", list)
 	}
 

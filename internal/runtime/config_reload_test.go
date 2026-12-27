@@ -235,7 +235,7 @@ func TestSessionsPersistAcrossRestart(t *testing.T) {
 
 	restarted := h.restart(t)
 	list := restarted.rt.ListSessions()
-	if len(list) != 1 || list[0].ID != detail.ID || list[0].Title != "Restarted Session" || list[0].MessageCount != 4 {
+	if len(list) != 1 || list[0].ID != detail.ID || list[0].Title != "Restarted Session" {
 		t.Fatalf("unexpected restored session list: %+v", list)
 	}
 	stored, err := restarted.rt.GetSession(detail.ID)

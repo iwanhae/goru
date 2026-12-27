@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"goru/internal/runtime"
 )
@@ -25,7 +24,6 @@ var webDist embed.FS
 
 const (
 	maxBodyBytes    = 1 << 20
-	bodyReadTimeout = 30 * time.Second
 	statusCancelled = 499
 )
 
@@ -43,17 +41,12 @@ type Service interface {
 }
 
 type Server struct {
-	svc             Service
-	staticFS        fs.FS
-	fileServer      http.Handler
-	bodyReadTimeout time.Duration
+	svc        Service
+	staticFS   fs.FS
+	fileServer http.Handler
 }
 
 func New(svc Service, listenAddr string) (http.Handler, error) {
-	return newServer(svc, listenAddr, bodyReadTimeout)
-}
-
-func newServer(svc Service, listenAddr string, bodyReadTimeout time.Duration) (http.Handler, error) {
 	if svc == nil {
 		return nil, fmt.Errorf("server: service is required")
 	}
@@ -65,10 +58,9 @@ func newServer(svc Service, listenAddr string, bodyReadTimeout time.Duration) (h
 		log.Printf("warning: server.addr %s is reachable from other hosts; goru has no authentication, keep it on a trusted network", listenAddr)
 	}
 	s := &Server{
-		svc:             svc,
-		staticFS:        staticFS,
-		fileServer:      http.FileServer(http.FS(staticFS)),
-		bodyReadTimeout: bodyReadTimeout,
+		svc:        svc,
+		staticFS:   staticFS,
+		fileServer: http.FileServer(http.FS(staticFS)),
 	}
 	return s.routes(), nil
 }
@@ -155,7 +147,7 @@ type updateModelConfigRequest struct {
 
 func (s *Server) handleUpdateModelConfig(w http.ResponseWriter, r *http.Request) {
 	var req updateModelConfigRequest
-	if err := s.decodeJSON(w, r, &req, false); err != nil {
+	if err := decodeJSON(w, r, &req, false); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -181,7 +173,7 @@ type createSessionRequest struct {
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var req createSessionRequest
-	if err := s.decodeJSON(w, r, &req, true); err != nil {
+	if err := decodeJSON(w, r, &req, true); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -204,7 +196,7 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePatchSession(w http.ResponseWriter, r *http.Request) {
 	var patch runtime.PatchSessionInput
-	if err := s.decodeJSON(w, r, &patch, false); err != nil {
+	if err := decodeJSON(w, r, &patch, false); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -230,7 +222,7 @@ type chatRequest struct {
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	var req chatRequest
-	if err := s.decodeJSON(w, r, &req, false); err != nil {
+	if err := decodeJSON(w, r, &req, false); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -295,7 +287,7 @@ type compactRequest struct {
 
 func (s *Server) handleCompactSession(w http.ResponseWriter, r *http.Request) {
 	var req compactRequest
-	if err := s.decodeJSON(w, r, &req, true); err != nil {
+	if err := decodeJSON(w, r, &req, true); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -325,19 +317,8 @@ func (e *requestError) Error() string {
 	return e.message
 }
 
-func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any, optionalBody bool) error {
-	controller := http.NewResponseController(w)
-	_ = controller.SetReadDeadline(time.Now().Add(s.bodyReadTimeout))
-	err := decodeBody(http.MaxBytesReader(w, r.Body, maxBodyBytes), dst, optionalBody)
-	if err != nil {
-		return err
-	}
-	_ = controller.SetReadDeadline(time.Time{})
-	return nil
-}
-
-func decodeBody(body io.Reader, dst any, optionalBody bool) error {
-	dec := json.NewDecoder(body)
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, optionalBody bool) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	err := dec.Decode(dst)
 	if errors.Is(err, io.EOF) && optionalBody {
 		return nil

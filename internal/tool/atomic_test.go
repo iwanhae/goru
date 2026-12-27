@@ -3,7 +3,6 @@ package tool
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -136,7 +135,7 @@ func TestOpenTempFileSkipsAnOccupiedName(t *testing.T) {
 		name := names[0]
 		names = names[1:]
 		return name
-	}, (*os.File).Chmod)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,38 +158,9 @@ func TestOpenTempFileFailsWhenEveryNameIsOccupied(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	path, handle, err := openTempFile(dir, "notes.txt", 0o644, false, func() string { return "occupied" }, (*os.File).Chmod)
+	path, handle, err := openTempFile(dir, "notes.txt", 0o644, false, func() string { return "occupied" })
 	if err == nil || path != "" || handle != nil {
 		t.Fatalf("expected an explicit error after %d occupied names, got path=%q handle=%v err=%v", tempNameAttempts, path, handle, err)
 	}
 	assertDirEntries(t, dir, ".notes.txt.occupied.tmp")
-}
-
-func TestOpenTempFileRemovesTheTempFileWhenTheExactModeChmodFails(t *testing.T) {
-	dir := t.TempDir()
-	chmodErr := errors.New("injected chmod failure")
-	var chmodCalls int
-	path, handle, err := openTempFile(dir, "notes.txt", 0o664, true, func() string { return "exact" }, func(*os.File, os.FileMode) error {
-		chmodCalls++
-		return chmodErr
-	})
-	if !errors.Is(err, chmodErr) || path != "" || handle != nil {
-		t.Fatalf("a failed exact-mode chmod must return its error and no handle, got path=%q handle=%v err=%v", path, handle, err)
-	}
-	if chmodCalls != 1 {
-		t.Fatalf("expected exactly one chmod attempt, got %d", chmodCalls)
-	}
-	assertDirEntries(t, dir)
-
-	path, handle, err = openTempFile(dir, "notes.txt", 0o664, false, func() string { return "umask" }, func(*os.File, os.FileMode) error {
-		t.Fatal("a fresh target must take the umask-applied mode without a chmod")
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = handle.Close() })
-	if path != filepath.Join(dir, ".notes.txt.umask.tmp") {
-		t.Fatalf("unexpected temp path %q", path)
-	}
 }

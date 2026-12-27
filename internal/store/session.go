@@ -17,13 +17,12 @@ import (
 )
 
 type SessionMeta struct {
-	ID           string    `json:"id"`
-	Title        string    `json:"title"`
-	Workdir      string    `json:"workdir,omitempty"`
-	Model        string    `json:"model,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
-	MessageCount int       `json:"message_count"`
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	Workdir   string    `json:"workdir,omitempty"`
+	Model     string    `json:"model,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type MessageEntry struct {
@@ -375,7 +374,6 @@ func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, err
 		}
 	}
 
-	ss.Meta.MessageCount = msgCount
 	if lastMsgTS.After(ss.Meta.UpdatedAt) {
 		ss.Meta.UpdatedAt = lastMsgTS
 	}

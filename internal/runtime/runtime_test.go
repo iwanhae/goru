@@ -507,8 +507,11 @@ func TestListSessionsSortsByUpdatedAtDescAndDeleteRemovesDiskFile(t *testing.T) 
 	if len(list) != 3 {
 		t.Fatalf("expected 3 sessions, got %d", len(list))
 	}
-	if list[0].ID != older.ID || list[0].MessageCount != 2 || list[0].Title != "bump oldest session" {
-		t.Fatalf("expected chatted session first with 2 messages, got %+v", list[0])
+	if detail, err := h.rt.GetSession(older.ID); err != nil || len(detail.Messages) != 2 {
+		t.Fatalf("expected 2 messages on the chatted session, got %+v err=%v", detail.Messages, err)
+	}
+	if list[0].ID != older.ID || list[0].Title != "bump oldest session" {
+		t.Fatalf("expected the chatted session first, got %+v", list[0])
 	}
 	if list[1].ID != newest.ID || list[2].ID != deleted.ID {
 		t.Fatalf("unexpected ordering: [%s, %s, %s]", list[0].ID, list[1].ID, list[2].ID)

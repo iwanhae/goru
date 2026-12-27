@@ -148,6 +148,50 @@ func TestNormalizeAndValidateErrors(t *testing.T) {
 	}
 }
 
+func TestNormalizeAndValidateFillsZeroBashNumbersWithDefaults(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := normalizeAndValidate(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	want := BashToolConfig{DefaultTimeoutSec: defaultBashTimeoutSec, MaxTimeoutSec: defaultBashMaxTimeoutSec, SpillRetentionDays: defaultSpillRetentionDays}
+	if cfg.Tools.Bash != want {
+		t.Fatalf("zero or missing bash numbers must receive the defaults, got %+v", cfg.Tools.Bash)
+	}
+
+	explicit := BashToolConfig{DefaultTimeoutSec: 30, MaxTimeoutSec: 45, SpillRetentionDays: 2}
+	cfg = DefaultConfig()
+	cfg.Tools.Bash = explicit
+	if err := normalizeAndValidate(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools.Bash != explicit {
+		t.Fatalf("positive bash numbers must be kept, got %+v", cfg.Tools.Bash)
+	}
+}
+
+func TestLoadConfigRejectsNegativeBashNumbers(t *testing.T) {
+	for field, bash := range map[string]BashToolConfig{
+		"tools.bash.default_timeout_sec":  {DefaultTimeoutSec: -5},
+		"tools.bash.max_timeout_sec":      {MaxTimeoutSec: -600},
+		"tools.bash.spill_retention_days": {SpillRetentionDays: -7},
+	} {
+		cfg := DefaultConfig()
+		cfg.Tools.Bash = bash
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := loadConfigFile(path); err == nil || !strings.Contains(err.Error(), field+" must be >= 0") {
+			t.Errorf("%s: a negative value must fail loading the config by naming the field, got %v", field, err)
+		}
+	}
+}
+
 func TestConfigManagerHotReload(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
@@ -246,7 +290,7 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
-	if loaded.Meta.Title != "updated title" || loaded.Meta.MessageCount != 2 {
+	if loaded.Meta.Title != "updated title" {
 		t.Fatalf("unexpected meta: %+v", loaded.Meta)
 	}
 	if len(loaded.Messages) != 2 || len(loaded.Messages[1].Content) != len(big) {
@@ -353,8 +397,8 @@ func TestSessionCompactionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.MessageCount != 4 {
-		t.Fatalf("message_count = %d, want 4", loaded.Meta.MessageCount)
+	if len(loaded.Messages) != 4 {
+		t.Fatalf("expected the four appended messages, got %d", len(loaded.Messages))
 	}
 	if loaded.Messages[1].Usage == nil || loaded.Messages[1].Usage.TotalTokens != 120 {
 		t.Fatalf("expected usage persisted on message[1], got %+v", loaded.Messages[1].Usage)
@@ -560,7 +604,7 @@ func TestAppendTurnAppendsMetaThenMessageAndRejectsUnknownSessions(t *testing.T)
 	p := filepath.Join(st.SessionsDir(), "aaaa1111.jsonl")
 	entry := MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}}
 
-	if err := st.AppendTurn("aaaa1111", &SessionMeta{Title: "derived", MessageCount: 1}, entry); err != nil {
+	if err := st.AppendTurn("aaaa1111", &SessionMeta{Title: "derived"}, entry); err != nil {
 		t.Fatalf("AppendTurn with meta: %v", err)
 	}
 	if got := transcriptLines(t, p); got != 3 {
@@ -578,7 +622,7 @@ func TestAppendTurnAppendsMetaThenMessageAndRejectsUnknownSessions(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.ID != "aaaa1111" || loaded.Meta.Title != "derived" || loaded.Meta.MessageCount != 2 || len(loaded.Messages) != 2 {
+	if loaded.Meta.ID != "aaaa1111" || loaded.Meta.Title != "derived" || len(loaded.Messages) != 2 {
 		t.Fatalf("unexpected session after two turns: %+v", loaded)
 	}
 	if loaded.Messages[0].Content != "first" || loaded.Messages[0].Timestamp.IsZero() {
@@ -611,12 +655,12 @@ func TestAppendTurnWritesTheMetaAndTheMessageAllOrNothing(t *testing.T) {
 	}{
 		{
 			name:  "message cannot be encoded",
-			meta:  &SessionMeta{Title: "derived", MessageCount: 1},
+			meta:  &SessionMeta{Title: "derived"},
 			entry: MessageEntry{Message: entry.Message, Timestamp: unencodable},
 		},
 		{
 			name:  "meta cannot be encoded",
-			meta:  &SessionMeta{Title: "derived", MessageCount: 1, UpdatedAt: unencodable},
+			meta:  &SessionMeta{Title: "derived", UpdatedAt: unencodable},
 			entry: entry,
 		},
 	}
@@ -643,7 +687,7 @@ func TestAppendTurnWritesTheMetaAndTheMessageAllOrNothing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if loaded.Meta.Title != "shape" || loaded.Meta.MessageCount != 0 || len(loaded.Messages) != 0 {
+			if loaded.Meta.Title != "shape" || len(loaded.Messages) != 0 {
 				t.Fatalf("nothing of the rejected turn may load, got %+v", loaded)
 			}
 		})

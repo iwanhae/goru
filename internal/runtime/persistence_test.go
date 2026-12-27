@@ -121,17 +121,17 @@ func TestChatLeavesNothingBehindWhenTheFirstTurnCannotBePersisted(t *testing.T) 
 		t.Fatalf("a rejected turn must not add records, had %d lines and got %d", linesBefore, got)
 	}
 	list := h.rt.ListSessions()
-	if len(list) != 1 || list[0].Title != "" || list[0].MessageCount != 0 || !list[0].UpdatedAt.Equal(detail.UpdatedAt) {
+	if len(list) != 1 || list[0].Title != "" || !list[0].UpdatedAt.Equal(detail.UpdatedAt) {
 		t.Fatalf("memory must not run ahead of disk: %+v", list)
 	}
 
 	restarted := h.restart(t)
 	list = restarted.rt.ListSessions()
-	if len(list) != 1 || list[0].ID != detail.ID || list[0].Title != "" || list[0].MessageCount != 0 {
+	if len(list) != 1 || list[0].ID != detail.ID || list[0].Title != "" {
 		t.Fatalf("a reload must show no title and zero messages: %+v", list)
 	}
 	persisted, err := restarted.st.LoadSession(detail.ID)
-	if err != nil || persisted.Meta.Title != "" || persisted.Meta.MessageCount != 0 || len(persisted.Messages) != 0 {
+	if err != nil || persisted.Meta.Title != "" || len(persisted.Messages) != 0 {
 		t.Fatalf("a reload must show no title and zero messages: %+v err=%v", persisted, err)
 	}
 }
@@ -336,7 +336,7 @@ func TestChatOpeningATurnOnADeletedTranscriptReportsNotFound(t *testing.T) {
 	if _, err := os.Stat(h.sessionPath(detail.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a turn must never recreate a deleted transcript, got %v", err)
 	}
-	if list := h.rt.ListSessions(); len(list) != 1 || list[0].Title != "" || list[0].MessageCount != 0 {
+	if list := h.rt.ListSessions(); len(list) != 1 || list[0].Title != "" {
 		t.Fatalf("memory must not run ahead of disk: %+v", list)
 	}
 }

@@ -140,13 +140,12 @@ type CompactionEntryResponse struct {
 }
 
 type SessionSummaryResponse struct {
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	Workdir      string `json:"workdir"`
-	Model        string `json:"model"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
-	MessageCount int    `json:"message_count"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Workdir   string `json:"workdir"`
+	Model     string `json:"model"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 type SessionDetailResponse struct {

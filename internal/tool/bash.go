@@ -57,12 +57,6 @@ func NewBashToolWithOptions(opts BashOptions) (Tool, error) {
 	if opts.MaxTimeoutSec == nil {
 		return nil, fmt.Errorf("bash tool: max_timeout_sec getter is required")
 	}
-	if defaultTimeoutSec := opts.DefaultTimeoutSec(); defaultTimeoutSec <= 0 {
-		return nil, fmt.Errorf("bash tool: default_timeout_sec must be positive, got %d", defaultTimeoutSec)
-	}
-	if maxTimeoutSec := opts.MaxTimeoutSec(); maxTimeoutSec <= 0 {
-		return nil, fmt.Errorf("bash tool: max_timeout_sec must be positive, got %d", maxTimeoutSec)
-	}
 	return &bashTool{
 		workdir:           opts.Workdir,
 		spillDir:          opts.SpillDir,
@@ -344,24 +338,19 @@ loop:
 
 	tailOut := buf.tailString()
 	out, truncated, kept, tailLines := truncateTail(tailOut, defaultMaxLines, defaultMaxBytes)
-	totalLines := buf.totalLines()
-	if totalLines < tailLines {
-		totalLines = tailLines
-	}
+	total := max(buf.totalLines(), tailLines)
 	if truncated || spillPath != "" {
 		if spillPath == "" && spillErr == nil {
 			spillPath, spillErr = t.saveTail(tailOut)
 		}
-		notice := fmt.Sprintf("[Output truncated; showing last %d lines of %d.", kept, totalLines)
+		detail := ".]"
 		switch {
 		case spillErr != nil:
-			notice += fmt.Sprintf("] (saving the full output failed: %v)", spillErr)
+			detail = fmt.Sprintf(".] (saving the full output failed: %v)", spillErr)
 		case spillPath != "":
-			notice += fmt.Sprintf(" Full output saved to %s]", spillPath)
-		default:
-			notice += "]"
+			detail = fmt.Sprintf(". Full output saved to %s]", spillPath)
 		}
-		out = notice + "\n" + out
+		out = fmt.Sprintf("[Output truncated; showing last %d lines of %d%s\n%s", kept, total, detail, out)
 	}
 	if out == "" {
 		out = "(no output)"

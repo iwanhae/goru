@@ -106,7 +106,6 @@ func (r *Runtime) openTurnLocked(sess *session, message string, req *agent.RunRe
 
 	meta := sess.meta
 	meta.UpdatedAt = now
-	meta.MessageCount = len(pending)
 	var titled *store.SessionMeta
 	if sess.meta.Title == "" {
 		meta.Title = deriveSessionTitle(message)
@@ -240,7 +239,6 @@ func (r *Runtime) appendStepMessages(sess *session, records []agent.MessageRecor
 		return err
 	}
 	sess.entries = append(sess.entries, entries...)
-	sess.meta.MessageCount = len(sess.entries)
 	sess.meta.UpdatedAt = lastTS
 	return nil
 }

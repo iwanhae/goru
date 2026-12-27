@@ -111,30 +111,27 @@ func spillFiles(t *testing.T, dir string) []string {
 	return matches
 }
 
-func TestNewBashToolWithOptionsRejectsMissingOrNonPositiveTimeouts(t *testing.T) {
+func TestNewBashToolWithOptionsRequiresOnlyTheTimeoutGetters(t *testing.T) {
 	seconds := func(v int) func() int { return func() int { return v } }
-	cases := []struct {
+	for _, tc := range []struct {
 		name   string
 		opts   BashOptions
 		wantIn string
 	}{
-		{name: "missing default", opts: BashOptions{MaxTimeoutSec: seconds(600)}, wantIn: "default_timeout_sec"},
-		{name: "missing max", opts: BashOptions{DefaultTimeoutSec: seconds(120)}, wantIn: "max_timeout_sec"},
-		{name: "zero default", opts: BashOptions{DefaultTimeoutSec: seconds(0), MaxTimeoutSec: seconds(600)}, wantIn: "default_timeout_sec must be positive, got 0"},
-		{name: "negative max", opts: BashOptions{DefaultTimeoutSec: seconds(120), MaxTimeoutSec: seconds(-1)}, wantIn: "max_timeout_sec must be positive, got -1"},
-	}
-	for _, tc := range cases {
+		{name: "missing default", opts: BashOptions{MaxTimeoutSec: seconds(600)}, wantIn: "default_timeout_sec getter is required"},
+		{name: "missing max", opts: BashOptions{DefaultTimeoutSec: seconds(120)}, wantIn: "max_timeout_sec getter is required"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bt, err := NewBashToolWithOptions(tc.opts)
-			if err == nil || bt != nil {
-				t.Fatalf("expected a construction error instead of a tool with implicit timeouts, got tool=%v err=%v", bt, err)
-			}
-			if !strings.Contains(err.Error(), tc.wantIn) {
-				t.Fatalf("expected the error to name the rejected option %q, got %v", tc.wantIn, err)
+			if err == nil || bt != nil || !strings.Contains(err.Error(), tc.wantIn) {
+				t.Fatalf("expected a construction error naming the missing getter, got tool=%v err=%v", bt, err)
 			}
 		})
 	}
 
+	if bt, err := NewBashToolWithOptions(BashOptions{DefaultTimeoutSec: seconds(0), MaxTimeoutSec: seconds(-1)}); err != nil || bt == nil {
+		t.Fatalf("the store owns the bash timeout numbers, so the tool must not validate them again: tool=%v err=%v", bt, err)
+	}
 	bt := newBashTool(t, bashOptions("", ""))
 	if defaultTimeout, maxTimeout := bt.timeouts(); defaultTimeout != 120 || maxTimeout != 600 {
 		t.Fatalf("the tool must read its timeouts from the getters, got default=%d max=%d", defaultTimeout, maxTimeout)

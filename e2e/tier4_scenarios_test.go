@@ -480,14 +480,19 @@ func TestTier4_Scenario_SessionLifecycleManagementAtScale(t *testing.T) {
 	for _, s := range surviving {
 		byID[s.ID] = s
 	}
-	if byID[sessions[0].ID].Title != "Alpha Renamed" || byID[sessions[0].ID].Model != "alt" || byID[sessions[0].ID].MessageCount != 2 {
+	if byID[sessions[0].ID].Title != "Alpha Renamed" || byID[sessions[0].ID].Model != "alt" {
 		t.Fatalf("unexpected surviving session 0: %+v", byID[sessions[0].ID])
 	}
-	if byID[sessions[1].ID].MessageCount != 2 || byID[sessions[1].ID].Model != "alt" {
+	if byID[sessions[1].ID].Model != "alt" {
 		t.Fatalf("unexpected surviving session 1: %+v", byID[sessions[1].ID])
 	}
-	if byID[sessions[2].ID].Title != "Gamma Renamed" || byID[sessions[2].ID].Model != "primary" || byID[sessions[2].ID].MessageCount != 2 {
+	if byID[sessions[2].ID].Title != "Gamma Renamed" || byID[sessions[2].ID].Model != "primary" {
 		t.Fatalf("unexpected surviving session 2: %+v", byID[sessions[2].ID])
+	}
+	for _, id := range []string{sessions[0].ID, sessions[1].ID, sessions[2].ID} {
+		if detail, _ := ts2.GetSession(t, id); len(detail.Messages) != 2 {
+			t.Fatalf("expected 2 restored messages on surviving session %s, got %+v", id, detail.Messages)
+		}
 	}
 
 	jsonlFiles, err := filepath.Glob(filepath.Join(ts2.GoruHome, "sessions", "*.jsonl"))

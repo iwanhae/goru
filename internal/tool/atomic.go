@@ -69,10 +69,10 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) (string, error)
 }
 
 func createTempIn(dir, base string, perm os.FileMode, exactMode bool) (string, *os.File, error) {
-	return openTempFile(dir, base, perm, exactMode, rand.Text, (*os.File).Chmod)
+	return openTempFile(dir, base, perm, exactMode, rand.Text)
 }
 
-func openTempFile(dir, base string, perm os.FileMode, exactMode bool, suffix func() string, chmod func(*os.File, os.FileMode) error) (string, *os.File, error) {
+func openTempFile(dir, base string, perm os.FileMode, exactMode bool, suffix func() string) (string, *os.File, error) {
 	createPerm := perm
 	if exactMode {
 		createPerm = 0o600
@@ -87,7 +87,7 @@ func openTempFile(dir, base string, perm os.FileMode, exactMode bool, suffix fun
 			return "", nil, err
 		}
 		if exactMode {
-			if err := chmod(tmp, perm); err != nil {
+			if err := tmp.Chmod(perm); err != nil {
 				_ = tmp.Close()
 				_ = os.Remove(tmpPath)
 				return "", nil, err

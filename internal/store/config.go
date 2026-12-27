@@ -145,13 +145,22 @@ func normalizeAndValidate(cfg *Config) error {
 	if cfg.Agent.Compaction.KeepRecentTokens == 0 {
 		cfg.Agent.Compaction.KeepRecentTokens = defaultCompactionKeepRecentTokens
 	}
-	if cfg.Tools.Bash.DefaultTimeoutSec <= 0 {
+	if cfg.Tools.Bash.DefaultTimeoutSec < 0 {
+		return fmt.Errorf("tools.bash.default_timeout_sec must be >= 0")
+	}
+	if cfg.Tools.Bash.DefaultTimeoutSec == 0 {
 		cfg.Tools.Bash.DefaultTimeoutSec = defaultBashTimeoutSec
 	}
-	if cfg.Tools.Bash.MaxTimeoutSec <= 0 {
+	if cfg.Tools.Bash.MaxTimeoutSec < 0 {
+		return fmt.Errorf("tools.bash.max_timeout_sec must be >= 0")
+	}
+	if cfg.Tools.Bash.MaxTimeoutSec == 0 {
 		cfg.Tools.Bash.MaxTimeoutSec = defaultBashMaxTimeoutSec
 	}
-	if cfg.Tools.Bash.SpillRetentionDays <= 0 {
+	if cfg.Tools.Bash.SpillRetentionDays < 0 {
+		return fmt.Errorf("tools.bash.spill_retention_days must be >= 0")
+	}
+	if cfg.Tools.Bash.SpillRetentionDays == 0 {
 		cfg.Tools.Bash.SpillRetentionDays = defaultSpillRetentionDays
 	}
 

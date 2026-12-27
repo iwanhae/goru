@@ -113,8 +113,8 @@ func TestAppendMessagesPersistsAStepAsOneRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.MessageCount != 3 || len(loaded.Messages) != 3 {
-		t.Fatalf("message_count must count messages, not records: %+v", loaded)
+	if len(loaded.Messages) != 3 {
+		t.Fatalf("loading must count messages, not records: %+v", loaded.Messages)
 	}
 	if !loaded.Messages[2].IsError || loaded.Messages[2].DurationMs != 7 || !loaded.Messages[2].Timestamp.Equal(entries[2].Timestamp) {
 		t.Fatalf("tool metadata must survive the round trip: %+v", loaded.Messages[2])
@@ -151,14 +151,14 @@ func TestTornStepRecordLoadsNothingFromTheStep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
-	if loaded.Meta.MessageCount != 0 || len(loaded.Messages) != 0 {
+	if len(loaded.Messages) != 0 {
 		t.Fatalf("a torn step record must not load a partial step, got %+v", loaded.Messages)
 	}
 	list, err := st.ListSessions()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 1 || list[0].MessageCount != 0 {
+	if len(list) != 1 || list[0] != loaded.Meta {
 		t.Fatalf("the session list must agree with the torn transcript: %+v", list)
 	}
 
@@ -169,7 +169,7 @@ func TestTornStepRecordLoadsNothingFromTheStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.MessageCount != 1 || len(loaded.Messages) != 1 || loaded.Messages[0].Content != "after the torn step" {
+	if len(loaded.Messages) != 1 || loaded.Messages[0].Content != "after the torn step" {
 		t.Fatalf("only the record appended after the repair may load: %+v", loaded.Messages)
 	}
 	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,messages"; got != want {
@@ -197,8 +197,8 @@ func TestLoadSessionReadsLegacySingleMessageRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.Title != "legacy" || loaded.Meta.MessageCount != 6 || len(loaded.Messages) != 6 {
-		t.Fatalf("legacy and current records must load with identical counts: %+v", loaded)
+	if loaded.Meta.Title != "legacy" || len(loaded.Messages) != 6 {
+		t.Fatalf("legacy and current records must all load: %+v", loaded)
 	}
 	if loaded.Messages[1].Role != llm.RoleAssistant || loaded.Messages[1].Usage == nil || loaded.Messages[1].Usage.TotalTokens != 12 {
 		t.Fatalf("legacy usage must survive: %+v", loaded.Messages[1])
@@ -239,7 +239,7 @@ func TestRepairDropsATornTailLongerThanTheScanWindow(t *testing.T) {
 	appendRaw(t, p, string(torn))
 
 	loaded, err := st.LoadSession("dddd4444")
-	if err != nil || loaded.Meta.MessageCount != 0 || len(loaded.Messages) != 0 {
+	if err != nil || len(loaded.Messages) != 0 {
 		t.Fatalf("an unterminated record must not load: %+v err=%v", loaded, err)
 	}
 
@@ -250,7 +250,7 @@ func TestRepairDropsATornTailLongerThanTheScanWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.MessageCount != 1 || len(loaded.Messages) != 1 || loaded.Messages[0].Content != "after the long tear" {
+	if len(loaded.Messages) != 1 || loaded.Messages[0].Content != "after the long tear" {
 		t.Fatalf("records appended after the long tear must load, got %+v", loaded.Messages)
 	}
 	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,messages"; got != want {
@@ -280,11 +280,11 @@ func TestRepairRejectsAFileHoldingOneUnterminatedRecord(t *testing.T) {
 	}
 
 	loaded, err := st.LoadSession("eeee5555")
-	if err != nil || loaded.Meta.ID != "eeee5555" || loaded.Meta.MessageCount != 0 || len(loaded.Messages) != 0 {
+	if err != nil || loaded.Meta.ID != "eeee5555" || len(loaded.Messages) != 0 {
 		t.Fatalf("a file holding one unterminated record must load as empty: %+v err=%v", loaded, err)
 	}
 	list, err := st.ListSessions()
-	if err != nil || len(list) != 1 || list[0].ID != "eeee5555" || list[0].MessageCount != 0 {
+	if err != nil || len(list) != 1 || list[0] != loaded.Meta {
 		t.Fatalf("the session list must agree with the unreadable transcript: %+v err=%v", list, err)
 	}
 }
@@ -300,11 +300,11 @@ func TestLoadSessionTreatsAnUnterminatedLastRecordAsTorn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.MessageCount != 1 || len(loaded.Messages) != 1 || loaded.Messages[0].Content != "first" {
+	if len(loaded.Messages) != 1 || loaded.Messages[0].Content != "first" {
 		t.Fatalf("a complete-JSON line without its terminator is torn and must not load: %+v", loaded.Messages)
 	}
 	list, err := st.ListSessions()
-	if err != nil || len(list) != 1 || list[0].MessageCount != 1 {
+	if err != nil || len(list) != 1 || list[0] != loaded.Meta {
 		t.Fatalf("the session list must skip the unterminated record: %+v err=%v", list, err)
 	}
 
@@ -316,7 +316,7 @@ func TestLoadSessionTreatsAnUnterminatedLastRecordAsTorn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.MessageCount != 2 || len(loaded.Messages) != 2 || loaded.Messages[1].Content != "second" {
+	if len(loaded.Messages) != 2 || loaded.Messages[1].Content != "second" {
 		t.Fatalf("memory must not run ahead of the disk state: %+v", loaded.Messages)
 	}
 

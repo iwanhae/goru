@@ -146,7 +146,7 @@ func TestChatRunsToolLoopStreamsEventsAndPersists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load session: %v", err)
 	}
-	if len(persisted.Messages) != 4 || persisted.Meta.Title != "write hi.txt" || persisted.Meta.MessageCount != 4 {
+	if len(persisted.Messages) != 4 || persisted.Meta.Title != "write hi.txt" {
 		t.Fatalf("unexpected JSONL content: %+v", persisted)
 	}
 	if persisted.Messages[2].IsError {

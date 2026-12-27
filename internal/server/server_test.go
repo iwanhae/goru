@@ -158,22 +158,13 @@ func newTestServer(t *testing.T, svc Service) *httptest.Server {
 	return startHandler(t, handler)
 }
 
-func newTestServerWithReadTimeout(t *testing.T, svc Service, readTimeout time.Duration) *httptest.Server {
-	t.Helper()
-	handler, err := newServer(svc, "127.0.0.1:8080", readTimeout)
-	if err != nil {
-		t.Fatalf("newServer: %v", err)
-	}
-	return startHandler(t, handler)
-}
-
 func newStaticTestServer(t *testing.T, svc Service, staticFS fs.FS) *httptest.Server {
 	t.Helper()
 	return startHandler(t, staticServer(svc, staticFS).routes())
 }
 
 func staticServer(svc Service, staticFS fs.FS) *Server {
-	return &Server{svc: svc, staticFS: staticFS, fileServer: http.FileServer(http.FS(staticFS)), bodyReadTimeout: bodyReadTimeout}
+	return &Server{svc: svc, staticFS: staticFS, fileServer: http.FileServer(http.FS(staticFS))}
 }
 
 func startHandler(t *testing.T, handler http.Handler) *httptest.Server {
@@ -221,8 +212,13 @@ func doChatStream(t *testing.T, ts *httptest.Server, path, body string) (testRes
 		t.Fatalf("execute chat stream %s: %v", path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	return testResponse{Status: resp.StatusCode, Header: resp.Header.Clone()}, sseEventTypes(t, resp.Body)
+}
+
+func sseEventTypes(t *testing.T, body io.Reader) []string {
+	t.Helper()
 	var types []string
-	scanner := bufio.NewScanner(resp.Body)
+	scanner := bufio.NewScanner(body)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data: ") {
@@ -234,7 +230,7 @@ func doChatStream(t *testing.T, ts *httptest.Server, path, body string) (testRes
 		}
 		types = append(types, ev.Type)
 	}
-	return testResponse{Status: resp.StatusCode, Header: resp.Header.Clone()}, types
+	return types
 }
 
 func TestNewRejectsNilService(t *testing.T) {
