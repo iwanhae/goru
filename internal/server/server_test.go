@@ -37,6 +37,7 @@ type recordedCall struct {
 type fakeService struct {
 	mu             sync.Mutex
 	calls          []recordedCall
+	reached        chan time.Time
 	config         runtime.ConfigSnapshot
 	updateModel    runtime.ModelContextUpdate
 	updateModelErr error
@@ -60,6 +61,12 @@ func (f *fakeService) record(c recordedCall) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, c)
+	if f.reached != nil {
+		select {
+		case f.reached <- time.Now():
+		default:
+		}
+	}
 }
 
 func (f *fakeService) lastCall() recordedCall {
@@ -553,6 +560,45 @@ func TestChatStreamsServiceEvents(t *testing.T) {
 		t.Fatalf("expected the functional SSE headers Cache-Control: no-cache and Connection: keep-alive, got %v", resp.Header)
 	}
 	if last := svc.lastCall(); last.path != "chat" || last.id != "abc" || last.message != "hello" {
+		t.Fatalf("unexpected chat call: %+v", last)
+	}
+}
+
+func TestChatRunIsCancelledWhenTheClientDisconnects(t *testing.T) {
+	const tolerance = 10 * shortReadTimeout
+	entered := make(chan struct{}, 1)
+	observed := make(chan error, 1)
+	svc := &fakeService{}
+	svc.chatFn = func(ctx context.Context, onStart func(), _ func(runtime.Event)) error {
+		onStart()
+		entered <- struct{}{}
+		select {
+		case <-ctx.Done():
+		case <-t.Context().Done():
+		}
+		observed <- ctx.Err()
+		return ctx.Err()
+	}
+	ts := newTestServer(t, svc)
+	conn := dialTestServer(t, ts.Listener.Addr().String())
+
+	writeRequest(t, conn, rawChatRequest(`{"message":"hello"}`))
+	select {
+	case <-entered:
+	case <-time.After(tolerance):
+		t.Fatalf("the run did not start within %v", tolerance)
+	}
+	_ = conn.Close()
+
+	select {
+	case err := <-observed:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the run must see the request context cancelled once the client disconnects, got %v", err)
+		}
+	case <-time.After(tolerance):
+		t.Fatalf("the request context was not cancelled within %v after the client disconnected: the request context must reach the run", tolerance)
+	}
+	if last := svc.lastCall(); last.path != "chat" || last.id != "abc" {
 		t.Fatalf("unexpected chat call: %+v", last)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -192,6 +193,16 @@ func TestLoadConfigRejectsNegativeBashNumbers(t *testing.T) {
 	}
 }
 
+func writeConfigAt(t *testing.T, path, content string, mtime time.Time) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestConfigManagerHotReload(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
@@ -214,11 +225,8 @@ func TestConfigManagerHotReload(t *testing.T) {
   "providers": {"ollama": {"type": "openai", "base_url": "http://localhost:11434/v1"}},
   "models": {"fast": {"provider": "ollama", "model": "gemma4:cloud", "name": "Gemma 4"}}
 }`
-	if err := os.WriteFile(st.ConfigPath(), []byte(updated), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	future := time.Now().Add(2 * time.Second)
-	_ = os.Chtimes(st.ConfigPath(), future, future)
+	writeConfigAt(t, st.ConfigPath(), updated, future)
 
 	got, gen := mgr.CurrentWithGeneration()
 	if gen <= initialGen {
@@ -228,18 +236,32 @@ func TestConfigManagerHotReload(t *testing.T) {
 		t.Fatalf("unexpected reloaded config: %+v", got.Agent)
 	}
 
-	if err := os.WriteFile(st.ConfigPath(), []byte(`{invalid json`), 0o600); err != nil {
-		t.Fatal(err)
+	invalid := []struct {
+		name string
+		file string
+	}{
+		{name: "invalid json", file: `{invalid json`},
+		{name: "negative default_timeout_sec", file: `{
+  "version": 1,
+  "server": {"addr": ":8080"},
+  "agent": {"default_model": "fast", "max_steps": 12},
+  "providers": {"ollama": {"type": "openai", "base_url": "http://localhost:11434/v1"}},
+  "models": {"fast": {"provider": "ollama", "model": "gemma4:cloud", "name": "Gemma 4"}},
+  "tools": {"bash": {"default_timeout_sec": -5}}
+}`},
 	}
-	future2 := future.Add(2 * time.Second)
-	_ = os.Chtimes(st.ConfigPath(), future2, future2)
+	for i, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			writeConfigAt(t, st.ConfigPath(), tc.file, future.Add(time.Duration(i+1)*2*time.Second))
 
-	kept, gen2 := mgr.CurrentWithGeneration()
-	if gen2 != gen {
-		t.Fatalf("expected generation unchanged on invalid reload: %d != %d", gen2, gen)
-	}
-	if kept.Agent.DefaultModel != "fast" || kept.Agent.MaxSteps != 12 {
-		t.Fatalf("expected previous config retained, got %+v", kept.Agent)
+			kept, keptGen := mgr.CurrentWithGeneration()
+			if keptGen != gen {
+				t.Fatalf("expected generation unchanged on invalid reload: %d != %d", keptGen, gen)
+			}
+			if !reflect.DeepEqual(kept, got) {
+				t.Fatalf("expected previous config retained after an invalid reload, got %+v", kept)
+			}
+		})
 	}
 }
 
