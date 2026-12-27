@@ -2,6 +2,7 @@ import {
   compactionEntryToItem,
   extractLatestUsageTokens,
   messagesToTimeline,
+  usageTotal,
 } from './restore.ts';
 import type {
   ActiveThinkingItem,
@@ -18,8 +19,7 @@ import type {
   ToolItem,
 } from './types.ts';
 
-export const MAX_STREAMED_TOOL_OUTPUT_CHARS = 50 * 1024;
-export const DEFAULT_CONTEXT_WINDOW = 128000;
+export const LIVE_OUTPUT_TAIL_CHARS = 50 * 1024;
 
 function allocId(nextSeq: number, prefix: string): [string, number] {
   return [`${prefix}-${nextSeq}`, nextSeq + 1];
@@ -54,6 +54,22 @@ function updateToolItem(
   updater: (item: ToolItem) => ToolItem,
 ): TimelineItem[] {
   return items.map((it) => (it.kind === 'tool' && it.id === itemId ? updater(it) : it));
+}
+
+export function runStatusFor(
+  prev: RunStatus | null,
+  phase: RunStatus['phase'],
+  now: number,
+  defaultMaxSteps: number,
+  toolName?: string,
+): RunStatus {
+  const status: RunStatus = {
+    step: prev?.step ?? 1,
+    maxSteps: prev?.maxSteps ?? defaultMaxSteps,
+    phase,
+    startedAt: prev?.startedAt ?? now,
+  };
+  return toolName === undefined ? status : { ...status, toolName };
 }
 
 export function createInitialTimelineState(): TimelineState {
@@ -141,16 +157,6 @@ export function finalizeStream(state: TimelineState, now: number = Date.now()): 
   });
 
   return { ...state, items, activeThinkingId: null, activeAssistantId: null };
-}
-
-export function failRun(
-  state: TimelineState,
-  cancelled: boolean,
-  message: string,
-  now: number = Date.now(),
-): TimelineState {
-  const finalized = finalizeStream(state, now);
-  return cancelled ? finalized : appendErrorMessage(finalized, message);
 }
 
 export function reduceAgentEvent(
@@ -241,7 +247,6 @@ export function reduceAgentEvent(
         : allocId(base.nextSeq, 'call');
       const [itemId, nextSeq] = allocId(seqAfterCall, 'tool');
       const toolName = event.tool_name || 'tool';
-      const prev = base.runStatus;
       return {
         state: {
           ...base,
@@ -259,13 +264,7 @@ export function reduceAgentEvent(
             },
           ],
           toolItemIdByCallId: { ...base.toolItemIdByCallId, [callId]: itemId },
-          runStatus: {
-            step: prev?.step ?? 1,
-            maxSteps: prev?.maxSteps ?? defaultMaxSteps,
-            phase: 'tool',
-            toolName,
-            startedAt: prev?.startedAt ?? now,
-          },
+          runStatus: runStatusFor(base.runStatus, 'tool', now, defaultMaxSteps, toolName),
           nextSeq,
         },
       };
@@ -283,8 +282,8 @@ export function reduceAgentEvent(
           items: updateToolItem(state.items, itemId, (it) => {
             const combined = it.output + chunk;
             const capped =
-              combined.length > MAX_STREAMED_TOOL_OUTPUT_CHARS
-                ? combined.slice(combined.length - MAX_STREAMED_TOOL_OUTPUT_CHARS)
+              combined.length > LIVE_OUTPUT_TAIL_CHARS
+                ? combined.slice(combined.length - LIVE_OUTPUT_TAIL_CHARS)
                 : combined;
             return { ...it, output: capped };
           }),
@@ -314,10 +313,8 @@ export function reduceAgentEvent(
       let contextTokens = state.contextTokens;
       if (typeof event.context_tokens === 'number' && event.context_tokens > 0) {
         contextTokens = event.context_tokens;
-      } else if (event.usage) {
-        const total =
-          event.usage.total_tokens ||
-          (event.usage.prompt_tokens || 0) + (event.usage.completion_tokens || 0);
+      } else {
+        const total = usageTotal(event.usage);
         if (total > 0) contextTokens = total;
       }
       let contextWindowUpdate: ContextWindowUpdate | undefined;
@@ -333,16 +330,10 @@ export function reduceAgentEvent(
 
     case 'compaction_start': {
       const base = finalizeStream(state, now);
-      const prev = base.runStatus;
       return {
         state: {
           ...base,
-          runStatus: {
-            step: prev?.step ?? 1,
-            maxSteps: prev?.maxSteps ?? defaultMaxSteps,
-            phase: 'compact',
-            startedAt: prev?.startedAt ?? now,
-          },
+          runStatus: runStatusFor(base.runStatus, 'compact', now, defaultMaxSteps),
         },
       };
     }

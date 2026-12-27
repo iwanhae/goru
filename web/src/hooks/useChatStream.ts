@@ -3,18 +3,17 @@ import { cancelSession, compactSession, streamChat } from '../api/client';
 import { errorMessage } from '../state/errors';
 import {
   appendCompactionEntry,
-  appendErrorMessage,
   appendUserMessage,
   createInitialTimelineState,
   createTimelineFromSession,
-  failRun,
   finalizeStream,
   reduceAgentEvent,
+  runStatusFor,
   setRunStatus,
 } from '../state/timeline';
 import type { ContextWindowUpdate, SessionDetail, TimelineState } from '../state/types';
 
-export interface SendChatContext {
+interface SendChatContext {
   sessionId: string | null;
   maxSteps: number;
   ensureSession: () => Promise<string>;
@@ -65,22 +64,33 @@ export function useChatStream() {
     commit(createInitialTimelineState());
   }, [commit]);
 
+  const reportError = useCallback(
+    (error: string | undefined) =>
+      update((prev) => reduceAgentEvent(prev, { type: 'error', error }).state),
+    [update],
+  );
+
+  const finalize = useCallback(() => {
+    const now = Date.now();
+    update((prev) => setRunStatus(finalizeStream(prev, now), null));
+  }, [update]);
+
+  const failStream = useCallback(
+    (stream: ActiveStream, error: string | undefined) => {
+      if (stream.cancelRequested) {
+        update((prev) => finalizeStream(prev, Date.now()));
+        return;
+      }
+      reportError(error);
+    },
+    [reportError, update],
+  );
+
   const compact = useCallback(
-    async (
-      sessionId: string | null,
-      instructions: string | undefined,
-      onComplete: () => Promise<void>,
-    ) => {
-      if (!sessionId || streamingRef.current) return;
+    async (instructions: string | undefined, ctx: SendChatContext) => {
+      if (!ctx.sessionId || streamingRef.current) return;
       setStreaming(true);
-      update((prev) =>
-        setRunStatus(prev, {
-          step: 1,
-          maxSteps: 0,
-          phase: 'compact',
-          startedAt: Date.now(),
-        }),
-      );
+      update((prev) => setRunStatus(prev, runStatusFor(null, 'compact', Date.now(), 0)));
       const stream: ActiveStream = {
         controller: new AbortController(),
         cancelRequested: false,
@@ -88,18 +98,18 @@ export function useChatStream() {
       };
       activeStreamRef.current = stream;
       try {
-        const entry = await compactSession(sessionId, instructions, stream.controller.signal);
+        const entry = await compactSession(ctx.sessionId, instructions, stream.controller.signal);
         update((prev) => ({ ...appendCompactionEntry(prev, entry), contextTokens: 0 }));
       } catch (err) {
-        update((prev) => failRun(prev, stream.cancelRequested, errorMessage(err), Date.now()));
+        failStream(stream, errorMessage(err));
       } finally {
         activeStreamRef.current = null;
-        update((prev) => setRunStatus(finalizeStream(prev, Date.now()), null));
+        finalize();
         setStreaming(false);
-        await onComplete();
+        await ctx.onComplete();
       }
     },
-    [setStreaming, update],
+    [failStream, finalize, setStreaming, update],
   );
 
   const send = useCallback(
@@ -107,10 +117,10 @@ export function useChatStream() {
       const compactCommand = text.match(COMPACT_COMMAND);
       if (compactCommand) {
         if (!ctx.sessionId) {
-          update((prev) => appendErrorMessage(prev, 'Nothing to compact yet: send a message first.'));
+          reportError('Nothing to compact yet: send a message first.');
           return;
         }
-        await compact(ctx.sessionId, compactCommand[1]?.trim() || undefined, ctx.onComplete);
+        await compact(compactCommand[1]?.trim() || undefined, ctx);
         return;
       }
 
@@ -123,7 +133,7 @@ export function useChatStream() {
           sid = await ctx.ensureSession();
         }
       } catch (err) {
-        update((prev) => appendErrorMessage(prev, errorMessage(err)));
+        reportError(errorMessage(err));
         setStreaming(false);
         return;
       }
@@ -142,8 +152,8 @@ export function useChatStream() {
           sid,
           text,
           (ev) => {
-            if (ev.type === 'error' && stream.cancelRequested) {
-              update((prev) => finalizeStream(prev, Date.now()));
+            if (ev.type === 'error') {
+              failStream(stream, ev.error);
               return;
             }
             const result = reduceAgentEvent(timelineRef.current, ev, {
@@ -158,15 +168,15 @@ export function useChatStream() {
           stream.controller.signal,
         );
       } catch (err) {
-        update((prev) => failRun(prev, stream.cancelRequested, errorMessage(err), Date.now()));
+        failStream(stream, errorMessage(err));
       } finally {
         activeStreamRef.current = null;
-        update((prev) => setRunStatus(finalizeStream(prev, Date.now()), null));
+        finalize();
         setStreaming(false);
         await ctx.onComplete();
       }
     },
-    [commit, compact, setStreaming, update],
+    [commit, compact, failStream, finalize, reportError, setStreaming, update],
   );
 
   const cancel = useCallback(
@@ -192,7 +202,6 @@ export function useChatStream() {
     loadSession,
     reset,
     send,
-    compact,
     cancel,
   };
 }

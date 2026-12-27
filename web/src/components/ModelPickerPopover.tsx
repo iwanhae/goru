@@ -156,7 +156,7 @@ export function ModelPickerPopover({
                         type="button"
                         role="option"
                         aria-selected={selected}
-                        className={`model-option-btn${selected ? ' selected' : ''}`}
+                        className={`row-btn model-option-btn${selected ? ' selected' : ''}`}
                         onClick={() => {
                           model.onChange(m.id);
                           close();
@@ -168,7 +168,7 @@ export function ModelPickerPopover({
                             <span className="model-option-id ellipsis">{m.id}</span>
                           )}
                         </span>
-                        {m.context_window && m.context_window > 0 && (
+                        {m.context_window > 0 && (
                           <span className="model-option-ctx">
                             {formatTokensCompact(m.context_window)}
                           </span>

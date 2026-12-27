@@ -3,7 +3,7 @@ export interface ModelOption {
   name: string;
   provider: string;
   model: string;
-  context_window?: number;
+  context_window: number;
   context_window_default?: boolean;
   discovered?: boolean;
 }
@@ -23,6 +23,11 @@ export interface Config {
   models?: ModelOption[];
   discovery_errors?: DiscoveryError[];
 }
+
+export type ConfigLoad =
+  | { status: 'pending' }
+  | { status: 'ready'; config: Config }
+  | { status: 'failed'; error: string };
 
 export interface SessionSummary {
   id: string;
@@ -44,7 +49,7 @@ interface StoredToolCall {
   arguments: string;
 }
 
-interface Usage {
+export interface Usage {
   prompt_tokens?: number;
   completion_tokens?: number;
   total_tokens?: number;
@@ -52,7 +57,7 @@ interface Usage {
 
 export interface CompactionEntry {
   id: string;
-  trigger: 'auto' | 'manual' | 'overflow' | string;
+  trigger: string;
   first_kept_index: number;
   at_message_index: number;
   tokens_before: number;
@@ -80,7 +85,7 @@ export interface SessionDetail {
   title: string;
   workdir?: string;
   model?: string;
-  context_window?: number;
+  context_window: number;
   context_window_default?: boolean;
   created_at: string;
   updated_at: string;

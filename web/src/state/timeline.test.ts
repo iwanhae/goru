@@ -1,18 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_CONTEXT_WINDOW,
   INTERRUPTED_TOOL_NOTE,
-  MAX_STREAMED_TOOL_OUTPUT_CHARS,
+  LIVE_OUTPUT_TAIL_CHARS,
   appendCompactionEntry,
   appendErrorMessage,
   appendUserMessage,
   createInitialTimelineState,
   createTimelineFromSession,
-  failRun,
   finalizeStream,
   formatTokensCompact,
   reduceAgentEvent,
+  runStatusFor,
   setRunStatus,
 } from './timeline.ts';
 import {
@@ -20,6 +19,7 @@ import {
   compactionEntryToItem,
   extractLatestUsageTokens,
   messagesToTimeline,
+  usageTotal,
 } from './restore.ts';
 import type {
   AgentEvent,
@@ -43,7 +43,6 @@ test('createInitialTimelineState and append helpers maintain immutability and mo
   assert.deepEqual(s0.toolItemIdByCallId, {});
   assert.equal(s0.contextTokens, 0);
   assert.equal(s0.nextSeq, 1);
-  assert.equal(DEFAULT_CONTEXT_WINDOW, 128000);
 
   const s1 = appendUserMessage(s0, 'hello', 12, 1000);
   assert.equal(s0.items.length, 0);
@@ -197,23 +196,31 @@ test('finalizeStream is a reference no-op when idle, keeps runStatus, and interr
   assert.equal(finalizeStream(finalized, 400), finalized);
 });
 
-test('failRun finalises a cancelled run without an error card and otherwise appends exactly one', () => {
-  let state = appendUserMessage(createInitialTimelineState(), 'hi', 3, 100);
-  state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'thinking' }, { now: 110 }).state;
+test('runStatusFor carries step, maxSteps, and startedAt over from the previous status', () => {
+  const fresh = runStatusFor(null, 'compact', 300, 0);
+  assert.deepEqual(fresh, { step: 1, maxSteps: 0, phase: 'compact', startedAt: 300 });
+  assert.equal('toolName' in fresh, false);
 
-  const cancelled = failRun(state, true, 'HTTP 499: context canceled', 200);
-  assert.deepEqual(cancelled, finalizeStream(state, 200));
-  assert.equal(cancelled.items.some((item) => item.kind === 'error'), false);
-
-  const failed = failRun(state, false, 'HTTP 500: boom', 200);
-  assert.deepEqual(failed, appendErrorMessage(finalizeStream(state, 200), 'HTTP 500: boom'));
-  assert.deepEqual(failed.items[failed.items.length - 1], {
-    id: 'err-3',
-    kind: 'error',
-    text: 'HTTP 500: boom',
+  const running = { step: 4, maxSteps: 12, phase: 'tool' as const, startedAt: 100 };
+  assert.deepEqual(runStatusFor(running, 'compact', 300, 99), {
+    step: 4,
+    maxSteps: 12,
+    phase: 'compact',
+    startedAt: 100,
   });
-  assert.equal(failed.items.filter((item) => item.kind === 'error').length, 1);
-  assert.equal(failRun(state, true, 'ignored', 200).items.length, state.items.length);
+  assert.deepEqual(runStatusFor(running, 'tool', 300, 99, 'read'), {
+    step: 4,
+    maxSteps: 12,
+    phase: 'tool',
+    toolName: 'read',
+    startedAt: 100,
+  });
+  assert.deepEqual(runStatusFor({ step: 2, maxSteps: 0, phase: 'model', startedAt: 50 }, 'tool', 300, 7), {
+    step: 2,
+    maxSteps: 0,
+    phase: 'tool',
+    startedAt: 50,
+  });
 });
 
 test('finalizeStream keeps captured output when it interrupts a running tool', () => {
@@ -276,7 +283,7 @@ test('tool_call, tool_output_delta (streamed tail cap in chars + unknown/prototy
   );
   assert.equal(ignoredEmpty.state, state);
 
-  const chunkA = 'A'.repeat(MAX_STREAMED_TOOL_OUTPUT_CHARS - 10);
+  const chunkA = 'A'.repeat(LIVE_OUTPUT_TAIL_CHARS - 10);
   const chunkB = 'B'.repeat(25);
   state = reduceAgentEvent(
     state,
@@ -292,14 +299,14 @@ test('tool_call, tool_output_delta (streamed tail cap in chars + unknown/prototy
   const streamedTool = state.items[1];
   assert.equal(streamedTool.kind, 'tool');
   if (streamedTool.kind === 'tool') {
-    assert.equal(streamedTool.output.length, MAX_STREAMED_TOOL_OUTPUT_CHARS);
+    assert.equal(streamedTool.output.length, LIVE_OUTPUT_TAIL_CHARS);
     assert.equal(
       streamedTool.output,
-      'A'.repeat(MAX_STREAMED_TOOL_OUTPUT_CHARS - 25) + 'B'.repeat(25),
+      'A'.repeat(LIVE_OUTPUT_TAIL_CHARS - 25) + 'B'.repeat(25),
     );
   }
 
-  const fullResult = 'R'.repeat(MAX_STREAMED_TOOL_OUTPUT_CHARS + 100);
+  const fullResult = 'R'.repeat(LIVE_OUTPUT_TAIL_CHARS + 100);
   state = reduceAgentEvent(
     state,
     {
@@ -316,7 +323,7 @@ test('tool_call, tool_output_delta (streamed tail cap in chars + unknown/prototy
   assert.equal(completedTool.kind, 'tool');
   if (completedTool.kind === 'tool') {
     assert.equal(completedTool.status, 'ok');
-    assert.equal(completedTool.output.length, MAX_STREAMED_TOOL_OUTPUT_CHARS + 100);
+    assert.equal(completedTool.output.length, LIVE_OUTPUT_TAIL_CHARS + 100);
     assert.equal(completedTool.durationMs, 42);
   }
 
@@ -436,6 +443,17 @@ test('compaction_start, compaction_end, error, and done events update timeline a
   if (lastItem.kind === 'assistant') {
     assert.equal(lastItem.streaming, false);
   }
+});
+
+test('usageTotal prefers total_tokens and otherwise sums the prompt and completion tokens', () => {
+  assert.equal(usageTotal(undefined), 0);
+  assert.equal(usageTotal({}), 0);
+  assert.equal(usageTotal({ total_tokens: 3456 }), 3456);
+  assert.equal(usageTotal({ prompt_tokens: 100, completion_tokens: 50 }), 150);
+  assert.equal(usageTotal({ total_tokens: 0, prompt_tokens: 100, completion_tokens: 50 }), 150);
+  assert.equal(usageTotal({ prompt_tokens: 7 }), 7);
+  assert.equal(usageTotal({ completion_tokens: 9 }), 9);
+  assert.equal(usageTotal({ total_tokens: 9000, prompt_tokens: 4000, completion_tokens: 5000 }), 9000);
 });
 
 test('compactionEntryToItem and extractLatestUsageTokens handle defaults and backwards scan', () => {

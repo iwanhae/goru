@@ -27,7 +27,7 @@ export function CompactionCard({ item }: CompactionCardProps) {
           <ChevronRight size={14} className="chevron" />
           <Minimize2 size={13} />
           <span>Context compacted</span>
-          <span className="compaction-badge">{item.trigger}</span>
+          <span className="tag compaction-badge">{item.trigger}</span>
         </div>
         {tokenLabel && <span className="compaction-tokens">{tokenLabel}</span>}
       </summary>

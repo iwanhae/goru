@@ -5,6 +5,7 @@ import type {
   StoredMessage,
   TimelineItem,
   ToolItem,
+  Usage,
 } from './types.ts';
 
 export const TOOL_NEVER_RAN_NOTE = '[Interrupted before the tool ran]';
@@ -45,6 +46,11 @@ export function compactionEntryToItem(entry: CompactionEntry, id: string): Compa
   };
 }
 
+export function usageTotal(u: Usage | undefined): number {
+  if (!u) return 0;
+  return u.total_tokens || (u.prompt_tokens || 0) + (u.completion_tokens || 0);
+}
+
 export function extractLatestUsageTokens(
   messages: StoredMessage[],
   compactions: CompactionEntry[] = [],
@@ -55,9 +61,7 @@ export function extractLatestUsageTokens(
     start = Math.max(0, Math.min(messages.length, latest.at_message_index));
   }
   for (let i = messages.length - 1; i >= start; i--) {
-    const u = messages[i].usage;
-    if (!u) continue;
-    const total = u.total_tokens || (u.prompt_tokens || 0) + (u.completion_tokens || 0);
+    const total = usageTotal(messages[i].usage);
     if (total > 0) return total;
   }
   return 0;

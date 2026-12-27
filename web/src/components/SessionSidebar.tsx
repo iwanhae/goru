@@ -3,14 +3,14 @@ import { Monitor, Moon, PanelLeftClose, Pencil, Plus, Sun, Trash2 } from 'lucide
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../state/storage';
 import type { SessionSummary, ThemeMode } from '../state/types';
 
-export interface SidebarLayoutProps {
+interface SidebarLayoutProps {
   open: boolean;
   width: number;
   onWidthChange: (width: number) => void;
   onClose: () => void;
 }
 
-export interface SidebarSessionsProps {
+interface SidebarSessionsProps {
   items: SessionSummary[];
   activeId: string | null;
   disabled: boolean;
@@ -20,12 +20,12 @@ export interface SidebarSessionsProps {
   onDelete: (id: string) => void;
 }
 
-export interface SidebarEnvProps {
+interface SidebarEnvProps {
   workdir: string;
   tools: string[];
 }
 
-export interface SidebarThemeProps {
+interface SidebarThemeProps {
   mode: ThemeMode;
   onCycle: () => void;
 }
@@ -160,7 +160,7 @@ export const SessionSidebar = memo(function SessionSidebar({
         <div className="sidebar-primary-action">
           <button
             type="button"
-            className="sidebar-new-row"
+            className="row-btn sidebar-new-row"
             onClick={sessions.onCreate}
             disabled={sessions.disabled}
           >
@@ -218,7 +218,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                           }
                         }}
                         type="button"
-                        className="session-title-btn"
+                        className="row-btn session-title-btn"
                         title={displayTitle}
                         aria-current={active ? 'true' : undefined}
                         disabled={sessions.disabled}
@@ -269,7 +269,7 @@ export const SessionSidebar = memo(function SessionSidebar({
               </span>
               {env.tools.length > 0 && (
                 <span
-                  className="sidebar-tools-pill"
+                  className="tag sidebar-tools-pill"
                   title={`Active tools: ${env.tools.join(', ')}`}
                 >
                   {env.tools.length} tools
@@ -280,7 +280,7 @@ export const SessionSidebar = memo(function SessionSidebar({
 
           <button
             type="button"
-            className="sidebar-theme-btn"
+            className="row-btn sidebar-theme-btn"
             onClick={theme.onCycle}
             title={`Theme: ${themeLabel} (click to cycle System / Light / Dark)`}
           >

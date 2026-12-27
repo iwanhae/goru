@@ -23,16 +23,15 @@
   z-index: 25;
 }
 
-.init-error-banner {
+.init-error-banner,
+.error-banner {
   margin: 16px auto 0;
   max-width: var(--chat-max-width);
   width: calc(100% - 48px);
+}
+
+.init-error-banner {
   padding: 10px 14px;
-  border-radius: var(--radius-lg);
-  background: var(--fg-danger-soft);
-  border: 1px solid var(--border-danger);
-  color: var(--fg-danger);
-  font-family: var(--mono);
   font-size: 12px;
 }
 
@@ -40,15 +39,7 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  margin: 16px auto 0;
-  max-width: var(--chat-max-width);
-  width: calc(100% - 48px);
   padding: 6px 8px 6px 14px;
-  border-radius: var(--radius-lg);
-  background: var(--fg-danger-soft);
-  border: 1px solid var(--border-danger);
-  color: var(--fg-danger);
-  font-family: var(--mono);
   font-size: 12.5px;
   line-height: 18px;
   animation: fade-in 0.18s var(--ease-frame);

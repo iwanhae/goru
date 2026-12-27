@@ -14,7 +14,7 @@ function sizeTextarea(el: HTMLTextAreaElement): void {
   el.style.height = `${Math.min(el.scrollHeight, TEXTAREA_MAX_HEIGHT_PX)}px`;
 }
 
-export interface ComposerDraftProps {
+interface ComposerDraftProps {
   input: string;
   onInputChange: (value: string) => void;
   onSubmit: () => void;
@@ -22,13 +22,13 @@ export interface ComposerDraftProps {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
 }
 
-export interface ComposerToolsProps {
+interface ComposerToolsProps {
   hasToolItems: boolean;
   expanded: boolean;
   onToggleAll: () => void;
 }
 
-export interface ComposerProps {
+interface ComposerProps {
   variant: 'centered' | 'docked';
   draft: ComposerDraftProps;
   model: ModelPickerProps;

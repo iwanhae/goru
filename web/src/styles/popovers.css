@@ -105,17 +105,10 @@
 }
 
 .model-option-btn {
-  display: flex;
-  align-items: center;
   gap: 8px;
   width: 100%;
   padding: 8px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
   color: var(--fg-primary);
-  text-align: left;
-  transition: background-color 150ms ease;
 }
 
 .model-option-btn:hover {
@@ -265,19 +258,12 @@
 }
 
 .popover-action-btn {
-  display: flex;
-  align-items: center;
   gap: 8px;
   width: 100%;
   height: 34px;
   padding: 0 8px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
   color: var(--fg-primary);
   font-size: 13px;
-  text-align: left;
-  transition: background-color 150ms ease;
 }
 
 .popover-action-btn:disabled {

@@ -108,11 +108,6 @@
 .msg-error {
   width: 100%;
   padding: 12px 14px;
-  border-radius: var(--radius-lg);
-  background: var(--fg-danger-soft);
-  border: 1px solid var(--border-danger);
-  color: var(--fg-danger);
-  font-family: var(--mono);
   font-size: 12.5px;
   line-height: 1.5;
   white-space: pre-wrap;

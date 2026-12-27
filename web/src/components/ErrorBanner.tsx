@@ -7,7 +7,7 @@ interface ErrorBannerProps {
 
 export function ErrorBanner({ message, onDismiss }: ErrorBannerProps) {
   return (
-    <div className="error-banner" role="alert">
+    <div className="alert error-banner" role="alert">
       <AlertTriangle size={14} className="error-banner-icon" />
       <span className="error-banner-text">{message}</span>
       <button

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Minimize2 } from 'lucide-react';
-import { DEFAULT_CONTEXT_WINDOW, formatTokensCompact } from '../state/timeline';
+import { formatTokensCompact } from '../state/timeline';
+import { DEFAULT_CONTEXT_WINDOW } from '../state/workspace';
 import { usePopoverDismiss } from './usePopoverDismiss';
 
 const CONTEXT_PRESETS = [32000, 64000, 128000, 200000, 1000000];
-const DEFAULT_WINDOW_LABEL = formatTokensCompact(DEFAULT_CONTEXT_WINDOW);
+const DEFAULT_WINDOW_LABEL = formatTokensCompact(DEFAULT_CONTEXT_WINDOW.contextWindow);
 
 export interface ContextMeterProps {
   tokens: number;
@@ -149,7 +150,7 @@ export function ContextMeterPopover({
 
             <button
               type="button"
-              className="popover-action-btn"
+              className="row-btn popover-action-btn"
               disabled={streaming || !context.canCompact}
               onClick={() => {
                 close();

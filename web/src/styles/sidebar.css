@@ -37,21 +37,14 @@
 }
 
 .sidebar-new-row {
-  display: flex;
-  align-items: center;
   gap: 10px;
   width: 100%;
   height: var(--sidebar-row-height);
   padding: 0 12px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
   color: var(--fg-primary);
   font-size: 14px;
   font-weight: 525;
   line-height: 20px;
-  text-align: left;
-  transition: background-color 150ms ease;
 }
 
 .sidebar-new-row:disabled {
@@ -128,19 +121,13 @@
 }
 
 .session-title-btn {
-  display: flex;
-  align-items: center;
   align-self: stretch;
   flex: 1;
   min-width: 0;
   padding: 0 6px 0 12px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
   color: inherit;
   font: inherit;
   letter-spacing: inherit;
-  text-align: left;
   transition: background-color 150ms ease, color 150ms ease;
 }
 
@@ -243,30 +230,19 @@
 .sidebar-tools-pill {
   flex-shrink: 0;
   padding: 1px 6px;
-  border-radius: var(--radius-full);
-  background: var(--surface-l2);
-  color: var(--fg-secondary);
-  font-family: var(--mono);
-  font-size: 10.5px;
   line-height: 15px;
   cursor: default;
 }
 
 .sidebar-theme-btn {
-  display: flex;
-  align-items: center;
   gap: 10px;
   width: 100%;
   height: 34px;
   padding: 0 8px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
   color: var(--fg-secondary);
   font-size: 13px;
   font-weight: 425;
   line-height: 16px;
-  text-align: left;
   transition: background-color 150ms ease, color 150ms ease;
 }
 

@@ -1,5 +1,5 @@
-import { DEFAULT_CONTEXT_WINDOW } from './timeline.ts';
 import type {
+  ConfigLoad,
   ContextWindowUpdate,
   GlobalExpandState,
   SessionListRefresh,
@@ -17,7 +17,7 @@ export function toggleGlobalExpand(state: GlobalExpandState): GlobalExpandState 
   return { version: state.version + 1, open: !state.open };
 }
 
-export interface RequestSequence {
+interface RequestSequence {
   next(): number;
   isCurrent(ticket: number): boolean;
 }
@@ -39,11 +39,11 @@ export const ACTIVATION_SUPERSEDED =
 const sessionListRefreshFailed = (reason: string) =>
   `The session was deleted, but the session list could not be refreshed (${reason}). Reload the page to see the remaining sessions.`;
 
-export type ActivationResult<T> =
+type ActivationResult<T> =
   | { status: 'applied'; value: T }
   | { status: 'superseded' };
 
-export type ActivationApply<T> = (value: T) => void | Promise<void>;
+type ActivationApply<T> = (value: T) => void | Promise<void>;
 
 export async function applyIfCurrent<T>(
   sequence: RequestSequence,
@@ -87,6 +87,21 @@ export async function ensureActivation<T>(
   return result.value;
 }
 
+export function pickInitialSession(
+  sessions: SessionSummary[],
+  hashId: string | null,
+  storedId: string | null,
+): string | null {
+  for (const id of [hashId, storedId]) {
+    if (id && sessions.some((session) => session.id === id)) return id;
+  }
+  return sessions.length > 0 ? sessions[0].id : null;
+}
+
+export function initErrorMessage(load: ConfigLoad, sessionError: string | null): string | null {
+  return load.status === 'failed' ? load.error : sessionError;
+}
+
 export interface DeletionEffects {
   clearActiveSession: () => void;
   report: (message: string) => void;
@@ -106,24 +121,20 @@ export async function settleDeletion(
   if (wasActive) await effects.replaceActiveSession(refresh.sessions);
 }
 
-export interface ContextWindowSource {
-  context_window?: number;
+export const DEFAULT_CONTEXT_WINDOW: ContextWindowUpdate = { contextWindow: 128000, isDefault: true };
+
+interface ContextWindowSource {
+  context_window: number;
   context_window_default?: boolean;
 }
 
-export function deriveContextWindow(
-  source: ContextWindowSource | null | undefined,
-): ContextWindowUpdate {
-  if (source && typeof source.context_window === 'number' && source.context_window > 0) {
-    return {
-      contextWindow: source.context_window,
-      isDefault: Boolean(source.context_window_default),
-    };
-  }
-  return { contextWindow: DEFAULT_CONTEXT_WINDOW, isDefault: true };
+export function deriveContextWindow(source: ContextWindowSource | undefined): ContextWindowUpdate {
+  return source
+    ? { contextWindow: source.context_window, isDefault: Boolean(source.context_window_default) }
+    : DEFAULT_CONTEXT_WINDOW;
 }
 
-export interface SessionModelTarget {
+interface SessionModelTarget {
   sessionId: string | null;
   model: string;
 }
@@ -145,7 +156,7 @@ export interface ModelPick {
   ticket: number;
 }
 
-export interface ModelPickQueue {
+interface ModelPickQueue {
   enqueue(sessionId: string, model: string): void;
 }
 

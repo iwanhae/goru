@@ -1,16 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_CONTEXT_WINDOW } from './timeline.ts';
 import {
   ACTIVATION_SUPERSEDED,
+  DEFAULT_CONTEXT_WINDOW,
   MOBILE_BREAKPOINT_PX,
   applyIfCurrent,
   createModelPickQueue,
   createRequestSequence,
   deriveContextWindow,
   ensureActivation,
+  initErrorMessage,
   isMobileViewport,
   isSameSessionModel,
+  pickInitialSession,
   reportedWorkspaceAlert,
   runActivation,
   settleDeletion,
@@ -18,7 +20,7 @@ import {
   type DeletionEffects,
   type ModelPick,
 } from './workspace.ts';
-import type { ModelOption, SessionDetail, SessionSummary } from './types.ts';
+import type { ConfigLoad, ModelOption, SessionDetail, SessionSummary } from './types.ts';
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -263,7 +265,9 @@ test('settleDeletion replaces the deleted active session, or clears it and repor
   assert.deepEqual(calls.slice(-2), ['replace:', 'replaced']);
 });
 
-test('deriveContextWindow trusts a positive context_window and otherwise reports the default', () => {
+test('deriveContextWindow maps a server source and reports the default window without one', () => {
+  assert.deepEqual(DEFAULT_CONTEXT_WINDOW, { contextWindow: 128000, isDefault: true });
+
   const detail: SessionDetail = {
     id: 'a',
     title: '',
@@ -287,12 +291,56 @@ test('deriveContextWindow trusts a positive context_window and otherwise reports
     contextWindow: 32000,
     isDefault: false,
   });
-  for (const source of [{}, { context_window: 0 }, { context_window: -5 }, null, undefined]) {
-    assert.deepEqual(deriveContextWindow(source), {
-      contextWindow: DEFAULT_CONTEXT_WINDOW,
-      isDefault: true,
-    });
-  }
+  assert.deepEqual(deriveContextWindow({ context_window: 32000, context_window_default: false }), {
+    contextWindow: 32000,
+    isDefault: false,
+  });
+  assert.equal(deriveContextWindow(undefined), DEFAULT_CONTEXT_WINDOW);
+});
+
+test('pickInitialSession prefers the hash session, then the stored one, then the newest listed', () => {
+  const summary = (id: string): SessionSummary => ({
+    id,
+    title: id,
+    created_at: '',
+    updated_at: '',
+    message_count: 0,
+  });
+  const list = [summary('a'), summary('b'), summary('c')];
+
+  assert.equal(pickInitialSession(list, 'b', 'c'), 'b');
+  assert.equal(pickInitialSession(list, null, 'c'), 'c');
+  assert.equal(pickInitialSession(list, 'gone', 'c'), 'c');
+  assert.equal(pickInitialSession(list, 'b', null), 'b');
+  assert.equal(pickInitialSession(list, 'gone', 'missing'), 'a');
+  assert.equal(pickInitialSession(list, null, null), 'a');
+  assert.equal(pickInitialSession(list, '', ''), 'a');
+  assert.equal(pickInitialSession([summary('b'), summary('a')], null, null), 'b');
+  assert.equal(pickInitialSession(list, 'a', 'a'), 'a');
+  assert.equal(pickInitialSession([], 'a', 'b'), null);
+  assert.equal(pickInitialSession([], null, null), null);
+});
+
+test('initErrorMessage shows a failed config load over a session error and otherwise the session error', () => {
+  const pending: ConfigLoad = { status: 'pending' };
+  const ready: ConfigLoad = {
+    status: 'ready',
+    config: {
+      default_model: 'fast',
+      base_url: '',
+      workdir: '',
+      tools: [],
+      max_steps: 0,
+    },
+  };
+  const failed: ConfigLoad = { status: 'failed', error: 'HTTP 500: config' };
+
+  assert.equal(initErrorMessage(pending, null), null);
+  assert.equal(initErrorMessage(pending, 'HTTP 404: session'), 'HTTP 404: session');
+  assert.equal(initErrorMessage(ready, null), null);
+  assert.equal(initErrorMessage(ready, 'HTTP 404: session'), 'HTTP 404: session');
+  assert.equal(initErrorMessage(failed, null), 'HTTP 500: config');
+  assert.equal(initErrorMessage(failed, 'HTTP 404: session'), 'HTTP 500: config');
 });
 
 test('isSameSessionModel requires both the session and the model to match', () => {

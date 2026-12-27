@@ -138,6 +138,15 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const sendContext = () => ({
+    sessionId,
+    maxSteps: config?.max_steps ?? 0,
+    ensureSession,
+    onBeforeSend: () => setResetScrollKey((k) => k + 1),
+    onContextWindow: applyContextWindow,
+    onComplete: finishTurn,
+  });
+
   const handleSubmit = () => {
     if (locked) return;
     const text = input.trim();
@@ -146,14 +155,7 @@ export default function App() {
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
-    void chat.send(text, {
-      sessionId,
-      maxSteps: config?.max_steps ?? 0,
-      ensureSession,
-      onBeforeSend: () => setResetScrollKey((k) => k + 1),
-      onContextWindow: applyContextWindow,
-      onComplete: finishTurn,
-    });
+    void chat.send(text, sendContext());
   };
 
   const hasToolItems = items.some((it) => it.kind === 'tool');
@@ -228,7 +230,7 @@ export default function App() {
         saving: savingCtxWindow,
         canCompact: Boolean(sessionId) && items.length > 0,
         onSaveWindow: (val) => void saveContextWindow(val),
-        onCompact: () => void chat.compact(sessionId, undefined, finishTurn),
+        onCompact: () => void chat.send('/compact', sendContext()),
       }}
       tools={{
         hasToolItems,
@@ -259,7 +261,7 @@ export default function App() {
         )}
 
         {initError && (
-          <div className="init-error-banner" role="alert">
+          <div className="alert init-error-banner" role="alert">
             {initError}
           </div>
         )}

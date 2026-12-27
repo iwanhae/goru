@@ -129,6 +129,32 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
+.alert {
+  border-radius: var(--radius-lg);
+  background: var(--fg-danger-soft);
+  border: 1px solid var(--border-danger);
+  color: var(--fg-danger);
+  font-family: var(--mono);
+}
+
+.row-btn {
+  display: flex;
+  align-items: center;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  text-align: left;
+  transition: background-color 150ms ease;
+}
+
+.tag {
+  border-radius: var(--radius-full);
+  background: var(--surface-l2);
+  color: var(--fg-secondary);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
 .icon-btn {
   display: inline-flex;
   align-items: center;

@@ -10,6 +10,7 @@ export function useCopyFeedback(): { copied: boolean; copy: (text: string) => Pr
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
+      window.clearTimeout(resetTimerRef.current);
       resetTimerRef.current = window.setTimeout(() => setCopied(false), COPY_FEEDBACK_MS);
     } catch {
       return;
