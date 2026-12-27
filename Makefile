@@ -1,5 +1,9 @@
 GO_PACKAGES := ./...
 DIST_DIR := internal/server/web/dist
+WEB_DIR := web
+WEB_INSTALL_STAMP := $(WEB_DIR)/node_modules/.package-lock.json
+WEB_DIST_INDEX := $(DIST_DIR)/index.html
+WEB_SOURCES := $(shell find $(WEB_DIR)/src -print 2>/dev/null) $(wildcard $(WEB_DIR)/index.html $(WEB_DIR)/package.json $(WEB_DIR)/package-lock.json $(WEB_DIR)/vite.config.ts $(WEB_DIR)/tsconfig.json $(WEB_DIR)/tsconfig.node.json)
 REPO_ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 
 define GOFMT_CHECK
@@ -10,10 +14,18 @@ define GOFMT_CHECK
 	test -z "$$unformatted" || { echo "gofmt required for (fix: run gofmt -w <file>):"; echo "$$unformatted"; exit 1; }
 endef
 
-.PHONY: build run test lint e2e _web-build _dist-check _dev-web
+.PHONY: build run test lint e2e clean _web-build _dev-web
 
-_web-build:
-	cd web && npm run build
+$(WEB_INSTALL_STAMP): $(WEB_DIR)/package.json $(WEB_DIR)/package-lock.json
+	cd $(WEB_DIR) && npm install
+	@touch $@
+
+$(WEB_DIST_INDEX): $(WEB_INSTALL_STAMP) $(WEB_SOURCES)
+	cd $(WEB_DIR) && npm run build
+	@test -f $@ || { echo "web build did not produce $@"; exit 1; }
+
+_web-build: $(WEB_DIST_INDEX)
+	@:
 
 build: _web-build
 	$(GOFMT_CHECK)
@@ -23,25 +35,24 @@ run: _web-build
 	go run . $(ARGS)
 
 test: _web-build
-	cd web && npm test
+	cd $(WEB_DIR) && npm test
 	go test -race $(GO_PACKAGES)
 
 lint:
 	@test "$(CURDIR)" = "$(REPO_ROOT)" || { echo "make lint must run from the repository root: it was started from $(CURDIR), so ./... would check only that subtree; run 'make -C $(REPO_ROOT) lint' or cd to $(REPO_ROOT) and rerun 'make lint'"; exit 1; }
+	@$(MAKE) --no-print-directory _web-build
 	$(GOFMT_CHECK)
 	@command -v golangci-lint >/dev/null 2>&1 || { echo "golangci-lint v2 is not on PATH: install it with 'go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest' and add $$(go env GOPATH)/bin to PATH"; exit 1; }
 	@go mod tidy -diff || { echo "go.mod/go.sum are not tidy: run go mod tidy and commit the result"; exit 1; }
 	golangci-lint run --build-tags=e2e $(GO_PACKAGES)
 	go run ./tools/gorulint ./...
-	cd web && npm run typecheck && npm run lint && npm run lint:css
+	cd $(WEB_DIR) && npm run typecheck && npm run lint && npm run lint:css
 
 e2e: _web-build
 	go test -tags=e2e ./e2e/...
 
-_dist-check: _web-build
-	@git diff --exit-code --stat -- $(DIST_DIR) || { echo "$(DIST_DIR) is stale: run make _web-build and commit the rebuilt bundle"; exit 1; }
-	@untracked="$$(git ls-files --others -- $(DIST_DIR))"; test -z "$$untracked" || { echo "$$untracked"; echo "$(DIST_DIR) has build output that is not tracked (untracked or ignored): commit the rebuilt bundle and remove any .gitignore rule that matches $(DIST_DIR)"; exit 1; }
-	@stray="$$(git ls-files --others --exclude-standard -- . ':(exclude)$(DIST_DIR)')"; test -z "$$stray" || { echo "$$stray"; echo "untracked files outside $(DIST_DIR): _web-build must write only into $(DIST_DIR) (outDir in web/vite.config.ts); commit or remove them before committing the bundle"; exit 1; }
+clean:
+	rm -rf goru gorulint $(DIST_DIR) $(WEB_DIR)/node_modules $(WEB_DIR)/*.tsbuildinfo
 
 _dev-web:
-	cd web && npm run dev
+	cd $(WEB_DIR) && npm run dev

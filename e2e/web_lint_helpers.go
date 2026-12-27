@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func stageWebLintCopy(t *testing.T, webDir string, violations map[string]string) string {
@@ -17,6 +18,7 @@ func stageWebLintCopy(t *testing.T, webDir string, violations map[string]string)
 	rootFiles := fstest.MapFS{}
 	for _, name := range []string{
 		"package.json",
+		"package-lock.json",
 		"eslint.config.js",
 		"stylelint.config.mjs",
 		"vite.config.ts",
@@ -39,6 +41,13 @@ func stageWebLintCopy(t *testing.T, webDir string, violations map[string]string)
 	if err := os.CopyFS(filepath.Join(lintCopy, "src"), source); err != nil {
 		t.Fatalf("copy the web/src tree: %v", err)
 	}
+	stampInfo, err := os.Stat(filepath.Join(webDir, "node_modules", ".package-lock.json"))
+	if err != nil {
+		t.Fatalf("stat node_modules install stamp: %v", err)
+	}
+	older := stampInfo.ModTime().Add(-time.Hour)
+	setFixtureFileMtime(t, filepath.Join(lintCopy, "package.json"), older)
+	setFixtureFileMtime(t, filepath.Join(lintCopy, "package-lock.json"), older)
 	if err := os.Symlink(filepath.Join(webDir, "node_modules"), filepath.Join(lintCopy, "node_modules")); err != nil {
 		t.Fatalf("link node_modules into the lint copy: %v", err)
 	}

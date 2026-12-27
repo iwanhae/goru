@@ -29,8 +29,9 @@ Guidelines and principles for working in this repository. For project overview, 
 
 Prefer the `make` targets below over invoking `go` or `npm` commands directly.
 
-- `make build` — Check Go formatting, build `web/`, and compile `./goru`.
-- `make run` — Build `web/` and run `go run .`.
-- `make test` — Build `web/`, run the web unit tests (`node --test`), and run `go test -race ./...`.
-- `make lint` — Check formatting and module tidiness, then run `golangci-lint` (including `go vet`) over every package, `gorulint`, and the web typecheck, ESLint, and Stylelint; run it from the repository root (`make -C <repo-root> lint` from elsewhere; a subdirectory is refused because `./...` would narrow the checks); fails closed when `golangci-lint` or `gofmt` is missing.
-- `make e2e` — Run the opaque-box end-to-end suite against the compiled binary.
+- `make build` — Install web dependencies, build `web/`, check Go formatting, and compile `./goru`; up-to-date web installs and builds are skipped.
+- `make run` — Ensure the web bundle is current and run `go run .`.
+- `make test` — Ensure the web bundle is current, run the web unit tests (`node --test`), and run `go test -race ./...`.
+- `make lint` — Ensure the web bundle is current, check formatting and module tidiness, then run `golangci-lint` (including `go vet`) over every package, `gorulint`, and the web typecheck, ESLint, and Stylelint; run it from the repository root (`make -C <repo-root> lint` from elsewhere; a subdirectory is refused because `./...` would narrow the checks); fails closed when `golangci-lint` or `gofmt` is missing.
+- `make e2e` — Ensure the web bundle is current and run the opaque-box end-to-end suite against the compiled binary.
+- `make clean` — Remove the compiled binaries, the generated web bundle, TypeScript build info, and `web/node_modules`.

@@ -55,6 +55,7 @@ func writeMakeLintFixture(t *testing.T) string {
 		"tools/gorulint/main.go": "package main\n\nfunc main() {}\n",
 		"e2e/doc.go":             "package e2e\n\nconst X = 1\n",
 	})
+	writeFakeWebFixture(t, dir)
 	return dir
 }
 

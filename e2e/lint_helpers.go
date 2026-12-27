@@ -76,6 +76,46 @@ func writeFixtureFiles(t *testing.T, baseDir string, files map[string]string) {
 	}
 }
 
+func setFixtureFileMtime(t *testing.T, path string, mtime time.Time) {
+	t.Helper()
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatalf("set fixture mtime for %s: %v", path, err)
+	}
+}
+
+func writeFakeWebFixture(t *testing.T, dir string) {
+	t.Helper()
+	writeFixtureFiles(t, dir, map[string]string{
+		"web/package.json": `{
+  "name": "lint-fixture",
+  "private": true,
+  "scripts": {
+    "build": "node -e \"process.exit(0)\"",
+    "typecheck": "node -e \"process.exit(0)\"",
+    "lint": "node -e \"process.exit(0)\"",
+    "lint:css": "node -e \"process.exit(0)\""
+  }
+}
+`,
+		"web/package-lock.json":               `{"name":"lint-fixture","lockfileVersion":3,"requires":true,"packages":{}}`,
+		"web/node_modules/.package-lock.json": "{}\n",
+	})
+	now := time.Now()
+	setFixtureFileMtime(t, filepath.Join(dir, "web/package.json"), now.Add(-2*time.Hour))
+	setFixtureFileMtime(t, filepath.Join(dir, "web/package-lock.json"), now.Add(-2*time.Hour))
+	setFixtureFileMtime(t, filepath.Join(dir, "web/node_modules/.package-lock.json"), now.Add(-time.Hour))
+	markWebDistBuilt(t, dir)
+}
+
+func markWebDistBuilt(t *testing.T, dir string) {
+	t.Helper()
+	writeFixtureFiles(t, dir, map[string]string{
+		"internal/server/web/dist/index.html": "<!doctype html>\n",
+	})
+	future := time.Now().Add(time.Hour)
+	setFixtureFileMtime(t, filepath.Join(dir, "internal/server/web/dist/index.html"), future)
+}
+
 func readMakefile(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(findRepoRoot(t), "Makefile"))
