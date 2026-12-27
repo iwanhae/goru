@@ -5,6 +5,7 @@ import {
   DEFAULT_CONTEXT_WINDOW,
   MOBILE_BREAKPOINT_PX,
   applyIfCurrent,
+  applyIfNewest,
   createModelPickQueue,
   createRequestSequence,
   deriveContextWindow,
@@ -16,6 +17,7 @@ import {
   reportedWorkspaceAlert,
   runActivation,
   settleDeletion,
+  shouldFollowPersistedModel,
   toggleGlobalExpand,
   type DeletionEffects,
   type ModelPick,
@@ -167,6 +169,61 @@ test('applyIfCurrent applies an awaited value only while its activation is still
     }),
     { message: 'apply failed' },
   );
+});
+
+test('a refresh applies its response unless a newer one was already applied, so it survives a newer failure', async () => {
+  const sequence = createRequestSequence();
+  const applied: string[] = [];
+  const refresh = async (response: Promise<string>) => {
+    const ticket = sequence.next();
+    return applyIfNewest(sequence, ticket, await response, appliedTo(applied));
+  };
+
+  assert.deepEqual(await refresh(Promise.resolve('solo')), { status: 'applied', value: 'solo' });
+  assert.deepEqual(applied, ['solo']);
+
+  const afterTurn = deferred<string>();
+  const afterRename = deferred<string>();
+  const finishingTurn = refresh(afterTurn.promise);
+  const renaming = refresh(afterRename.promise);
+  afterRename.resolve('renamed');
+  assert.deepEqual(await renaming, { status: 'applied', value: 'renamed' });
+  afterTurn.resolve('listed before the rename');
+  assert.deepEqual(await finishingTurn, { status: 'superseded' });
+  assert.deepEqual(applied, ['solo', 'renamed']);
+
+  const slow = deferred<string>();
+  const failing = deferred<string>();
+  const finishingSlow = refresh(slow.promise);
+  const failingRefresh = refresh(failing.promise);
+  failing.reject(new Error('HTTP 500: list failed'));
+  await assert.rejects(failingRefresh, { message: 'HTTP 500: list failed' });
+  slow.resolve('listed before the failed refresh');
+  assert.deepEqual(await finishingSlow, {
+    status: 'applied',
+    value: 'listed before the failed refresh',
+  });
+  assert.deepEqual(applied, ['solo', 'renamed', 'listed before the failed refresh']);
+
+  const oldest = deferred<string>();
+  const middle = deferred<string>();
+  const newest = deferred<string>();
+  const finishingOldest = refresh(oldest.promise);
+  const finishingMiddle = refresh(middle.promise);
+  const finishingNewest = refresh(newest.promise);
+  newest.resolve('newest');
+  assert.deepEqual(await finishingNewest, { status: 'applied', value: 'newest' });
+  middle.resolve('middle');
+  oldest.resolve('oldest');
+  assert.deepEqual(await finishingMiddle, { status: 'superseded' });
+  assert.deepEqual(await finishingOldest, { status: 'superseded' });
+  assert.deepEqual(applied, ['solo', 'renamed', 'listed before the failed refresh', 'newest']);
+
+  const other = createRequestSequence();
+  assert.equal(other.claimNewest(7), true);
+  assert.equal(other.claimNewest(7), false);
+  assert.equal(other.claimNewest(6), false);
+  assert.equal(other.claimNewest(8), true);
 });
 
 test('ensureActivation returns the applied value or rejects with ACTIVATION_SUPERSEDED once superseded', async () => {
@@ -356,6 +413,15 @@ test('isSameSessionModel requires both the session and the model to match', () =
     isSameSessionModel({ sessionId: null, model: 'm1' }, { sessionId: 's1', model: 'm1' }),
     false,
   );
+});
+
+test('shouldFollowPersistedModel only when the picked session is active and shows another model', () => {
+  const pick = { sessionId: 's1', model: 'm2' };
+  assert.equal(shouldFollowPersistedModel({ sessionId: 's1', model: 'm2' }, pick), false);
+  assert.equal(shouldFollowPersistedModel({ sessionId: 's1', model: 'm1' }, pick), true);
+  assert.equal(shouldFollowPersistedModel({ sessionId: 's2', model: 'm1' }, pick), false);
+  assert.equal(shouldFollowPersistedModel({ sessionId: 's2', model: 'm2' }, pick), false);
+  assert.equal(shouldFollowPersistedModel({ sessionId: null, model: '' }, pick), false);
 });
 
 test('isMobileViewport treats the breakpoint itself and everything narrower as mobile', () => {

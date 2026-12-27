@@ -20,16 +20,23 @@ export function toggleGlobalExpand(state: GlobalExpandState): GlobalExpandState 
 interface RequestSequence {
   next(): number;
   isCurrent(ticket: number): boolean;
+  claimNewest(ticket: number): boolean;
 }
 
 export function createRequestSequence(): RequestSequence {
   let latest = 0;
+  let lastApplied = 0;
   return {
     next: () => {
       latest += 1;
       return latest;
     },
     isCurrent: (ticket) => ticket === latest,
+    claimNewest: (ticket) => {
+      if (ticket <= lastApplied) return false;
+      lastApplied = ticket;
+      return true;
+    },
   };
 }
 
@@ -52,6 +59,17 @@ export async function applyIfCurrent<T>(
   apply: ActivationApply<T>,
 ): Promise<ActivationResult<T>> {
   if (!sequence.isCurrent(ticket)) return { status: 'superseded' };
+  await apply(value);
+  return { status: 'applied', value };
+}
+
+export async function applyIfNewest<T>(
+  sequence: RequestSequence,
+  ticket: number,
+  value: T,
+  apply: ActivationApply<T>,
+): Promise<ActivationResult<T>> {
+  if (!sequence.claimNewest(ticket)) return { status: 'superseded' };
   await apply(value);
   return { status: 'applied', value };
 }
@@ -141,6 +159,10 @@ interface SessionModelTarget {
 
 export function isSameSessionModel(a: SessionModelTarget, b: SessionModelTarget): boolean {
   return a.sessionId === b.sessionId && a.model === b.model;
+}
+
+export function shouldFollowPersistedModel(shown: SessionModelTarget, pick: SessionModelTarget): boolean {
+  return shown.sessionId === pick.sessionId && shown.model !== pick.model;
 }
 
 export function reportedWorkspaceAlert(

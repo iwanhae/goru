@@ -4,6 +4,7 @@ import { errorMessage } from '../state/errors';
 import {
   createModelPickQueue,
   deriveContextWindow,
+  shouldFollowPersistedModel,
   type ModelPick,
 } from '../state/workspace';
 import type { Config, ContextWindowUpdate, SessionListRefresh } from '../state/types';
@@ -66,8 +67,14 @@ export function useSessionModel({
   handlersRef.current = {
     persist: async (pick) => {
       const summary = await patchSession(pick.sessionId, { model: pick.model });
+      const persisted = summary.model || '';
       if (sessionIdRef.current === pick.sessionId) {
-        persistedModelRef.current = summary.model || '';
+        persistedModelRef.current = persisted;
+        const shown = { sessionId: sessionIdRef.current, model: sessionModelRef.current };
+        if (shouldFollowPersistedModel(shown, pick)) {
+          applyContextWindow(deriveContextWindow(optionFor(persisted)));
+          applyModel(persisted);
+        }
       }
       await refreshSessions();
     },

@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { listSessions } from '../api/client';
 import { errorMessage } from '../state/errors';
-import { applyIfCurrent, createRequestSequence } from '../state/workspace';
+import { applyIfNewest, createRequestSequence } from '../state/workspace';
 import type { SessionListRefresh, SessionSummary } from '../state/types';
 
 export function useSessionList() {
@@ -12,7 +12,7 @@ export function useSessionList() {
     const ticket = requests.next();
     try {
       const list = await listSessions();
-      await applyIfCurrent(requests, ticket, list, setSessions);
+      await applyIfNewest(requests, ticket, list, setSessions);
       return { ok: true, sessions: list };
     } catch (err) {
       return { ok: false, reason: errorMessage(err) };
