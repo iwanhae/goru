@@ -61,16 +61,40 @@ func withRecordedToolCallIDs(calls []llm.ToolCall, results []llm.Message) []llm.
 	if !slices.ContainsFunc(calls, func(call llm.ToolCall) bool { return call.ID == "" }) {
 		return calls
 	}
+	held := make(map[string]bool, len(calls))
+	for _, call := range calls {
+		held[call.ID] = true
+	}
+	recorded := make(map[string]bool, len(results))
+	for _, result := range results {
+		recorded[result.ToolCallID] = true
+	}
 	filled := slices.Clone(calls)
 	for i := range filled {
 		if filled[i].ID != "" {
 			continue
 		}
-		if i < len(results) && results[i].ToolCallID != "" {
-			filled[i].ID = results[i].ToolCallID
-		} else {
-			filled[i].ID = fmt.Sprintf("call_%d", i+1)
+		id, ok := adoptableToolCallID(i, results, held)
+		if !ok {
+			id = unusedToolCallID(fmt.Sprintf("call_%d", i+1), held, recorded)
 		}
+		filled[i].ID = id
+		held[id] = true
 	}
 	return filled
+}
+
+func adoptableToolCallID(i int, results []llm.Message, held map[string]bool) (string, bool) {
+	if i >= len(results) || results[i].ToolCallID == "" || held[results[i].ToolCallID] {
+		return "", false
+	}
+	return results[i].ToolCallID, true
+}
+
+func unusedToolCallID(base string, held, recorded map[string]bool) string {
+	id := base
+	for suffix := 2; held[id] || recorded[id]; suffix++ {
+		id = fmt.Sprintf("%s_%d", base, suffix)
+	}
+	return id
 }
