@@ -5,7 +5,7 @@ const noCommentsName = 'goru/no-comments';
 const noRawColorsName = 'goru/no-raw-colors';
 
 const MAX_LINES = 400;
-const RAW_COLOR_FUNCTION_PATTERN = /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color)\((?!\s*from\b)/i;
+const RAW_COLOR_FUNCTION_PATTERN = /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color)\(/i;
 const URL_PATTERN = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\)/gi;
 const STRING_PATTERN = /"[^"]*"|'[^']*'/g;
 

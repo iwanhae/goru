@@ -341,11 +341,14 @@ func TestTier1_WebLint_StylelintRejectsCommentsDisablesAndRawColors(t *testing.T
 	resNamed := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: white;\n}\n")
 	assertStylelintHasRules(t, "css_named", resNamed, "color-named")
 
-	resRelative := runStylelintStdin(t, "src/styles/chat.css", `.probe-box {
-  color: rgb(from var(--fg) r g b);
+	resNonColors := runStylelintStdin(t, "src/styles/chat.css", `.probe-box {
+  color: var(--fg);
   mask: url("#fade");
   content: '#abc';
 }
 `)
-	assertStylelintPasses(t, "css_relative_and_non_colors", resRelative)
+	assertStylelintPasses(t, "css_non_colors", resNonColors)
+
+	resRelative := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: rgb(from var(--fg) r g b);\n}\n")
+	assertStylelintHasRules(t, "css_relative_color", resRelative, "goru/no-raw-colors")
 }

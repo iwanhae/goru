@@ -16,16 +16,16 @@ import (
 const (
 	fetchFixMessage    = "Add a function in web/src/api/client.ts and call that instead so every request shares error handling."
 	storageFixMessage  = "Add an accessor in web/src/state/storage.ts and call that instead so storage keys and URLs stay in one place."
-	uncountableProps   = "declares props through a type that cannot be counted here (imported, generic, or utility type). Declare the props interface directly in the component file so max-component-props can verify it stays at or below 12."
+	uncountableProps   = "declares props through a form that cannot be counted here (imported, generic, inherited, or utility type; React.FC; a class; or a wrapper other than a single memo(function ...)). Declare the component as a plain function or memo(function ...) whose props interface is declared directly in the component file so max-component-props can verify it stays at or below 12."
 	domainObjectFix    = "Group related props into a domain object like ComposerProps in web/src/components/Composer.tsx ({ draft, model, context, tools })."
 	concurrentBanFix   = "Concurrent React features are banned here: latest-value refs are assigned during render, so a render that React discards would leave them stale. Keep updates synchronous (no startTransition, useTransition, useDeferredValue, or Suspense) and see ARCHITECTURE.md."
 	reactAliasFix      = "Import 'react' only through named specifiers or a type-only namespace (import { useState } from 'react'; import type * as React from 'react') so the ban on startTransition, useTransition, useDeferredValue, and Suspense cannot be bypassed through aliases such as const { startTransition: st } = React."
-	timelineUpdaterFix = "Timeline state is reduced in state/timeline.ts and applied as a whole value. Compute the next state from timelineRef.current and call setTimeline(next) instead of passing an updater function."
+	timelineUpdaterFix = "Timeline state is reduced in state/timeline.ts and applied as a whole value: compute the next state from timelineRef.current and call setTimeline(next) directly. Do not pass an updater function and do not alias the setter (const set = setTimeline), which would hide an updater function from this check."
 	rawColorFixMessage = "Use a class from web/src/styles backed by a var(--token) from web/src/styles/tokens.css so light and dark themes stay consistent."
 	layerGuide         = "state <- api/client.ts <- hooks <- App.tsx and state <- components <- App.tsx"
 	layerDownwardFix   = "Dependencies must point downward (" + layerGuide + ")"
 	layerRegisterFix   = "Move the file into the matching layer, or register the directory in `LAYERS` and `ALLOWED_LAYER_IMPORTS` in web/eslint.config.js together with the layers it may import."
-	layerLiteralFix    = "Import from a literal path so layer-boundaries can verify it (" + layerGuide + ")."
+	layerLiteralFix    = "Pass a single literal path so layer-boundaries can verify it (" + layerGuide + ")."
 	fileLinesFix       = "File has 401 lines (maximum 400). Split it by responsibility (as web/src/state/timeline.ts and web/src/state/restore.ts do) and keep each module focused."
 	effectDepsFix      = "in effect dependency arrays; inline the logic in the effect or read via a ref to prevent refetch/render cycles."
 )
@@ -380,6 +380,11 @@ func TestTier1_WebLint_ESLintRejectsConcurrentFeatureImportAliases(t *testing.T)
 		res, parsed := runESLintStdin(t, tc.file, tc.source)
 		assertESLintReports(t, tc.name, res, parsed, tc.rule, tc.message)
 	}
+
+	resAlias, parsedAlias := runESLintStdin(t, "src/hooks/probe.ts", "import * as React from 'react';\nconst { startTransition: st } = React;\nexport const commit = () => st(() => {});\n")
+	assertESLintReports(t, "namespace_value_import_states_the_fix", resAlias, parsedAlias, "no-restricted-syntax", reactAliasFix)
+	resAllowedOnly, parsedAllowedOnly := runESLintStdin(t, "src/components/Probe.tsx", "import * as React from 'react';\nexport function Probe() {\n  const [count, setCount] = React.useState(0);\n  return <button onClick={() => setCount(count + 1)}>{count}</button>;\n}\n")
+	assertESLintReports(t, "namespace_used_only_for_allowed_names", resAllowedOnly, parsedAllowedOnly, "no-restricted-syntax", reactAliasFix)
 }
 
 func TestTier1_WebLint_ESLintRejectsWindowAliasBypasses(t *testing.T) {
@@ -451,6 +456,16 @@ func TestTier1_WebLint_ESLintRejectsTimelineUpdaterFunctions(t *testing.T) {
 			file:   "src/components/Probe.tsx",
 			source: "export function Probe({ hooks }: { hooks: { setTimeline: (update: (prev: number) => number) => void } }) {\n  hooks.setTimeline((prev) => prev + 1);\n  return null;\n}\n",
 		},
+		{
+			name:   "declarator_alias_of_the_setter",
+			file:   "src/hooks/probe.ts",
+			source: "export function useProbe(setTimeline: (next: number) => void) {\n  const set = setTimeline;\n  set((prev) => prev);\n  return null;\n}\n",
+		},
+		{
+			name:   "assignment_alias_of_the_setter",
+			file:   "src/hooks/probe.ts",
+			source: "export function useProbe(setTimeline: (next: number) => void, sink: { current: (next: number) => void }) {\n  let set: (next: number) => void;\n  set = setTimeline;\n  sink.current = setTimeline;\n  return null;\n}\n",
+		},
 	}
 	for _, tc := range cases {
 		res, parsed := runESLintStdin(t, tc.file, tc.source)
@@ -512,6 +527,8 @@ func TestTier1_WebLint_LayerAndEffectDependencyMessagesStateTheFix(t *testing.T)
 func TestTier1_WebLint_ESLintRejectsComponentPropCountBypasses(t *testing.T) {
 	t.Parallel()
 	props := propsInterface("CardProps", 13)
+	uncountable := "Component 'Card' " + uncountableProps
+	tooMany := "takes 13 props (maximum 12). " + domainObjectFix
 	cases := []struct {
 		name    string
 		source  string
@@ -519,57 +536,175 @@ func TestTier1_WebLint_ESLintRejectsComponentPropCountBypasses(t *testing.T) {
 	}{
 		{
 			name:    "react_fc_declarator",
-			source:  "import type * as React from 'react';\n" + props + "export const Card: React.FC<CardProps> = (props) => <div />;\n",
-			message: "Component 'Card' takes 13 props (maximum 12). " + domainObjectFix,
+			source:  "import type * as React from 'react';\n" + props + "export const Card: React.FC<CardProps> = ({ p1 }) => <div>{p1}</div>;\n",
+			message: uncountable,
 		},
 		{
 			name:    "fc_without_parameter",
 			source:  "import type { FC } from 'react';\n" + props + "export const Card: FC<CardProps> = () => <div />;\n",
-			message: "Component 'Card' takes 13 props (maximum 12). ",
+			message: uncountable,
 		},
 		{
 			name:    "fc_intersection_props",
-			source:  "import type { FC } from 'react';\n" + props + "export const Card: FC<CardProps & { note: string }> = (props) => <div />;\n",
-			message: "Component 'Card' takes 14 props (maximum 12). ",
+			source:  "import type { FC } from 'react';\n" + props + "export const Card: FC<CardProps & { note: string }> = ({ p1 }) => <div>{p1}</div>;\n",
+			message: uncountable,
 		},
 		{
 			name: "fc_imported_props_type",
 			source: "import type { FC } from 'react';\nimport type { ImportedProps } from './imported';\n" +
-				"export const Card: FC<ImportedProps> = (props) => <div />;\n",
-			message: "Component 'Card' " + uncountableProps,
+				"export const Card: FC<ImportedProps> = ({ p1 }) => <div>{p1}</div>;\n",
+			message: uncountable,
 		},
 		{
-			name:    "default_export_anonymous_function",
-			source:  props + "export default function (props: CardProps) {\n  return <div />;\n}\n",
-			message: "Component 'default export' takes 13 props (maximum 12). ",
-		},
-		{
-			name:    "default_export_arrow_function",
-			source:  props + "export default (props: CardProps) => <div />;\n",
-			message: "Component 'default export' takes 13 props (maximum 12). ",
-		},
-		{
-			name: "class_component",
-			source: "import { Component } from 'react';\n" + props +
-				"export class Card extends Component<CardProps, { open: boolean }> {\n  render() {\n    return <div />;\n  }\n}\n",
-			message: "Component 'Card' takes 13 props (maximum 12). ",
-		},
-		{
-			name: "default_export_anonymous_class",
-			source: "import * as React from 'react';\n" + props +
-				"export default class extends React.Component<CardProps> {\n  render() {\n    return <div />;\n  }\n}\n",
-			message: "Component 'default export' takes 13 props (maximum 12). ",
+			name:    "class_component",
+			source:  "import { Component } from 'react';\n" + props + "export class Card extends Component<CardProps, { open: boolean }> {\n  render() {\n    return <div>{this.props.p1}</div>;\n  }\n}\n",
+			message: uncountable,
 		},
 		{
 			name: "class_with_imported_props_type",
 			source: "import { Component } from 'react';\nimport type { ImportedProps } from './imported';\n" +
 				"export class Card extends Component<ImportedProps> {\n  render() {\n    return <div />;\n  }\n}\n",
-			message: "Component 'Card' " + uncountableProps,
+			message: uncountable,
+		},
+		{
+			name:    "non_react_class_in_tsx",
+			source:  "interface RegistryEntry {\n  name: string;\n}\nexport class Registry extends Map<string, RegistryEntry> {\n  first() {\n    return this.size;\n  }\n}\n",
+			message: "Component 'Registry' " + uncountableProps,
+		},
+		{
+			name: "memo_wrapping_forward_ref",
+			source: "import { forwardRef, memo } from 'react';\n" + props +
+				"export const Card = memo(forwardRef<HTMLDivElement, CardProps>((props, ref) => <div ref={ref}>{props.p1}</div>));\n",
+			message: uncountable,
+		},
+		{
+			name: "nested_memo_wrappers",
+			source: "import { memo } from 'react';\n" + props +
+				"export const Card = memo(memo(function Card({ p1 }: CardProps) {\n  return <div>{p1}</div>;\n}));\n",
+			message: uncountable,
+		},
+		{
+			name: "memo_alias",
+			source: "import { memo } from 'react';\nconst m = memo;\n" + props +
+				"export const Card = m(function Card(props: CardProps) {\n  return <div>{props.p1}</div>;\n});\n",
+			message: uncountable,
+		},
+		{
+			name: "react_member_memo",
+			source: "import * as React from 'react';\n" + props +
+				"export const Card = React.memo(function Card(props: CardProps) {\n  return <div>{props.p1}</div>;\n});\n",
+			message: uncountable,
+		},
+		{
+			name: "higher_order_wrapper",
+			source: "import { observer } from 'mobx-react-lite';\n" + props +
+				"export const Card = observer(({ p1 }: CardProps) => <div>{p1}</div>);\n",
+			message: uncountable,
+		},
+		{
+			name:    "tagged_template_component",
+			source:  "import styled from 'styled-components';\nexport const Card = styled.div`\n  display: block;\n`;\n",
+			message: uncountable,
+		},
+		{
+			name: "interface_extending_another_interface",
+			source: "interface BaseProps {\n  base: string;\n}\ninterface CardProps extends BaseProps {\n" +
+				"  p1: string;\n  p2: string;\n  p3: string;\n  p4: string;\n  p5: string;\n  p6: string;\n  p7: string;\n  p8: string;\n  p9: string;\n  p10: string;\n  p11: string;\n  p12: string;\n}\n" +
+				"export function Card({ p1 }: CardProps) {\n  return <div>{p1}</div>;\n}\n",
+			message: uncountable,
+		},
+		{
+			name:    "intersection_type_alias",
+			source:  "type CardProps = { p1: string } & { p2: string };\nexport function Card({ p1 }: CardProps) {\n  return <div>{p1}</div>;\n}\n",
+			message: uncountable,
+		},
+		{
+			name:    "generic_props_type",
+			source:  "interface CardProps<T> {\n  value: T;\n}\nexport function Card<T>(props: CardProps<T>) {\n  return <div>{props.value}</div>;\n}\n",
+			message: uncountable,
+		},
+		{
+			name:    "untyped_props_parameter",
+			source:  "export function Card(props) {\n  return <div>{props.p1}</div>;\n}\n",
+			message: uncountable,
+		},
+		{
+			name:    "default_export_anonymous_function",
+			source:  props + "export default function ({ p1 }: CardProps) {\n  return <div>{p1}</div>;\n}\n",
+			message: "Component 'default export' " + tooMany,
+		},
+		{
+			name:    "default_export_arrow_function",
+			source:  props + "export default ({ p1 }: CardProps) => <div>{p1}</div>;\n",
+			message: "Component 'default export' " + tooMany,
+		},
+		{
+			name:    "default_export_memo_forward_ref",
+			source:  "import { forwardRef, memo } from 'react';\n" + props + "export default memo(forwardRef<HTMLDivElement, CardProps>(({ p1 }, ref) => <div ref={ref}>{p1}</div>));\n",
+			message: "Component 'default export' " + uncountableProps,
+		},
+		{
+			name: "default_export_anonymous_class",
+			source: "import * as React from 'react';\n" + props +
+				"export default class extends React.Component<CardProps> {\n  render() {\n    return <div />;\n  }\n}\n",
+			message: "Component 'default export' " + uncountableProps,
 		},
 	}
 	for _, tc := range cases {
 		res, parsed := runESLintStdin(t, "src/components/Card.tsx", tc.source)
 		assertESLintReports(t, tc.name, res, parsed, "goru/max-component-props", tc.message)
+	}
+}
+
+func TestTier1_WebLint_ESLintCountsPropsInSupportedComponentShapes(t *testing.T) {
+	t.Parallel()
+	props := propsInterface("CardProps", 13)
+	cases := []struct {
+		name   string
+		source string
+	}{
+		{
+			name:   "typed_function_declaration",
+			source: props + "export function Card(props: CardProps) {\n  return <div>{props.p1}</div>;\n}\n",
+		},
+		{
+			name:   "destructured_function_declaration",
+			source: props + "export function Card({ p1 }: CardProps) {\n  return <div>{p1}</div>;\n}\n",
+		},
+		{
+			name:   "rest_props_function_declaration",
+			source: props + "export function Card({ p1, ...rest }: CardProps) {\n  return <div>{p1}{JSON.stringify(rest)}</div>;\n}\n",
+		},
+		{
+			name:   "arrow_function_declarator",
+			source: props + "export const Card = (props: CardProps) => <div>{props.p1}</div>;\n",
+		},
+		{
+			name:   "named_function_expression_declarator",
+			source: props + "export const Card = function Card(props: CardProps) {\n  return <div>{props.p1}</div>;\n};\n",
+		},
+		{
+			name: "memo_function_expression",
+			source: "import { memo } from 'react';\n" + props +
+				"export const Card = memo(function Card({ p1 }: CardProps) {\n  return <div>{p1}</div>;\n});\n",
+		},
+		{
+			name:   "memo_arrow_function",
+			source: "import { memo } from 'react';\n" + props + "export const Card = memo(({ p1 }: CardProps) => <div>{p1}</div>);\n",
+		},
+		{
+			name:   "default_export_named_function",
+			source: props + "export default function Card(props: CardProps) {\n  return <div>{props.p1}</div>;\n}\n",
+		},
+		{
+			name: "default_export_memo_function",
+			source: "import { memo } from 'react';\n" + props +
+				"export default memo(function Card(props: CardProps) {\n  return <div>{props.p1}</div>;\n});\n",
+		},
+	}
+	for _, tc := range cases {
+		res, parsed := runESLintStdin(t, "src/components/Card.tsx", tc.source)
+		assertESLintReports(t, tc.name, res, parsed, "goru/max-component-props", "takes 13 props (maximum 12). "+domainObjectFix)
 	}
 }
 
@@ -684,6 +819,18 @@ func TestTier1_WebLint_ESLintRejectsRawColorsInTSX(t *testing.T) {
 			file:    "src/components/Probe.tsx",
 			source:  "export function Probe() {\n  const accent = 'rebeccapurple';\n  return <div style={{ color: accent }} />;\n}\n",
 			message: "Raw color 'rebeccapurple' in the accent constant. ",
+		},
+		{
+			name:    "color_mix_string_constant",
+			file:    "src/hooks/useTheme.ts",
+			source:  "const ACCENT_MIX = 'color-mix(in srgb, red, var(--accent))';\nexport const accent = ACCENT_MIX;\n",
+			message: "Raw color 'color-mix(in srgb, red, var(--accent))' in the ACCENT_MIX constant. ",
+		},
+		{
+			name:    "color_contrast_attribute",
+			file:    "src/components/Probe.tsx",
+			source:  "export function Probe() {\n  return <div data-accent=\"color-contrast(var(--a) vs var(--b))\" />;\n}\n",
+			message: "Raw color 'color-contrast(var(--a) vs var(--b))' in the data-accent attribute. ",
 		},
 		{
 			name:    "colors_in_ts_file",

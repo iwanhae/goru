@@ -25,26 +25,54 @@ func assertStylelintRuleCount(t *testing.T, name string, res CmdResult, rule str
 	}
 }
 
-func TestTier1_WebLint_StylelintRejectsRawLiteralInsideRelativeColorFunctions(t *testing.T) {
+func TestTier1_WebLint_StylelintRejectsRelativeColorsOutsideTokensCSS(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name  string
 		css   string
 		rules []string
 	}{
-		{name: "relative_hex_base", css: ".probe-box {\n  color: rgb(from #fff r g b / 0.5);\n}\n", rules: []string{"color-no-hex"}},
-		{name: "relative_named_base", css: ".probe-box {\n  color: hsl(from white h s l);\n}\n", rules: []string{"color-named"}},
+		{name: "relative_rgb_with_alpha", css: ".probe-box {\n  color: rgb(from var(--fg) r g b / 50%);\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "relative_hsl", css: ".probe-box {\n  color: hsl(from var(--fg) h s l);\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "relative_hwb", css: ".probe-box {\n  color: hwb(from var(--fg) h w b);\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "relative_oklch", css: ".probe-box {\n  color: oklch(from var(--fg) l c h);\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "relative_color_function", css: ".probe-box {\n  color: color(from var(--brand) srgb r g b);\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "relative_multiline", css: ".probe-box {\n  color: rgb(\n    from var(--fg)\n    r g b\n  );\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "relative_nested", css: ".probe-box {\n  color: rgb(from rgb(from var(--fg) r g b) r g b);\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "relative_color_mix_base", css: ".probe-box {\n  color: rgb(from color-mix(in srgb, var(--fg), var(--bg)) r g b);\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "relative_light_dark_base", css: ".probe-box {\n  color: rgb(from light-dark(var(--light-fg), var(--dark-fg)) r g b);\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "relative_in_custom_property", css: ":root {\n  --probe-derived: rgb(from var(--fg) r g b);\n}\n", rules: []string{"goru/no-raw-colors"}},
+		{name: "relative_hex_base", css: ".probe-box {\n  color: rgb(from #fff r g b / 0.5);\n}\n", rules: []string{"goru/no-raw-colors", "color-no-hex"}},
+		{name: "relative_named_base", css: ".probe-box {\n  color: hsl(from white h s l);\n}\n", rules: []string{"goru/no-raw-colors", "color-named"}},
 		{name: "relative_function_base", css: ".probe-box {\n  color: rgb(from rgb(1 2 3) r g b);\n}\n", rules: []string{"goru/no-raw-colors"}},
-		{name: "relative_hex_channel", css: ".probe-box {\n  color: rgb(from var(--fg) r g #fff);\n}\n", rules: []string{"color-no-hex"}},
-		{name: "relative_named_channel", css: ".probe-box {\n  color: rgb(from var(--fg) r g white);\n}\n", rules: []string{"color-named"}},
+		{name: "relative_hex_channel", css: ".probe-box {\n  color: rgb(from var(--fg) r g #fff);\n}\n", rules: []string{"goru/no-raw-colors", "color-no-hex"}},
+		{name: "relative_named_channel", css: ".probe-box {\n  color: rgb(from var(--fg) r g white);\n}\n", rules: []string{"goru/no-raw-colors", "color-named"}},
 		{name: "relative_function_channel", css: ".probe-box {\n  color: rgb(from var(--fg) r g rgb(0 0 0));\n}\n", rules: []string{"goru/no-raw-colors"}},
-		{name: "relative_light_dark_base_hex", css: ".probe-box {\n  color: rgb(from light-dark(#fff, var(--fg)) r g b);\n}\n", rules: []string{"color-no-hex"}},
+		{name: "relative_light_dark_base_hex", css: ".probe-box {\n  color: rgb(from light-dark(#fff, var(--fg)) r g b);\n}\n", rules: []string{"goru/no-raw-colors", "color-no-hex"}},
 	}
 
 	for _, tc := range cases {
 		res := runStylelintStdin(t, "src/styles/chat.css", tc.css)
 		assertStylelintHasRules(t, tc.name, res, tc.rules...)
 	}
+
+	resRelativeFix := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: rgb(from var(--fg) r g b);\n}\n")
+	assertStylelintMessageContains(t, "relative_color_fix_hint", resRelativeFix, "goru/no-raw-colors", "Raw color in \"color\". "+stylelintTokensFix)
+}
+
+func TestTier1_WebLint_StylelintRejectsCommentsAndOversizeInTokensAndMarkdownCSS(t *testing.T) {
+	t.Parallel()
+	resTokensComment := runStylelintStdin(t, "src/styles/tokens.css", "/* token note */\n:root {\n  --probe-fg: #fff;\n}\n")
+	assertStylelintMessageContains(t, "comment_in_tokens_css", resTokensComment, "goru/no-comments", "Comments are forbidden in CSS.")
+
+	resTokensLines := runStylelintStdin(t, "src/styles/tokens.css", generateCSSLines(401))
+	assertStylelintMessageContains(t, "oversize_tokens_css", resTokensLines, "goru/max-lines", "File has 401 lines (maximum 400).")
+
+	resMarkdownComment := runStylelintStdin(t, "src/styles/markdown.css", "/* heading */\n.probe-box {\n  color: var(--fg);\n}\n")
+	assertStylelintMessageContains(t, "comment_in_markdown_css", resMarkdownComment, "goru/no-comments", "Comments are forbidden in CSS.")
+
+	resMarkdownLines := runStylelintStdin(t, "src/styles/markdown.css", generateCSSLines(401))
+	assertStylelintMessageContains(t, "oversize_markdown_css", resMarkdownLines, "goru/max-lines", "File has 401 lines (maximum 400).")
 }
 
 func TestTier1_WebLint_StylelintRejectsRawLiteralInsideColorMixAndLightDark(t *testing.T) {

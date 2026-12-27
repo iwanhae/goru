@@ -89,7 +89,7 @@ func TestTier2_WebLint_TypeOnlyReactImportsAndNamedAliasesPass(t *testing.T) {
 		{
 			name:   "type_only_namespace_import",
 			file:   "src/components/Card.tsx",
-			source: "import type * as React from 'react';\nexport const Card: React.FC<{ label: string }> = ({ label }) => <div>{label}</div>;\n",
+			source: "import type * as React from 'react';\nexport const Card = ({ label, onPick }: { label: string; onPick: React.MouseEventHandler<HTMLButtonElement> }) => <button onClick={onPick}>{label}</button>;\n",
 		},
 		{
 			name:   "inline_type_suspense_specifier",
@@ -137,37 +137,45 @@ func TestTier2_WebLint_TwelvePropsPassInEveryComponentDeclarationForm(t *testing
 		source string
 	}{
 		{
-			name: "react_fc_declarator",
-			source: "import type * as React from 'react';\n" + props +
-				"export const Card: React.FC<CardProps> = (props) => <div>{props.p1}</div>;\n",
+			name:   "typed_function_declaration",
+			source: props + "export function Card(props: CardProps) {\n  return <div>{props.p1}</div>;\n}\n",
 		},
 		{
-			name: "fc_declarator_intersected_with_local_type",
-			source: "import type { FC } from 'react';\n" + props +
-				"export const Card: FC<CardProps> & { note: string } = (props) => <div>{props.p1}</div>;\n",
+			name:   "destructured_function_declaration",
+			source: props + "export function Card({ p1 }: CardProps) {\n  return <div>{p1}</div>;\n}\n",
 		},
 		{
-			name:   "fc_without_type_arguments",
-			source: "import type { FC } from 'react';\nexport const Card: FC = () => <div />;\n",
+			name:   "arrow_function_declarator",
+			source: props + "export const Card = (props: CardProps) => <div>{props.p1}</div>;\n",
+		},
+		{
+			name: "memo_function_expression",
+			source: "import { memo } from 'react';\n" + props +
+				"export const Card = memo(function Card({ p1 }: CardProps) {\n  return <div>{p1}</div>;\n});\n",
 		},
 		{
 			name:   "default_export_anonymous_function",
 			source: props + "export default function ({ p1, p2 }: CardProps) {\n  return <div>{p1}{p2}</div>;\n}\n",
 		},
 		{
-			name: "class_component",
-			source: "import { Component } from 'react';\n" + props +
-				"export class Card extends Component<CardProps, { open: boolean }> {\n  render() {\n    return <div>{this.props.p1}</div>;\n  }\n}\n",
+			name:   "inline_props_type_literal",
+			source: "export const Card = ({ label }: { label: string }) => <div>{label}</div>;\n",
 		},
 		{
-			name: "default_export_anonymous_pure_component",
-			source: "import { PureComponent } from 'react';\n" + props +
-				"export default class extends PureComponent<CardProps> {\n  render() {\n    return <div>{this.props.p1}</div>;\n  }\n}\n",
+			name:   "component_reference_returned_by_a_factory",
+			source: "export function Tool() {\n  const Icon = getToolIcon('bash');\n  return <Icon />;\n}\n",
 		},
 		{
-			name: "non_react_class_in_tsx",
-			source: "interface RegistryEntry {\n  name: string;\n}\n" +
-				"export class Registry extends Map<string, RegistryEntry> {\n  first() {\n    return this.size;\n  }\n}\n",
+			name:   "component_reference_chosen_by_condition",
+			source: "export function Sidebar({ mode }: { mode: string }) {\n  const ThemeIcon = mode === 'light' ? Sun : Moon;\n  return <ThemeIcon />;\n}\n",
+		},
+		{
+			name:   "constant_bound_to_a_call_result",
+			source: "const DEFAULT_LABEL = formatTokensCompact(128000);\nexport const Card = ({ label }: { label: string }) => <div>{DEFAULT_LABEL}{label}</div>;\n",
+		},
+		{
+			name:   "lowercase_helper_next_to_component",
+			source: props + "const renderLabel = (props: CardProps) => <span>{props.p1}</span>;\nexport function Card(props: CardProps) {\n  return <div>{renderLabel(props)}</div>;\n}\n",
 		},
 	}
 	for _, tc := range cases {

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestTier2_WebLint_StylelintAllowsTokenBasedRelativeColors(t *testing.T) {
+func TestTier2_WebLint_StylelintAllowsRelativeColorsInsideTokensCSS(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
@@ -25,7 +25,7 @@ func TestTier2_WebLint_StylelintAllowsTokenBasedRelativeColors(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		res := runStylelintStdin(t, "src/styles/chat.css", tc.css)
+		res := runStylelintStdin(t, "src/styles/tokens.css", tc.css)
 		assertStylelintPasses(t, tc.name, res)
 	}
 }
@@ -49,7 +49,7 @@ func TestTier2_WebLint_StylelintAllowsTokenOnlyColorMixAndLightDark(t *testing.T
 
 func TestTier2_WebLint_StylelintColorNoHexAllowsEveryRawColorFormInsideTokensCSS(t *testing.T) {
 	t.Parallel()
-	paletteCSS := ":root {\n  --probe-bg: #123;\n  --probe-fg: #fff;\n  --probe-named: white;\n  --probe-overlay: rgb(0 0 0 / 50%);\n  --probe-accent: hsl(210deg 50% 40%);\n  --probe-relative: rgb(from #fff r g b);\n}\n"
+	paletteCSS := ":root {\n  --probe-bg: #123;\n  --probe-fg: #fff;\n  --probe-named: white;\n  --probe-overlay: rgb(0 0 0 / 50%);\n  --probe-accent: hsl(210deg 50% 40%);\n  --probe-relative: rgb(from #fff r g b);\n  --probe-derived: rgb(from var(--probe-fg) r g b);\n}\n"
 	res := runStylelintStdin(t, "src/styles/tokens.css", paletteCSS)
 	assertStylelintPasses(t, "every_raw_color_form_in_tokens_css", res)
 }
