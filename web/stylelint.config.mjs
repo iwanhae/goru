@@ -6,14 +6,19 @@ const noRawColorsName = 'goru/no-raw-colors';
 
 const MAX_LINES = 400;
 const HEX_COLOR = /#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{4}|[\da-f]{3})\b/i;
-const DATA_URL = /url\(\s*(?:"data:[^"]*"|'data:[^']*'|data:[^)]*)\)/gi;
+const URL_FUNCTION = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\)/gi;
+const DATA_URL_SCHEME = /^url\(\s*["']?data:/i;
 const RAW_COLOR_FUNCTION_OPENING =
   /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|device-cmyk)\s*(?:\/\*.*?\*\/)?\s*\(/i;
 
 const dataUrlHasHex = (value) =>
-  value.match(DATA_URL)?.some((url) => HEX_COLOR.test(url.replaceAll('%23', '#')));
+  value
+    .match(URL_FUNCTION)
+    ?.some((url) => DATA_URL_SCHEME.test(url) && HEX_COLOR.test(url.replaceAll('%23', '#')));
 
 const rawColorIn = (value) => RAW_COLOR_FUNCTION_OPENING.test(value) || Boolean(dataUrlHasHex(value));
+
+const atRuleHasRawColor = (params) => rawColorIn(params) || HEX_COLOR.test(params.replace(URL_FUNCTION, ''));
 
 const TOKENS_FIX =
   'Declare the color once in web/src/styles/tokens.css and reference it here with var(--token) so light and dark themes stay consistent.';
@@ -60,10 +65,7 @@ const noComments = () => (root, result) => {
 };
 
 const noRawColors = () => (root, result) => {
-  const check = (node, value, label) => {
-    if (!rawColorIn(value)) {
-      return;
-    }
+  const report = (node, label) => {
     stylelint.utils.report({
       ruleName: noRawColorsName,
       result,
@@ -71,8 +73,16 @@ const noRawColors = () => (root, result) => {
       message: noRawColorsMessages.found(label),
     });
   };
-  root.walkDecls((decl) => check(decl, decl.value, decl.prop));
-  root.walkAtRules((atRule) => check(atRule, atRule.params, `@${atRule.name}`));
+  root.walkDecls((decl) => {
+    if (rawColorIn(decl.value)) {
+      report(decl, decl.prop);
+    }
+  });
+  root.walkAtRules((atRule) => {
+    if (atRuleHasRawColor(atRule.params)) {
+      report(atRule, `@${atRule.name}`);
+    }
+  });
 };
 
 export default {

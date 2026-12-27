@@ -102,6 +102,21 @@ func TestTier2_WebLint_ESLintTreatsImportMetaGlobAsAnImport(t *testing.T) {
 		assertESLintReports(t, tc.name, res, parsed, "goru/layer-boundaries", "src/hooks/probe.ts must not import ../components/*.tsx (components). "+layerDownwardFix)
 	}
 
+	branching := []struct {
+		name   string
+		source string
+	}{
+		{name: "brace_glob_spanning_an_allowed_and_a_forbidden_layer", source: "const modules = import.meta.glob('{../state,../components}/*.ts');\nexport const x = modules;\n"},
+		{name: "brace_glob_whose_first_branch_is_forbidden", source: "const modules = import.meta.glob('{../hooks,../components}/*.ts');\nexport const x = modules;\n"},
+		{name: "brace_glob_at_the_end_of_the_path", source: "const modules = import.meta.glob('../state/{timeline,restore}.ts');\nexport const x = modules;\n"},
+		{name: "bracket_glob_in_the_first_directory", source: "const modules = import.meta.glob('../[hs]*/x.ts');\nexport const x = modules;\n"},
+		{name: "negated_glob_inside_an_allowed_layer", source: "const modules = import.meta.glob('../state/!(*.test).ts');\nexport const x = modules;\n"},
+	}
+	for _, tc := range branching {
+		res, parsed := runESLintStdin(t, "src/hooks/probe.ts", tc.source)
+		assertESLintReports(t, tc.name, res, parsed, "goru/layer-boundaries", layerGlobFix)
+	}
+
 	resTemplate, parsedTemplate := runESLintStdin(t, "src/hooks/probe.ts", "const name = 'useTheme';\nexport const load = () => import.meta.glob(`../components/${name}.tsx`);\n")
 	assertESLintReports(t, "glob_with_a_template_path", resTemplate, parsedTemplate, "goru/layer-boundaries", layerLiteralFix)
 
@@ -110,6 +125,9 @@ func TestTier2_WebLint_ESLintTreatsImportMetaGlobAsAnImport(t *testing.T) {
 
 	resSibling, parsedSibling := runESLintStdin(t, "src/hooks/probe.ts", "const hooks = import.meta.glob('./*.ts');\nexport const x = hooks;\n")
 	assertESLintPasses(t, "glob_staying_inside_the_own_layer", resSibling, parsedSibling)
+
+	resAllowed, parsedAllowed := runESLintStdin(t, "src/hooks/probe.ts", "const state = import.meta.glob('../state/**/*.ts');\nexport const x = state;\n")
+	assertESLintPasses(t, "star_glob_into_an_allowed_layer", resAllowed, parsedAllowed)
 }
 
 func TestTier2_WebLint_ESLintConcurrentSyntaxSelectorsCatchRoutesTheImportBanCannotSee(t *testing.T) {
@@ -158,6 +176,26 @@ func TestTier2_WebLint_ESLintConcurrentSyntaxSelectorsCatchRoutesTheImportBanCan
 			name:   "locally_defined_start_transition",
 			file:   "src/hooks/probe.ts",
 			source: "function startTransition(callback: () => void) {\n  callback();\n}\nexport const commit = () => startTransition(() => {});\n",
+		},
+		{
+			name:   "start_transition_through_a_computed_string_key",
+			file:   "src/hooks/probe.ts",
+			source: "export const commit = () => window.React['startTransition'](() => {});\n",
+		},
+		{
+			name:   "suspense_through_a_computed_string_key",
+			file:   "src/components/Probe.tsx",
+			source: "const S = window.React['Suspense'];\nexport function Probe() {\n  return <S fallback={null}>pending</S>;\n}\n",
+		},
+		{
+			name:   "use_deferred_value_through_an_optional_computed_string_key",
+			file:   "src/hooks/probe.ts",
+			source: "export const deferred = window.React?.['useDeferredValue'](1);\n",
+		},
+		{
+			name:   "start_transition_destructured_through_a_computed_string_key",
+			file:   "src/hooks/probe.ts",
+			source: "const { ['startTransition']: st } = window.React;\nexport const commit = () => st(() => {});\n",
 		},
 	}
 	for _, tc := range cases {
@@ -391,6 +429,8 @@ func TestTier2_WebLint_LintScriptLintsMtsAndCtsSources(t *testing.T) {
 	writeFixtureFiles(t, lintCopy, map[string]string{
 		"src/state/probe.mts": "/* probe note */\nimport { useTheme } from '../hooks/useTheme';\nexport const ink = 'white';\n",
 		"src/hooks/probe.cts": "// probe note\nexport const x = 1;\n",
+		"root-probe.mts":      "// root probe note\nexport const load = () => fetch('/api/config');\n",
+		"root-probe.cts":      "/* root probe note */\nexport const hash = () => window.location.hash;\n",
 	})
 
 	res := runCmd(t, lintCopy, nil, "", 2*time.Minute, "npm", "run", "lint")
@@ -402,9 +442,58 @@ func TestTier2_WebLint_LintScriptLintsMtsAndCtsSources(t *testing.T) {
 		{"src/state/probe.mts", "goru/layer-boundaries"},
 		{"src/state/probe.mts", "goru/no-raw-colors"},
 		{"src/hooks/probe.cts", "goru/no-comments"},
+		{"root-probe.mts", "goru/no-comments"},
+		{"root-probe.mts", "no-restricted-globals"},
+		{"root-probe.cts", "goru/no-comments"},
+		{"root-probe.cts", "no-restricted-properties"},
 	} {
 		if !eslintOutputPairsRuleWithFile(res.Combined, want[0], want[1]) {
 			t.Fatalf("expected npm run lint to report %s under %s, got output:\n%s", want[1], want[0], res.Combined)
 		}
 	}
+}
+
+func TestTier2_WebLint_ESLintBansPropertyAccessThroughReflect(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		file   string
+		source string
+	}{
+		{name: "fetch_read_through_reflect_get", file: "src/hooks/probe.ts", source: "export const load = () => Reflect.get(window, 'fetch')('/api/config');\n"},
+		{name: "location_written_through_reflect_set", file: "src/hooks/probe.ts", source: "export const go = () => Reflect.set(globalThis, 'location', 'https://example.com/');\n"},
+		{name: "storage_probed_through_reflect_has", file: "src/hooks/probe.ts", source: "export const has = () => Reflect.has(window, 'localStorage');\n"},
+		{name: "reflect_reached_through_a_computed_key", file: "src/hooks/probe.ts", source: "export const load = () => Reflect['get'](window, 'fetch');\n"},
+		{name: "reflect_reached_through_global_this", file: "src/hooks/probe.ts", source: "export const load = () => globalThis.Reflect.get(window, 'fetch');\n"},
+		{name: "fetch_read_through_reflect_in_the_storage_owner", file: "src/state/storage.ts", source: "export const load = () => Reflect.get(window, 'fetch')('/api/config');\n"},
+	}
+	for _, tc := range cases {
+		res, parsed := runESLintStdin(t, tc.file, tc.source)
+		assertESLintReports(t, tc.name, res, parsed, "no-restricted-syntax", reflectBanFix)
+	}
+}
+
+func TestTier2_WebLint_ESLintRejectsTimelineHooksBoundUnderAnotherName(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		file   string
+		source string
+	}{
+		{name: "use_state_imported_as_another_name", file: "src/hooks/probe.ts", source: "import { useState as us } from 'react';\nexport function useProbe() {\n  const [timeline, update] = us(0);\n  update((prev) => prev + 1);\n  return timeline;\n}\n"},
+		{name: "use_reducer_imported_as_another_name", file: "src/hooks/probe.ts", source: "import { useReducer as r } from 'react';\nexport function useProbe() {\n  return r((state: number) => state, 0);\n}\n"},
+		{name: "use_state_imported_as_another_name_from_another_module", file: "src/hooks/probe.ts", source: "import { useState as us } from 'preact/hooks';\nexport const h = us;\n"},
+		{name: "use_state_re_exported_as_another_name", file: "src/hooks/probe.ts", source: "export { useState as us } from 'react';\n"},
+		{name: "use_state_rebound_to_a_local_name", file: "src/hooks/probe.ts", source: "import { useState } from 'react';\nconst us = useState;\nexport function useProbe() {\n  const [timeline, update] = us(0);\n  update((prev) => prev);\n  return timeline;\n}\n"},
+		{name: "use_state_read_off_a_namespace_into_another_name", file: "src/hooks/probe.ts", source: "const us = window.React.useState;\nexport const h = us;\n"},
+		{name: "use_state_destructured_under_another_name", file: "src/hooks/probe.ts", source: "const { useState: us } = window.React;\nexport const h = us;\n"},
+		{name: "use_state_renamed_inside_the_storage_owner", file: "src/state/storage.ts", source: "import { useState as us } from 'react';\nexport const h = us;\n"},
+	}
+	for _, tc := range cases {
+		res, parsed := runESLintStdin(t, tc.file, tc.source)
+		assertESLintReports(t, tc.name, res, parsed, "no-restricted-syntax", hookAliasFix)
+	}
+
+	resNamespace, parsedNamespace := runESLintStdin(t, "src/hooks/probe.ts", "export function useProbe() {\n  const [timeline, update] = window.React.useState(0);\n  update((prev) => prev);\n  return timeline;\n}\n")
+	assertESLintReports(t, "timeline_setter_renamed_under_a_namespace_call", resNamespace, parsedNamespace, "no-restricted-syntax", timelineAliasFix)
 }

@@ -27,6 +27,9 @@ const (
 	layerDownwardFix   = "Dependencies must point downward (" + layerGuide + ")"
 	layerRegisterFix   = "Move the file into the matching layer, or register the directory in `LAYERS` and `ALLOWED_LAYER_IMPORTS` in web/eslint.config.js together with the layers it may import."
 	layerLiteralFix    = "Pass a single literal path so layer-boundaries can verify it (" + layerGuide + ")."
+	layerGlobFix       = "or it is a glob with brace, bracket, or negation syntax ({a,b}, [ab], !x) whose first directory segment does not tell which layers it reaches. " + layerLiteralFix
+	reflectBanFix      = "`Reflect` is banned: reading or writing a property through it (Reflect.get(window, 'fetch'), Reflect.set(globalThis, 'history', x), Reflect.has(window, 'localStorage')) hides the accessed name from the global bans; use direct property access."
+	hookAliasFix       = "Keep the React hook names useState and useReducer: a binding under another local name (import { useState as us } from 'react'; const us = useState; const { useState: us } = hooks; export { useState as us }) hides the timeline setter from the setTimeline checks (const [timeline, update] = us(...)). Compute the next state from timelineRef.current and call setTimeline(next) directly."
 	fileLinesFix       = "File has 401 lines (maximum 400). Split it by responsibility (as web/src/state/timeline.ts and web/src/state/restore.ts do) and keep each module focused."
 	effectDepsFix      = "in effect dependency arrays; inline the logic in the effect or read via a ref to prevent refetch/render cycles."
 	frameFetchFix      = "Reading 'fetch' off a frame (frames[0].fetch) bypasses the ban on calling it outside web/src/api/client.ts. " + fetchFixMessage
@@ -311,6 +314,36 @@ func TestTier1_WebLint_ESLintLintsUnexpectedRootSourceFiles(t *testing.T) {
 
 	resProps, parsedProps := runESLintStdin(t, "Card.tsx", buildReactComponentWithNProps(13))
 	assertESLintReports(t, "root_tsx_component_props", resProps, parsedProps, "goru/max-component-props", "takes 13 props (maximum 12). "+domainObjectFix)
+}
+
+func TestTier1_WebLint_ESLintRestrictsRootJavaScriptFilesLikeSources(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		file    string
+		source  string
+		rule    string
+		message string
+	}{
+		{name: "bare_fetch_in_vendor_js", file: "vendor.js", source: "export const load = () => fetch('/api/config');\n", rule: "no-restricted-globals", message: "Unexpected use of 'fetch'. " + fetchFixMessage},
+		{name: "window_fetch_in_a_root_mjs_module", file: "probe.mjs", source: "export const load = () => window.fetch('/api/config');\n", rule: "no-restricted-properties", message: "'window.fetch' is restricted from being used. " + fetchFixMessage},
+		{name: "global_this_fetch_in_a_root_cjs_module", file: "probe.cjs", source: "module.exports = () => globalThis.fetch('/api/config');\n", rule: "no-restricted-properties", message: "'globalThis.fetch' is restricted from being used. " + fetchFixMessage},
+		{name: "local_storage_in_vendor_js", file: "vendor.js", source: "export const read = () => localStorage.getItem('goru.theme');\n", rule: "no-restricted-globals", message: "Unexpected use of 'localStorage'. " + storageFixMessage},
+		{name: "session_storage_in_vendor_js", file: "vendor.js", source: "export const read = () => sessionStorage.getItem('goru.theme');\n", rule: "no-restricted-globals", message: "Unexpected use of 'sessionStorage'. " + storageFixMessage},
+		{name: "window_location_in_a_root_jsx_file", file: "Probe.jsx", source: "export const hash = () => window.location.hash;\n", rule: "no-restricted-properties", message: "'window.location' is restricted from being used. " + storageFixMessage},
+		{name: "bare_history_in_vendor_js", file: "vendor.js", source: "export const back = () => history.back();\n", rule: "no-restricted-globals", message: "Unexpected use of 'history'. " + storageFixMessage},
+		{name: "fetch_off_a_frame_in_vendor_js", file: "vendor.js", source: "export const load = () => frames[0].fetch('/api/config');\n", rule: "no-restricted-syntax", message: frameFetchFix},
+		{name: "start_transition_in_vendor_js", file: "vendor.js", source: "export const commit = () => startTransition(() => {});\n", rule: "no-restricted-syntax", message: concurrentBanFix},
+		{name: "react_suspense_in_a_root_jsx_file", file: "Probe.jsx", source: "export const P = () => <React.Suspense fallback={null}>pending</React.Suspense>;\n", rule: "no-restricted-syntax", message: concurrentBanFix},
+		{name: "concurrent_import_in_vendor_js", file: "vendor.js", source: "import { useTransition } from 'react';\nexport const commit = useTransition;\n", rule: "no-restricted-imports", message: "'useTransition' import from 'react' is restricted. " + concurrentBanFix},
+		{name: "default_react_import_in_vendor_js", file: "vendor.js", source: "import React from 'react';\nexport const commit = () => React.startTransition(() => {});\n", rule: "no-restricted-syntax", message: reactAliasFix},
+		{name: "timeline_updater_in_vendor_js", file: "vendor.js", source: "export const update = (setTimeline) => setTimeline((prev) => prev + 1);\n", rule: "no-restricted-syntax", message: timelineUpdaterFix},
+		{name: "timeline_alias_in_vendor_js", file: "vendor.js", source: "export const alias = (setTimeline) => {\n  const set = setTimeline;\n  return set;\n};\n", rule: "no-restricted-syntax", message: timelineAliasFix},
+	}
+	for _, tc := range cases {
+		res, parsed := runESLintStdin(t, tc.file, tc.source)
+		assertESLintReports(t, tc.name, res, parsed, tc.rule, tc.message)
+	}
 }
 
 func TestTier1_WebLint_ESLintRejectsConcurrentFeatureImportAliases(t *testing.T) {

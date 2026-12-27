@@ -49,6 +49,14 @@ func TestTier2_WebLint_StylelintIgnoresFragmentsRemoteUrlsAndColorlessDataUrls(t
 			name: "data_url_without_a_color",
 			css:  ".probe-box {\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cpath fill='currentColor'/%3E%3C/svg%3E\");\n  color: var(--fg);\n}\n",
 		},
+		{
+			name: "at_rule_with_a_remote_url_fragment",
+			css:  "@supports (mask: url(\"https://example.com/icons.svg#fade\")) {\n  .probe-box {\n    mask: url(\"https://example.com/icons.svg#fade\");\n  }\n}\n",
+		},
+		{
+			name: "at_rule_without_a_color",
+			css:  "@supports (display: grid) and (selector(a:hover)) {\n  .probe-box {\n    color: var(--fg);\n  }\n}\n",
+		},
 	}
 	for _, tc := range cases {
 		res := runStylelintStdin(t, "src/styles/chat.css", tc.css)

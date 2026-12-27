@@ -42,7 +42,9 @@ const CONCURRENT_NAME = `/^(${CONCURRENT_FUNCTIONS}|Suspense)$/`;
 const CONCURRENT_SYNTAX = [
   `CallExpression[callee.name=/^(${CONCURRENT_FUNCTIONS})$/]`,
   `MemberExpression[property.name=${CONCURRENT_NAME}]`,
+  `MemberExpression[property.value=${CONCURRENT_NAME}]`,
   `ObjectPattern > Property[key.name=${CONCURRENT_NAME}]`,
+  `ObjectPattern > Property[key.value=${CONCURRENT_NAME}]`,
   'JSXOpeningElement[name.name="Suspense"]',
   'JSXOpeningElement[name.property.name="Suspense"]',
 ].join(', ');
@@ -61,14 +63,30 @@ const TIMELINE_UPDATER_SYNTAX = [
 ].join(', ');
 const TIMELINE_UPDATER_FIX =
   'Timeline state is reduced in state/timeline.ts and applied as a whole value: compute the next state from timelineRef.current and call setTimeline(next) directly instead of passing an updater function.';
+const TIMELINE_SETTER_IN_ARRAY =
+  ":has(ArrayPattern > Identifier[name='timeline']) > ArrayPattern > Identifier:nth-child(2):not([name='setTimeline'])";
+const TIMELINE_HOOKS = ['useState', 'useReducer'];
 const TIMELINE_ALIAS_SYNTAX = [
   "VariableDeclarator[init.name='setTimeline']",
   "AssignmentExpression[right.name='setTimeline']",
-  "VariableDeclarator[init.callee.name='useState']:has(ArrayPattern > Identifier[name='timeline']) > ArrayPattern > Identifier:nth-child(2):not([name='setTimeline'])",
+  `VariableDeclarator[init.callee.name='useState']${TIMELINE_SETTER_IN_ARRAY}`,
+  `VariableDeclarator[init.callee.property.name='useState']${TIMELINE_SETTER_IN_ARRAY}`,
   "ObjectExpression > Property[value.name='setTimeline']",
 ].join(', ');
 const TIMELINE_ALIAS_FIX =
   'Keep the timeline setter under the name setTimeline: an alias (const set = setTimeline, const [timeline, update] = useState(...), or { s: setTimeline }) would hide an updater function from this check. Compute the next state from timelineRef.current and call setTimeline(next) directly.';
+const HOOK_ALIAS_SYNTAX = TIMELINE_HOOKS.flatMap((hook) => [
+  `ImportDeclaration:not([importKind='type']) > ImportSpecifier:not([importKind='type'])[imported.name='${hook}']:not([local.name='${hook}'])`,
+  `ExportNamedDeclaration:not([exportKind='type']) > ExportSpecifier[local.name='${hook}']:not([exported.name='${hook}'])`,
+  `VariableDeclarator[init.name='${hook}']:not([id.name='${hook}'])`,
+  `VariableDeclarator[init.property.name='${hook}']:not([id.name='${hook}'])`,
+  `ObjectPattern > Property[key.name='${hook}']:not([value.name='${hook}'])`,
+]).join(', ');
+const HOOK_ALIAS_FIX =
+  "Keep the React hook names useState and useReducer: a binding under another local name (import { useState as us } from 'react'; const us = useState; const { useState: us } = hooks; export { useState as us }) hides the timeline setter from the setTimeline checks (const [timeline, update] = us(...)). Compute the next state from timelineRef.current and call setTimeline(next) directly.";
+const REFLECT_SYNTAX = "MemberExpression[object.name='Reflect'], MemberExpression[property.name='Reflect']";
+const REFLECT_FIX =
+  "`Reflect` is banned: reading or writing a property through it (Reflect.get(window, 'fetch'), Reflect.set(globalThis, 'history', x), Reflect.has(window, 'localStorage')) hides the accessed name from the global bans; use direct property access.";
 const NAMED_COLORS = new Set(
   (
     'aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown ' +
@@ -115,6 +133,8 @@ const RESTRICTED_SYNTAX = [
   { selector: REACT_ALIAS_SYNTAX, message: REACT_ALIAS_FIX },
   { selector: TIMELINE_UPDATER_SYNTAX, message: TIMELINE_UPDATER_FIX },
   { selector: TIMELINE_ALIAS_SYNTAX, message: TIMELINE_ALIAS_FIX },
+  { selector: HOOK_ALIAS_SYNTAX, message: HOOK_ALIAS_FIX },
+  { selector: REFLECT_SYNTAX, message: REFLECT_FIX },
 ];
 
 const restrictAccess = (...bans) => ({
@@ -157,6 +177,8 @@ function locateSource(filename) {
   const segment = rest.split('/')[0];
   return { relFile, layer: LAYERS.includes(segment) ? segment : 'unregistered' };
 }
+
+const GLOB_BRANCHING_SYNTAX = /[{}[\]!]/;
 
 function resolveImportLayer(relFile, source) {
   const target = source.startsWith('/') ? source.slice(1) : path.posix.join(path.posix.dirname(relFile), source);
@@ -280,7 +302,7 @@ const goruPlugin = {
           unregistered:
             '{{relFile}} sits in a src/ directory that is not a registered layer ({{layers}}). Move the file into the matching layer, or register the directory in `LAYERS` and `ALLOWED_LAYER_IMPORTS` in web/eslint.config.js together with the layers it may import.',
           unresolved:
-            '{{relFile}} uses a dynamic import or import.meta.glob() whose path cannot be resolved statically. Pass a single literal path so layer-boundaries can verify it ({{guide}}).',
+            '{{relFile}} uses a dynamic import or import.meta.glob() whose path cannot be resolved statically: it is not a single string literal, or it is a glob with brace, bracket, or negation syntax ({a,b}, [ab], !x) whose first directory segment does not tell which layers it reaches. Pass a single literal path so layer-boundaries can verify it ({{guide}}).',
         },
       },
       create(context) {
@@ -319,15 +341,16 @@ const goruPlugin = {
           }
         };
         const checkDynamicSource = (node, sourceNode) => {
-          if (sourceNode?.type === 'Literal' && typeof sourceNode.value === 'string') {
-            check(sourceNode);
+          const literal = sourceNode?.type === 'Literal' ? sourceNode.value : null;
+          if (typeof literal !== 'string' || GLOB_BRANCHING_SYNTAX.test(literal)) {
+            context.report({
+              node,
+              messageId: 'unresolved',
+              data: { relFile, guide: LAYER_GUIDE },
+            });
             return;
           }
-          context.report({
-            node,
-            messageId: 'unresolved',
-            data: { relFile, guide: LAYER_GUIDE },
-          });
+          check(sourceNode);
         };
         return {
           ImportDeclaration: (node) => check(node.source),
@@ -491,6 +514,17 @@ const goruPlugin = {
   },
 };
 
+const RESTRICTION_RULES = {
+  'no-restricted-imports': [
+    'error',
+    {
+      paths: [{ name: 'react', importNames: CONCURRENT_IMPORTS, message: CONCURRENT_FIX, allowTypeImports: true }],
+      patterns: [{ regex: '^(?!react$)', importNames: CONCURRENT_IMPORTS, message: CONCURRENT_FIX, allowTypeImports: true }],
+    },
+  ],
+  ...restrictAccess(FETCH_BAN, STORAGE_BAN),
+};
+
 const SOURCE_RULES = {
   'react-hooks/rules-of-hooks': 'error',
   'react-hooks/exhaustive-deps': 'error',
@@ -500,14 +534,7 @@ const SOURCE_RULES = {
   'goru/no-comments': 'error',
   'goru/max-file-lines': 'error',
   'goru/no-raw-colors': 'error',
-  'no-restricted-imports': [
-    'error',
-    {
-      paths: [{ name: 'react', importNames: CONCURRENT_IMPORTS, message: CONCURRENT_FIX, allowTypeImports: true }],
-      patterns: [{ regex: '^(?!react$)', importNames: CONCURRENT_IMPORTS, message: CONCURRENT_FIX, allowTypeImports: true }],
-    },
-  ],
-  ...restrictAccess(FETCH_BAN, STORAGE_BAN),
+  ...RESTRICTION_RULES,
 };
 
 const typescriptSources = (files, environment) => ({
@@ -534,7 +561,7 @@ export default tseslint.config(
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
     plugins: { goru: goruPlugin },
-    rules: { 'goru/no-comments': 'error' },
+    rules: { 'goru/no-comments': 'error', ...RESTRICTION_RULES },
   },
   typescriptSources(['*.{ts,tsx,mts,cts}'], globals.node),
 );

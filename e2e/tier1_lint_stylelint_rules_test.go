@@ -122,6 +122,24 @@ func TestTier1_WebLint_StylelintRejectsRawColorEvasions(t *testing.T) {
 			css:     "@container style(--probe-accent: rgb(0 0 0)) {\n  .probe-box {\n    color: var(--fg);\n  }\n}\n",
 			message: `Raw color in "@container". ` + stylelintTokensFix,
 		},
+		{
+			name:    "hex_inside_a_supports_condition",
+			file:    "src/styles/chat.css",
+			css:     "@supports (color: #fff) {\n  .probe-box {\n    color: var(--fg);\n  }\n}\n",
+			message: `Raw color in "@supports". ` + stylelintTokensFix,
+		},
+		{
+			name:    "hex_inside_a_container_style_query",
+			file:    "src/styles/chat.css",
+			css:     "@container style(--probe-accent: #fff) {\n  .probe-box {\n    color: var(--fg);\n  }\n}\n",
+			message: `Raw color in "@container". ` + stylelintTokensFix,
+		},
+		{
+			name:    "hex_fallback_inside_a_supports_condition",
+			file:    "src/styles/chat.css",
+			css:     "@supports (color: var(--fg, #abc)) {\n  .probe-box {\n    color: var(--fg);\n  }\n}\n",
+			message: `Raw color in "@supports". ` + stylelintTokensFix,
+		},
 	}
 	for _, tc := range cases {
 		res := runStylelintStdin(t, tc.file, tc.css)

@@ -99,7 +99,17 @@ func TestTier2_WebLint_TypeOnlyReactImportsAndNamedAliasesPass(t *testing.T) {
 		{
 			name:   "aliased_allowed_import",
 			file:   "src/components/Probe.tsx",
-			source: "import { useState as useLocalState } from 'react';\nexport function Probe() {\n  const [count] = useLocalState(0);\n  return <div>{count}</div>;\n}\n",
+			source: "import { useRef as useLocalRef } from 'react';\nexport function Probe() {\n  const ref = useLocalRef<HTMLButtonElement>(null);\n  return <button ref={ref}>probe</button>;\n}\n",
+		},
+		{
+			name:   "timeline_hook_keeps_its_name_next_to_another_hook",
+			file:   "src/hooks/probe.ts",
+			source: "import { useEffect, useState } from 'react';\nexport function useProbe() {\n  const [timeline, setTimeline] = useState(0);\n  const [count, setCount] = useState(0);\n  useEffect(() => {\n    setCount(count + 1);\n    setTimeline(count);\n  }, [count]);\n  return timeline + count;\n}\n",
+		},
+		{
+			name:   "type_only_timeline_hook_import_under_another_name",
+			file:   "src/hooks/probe.ts",
+			source: "import type { useState as useLocalState } from 'react';\nimport { type useReducer as useLocalReducer } from 'react';\nexport type LocalState = ReturnType<typeof useLocalState>;\nexport type LocalReducer = typeof useLocalReducer;\n",
 		},
 	}
 	for _, tc := range cases {
