@@ -60,7 +60,7 @@ func run() error {
 		return err
 	}
 
-	if err := st.PruneBashSpills(time.Duration(cfg.Tools.Bash.SpillRetentionDays) * 24 * time.Hour); err != nil {
+	if err := tool.PruneBashSpills(st.BashSpillDir(), time.Duration(cfg.Tools.Bash.SpillRetentionDays)*24*time.Hour); err != nil {
 		log.Printf("warning: failed to prune bash spill logs: %v", err)
 	}
 

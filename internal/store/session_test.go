@@ -219,6 +219,9 @@ func TestLoadSessionReadsLegacySingleMessageRecords(t *testing.T) {
 	if loaded.Messages[2].Role != llm.RoleUser || loaded.Messages[2].Content != "u2 without an entry timestamp" {
 		t.Fatalf("legacy entries must keep their order: %+v", loaded.Messages[2])
 	}
+	if !loaded.Messages[2].Timestamp.Equal(time.Date(2026, 1, 1, 0, 0, 3, 0, time.UTC)) {
+		t.Fatalf("a legacy message without an entry timestamp must inherit its record timestamp, got %v", loaded.Messages[2].Timestamp)
+	}
 	if loaded.Messages[3].Role != llm.RoleAssistant || len(loaded.Messages[3].ToolCalls) != 1 || loaded.Messages[3].ToolCalls[0].ID != "c1" {
 		t.Fatalf("step record assistant mismatch: %+v", loaded.Messages[3])
 	}
@@ -227,6 +230,9 @@ func TestLoadSessionReadsLegacySingleMessageRecords(t *testing.T) {
 	}
 	if len(loaded.Compactions) != 1 || loaded.Compactions[0].ID != "cmp_1" || loaded.Compactions[0].Summary != "legacy summary" {
 		t.Fatalf("compaction records must keep loading: %+v", loaded.Compactions)
+	}
+	if !loaded.Compactions[0].Timestamp.Equal(time.Date(2026, 1, 1, 0, 0, 6, 0, time.UTC)) {
+		t.Fatalf("a legacy compaction without a timestamp must inherit its record timestamp, got %v", loaded.Compactions[0].Timestamp)
 	}
 	if !loaded.Meta.UpdatedAt.Equal(time.Date(2026, 1, 1, 0, 0, 7, 0, time.UTC)) {
 		t.Fatalf("updated_at must follow the latest message: %v", loaded.Meta.UpdatedAt)

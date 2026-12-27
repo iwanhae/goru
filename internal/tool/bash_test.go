@@ -422,6 +422,76 @@ func TestBashTimeoutAndCancelKillProcessGroup(t *testing.T) {
 	})
 }
 
+func TestPruneBashSpills(t *testing.T) {
+	oldName := strings.Replace(spillFilePattern, "*", "old", 1)
+	newName := strings.Replace(spillFilePattern, "*", "new", 1)
+	dirName := strings.Replace(spillFilePattern, "*", "dir", 1)
+
+	t.Run("removes only old spill files", func(t *testing.T) {
+		dir := t.TempDir()
+		oldFile := filepath.Join(dir, oldName)
+		newFile := filepath.Join(dir, newName)
+		otherFile := filepath.Join(dir, "keep-me.txt")
+		oldDir := filepath.Join(dir, dirName)
+		for _, p := range []string{oldFile, newFile, otherFile} {
+			if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Mkdir(oldDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		oldTime := time.Now().Add(-10 * 24 * time.Hour)
+		for _, p := range []string{oldFile, otherFile, oldDir} {
+			if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := PruneBashSpills(dir, 7*24*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
+			t.Fatalf("expected old spill file removed, stat err=%v", err)
+		}
+		if _, err := os.Stat(newFile); err != nil {
+			t.Fatalf("expected new spill file retained: %v", err)
+		}
+		if _, err := os.Stat(otherFile); err != nil {
+			t.Fatalf("expected non-spill file retained: %v", err)
+		}
+		if info, err := os.Stat(oldDir); err != nil || !info.IsDir() {
+			t.Fatalf("expected spill-named directory retained: info=%v err=%v", info, err)
+		}
+	})
+
+	t.Run("ignores a missing directory", func(t *testing.T) {
+		if err := PruneBashSpills(filepath.Join(t.TempDir(), "missing"), 7*24*time.Hour); err != nil {
+			t.Fatalf("expected a missing spill dir to be ignored, got %v", err)
+		}
+	})
+
+	t.Run("non-positive max age is a no-op", func(t *testing.T) {
+		dir := t.TempDir()
+		oldFile := filepath.Join(dir, oldName)
+		if err := os.WriteFile(oldFile, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		oldTime := time.Now().Add(-10 * 24 * time.Hour)
+		if err := os.Chtimes(oldFile, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+		for _, maxAge := range []time.Duration{0, -24 * time.Hour} {
+			if err := PruneBashSpills(dir, maxAge); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(oldFile); err != nil {
+				t.Fatalf("expected maxAge %v to leave old spill file in place: %v", maxAge, err)
+			}
+		}
+	})
+}
+
 func TestBashLineTruncatedOutputSavesTheCompleteTail(t *testing.T) {
 	spillDir := t.TempDir()
 	bt := newBashTool(t, bashOptions(t.TempDir(), spillDir))

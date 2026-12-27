@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 )
 
 const (
@@ -90,45 +89,4 @@ func (s *Store) deleteSessionLock(id string, mu *sync.Mutex) {
 	if s.sessionLocks[id] == mu {
 		delete(s.sessionLocks, id)
 	}
-}
-
-func (s *Store) PruneBashSpills(maxAge time.Duration) error {
-	if maxAge <= 0 {
-		return nil
-	}
-	dir := s.BashSpillDir()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("read bash spill dir: %w", err)
-	}
-
-	cutoff := time.Now().Add(-maxAge)
-	var firstErr error
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if !strings.HasPrefix(name, "goru-bash-") || !strings.HasSuffix(name, ".log") {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		if info.ModTime().Before(cutoff) {
-			if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
-				if firstErr == nil {
-					firstErr = err
-				}
-			}
-		}
-	}
-	return firstErr
 }

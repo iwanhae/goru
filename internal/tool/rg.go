@@ -157,9 +157,23 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	cmd.Stderr = stderr
 
 	err := cmd.Run()
+	output := stdout.String()
+	formatPartial := func() string {
+		if strings.TrimSpace(output) == "" {
+			return "(no output)"
+		}
+		return formatRGOutput(output, limit)
+	}
 	if err != nil && !stdout.exceeds {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			note := "[Command cancelled]"
+			if errors.Is(ctxErr, context.DeadlineExceeded) {
+				note = "[Command timed out]"
+			}
+			return Result{Output: formatPartial() + "\n" + note, IsError: true}
+		}
 		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
-			return Result{Output: fmt.Sprintf("rg timed out after %s", rgTimeout), IsError: true}
+			return Result{Output: formatPartial() + "\n" + fmt.Sprintf("rg timed out after %s", rgTimeout), IsError: true}
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
@@ -172,7 +186,6 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		return Result{Output: fmt.Sprintf("rg error: %s", errMsg), IsError: true}
 	}
 
-	output := stdout.String()
 	if strings.TrimSpace(output) == "" {
 		if stdout.exceeds {
 			return Result{Output: "rg output exceeded the capture limit before producing a complete line" + rgOutputLimitNote}
@@ -180,6 +193,14 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		return Result{Output: "No matches found"}
 	}
 
+	out := formatRGOutput(output, limit)
+	if stdout.exceeds {
+		out += rgOutputLimitNote
+	}
+	return Result{Output: out}
+}
+
+func formatRGOutput(output string, limit int) string {
 	lines := splitLines(output)
 	for i, line := range lines {
 		if len(line) > maxRGLineBytes {
@@ -192,8 +213,5 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	if truncated {
 		out += fmt.Sprintf("\n[Output truncated; showing first %d of %d lines.]", shown, total)
 	}
-	if stdout.exceeds {
-		out += rgOutputLimitNote
-	}
-	return Result{Output: out}
+	return out
 }

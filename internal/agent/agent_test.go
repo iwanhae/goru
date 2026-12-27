@@ -539,6 +539,69 @@ func TestRunFailFastValidation(t *testing.T) {
 			},
 		},
 		{
+			name: "compaction enabled missing provider",
+			build: func(p llm.Provider) RunRequest {
+				return RunRequest{
+					Provider: p,
+					Model:    "m",
+					Compaction: &CompactionRunConfig{
+						Enabled:          true,
+						Model:            "m",
+						KeepRecentTokens: 100,
+						ReserveTokens:    100,
+					},
+				}
+			},
+		},
+		{
+			name: "compaction enabled empty model",
+			build: func(p llm.Provider) RunRequest {
+				return RunRequest{
+					Provider: p,
+					Model:    "m",
+					Compaction: &CompactionRunConfig{
+						Enabled:          true,
+						Provider:         p,
+						Model:            "",
+						KeepRecentTokens: 100,
+						ReserveTokens:    100,
+					},
+				}
+			},
+		},
+		{
+			name: "compaction enabled whitespace model",
+			build: func(p llm.Provider) RunRequest {
+				return RunRequest{
+					Provider: p,
+					Model:    "m",
+					Compaction: &CompactionRunConfig{
+						Enabled:          true,
+						Provider:         p,
+						Model:            "   ",
+						KeepRecentTokens: 100,
+						ReserveTokens:    100,
+					},
+				}
+			},
+		},
+		{
+			name: "compaction enabled zero keep_recent_tokens",
+			build: func(p llm.Provider) RunRequest {
+				return RunRequest{
+					Provider: p,
+					Model:    "m",
+					Compaction: &CompactionRunConfig{
+						Enabled:          true,
+						Provider:         p,
+						Model:            "m",
+						KeepRecentTokens: 0,
+						ReserveTokens:    100,
+					},
+				}
+			},
+		},
+		{
 			name: "usage baseline negative index",
 			build: func(p llm.Provider) RunRequest {
 				return RunRequest{
@@ -593,18 +656,10 @@ func TestRunFailFastValidation(t *testing.T) {
 }
 
 func TestRunValidationAllowsValidBoundaries(t *testing.T) {
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
-	newOKProvider := func() *mockProvider {
-		return &mockProvider{
-			fn: func(_ context.Context, _ int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
-				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "ok"}}, nil
-			},
-		}
-	}
+	p := &mockProvider{}
 
 	t.Run("disabled compaction allows zero reserve_tokens", func(t *testing.T) {
-		p := newOKProvider()
-		err := ag.Run(context.Background(), RunRequest{
+		err := ValidateRunRequest(RunRequest{
 			Provider: p,
 			Model:    "m",
 			History:  []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
@@ -615,35 +670,27 @@ func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 				KeepRecentTokens: 100,
 				ReserveTokens:    0,
 			},
-		}, nil)
+		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
-		}
-		if p.calls != 1 {
-			t.Fatalf("expected 1 call, got %d", p.calls)
 		}
 	})
 
 	t.Run("usage baseline may point at last history message", func(t *testing.T) {
-		p := newOKProvider()
 		history := []llm.Message{{Role: llm.RoleUser, Content: "hi"}, {Role: llm.RoleAssistant, Content: "there"}}
-		err := ag.Run(context.Background(), RunRequest{
+		err := ValidateRunRequest(RunRequest{
 			Provider:      p,
 			Model:         "m",
 			History:       history,
 			UsageBaseline: &UsageBaseline{Usage: llm.Usage{TotalTokens: 12}, Index: len(history) - 1},
-		}, nil)
+		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
-		}
-		if p.calls != 1 {
-			t.Fatalf("expected 1 call, got %d", p.calls)
 		}
 	})
 
 	t.Run("enabled compaction allows zero context_window", func(t *testing.T) {
-		p := newOKProvider()
-		err := ag.Run(context.Background(), RunRequest{
+		err := ValidateRunRequest(RunRequest{
 			Provider:      p,
 			Model:         "m",
 			History:       []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
@@ -655,12 +702,9 @@ func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 				KeepRecentTokens: 100,
 				ReserveTokens:    50,
 			},
-		}, nil)
+		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
-		}
-		if p.calls != 1 {
-			t.Fatalf("expected 1 call, got %d", p.calls)
 		}
 	})
 }

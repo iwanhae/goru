@@ -311,6 +311,9 @@ type openAIModelsResponse struct {
 	Data []struct {
 		ID string `json:"id"`
 	} `json:"data"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
 }
 
 func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
@@ -341,6 +344,9 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
 	var parsed openAIModelsResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxModelsResponseBytes)).Decode(&parsed); err != nil {
 		return nil, fmt.Errorf("openai provider: decode models response: %w", p.redactErr(err))
+	}
+	if parsed.Error != nil && parsed.Error.Message != "" {
+		return nil, fmt.Errorf("openai provider: API error: %s", p.redact(parsed.Error.Message))
 	}
 
 	seen := make(map[string]struct{}, len(parsed.Data))

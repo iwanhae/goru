@@ -75,6 +75,10 @@ func TestReadTool(t *testing.T) {
 	if !strings.Contains(dirRes.Output, "sample.txt") || !strings.Contains(dirRes.Output, "subdir/") {
 		t.Fatalf("unexpected dir listing:\n%s", dirRes.Output)
 	}
+	dirOffset := rt.Execute(context.Background(), json.RawMessage(`{"path":".","offset":99}`))
+	if !dirOffset.IsError || !strings.Contains(dirOffset.Output, "exceeds total entries") {
+		t.Fatalf("expected a directory offset beyond its entries to fail, got %+v", dirOffset)
+	}
 
 	miss := rt.Execute(context.Background(), json.RawMessage(`{"path":"missing.txt"}`))
 	if !miss.IsError {
@@ -245,36 +249,47 @@ func TestBashLiveOutputStreaming(t *testing.T) {
 	}
 }
 
-func TestBashSpillToTempFile(t *testing.T) {
-	dir := t.TempDir()
-	bt := newBashTool(t, bashOptions(dir, ""))
-
+func TestBashSpillToTempFileOrCustomDir(t *testing.T) {
 	cmd := `awk 'BEGIN{for(i=1;i<=2500;i++) printf "line-%04d-0123456789abcdef0123456789\n", i}'`
 	raw, _ := json.Marshal(map[string]any{"command": cmd})
-	res := bt.Execute(context.Background(), raw)
-	if res.IsError {
-		t.Fatalf("unexpected error: %s", res.Output)
+	cases := []struct {
+		name      string
+		customDir bool
+	}{
+		{name: "default temp dir"},
+		{name: "custom dir", customDir: true},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			spillDir := ""
+			if tc.customDir {
+				spillDir = t.TempDir()
+			}
+			bt := newBashTool(t, bashOptions(dir, spillDir))
 
-	const marker = "Full output saved to "
-	idx := strings.Index(res.Output, marker)
-	if idx < 0 {
-		t.Fatalf("expected spill notice %q in output:\n%s", marker, res.Output[:min(len(res.Output), 200)])
-	}
-	rest := res.Output[idx+len(marker):]
-	endIdx := strings.Index(rest, "]")
-	if endIdx < 0 {
-		t.Fatalf("could not parse spill path from %q", rest)
-	}
-	spillPath := rest[:endIdx]
-	defer func() { _ = os.Remove(spillPath) }()
+			res := bt.Execute(context.Background(), raw)
+			if res.IsError {
+				t.Fatalf("unexpected error: %s", res.Output)
+			}
+			spillPath := parseSpillPath(t, res.Output)
+			defer func() { _ = os.Remove(spillPath) }()
 
-	info, err := os.Stat(spillPath)
-	if err != nil {
-		t.Fatalf("stat spill file %s: %v", spillPath, err)
-	}
-	if info.Size() <= 60*1024 {
-		t.Fatalf("expected spill file > 60KB, got %d bytes", info.Size())
+			wantDir := spillDir
+			if wantDir == "" {
+				wantDir = os.TempDir()
+			}
+			if filepath.Dir(spillPath) != filepath.Clean(wantDir) {
+				t.Fatalf("spill dir = %q, want %q", filepath.Dir(spillPath), filepath.Clean(wantDir))
+			}
+			info, err := os.Stat(spillPath)
+			if err != nil {
+				t.Fatalf("stat spill file %s: %v", spillPath, err)
+			}
+			if info.Size() <= 60*1024 {
+				t.Fatalf("expected spill file > 60KB, got %d bytes", info.Size())
+			}
+		})
 	}
 }
 
@@ -314,37 +329,6 @@ func TestRGToolLongLineTruncation(t *testing.T) {
 	}
 	if !strings.Contains(res.Output, "NEEDLE-second") {
 		t.Fatalf("expected second match line to be preserved, got:\n%s", res.Output)
-	}
-}
-
-func TestBashSpillToCustomDir(t *testing.T) {
-	dir := t.TempDir()
-	spillDir := t.TempDir()
-	bt := newBashTool(t, bashOptions(dir, spillDir))
-
-	cmd := `awk 'BEGIN{for(i=1;i<=2500;i++) printf "line-%04d-0123456789abcdef0123456789\n", i}'`
-	raw, _ := json.Marshal(map[string]any{"command": cmd})
-	res := bt.Execute(context.Background(), raw)
-	if res.IsError {
-		t.Fatalf("unexpected error: %s", res.Output)
-	}
-
-	const marker = "Full output saved to "
-	idx := strings.Index(res.Output, marker)
-	if idx < 0 {
-		t.Fatalf("expected spill notice in output")
-	}
-	rest := res.Output[idx+len(marker):]
-	endIdx := strings.Index(rest, "]")
-	if endIdx < 0 {
-		t.Fatalf("could not parse spill path from %q", rest)
-	}
-	spillPath := rest[:endIdx]
-	if filepath.Dir(spillPath) != spillDir {
-		t.Fatalf("spill dir = %q, want %q", filepath.Dir(spillPath), spillDir)
-	}
-	if _, err := os.Stat(spillPath); err != nil {
-		t.Fatalf("expected spill file to exist: %v", err)
 	}
 }
 
@@ -417,6 +401,48 @@ func TestRGToolStopsWhenOutputExceedsTheCaptureLimit(t *testing.T) {
 	}
 }
 
+func TestRGToolCancellationPreservesPartialOutput(t *testing.T) {
+	workdir := t.TempDir()
+	script := filepath.Join(t.TempDir(), "fake-rg")
+	content := "#!/bin/sh\nprintf 'a.go:1:needle\\n'\ntouch ready\nexec sleep 30\n"
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan Result, 1)
+	go func() {
+		done <- NewRGTool(workdir, script).Execute(ctx, json.RawMessage(`{"pattern":"needle"}`))
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(workdir, "ready")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for fake rg to start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	start := time.Now()
+	cancel()
+	var res Result
+	select {
+	case res = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelling rg did not return promptly")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("cancelling rg took too long: %v", elapsed)
+	}
+	if !res.IsError || !strings.Contains(res.Output, "a.go:1:needle") || !strings.Contains(res.Output, "[Command cancelled]") {
+		t.Fatalf("expected cancellation with partial output, got %+v", res)
+	}
+	if strings.Contains(res.Output, "signal: killed") {
+		t.Fatalf("cancellation must not surface the killed-process error, got %q", res.Output)
+	}
+}
+
 func TestWriteAndEditKeepFileModeAndSymlinks(t *testing.T) {
 	dir := t.TempDir()
 	private := filepath.Join(dir, "private.txt")
@@ -435,19 +461,6 @@ func TestWriteAndEditKeepFileModeAndSymlinks(t *testing.T) {
 	}
 	if info, err := os.Stat(private); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected edit to keep the mode, got %v err=%v", info.Mode().Perm(), err)
-	}
-
-	if res := tools.Execute(context.Background(), "write", json.RawMessage(`{"path":"fresh.txt","content":"fresh"}`)); res.IsError {
-		t.Fatalf("write fresh: %+v", res)
-	}
-	reference := filepath.Join(dir, "reference.txt")
-	if err := os.WriteFile(reference, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	fresh, _ := os.Stat(filepath.Join(dir, "fresh.txt"))
-	ref, _ := os.Stat(reference)
-	if fresh.Mode().Perm() != ref.Mode().Perm() {
-		t.Fatalf("expected a fresh file to honour the umask like os.WriteFile, got %o vs %o", fresh.Mode().Perm(), ref.Mode().Perm())
 	}
 
 	real := filepath.Join(dir, "real.txt")

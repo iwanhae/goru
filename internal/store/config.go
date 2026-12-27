@@ -188,6 +188,12 @@ func normalizeAndValidate(cfg *Config) error {
 		if err := validateBaseURL(p.BaseURL); err != nil {
 			return fmt.Errorf("provider %q has an invalid base_url: %w", name, err)
 		}
+		if p.HeaderTimeoutSec < 0 {
+			return fmt.Errorf("provider %q header_timeout_sec must be >= 0", name)
+		}
+		if p.ChunkIdleTimeoutSec < 0 {
+			return fmt.Errorf("provider %q chunk_idle_timeout_sec must be >= 0", name)
+		}
 		cfg.Providers[name] = p
 	}
 
@@ -234,7 +240,7 @@ func normalizeAndValidate(cfg *Config) error {
 func validateBaseURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return err
+		return errors.New("the base URL is not a valid URL")
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return errors.New("only http and https base URLs are supported")

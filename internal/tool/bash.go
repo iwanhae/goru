@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,7 +24,9 @@ const (
 	bashTailCapBytes       = defaultMaxBytes * 2
 	bashFlushInterval      = 100 * time.Millisecond
 	bashFlushThresholdByte = 4096
-	spillFilePattern       = "goru-bash-*.log"
+	spillFilePrefix        = "goru-bash-"
+	spillFileSuffix        = ".log"
+	spillFilePattern       = spillFilePrefix + "*" + spillFileSuffix
 )
 
 type BashOptions struct {
@@ -48,6 +51,46 @@ type spillWriter interface {
 
 func createSpillFile(dir string) (spillWriter, error) {
 	return os.CreateTemp(dir, spillFilePattern)
+}
+
+func PruneBashSpills(dir string, maxAge time.Duration) error {
+	if maxAge <= 0 {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read bash spill dir: %w", err)
+	}
+
+	cutoff := time.Now().Add(-maxAge)
+	var firstErr error
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, spillFilePrefix) || !strings.HasSuffix(name, spillFileSuffix) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	}
+	return firstErr
 }
 
 func NewBashToolWithOptions(opts BashOptions) (Tool, error) {

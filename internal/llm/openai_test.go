@@ -486,6 +486,13 @@ func TestOpenAIProviderRedactsAPIKeyInUpstreamErrors(t *testing.T) {
 			wantRedacted: true,
 		},
 		{
+			name:         "models 200 with api error",
+			call:         listModels,
+			roundTrip:    upstream(http.StatusOK, "application/json", servedBody(`{"error":{"message":"models token `+secret+` rejected"}}`)),
+			wantMarker:   "API error",
+			wantRedacted: true,
+		},
+		{
 			name:         "models http status body read failure",
 			call:         listModels,
 			roundTrip:    upstream(http.StatusBadGateway, "text/plain", failingBody("upstream ", bodyReadErr)),

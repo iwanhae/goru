@@ -112,8 +112,9 @@ func TestEnsureConfigFailsFastOnCorruptOrInvalidConfigWithoutOverwriting(t *test
 
 func TestNormalizeAndValidateErrors(t *testing.T) {
 	cases := []struct {
-		name string
-		cfg  Config
+		name   string
+		cfg    Config
+		wantIn string
 	}{
 		{
 			name: "no providers",
@@ -159,13 +160,31 @@ func TestNormalizeAndValidateErrors(t *testing.T) {
 				Providers: map[string]ProviderConfig{"a": {BaseURL: "http://a"}},
 			},
 		},
+		{
+			name: "negative header_timeout_sec",
+			cfg: Config{
+				Providers: map[string]ProviderConfig{"p": {BaseURL: "http://a", HeaderTimeoutSec: -1}},
+			},
+			wantIn: `provider "p" header_timeout_sec must be >= 0`,
+		},
+		{
+			name: "negative chunk_idle_timeout_sec",
+			cfg: Config{
+				Providers: map[string]ProviderConfig{"p": {BaseURL: "http://a", ChunkIdleTimeoutSec: -1}},
+			},
+			wantIn: `provider "p" chunk_idle_timeout_sec must be >= 0`,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.cfg
-			if err := normalizeAndValidate(&cfg); err == nil {
+			err := normalizeAndValidate(&cfg)
+			if err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+			if tc.wantIn != "" && !strings.Contains(err.Error(), tc.wantIn) {
+				t.Fatalf("expected error for %s to contain %q, got %v", tc.name, tc.wantIn, err)
 			}
 		})
 	}
@@ -381,37 +400,6 @@ func sessionIDs(list []SessionMeta) []string {
 	}
 	slices.Sort(ids)
 	return ids
-}
-
-func TestPruneBashSpills(t *testing.T) {
-	st, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldFile := filepath.Join(st.BashSpillDir(), "goru-bash-old.log")
-	newFile := filepath.Join(st.BashSpillDir(), "goru-bash-new.log")
-	otherFile := filepath.Join(st.BashSpillDir(), "keep-me.txt")
-	for _, p := range []string{oldFile, newFile, otherFile} {
-		if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	oldTime := time.Now().Add(-10 * 24 * time.Hour)
-	_ = os.Chtimes(oldFile, oldTime, oldTime)
-	_ = os.Chtimes(otherFile, oldTime, oldTime)
-
-	if err := st.PruneBashSpills(7 * 24 * time.Hour); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
-		t.Fatalf("expected old spill file removed")
-	}
-	if _, err := os.Stat(newFile); err != nil {
-		t.Fatalf("expected new spill file retained: %v", err)
-	}
-	if _, err := os.Stat(otherFile); err != nil {
-		t.Fatalf("expected non-spill file retained: %v", err)
-	}
 }
 
 func TestSessionCompactionRoundTrip(t *testing.T) {
@@ -714,6 +702,24 @@ func TestAppendTurnWritesOneAtomicRecordAndRejectsUnknownSessions(t *testing.T) 
 		t.Fatalf("expected the turn message with a timestamp, got %+v", loaded.Messages[0])
 	}
 
+	before := readTranscript(t, p)
+	if err := st.UpdateSessionMeta("aaaa1111", SessionMeta{ID: "bbbb2222", Title: "hijack"}); err == nil || !strings.Contains(err.Error(), "session id mismatch") {
+		t.Fatalf("expected UpdateSessionMeta with a mismatched id to fail, got %v", err)
+	}
+	if err := st.AppendTurn("aaaa1111", &SessionMeta{ID: "bbbb2222", Title: "hijack"}, entry); err == nil || !strings.Contains(err.Error(), "session id mismatch") {
+		t.Fatalf("expected AppendTurn with a mismatched meta id to fail, got %v", err)
+	}
+	if got := readTranscript(t, p); !bytes.Equal(got, before) {
+		t.Fatalf("a rejected metadata update must leave the transcript unchanged, got %q", got)
+	}
+	afterMismatch, err := st.LoadSession("aaaa1111")
+	if err != nil {
+		t.Fatalf("LoadSession after rejected mismatches: %v", err)
+	}
+	if afterMismatch.Meta.Title != "derived" || len(afterMismatch.Messages) != 2 {
+		t.Fatalf("rejected mismatches must leave the session loadable and unchanged, got %+v", afterMismatch)
+	}
+
 	if err := st.AppendTurn("bbbb2222", &SessionMeta{Title: "orphan"}, entry); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected os.ErrNotExist for a missing session, got %v", err)
 	}
@@ -934,6 +940,7 @@ func TestNormalizeAndValidateRejectsCredentialBearingBaseURLs(t *testing.T) {
 		"other scheme": "ftp://127.0.0.1/v1",
 		"missing host": "http:///v1",
 		"not a url":    "127.0.0.1:11434/v1",
+		"malformed":    "http://user:" + placeholder + "@127.0.0.1:11434/%zz",
 	} {
 		cfg := DefaultConfig()
 		cfg.Providers = map[string]ProviderConfig{"p": {Type: "openai", BaseURL: baseURL}}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"goru/internal/llm"
 	"goru/internal/tool"
@@ -541,6 +542,20 @@ func TestCompactFailFastValidation(t *testing.T) {
 			t.Fatalf("expected 0 provider calls, got %d", p.calls)
 		}
 	})
+}
+
+func TestClipToolTextPreservesUTF8Boundaries(t *testing.T) {
+	s := strings.Repeat("가", compactionToolTextMaxChars)
+	got := clipToolText(s)
+	if !utf8.ValidString(got) {
+		t.Fatalf("clipToolText produced invalid UTF-8: %q", got)
+	}
+	if !strings.Contains(got, "\n... [truncated] ...\n") {
+		t.Fatalf("expected the truncation marker, got %q", got)
+	}
+	if len(got) >= len(s) {
+		t.Fatalf("expected clipped text shorter than input, got %d >= %d", len(got), len(s))
+	}
 }
 
 func TestFormatCompactionCheckpoint(t *testing.T) {

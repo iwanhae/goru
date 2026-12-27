@@ -120,7 +120,7 @@ func readDirectory(path string, offset, limit int) Result {
 	total := len(names)
 	startIdx := offset - 1
 	if startIdx >= total {
-		return Result{Output: fmt.Sprintf("offset %d exceeds total entries (%d)", offset, total)}
+		return Result{Output: fmt.Sprintf("offset %d exceeds total entries (%d)", offset, total), IsError: true}
 	}
 	endIdx := startIdx + limit
 	if endIdx > total {

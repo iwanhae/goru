@@ -107,7 +107,10 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	rec := metaRecord(meta.ID, meta, time.Now().UTC())
+	rec, err := metaRecord(meta.ID, meta, time.Now().UTC())
+	if err != nil {
+		return err
+	}
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("marshal session meta: %w", err)
@@ -203,7 +206,10 @@ func repairTornTail(f *os.File) error {
 	return fmt.Errorf("session file %s holds one unterminated record of %d bytes; refusing to append after it", f.Name(), size)
 }
 
-func metaRecord(id string, meta SessionMeta, now time.Time) jsonlRecord {
+func metaRecord(id string, meta SessionMeta, now time.Time) (jsonlRecord, error) {
+	if meta.ID != "" && meta.ID != id {
+		return jsonlRecord{}, fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
+	}
 	if meta.ID == "" {
 		meta.ID = id
 	}
@@ -211,7 +217,7 @@ func metaRecord(id string, meta SessionMeta, now time.Time) jsonlRecord {
 		Type: recordTypeMeta,
 		Meta: &meta,
 		TS:   now,
-	}
+	}, nil
 }
 
 func messagesRecord(entries []MessageEntry, now time.Time) jsonlRecord {
@@ -230,7 +236,11 @@ func messagesRecord(entries []MessageEntry, now time.Time) jsonlRecord {
 }
 
 func (s *Store) UpdateSessionMeta(id string, meta SessionMeta) error {
-	return s.appendRecords(id, metaRecord(id, meta, time.Now().UTC()))
+	rec, err := metaRecord(id, meta, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	return s.appendRecords(id, rec)
 }
 
 func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
@@ -240,7 +250,10 @@ func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
 	return s.appendRecords(id, messagesRecord(entries, time.Now().UTC()))
 }
 
-func turnRecord(id string, meta SessionMeta, entry MessageEntry, now time.Time) jsonlRecord {
+func turnRecord(id string, meta SessionMeta, entry MessageEntry, now time.Time) (jsonlRecord, error) {
+	if meta.ID != "" && meta.ID != id {
+		return jsonlRecord{}, fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
+	}
 	if meta.ID == "" {
 		meta.ID = id
 	}
@@ -252,13 +265,17 @@ func turnRecord(id string, meta SessionMeta, entry MessageEntry, now time.Time) 
 		Meta:    &meta,
 		Message: &entry,
 		TS:      entry.Timestamp,
-	}
+	}, nil
 }
 
 func (s *Store) AppendTurn(id string, meta *SessionMeta, entry MessageEntry) error {
 	now := time.Now().UTC()
 	if meta != nil {
-		return s.appendRecords(id, turnRecord(id, *meta, entry, now))
+		rec, err := turnRecord(id, *meta, entry, now)
+		if err != nil {
+			return err
+		}
+		return s.appendRecords(id, rec)
 	}
 	return s.appendRecords(id, messagesRecord([]MessageEntry{entry}, now))
 }
@@ -310,6 +327,7 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 		if ts.After(lastMsgTS) {
 			lastMsgTS = ts
 		}
+		entry.Timestamp = ts
 		ss.Messages = append(ss.Messages, *entry)
 	}
 
@@ -370,6 +388,7 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 				if ts.After(lastMsgTS) {
 					lastMsgTS = ts
 				}
+				rec.Compaction.Timestamp = ts
 				ss.Compactions = append(ss.Compactions, *rec.Compaction)
 			}
 		}
