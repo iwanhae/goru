@@ -20,7 +20,7 @@ internal/
   llm/                   # Provider interface + OpenAI-compatible client (stdlib only)
   tool/                  # read / write / edit / bash / rg tools
 tools/gorulint/          # Custom Go linter enforcing the layer DAG and repository guardrails
-e2e/                     # Opaque-box end-to-end suite (go test -tags=e2e ./e2e/...)
+e2e/                     # Opaque-box end-to-end suite (make e2e)
 web/src/
   api/client.ts          # API client for the endpoints below
   state/                 # Pure TypeScript: types, timeline reducer and stream controller (node --test), workspace helpers, browser storage access
@@ -70,11 +70,10 @@ Open the URL Vite prints (by default `http://localhost:5173`); opening `http://l
 ```bash
 make lint                        # every formatter and linter, Go and web (AGENTS.md lists what each target runs)
 make test                        # the web unit tests and the Go tests with the race detector
-make dist-check                  # fail when the embedded bundle is stale, untracked, or the build wrote outside it
-go test -tags=e2e ./e2e/...      # end-to-end suite against the compiled binary
+make e2e                         # end-to-end suite against the compiled binary
 ```
 
-`make lint` and `make test` cover every package (`./...`); `golangci-lint` skips `web/node_modules/` (`.golangci.yml`), where dependencies such as `flatted` ship Go files that `go list ./...` picks up once `web/node_modules` is a real directory. `golangci-lint` v2 is installed with `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`. `make dist-check` lists stale, untracked, or stray build output before failing. `make test` must run as an unprivileged user: root bypasses file permissions, so the tests that force a write failure through them skip with an explicit message, and the end-to-end suite skips its first-run default-address test when port 8080 is busy; in CI set `GORU_REQUIRE_PERMISSION_COVERAGE=1` to turn both kinds of skip into failures (any other value fails `internal/runtime` and `e2e` before any test runs: their `TestMain` prints the reason and exits 2). The end-to-end suite additionally needs `rg`, `gofmt`, `golangci-lint`, and `web/node_modules`. The web toolchain needs Node.js 22.18 or newer because unit tests and TypeScript stripping run directly on Node.
+`make lint` and `make test` cover every package (`./...`); `golangci-lint` skips `web/node_modules/` (`.golangci.yml`), where dependencies such as `flatted` ship Go files that `go list ./...` picks up once `web/node_modules` is a real directory. `golangci-lint` v2 is installed with `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`. The embedded bundle under `internal/server/web/dist` must be rebuilt and committed with changes under `web/`; `make _dist-check` lists stale, untracked, or stray build output before failing. `make test` must run as an unprivileged user: root bypasses file permissions, so the tests that force a write failure through them skip with an explicit message, and the end-to-end suite skips its first-run default-address test when port 8080 is busy; in CI set `GORU_REQUIRE_PERMISSION_COVERAGE=1` to turn both kinds of skip into failures (any other value fails `internal/runtime` and `e2e` before any test runs: their `TestMain` prints the reason and exits 2). The end-to-end suite additionally needs `rg`, `gofmt`, `golangci-lint`, and `web/node_modules`. The web toolchain needs Node.js 22.18 or newer because unit tests and TypeScript stripping run directly on Node.
 
 ## `$HOME/.goru` Directory Layout
 

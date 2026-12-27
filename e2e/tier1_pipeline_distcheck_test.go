@@ -11,9 +11,9 @@ import (
 const distCheckDir = "internal/server/web/dist"
 
 const (
-	distCheckStale     = distCheckDir + " is stale: run make web-build and commit the rebuilt bundle"
+	distCheckStale     = distCheckDir + " is stale: run make _web-build and commit the rebuilt bundle"
 	distCheckUntracked = distCheckDir + " has build output that is not tracked (untracked or ignored): commit the rebuilt bundle and remove any .gitignore rule that matches " + distCheckDir
-	distCheckStray     = "untracked files outside " + distCheckDir + ": web-build must write only into " + distCheckDir + " (outDir in web/vite.config.ts); commit or remove them before committing the bundle"
+	distCheckStray     = "untracked files outside " + distCheckDir + ": _web-build must write only into " + distCheckDir + " (outDir in web/vite.config.ts); commit or remove them before committing the bundle"
 )
 
 func gitInFixture(t *testing.T, dir string, args ...string) {
@@ -107,18 +107,18 @@ func TestTier1_Pipeline_DistCheckFailsOnStaleUntrackedIgnoredAndStrayOutput(t *t
 		t.Run(tc.name, func(t *testing.T) {
 			dir := newDistCheckRepo(t)
 			tc.arrange(t, dir)
-			res := runCmd(t, dir, nil, "", time.Minute, "make", "dist-check")
+			res := runCmd(t, dir, nil, "", time.Minute, "make", "_dist-check")
 			if res.ExitCode == 0 {
-				t.Fatalf("make dist-check must fail when %s, got exit 0:\n%s", tc.name, res.Combined)
+				t.Fatalf("make _dist-check must fail when %s, got exit 0:\n%s", tc.name, res.Combined)
 			}
-			if !strings.Contains(res.Stderr, "dist-check] Error 1") {
-				t.Fatalf("the failure must come from the dist-check recipe, got exit %d:\n%s", res.ExitCode, res.Combined)
+			if !strings.Contains(res.Stderr, "_dist-check] Error 1") {
+				t.Fatalf("the failure must come from the _dist-check recipe, got exit %d:\n%s", res.ExitCode, res.Combined)
 			}
 			if !strings.HasSuffix(res.Stdout, tc.stdoutTail+"\n") {
-				t.Fatalf("make dist-check must end with its exact message when %s, got exit %d:\n%s", tc.name, res.ExitCode, res.Combined)
+				t.Fatalf("make _dist-check must end with its exact message when %s, got exit %d:\n%s", tc.name, res.ExitCode, res.Combined)
 			}
 			if !strings.Contains(res.Stdout, tc.listed) {
-				t.Fatalf("make dist-check must name the offending file when %s, got:\n%s", tc.name, res.Combined)
+				t.Fatalf("make _dist-check must name the offending file when %s, got:\n%s", tc.name, res.Combined)
 			}
 			for _, message := range messages {
 				if message != tc.message && strings.Contains(res.Combined, message) {
@@ -129,9 +129,9 @@ func TestTier1_Pipeline_DistCheckFailsOnStaleUntrackedIgnoredAndStrayOutput(t *t
 	}
 
 	t.Run("a committed bundle with nothing else written passes", func(t *testing.T) {
-		res := runCmd(t, newDistCheckRepo(t), nil, "", time.Minute, "make", "dist-check")
+		res := runCmd(t, newDistCheckRepo(t), nil, "", time.Minute, "make", "_dist-check")
 		if res.ExitCode != 0 {
-			t.Fatalf("make dist-check must pass on a committed bundle, got exit %d:\n%s", res.ExitCode, res.Combined)
+			t.Fatalf("make _dist-check must pass on a committed bundle, got exit %d:\n%s", res.ExitCode, res.Combined)
 		}
 		for _, message := range messages {
 			if strings.Contains(res.Combined, message) {
