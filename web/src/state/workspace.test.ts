@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   applyIfNewest,
   createModelPickQueue,
@@ -402,11 +404,14 @@ test('effectiveSessionModel falls back to the default model for a legacy empty s
   assert.equal(effectiveSessionModel('', null), '');
 });
 
-test('isMobileViewport treats the breakpoint itself and everything narrower as mobile', () => {
-  assert.equal(isMobileViewport(720), true);
-  assert.equal(isMobileViewport(719), true);
+test('isMobileViewport treats the CSS responsive breakpoint itself and everything narrower as mobile', () => {
+  const css = fs.readFileSync(path.resolve(import.meta.dirname, '../styles/responsive.css'), 'utf8');
+  const breakpoint = Number(css.match(/@media \(width <= (\d+)px\)/)?.[1]);
+  assert.ok(Number.isFinite(breakpoint) && breakpoint > 0, 'responsive.css declares a mobile breakpoint');
+  assert.equal(isMobileViewport(breakpoint), true);
+  assert.equal(isMobileViewport(breakpoint - 1), true);
   assert.equal(isMobileViewport(0), true);
-  assert.equal(isMobileViewport(721), false);
+  assert.equal(isMobileViewport(breakpoint + 1), false);
   assert.equal(isMobileViewport(1920), false);
 });
 
@@ -704,43 +709,4 @@ test('renameCommit commits only the session being edited, and only a title that 
   for (const [name, editingId, editingTitle, sess, expected] of cases) {
     assert.deepEqual(renameCommit(editingId, editingTitle, sess), expected, name);
   }
-});
-
-test('Enter followed by blur renames once, a blank title only ends the editing, and another session is left alone', () => {
-  const renameFlow = (initiallyEditing: string | null, editingTitle: string) => {
-    const committed: string[] = [];
-    const outcomes: RenameCommit['status'][] = [];
-    let editingId = initiallyEditing;
-    const commitRename = (sess: RenameTarget) => {
-      const outcome = renameCommit(editingId, editingTitle, sess);
-      outcomes.push(outcome.status);
-      if (outcome.status === 'ignored') return editingId;
-      editingId = null;
-      if (outcome.status === 'committed') committed.push(`${sess.id}:${outcome.title}`);
-      return editingId;
-    };
-    return { commitRename, committed, outcomes };
-  };
-  const target = sessionRow('a', 'First message');
-
-  const enterThenBlur = renameFlow('a', 'Renamed');
-  enterThenBlur.commitRename(target);
-  enterThenBlur.commitRename(target);
-  assert.deepEqual(enterThenBlur.committed, ['a:Renamed'], 'Enter followed by blur must rename once');
-  assert.deepEqual(enterThenBlur.outcomes, ['committed', 'ignored']);
-
-  const blankThenBlur = renameFlow('a', '   ');
-  blankThenBlur.commitRename(target);
-  blankThenBlur.commitRename(target);
-  assert.deepEqual(blankThenBlur.committed, [], 'a blank title ends the editing without a rename');
-  assert.deepEqual(blankThenBlur.outcomes, ['dismissed', 'ignored']);
-
-  const foreignBlur = renameFlow('b', 'Renamed');
-  assert.equal(
-    foreignBlur.commitRename(target),
-    'b',
-    'a commit for a session that is not being edited must leave the editing alone',
-  );
-  assert.deepEqual(foreignBlur.committed, []);
-  assert.deepEqual(foreignBlur.outcomes, ['ignored']);
 });

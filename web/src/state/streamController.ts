@@ -59,6 +59,7 @@ export interface StreamController {
 }
 
 interface ActiveStream {
+  token: number;
   controller: AbortController;
   kind: StreamKind;
   cancel: CancelRecord;
@@ -98,14 +99,14 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
   };
 
   const failStream = (stream: ActiveStream, error: string | undefined) => {
-    if (stream.terminal) return;
+    if (stream.terminal || stream.token !== runToken) return;
     stream.terminal = true;
     settle(stream, settleFailedStream(timeline, stream.cancel, error, now()));
   };
 
-  const finishStream = async (ctx: SendChatContext) => {
-    active = null;
-    finalize();
+  const finishStream = async (stream: ActiveStream, ctx: SendChatContext) => {
+    if (active === stream) active = null;
+    if (stream.token === runToken) finalize();
     setStreaming(false);
     await ctx.onComplete();
   };
@@ -113,6 +114,7 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
   const startRun = (kind: StreamKind): ActiveStream => {
     runToken += 1;
     const stream: ActiveStream = {
+      token: runToken,
       controller: new AbortController(),
       kind,
       cancel: createCancelRecord(),
@@ -124,7 +126,7 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
   };
 
   const onEvent = (stream: ActiveStream, ctx: SendChatContext, event: AgentEvent) => {
-    if (stream.terminal) return;
+    if (stream.terminal || stream.token !== runToken) return;
     if (event.type === 'error') {
       failStream(stream, event.error);
       return;
@@ -142,11 +144,11 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
     const stream = startRun('compact');
     try {
       const entry = await deps.compactSession(ctx.sessionId, instructions, stream.controller.signal);
-      update((prev) => applyManualCompaction(prev, entry));
+      if (stream.token === runToken) update((prev) => applyManualCompaction(prev, entry));
     } catch (err) {
       failStream(stream, errorMessage(err));
     } finally {
-      await finishStream(ctx);
+      await finishStream(stream, ctx);
     }
   };
 
@@ -170,14 +172,14 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
       try {
         sid = await ctx.ensureSession();
       } catch (err) {
-        active = null;
-        reportError(errorMessage(err));
+        if (stream.token === runToken) reportError(errorMessage(err));
+        if (active === stream) active = null;
         setStreaming(false);
         return;
       }
     }
-    if (stream.cancel.status !== 'none') {
-      await finishStream(ctx);
+    if (stream.token !== runToken || stream.cancel.status !== 'none') {
+      await finishStream(stream, ctx);
       return;
     }
 
@@ -193,7 +195,7 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
     } catch (err) {
       failStream(stream, errorMessage(err));
     } finally {
-      await finishStream(ctx);
+      await finishStream(stream, ctx);
     }
   };
 
@@ -236,7 +238,12 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
     commit(createInitialTimelineState());
   };
 
-  const dispose = () => active?.controller.abort();
+  const dispose = () => {
+    const stream = active;
+    active = null;
+    runToken += 1;
+    stream?.controller.abort();
+  };
 
   return { send, compact, cancel, loadSession, reset, dispose };
 }

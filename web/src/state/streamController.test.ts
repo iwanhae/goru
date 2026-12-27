@@ -564,20 +564,45 @@ test('a rejected Stop drops the swallowed failure while a newer run is still str
   }
 });
 
-test('a rejected Stop resets its record, so a failure of the still-running stream that arrives afterwards is reported rather than swallowed', async () => {
-  const h = harness();
-  const ctx = turn();
-  const run = h.controller.send('first', ctx);
-  const stop = h.controller.cancel('s1');
-  h.controller.loadSession(detail('b'));
-  const loaded = last(h);
-  h.cancels[0].answer.reject(new Error('HTTP 500: cancel failed'));
-  await stop;
-  assert.equal(last(h), loaded);
-  h.chat[0].fail(new Error('HTTP 500: upstream failed'));
-  await run;
-  assert.deepEqual(errorTexts(last(h)), ['HTTP 500: upstream failed']);
-  assertFinished(h, ctx);
+test('after loadSession or reset, late events, failures, and compaction results from an old stream are dropped while streaming ends and completion runs', async () => {
+  const moves: Array<[string, (h: Harness) => void]> = [
+    ['loadSession', (h) => h.controller.loadSession(detail('b'))],
+    ['reset', (h) => h.controller.reset()],
+  ];
+  for (const [name, moveOn] of moves) {
+    const h = harness();
+    const ctx = turn();
+    const run = h.controller.send('first', ctx);
+    const request = h.chat[0];
+    request.emit({ type: 'reasoning_delta', text: 'plan' });
+    moveOn(h);
+    const loaded = last(h);
+    const commits = h.states.length;
+    request.emit({ type: 'assistant_delta', text: 'late' });
+    request.emit({ type: 'usage', context_tokens: 99, context_window: 64000 });
+    request.emit({ type: 'error', error: 'late error' });
+    request.emit({ type: 'done' });
+    request.fail(new Error('HTTP 500: upstream failed'));
+    await run;
+    assert.equal(last(h), loaded, `${name}: the new timeline is untouched`);
+    assert.equal(h.states.length, commits, `${name}: nothing is committed`);
+    assert.deepEqual(errorTexts(last(h)), []);
+    assert.deepEqual(ctx.windows, []);
+    assertFinished(h, ctx);
+  }
+  for (const [name, moveOn] of moves) {
+    const h = harness();
+    const ctx = turn();
+    const run = h.controller.compact('focus', ctx);
+    moveOn(h);
+    const loaded = last(h);
+    const commits = h.states.length;
+    h.compactions[0].entry.resolve(COMPACTION);
+    await run;
+    assert.equal(last(h), loaded, `${name}: a stale compaction card is dropped`);
+    assert.equal(h.states.length, commits, `${name}: nothing is committed`);
+    assertFinished(h, ctx);
+  }
 });
 
 test('an accepted Stop aborts a manual compaction locally but leaves a chat request to the server', async () => {
@@ -731,7 +756,7 @@ test('without a Stop the send proceeds to the session that ensureSession created
   await late;
 });
 
-test('loadSession and reset replace the timeline, and dispose aborts the active request', async () => {
+test('loadSession and reset replace the timeline, and dispose aborts the active request and drops its late failure', async () => {
   const h = harness();
   h.controller.loadSession(detail('b'));
   assert.deepEqual(last(h).items, [{ id: 'user-r-1', kind: 'user', text: 'earlier in b' }]);
@@ -744,5 +769,6 @@ test('loadSession and reset replace the timeline, and dispose aborts the active 
   assert.equal(h.chat[0].signal?.aborted, true);
   h.chat[0].fail(new Error('The user aborted a request.'));
   await run;
-  assert.deepEqual(errorTexts(last(h)), ['The user aborted a request.'], 'a disposed request still reports its failure');
+  assert.deepEqual(errorTexts(last(h)), [], 'a disposed request does not report its failure');
+  assert.deepEqual(last(h).items, [], 'the reset timeline stays unchanged');
 });

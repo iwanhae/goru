@@ -51,7 +51,7 @@ const CONCURRENT_SYNTAX = [
   'JSXOpeningElement[name.property.name="Suspense"]',
 ].join(', ');
 const CONCURRENT_FIX =
-  'Concurrent React features are banned here: latest-value refs are assigned during render, so a render that React discards would leave them stale. Keep updates synchronous (no startTransition, useTransition, useDeferredValue, or Suspense) and see ARCHITECTURE.md.';
+  'Concurrent React features are banned here: latest-value refs are assigned during render, so a render that React discards would leave them stale. Keep updates synchronous (no startTransition, useTransition, useDeferredValue, or Suspense).';
 const REACT_ALIAS_SYNTAX = [
   "ImportDeclaration[source.value='react']:not([importKind='type']) > ImportDefaultSpecifier",
   "ImportDeclaration[source.value='react']:not([importKind='type']) > ImportNamespaceSpecifier",
@@ -603,9 +603,7 @@ const goruPlugin = {
             if (typeof node.value === 'string') report(node, node.value);
           },
           TemplateLiteral: (node) => {
-            if (node.expressions.length === 0) {
-              report(node, node.quasis.map((quasi) => quasi.value.cooked).join(''));
-            }
+            report(node, node.quasis.map((quasi) => quasi.value.cooked).join(''));
           },
         };
       },

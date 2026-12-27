@@ -20,7 +20,7 @@ interface ContextMeterPopoverProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   placement: 'above' | 'below';
-  streaming: boolean;
+  disabled: boolean;
   context: ContextMeterProps;
 }
 
@@ -28,15 +28,17 @@ export function ContextMeterPopover({
   open,
   onOpenChange,
   placement,
-  streaming,
+  disabled,
   context,
 }: ContextMeterPopoverProps) {
   const [ctxInput, setCtxInput] = useState(() => String(context.window));
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const close = usePopoverDismiss({ open, anchorRef, triggerRef, onOpenChange });
+  const locked = disabled || context.saving;
 
   const saveCustomWindow = () => {
+    if (locked) return;
     const n = Number(ctxInput);
     if (Number.isFinite(n) && n > 0) {
       context.onSaveWindow(n);
@@ -61,12 +63,14 @@ export function ContextMeterPopover({
         className={`composer-pill ctx-pill${context.isDefault ? ' is-default' : ''}${open ? ' open' : ''}`}
         aria-haspopup="dialog"
         aria-expanded={open}
+        disabled={disabled}
         title={
           context.isDefault
             ? `Using default ${DEFAULT_WINDOW_LABEL} context window — click to configure or compact`
             : `Context: ${context.tokens.toLocaleString()} / ${context.window.toLocaleString()} tokens`
         }
         onClick={() => {
+          if (disabled) return;
           setCtxInput(String(context.window));
           onOpenChange(!open);
         }}
@@ -107,8 +111,9 @@ export function ContextMeterPopover({
                   key={preset}
                   type="button"
                   className={`ctx-preset-btn${context.window === preset && !context.isDefault ? ' active' : ''}`}
-                  disabled={context.saving}
+                  disabled={locked}
                   onClick={() => {
+                    if (locked) return;
                     setCtxInput(String(preset));
                     context.onSaveWindow(preset);
                     close();
@@ -126,6 +131,7 @@ export function ContextMeterPopover({
                 min={1}
                 step={1}
                 value={ctxInput}
+                disabled={locked}
                 onChange={(e) => setCtxInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key !== 'Enter') return;
@@ -138,7 +144,7 @@ export function ContextMeterPopover({
               <button
                 type="button"
                 className="ctx-save-btn"
-                disabled={context.saving}
+                disabled={locked}
                 onClick={saveCustomWindow}
               >
                 Save
@@ -150,8 +156,9 @@ export function ContextMeterPopover({
             <button
               type="button"
               className="row-btn popover-action-btn"
-              disabled={streaming || !context.canCompact}
+              disabled={disabled || !context.canCompact}
               onClick={() => {
+                if (disabled || !context.canCompact) return;
                 close();
                 context.onCompact();
               }}

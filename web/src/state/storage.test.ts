@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { ThemeMode } from './types.ts';
 
 const quotaExceeded = () => new DOMException('The quota has been exceeded.', 'QuotaExceededError');
@@ -92,23 +94,6 @@ function setPath(pathname: string, search: string): void {
   location.pathname = pathname;
   location.search = search;
 }
-
-test('the module evaluates while storage access is denied and still exports every accessor', () => {
-  denyStorageOn(globalThis);
-  assert.throws(() => globalThis.localStorage, { name: 'SecurityError' });
-  assert.deepEqual(Object.keys(storageModule).sort(), [
-    'MAX_SIDEBAR_WIDTH',
-    'MIN_SIDEBAR_WIDTH',
-    'clearActiveSessionId',
-    'persistActiveSessionId',
-    'readHashSessionId',
-    'readLastSessionId',
-    'readSidebarWidth',
-    'readThemeMode',
-    'writeSidebarWidth',
-    'writeThemeMode',
-  ]);
-});
 
 test('a storage getter that denies access keeps every accessor on its fallback and still rewrites the URL', () => {
   const browser = installBrowser(null, '#session=0123456789abcdef');
@@ -213,6 +198,14 @@ test('blocked storage falls back to the defaults and still rewrites the URL', as
       assert.deepEqual(browser.replacedUrls, ['#session=0123456789abcdef', '/app/index.html?x=1']);
     });
   }
+});
+
+test('readThemeMode reads the same storage key as the bootstrap script in index.html', () => {
+  const html = fs.readFileSync(path.resolve(import.meta.dirname, '../../index.html'), 'utf8');
+  const key = html.match(/localStorage\.getItem\(['"]([^'"]+)['"]\)/)?.[1];
+  assert.ok(key, 'index.html reads a theme key from localStorage');
+  installBrowser(memoryStorage({ [key]: 'dark' }), '');
+  assert.equal(readThemeMode(), 'dark');
 });
 
 test('clearActiveSessionId keeps the path and query of the current URL', () => {

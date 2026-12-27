@@ -13,7 +13,7 @@ const FRAME_STORAGE_FIX = `Reading storage, location, or history off a frame (fr
 const REFLECT_FIX =
   "`Reflect` is banned: reading or writing a property through it (Reflect.get(window, 'fetch'), Reflect.set(globalThis, 'history', x), Reflect.has(window, 'localStorage')) hides the accessed name from the global bans; use direct property access.";
 const CONCURRENT_FIX =
-  'Concurrent React features are banned here: latest-value refs are assigned during render, so a render that React discards would leave them stale. Keep updates synchronous (no startTransition, useTransition, useDeferredValue, or Suspense) and see ARCHITECTURE.md.';
+  'Concurrent React features are banned here: latest-value refs are assigned during render, so a render that React discards would leave them stale. Keep updates synchronous (no startTransition, useTransition, useDeferredValue, or Suspense).';
 const REACT_ALIAS_FIX =
   "Import 'react' only through named specifiers or a type-only namespace (import { useState } from 'react'; import type * as React from 'react') so the ban on startTransition, useTransition, useDeferredValue, and Suspense cannot be bypassed through aliases such as const { startTransition: st } = React.";
 const TIMELINE_UPDATER_FIX =
@@ -534,6 +534,7 @@ test('ESLint rejects raw colors in TSX and TypeScript, including nested and data
     ['computed_style_key', COMP, "export function Probe() {\n  return <div style={{ ['color']: '#123456' }} />;\n}\n", 'goru/no-raw-colors'],
     ['ternary_branch', COMP, "export function Probe({ dark }: { dark: boolean }) {\n  return <div style={{ color: dark ? '#fff' : '#000' }} />;\n}\n", 'goru/no-raw-colors'],
     ['template_literal', COMP, 'export const gradient = () => `linear-gradient(#abc, rgb(1 2 3))`;\n', 'goru/no-raw-colors'],
+    ['template_literal_with_interpolation', COMP, 'export const gradient = (angle: number) => `linear-gradient(${angle}deg, #fff, rgb(1 2 3))`;\n', 'goru/no-raw-colors'],
     ['function_local_constant', COMP, "export function Probe() {\n  const accent = 'rebeccapurple';\n  return <div style={{ color: accent }} />;\n}\n", 'goru/no-raw-colors'],
     ['color_mix_string_constant', HOOK.replace('probe', 'useTheme'), "const ACCENT_MIX = 'color-mix(in srgb, red, var(--accent))';\nexport const accent = ACCENT_MIX;\n", 'goru/no-raw-colors'],
     ['color_contrast_attribute', COMP, 'export function Probe() {\n  return <div data-accent="color-contrast(var(--a) vs var(--b))" />;\n}\n', 'goru/no-raw-colors'],

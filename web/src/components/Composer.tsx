@@ -110,7 +110,7 @@ export function Composer({
               open={openPopover === 'context'}
               onOpenChange={setPopoverOpen('context')}
               placement={popoverPlacement}
-              streaming={locked}
+              disabled={locked}
               context={context}
             />
           </div>

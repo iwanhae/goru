@@ -303,21 +303,24 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   const saveContextWindow = useCallback(
     async (value: number) => {
       const target = activeModelTarget();
-      if (!target.model || !Number.isFinite(value) || value <= 0 || savingCtxWindowRef.current) return;
+      if (savingCtxWindowRef.current) return;
+      if (!target.model) {
+        callbacksRef.current.onWorkspaceError('Select a model before setting the context window.');
+        return;
+      }
+      if (!Number.isFinite(value) || value <= 0) return;
       savingCtxWindowRef.current = true;
       const ticket = configRequests.next();
       setSavingCtxWindow(true);
       try {
         const updated = await updateModelContextWindow(target.model, Math.round(value));
-        if (isSameSessionModel(target, activeModelTarget())) {
-          applyContextWindow(deriveContextWindow(updated));
-        }
+        if (isSameSessionModel(target, activeModelTarget())) applyContextWindow(deriveContextWindow(updated));
         const nextConfig = await fetchConfig();
         await applyIfNewest(configRequests, ticket, nextConfig, (config) =>
           setConfigLoad({ status: 'ready', config }),
         );
       } catch (err) {
-        callbacksRef.current.onWorkspaceError(errorMessage(err));
+        if (configRequests.isCurrent(ticket)) callbacksRef.current.onWorkspaceError(errorMessage(err));
       } finally {
         savingCtxWindowRef.current = false;
         setSavingCtxWindow(false);
