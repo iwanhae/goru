@@ -148,6 +148,50 @@ func TestOpenAIProviderJSONFallback(t *testing.T) {
 	}
 }
 
+func TestOpenAIProviderPassesToolCallIDsThroughVerbatim(t *testing.T) {
+	cases := []struct {
+		name        string
+		contentType string
+		body        string
+	}{
+		{
+			name:        "json body",
+			contentType: "application/json",
+			body:        `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call_2","type":"function","function":{"name":"write","arguments":"{}"}},{"type":"function","function":{"name":"read","arguments":"{}"}}]}}]}`,
+		},
+		{
+			name:        "sse stream",
+			contentType: "text/event-stream",
+			body: "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"write\",\"arguments\":\"{}\"}}]}}]}\n\n" +
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}\n\n" +
+				"data: [DONE]\n\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewOpenAIProvider(OpenAIConfig{
+				BaseURL:    "http://upstream/v1",
+				HTTPClient: &http.Client{Transport: upstream(http.StatusOK, tc.contentType, servedBody(tc.body))},
+			})
+			resp, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
+			if err != nil {
+				t.Fatalf("chat: %v", err)
+			}
+			if got, want := toolCallIDs(resp.Message.ToolCalls), "call_2,"; got != want {
+				t.Fatalf("a tool call id must reach the caller exactly as sent, an omitted id included, got %q want %q: %+v", got, want, resp.Message.ToolCalls)
+			}
+		})
+	}
+}
+
+func toolCallIDs(calls []ToolCall) string {
+	ids := make([]string, len(calls))
+	for i, call := range calls {
+		ids[i] = call.ID
+	}
+	return strings.Join(ids, ",")
+}
+
 func TestOpenAIProviderStreamCancel(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

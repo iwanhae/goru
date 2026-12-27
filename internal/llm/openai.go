@@ -287,17 +287,13 @@ func (p *OpenAIProvider) decodeJSONResponse(r io.Reader, onDelta func(StreamDelt
 	}
 	if len(choiceMsg.ToolCalls) > 0 {
 		out.ToolCalls = make([]ToolCall, 0, len(choiceMsg.ToolCalls))
-		for i, tc := range choiceMsg.ToolCalls {
-			id := tc.ID
-			if id == "" {
-				id = fmt.Sprintf("call_%d", i+1)
-			}
+		for _, tc := range choiceMsg.ToolCalls {
 			args := strings.TrimSpace(tc.Function.Arguments)
 			if args == "" {
 				args = "{}"
 			}
 			out.ToolCalls = append(out.ToolCalls, ToolCall{
-				ID:        id,
+				ID:        tc.ID,
 				Name:      tc.Function.Name,
 				Arguments: args,
 			})
