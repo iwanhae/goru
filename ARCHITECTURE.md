@@ -8,7 +8,7 @@
 - Tools run unprompted and unsandboxed (README); `resolvePath` (`internal/tool/tool.go`) therefore accepts absolute paths and `~`.
 - State lives on disk under the goru home (layout in README), owned by `internal/store`: `config.json` (written atomically, reloaded when its mtime or size changes —
   README) and `sessions/<id>.jsonl` (`0600`, append-only; record types `meta`, `message` (legacy single), `messages` (one step, so a torn write drops or keeps the whole
-  step), `compaction`).
+  step), `turn` (one user message plus its derived meta, so a torn write keeps neither), `compaction`).
 
 ## Layers as a dependency direction
 
@@ -23,8 +23,8 @@
 1. `POST /api/sessions/{id}/chat` reaches `handleChat`, which checks the body and calls `Service.Chat` with `r.Context()` (so a client disconnect cancels the run like
    `/cancel`) and the stream's `start` and `send` callbacks, each flushed immediately; `send` frames each `agent.Event` as an SSE event.
 2. `Runtime.Chat` looks up the session, loads its transcript on first use, and `beginRun` reserves it (`ErrSessionRunning` for a second concurrent run). `openTurnLocked`
-   persists the user message, plus the derived title while untitled, as one `store.AppendTurn` batch and updates `sess.entries` and `sess.meta` only after it succeeds.
-   Only then does `start` open the SSE stream, which is why a failed opening write still gets a plain reply and only a failed later write ends an open stream (README).
+   persists the user message, plus the derived title while untitled, as one atomic `turn` record through `store.AppendTurn` and updates `sess.entries` and `sess.meta` only after it
+   succeeds. Only then does `start` open the SSE stream, which is why a failed opening write still gets a plain reply and only a failed later write ends an open stream (README).
 3. `Agent.Run` loops per step: emit `step_start`; run pre-step auto compaction once the context estimate crosses the reserve threshold (README); stream `Provider.Chat` as
    `reasoning_delta`/`assistant_delta`; then either `tool_call` → `Registry.Execute` (live `tool_output_delta` for `bash`) → `tool_result`, or the final answer and `done`.
 4. The agent never persists: it reports each step's messages through `OnStepMessages` and compactions through `OnCompaction`, and the runtime turns those into
@@ -34,7 +34,8 @@
 6. A step that ends with unanswered tool calls (`closeStep`) records an error tool result for each, so no `tool_call` is left dangling; a call the provider sends without an id stays
    empty in `internal/llm` and gets `call_<step>_<n>` when the agent runs it (`fillMissingToolCallIDs`), suffixed while another call of the step holds that id. On the request side
    (`appendCompletedToolResults`) a call whose step record holds no result for it gets a synthetic `[not run: …]` result, and a call recorded without an id takes the id of the result
-   at its position only when no other call of the step holds it, so every call pairs with exactly one result; `messagesToTimeline` (`web/src/state/restore.ts`) applies the same rule.
+   at its position only when no other call of the step holds it; a duplicate recorded result id is reassigned to the still-unanswered call at its position so its output survives, so
+   every call pairs with exactly one result; `messagesToTimeline` (`web/src/state/restore.ts`) applies the same call-id adoption rule.
 7. `POST .../cancel` cancels the run context; `Agent.Run` observes the cancellation at the next check — before a step, between tool calls (step 6's unanswered-call path),
    or as the provider's read error — and aborts (event in README). `DELETE` is disk-first too (`fs.ErrNotExist` tolerated); the contract is in README.
 

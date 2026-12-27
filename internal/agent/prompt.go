@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -264,15 +265,32 @@ func canonicalPath(path string) string {
 
 func readBoundedFile(path string) (string, bool) {
 	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		return "", false
 	}
 	if info.Size() > maxInstructionFileBytes {
 		log.Printf("warning: skipping oversized instruction file %s (%d bytes > %d)", path, info.Size(), maxInstructionFileBytes)
 		return "", false
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	if info.Size() > maxInstructionFileBytes {
+		log.Printf("warning: skipping oversized instruction file %s (%d bytes > %d)", path, info.Size(), maxInstructionFileBytes)
+		return "", false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxInstructionFileBytes+1))
+	if err != nil {
+		return "", false
+	}
+	if len(data) > maxInstructionFileBytes {
+		log.Printf("warning: skipping oversized instruction file %s (> %d bytes)", path, maxInstructionFileBytes)
 		return "", false
 	}
 	content := strings.TrimSpace(string(data))

@@ -34,8 +34,10 @@ const STORAGE_BAN = {
   message: STORAGE_FIX,
   frameMessage: `Reading storage, location, or history off a frame (frames[0].localStorage) bypasses the ban on touching it outside web/src/state/storage.ts. ${STORAGE_FIX}`,
 };
-const frameMemberSyntax = (ban) =>
-  `MemberExpression[object.type='MemberExpression'][object.object.name='frames'][property.name=/^(${ban.names.join('|')})$/]`;
+const frameMemberSyntax = (ban) => {
+  const names = ban.names.join('|');
+  return `MemberExpression[object.type='MemberExpression'][object.object.name='frames']:matches([property.name=/^(${names})$/], [property.value=/^(${names})$/])`;
+};
 const CONCURRENT_FUNCTIONS = 'startTransition|useTransition|useDeferredValue';
 const CONCURRENT_IMPORTS = ['startTransition', 'useTransition', 'useDeferredValue', 'Suspense'];
 const CONCURRENT_NAME = `/^(${CONCURRENT_FUNCTIONS}|Suspense)$/`;
@@ -84,7 +86,8 @@ const HOOK_ALIAS_SYNTAX = TIMELINE_HOOKS.flatMap((hook) => [
 ]).join(', ');
 const HOOK_ALIAS_FIX =
   "Keep the React hook names useState and useReducer: a binding under another local name (import { useState as us } from 'react'; const us = useState; const { useState: us } = hooks; export { useState as us }) hides the timeline setter from the setTimeline checks (const [timeline, update] = us(...)). Compute the next state from timelineRef.current and call setTimeline(next) directly.";
-const REFLECT_SYNTAX = "MemberExpression[object.name='Reflect'], MemberExpression[property.name='Reflect']";
+const REFLECT_SYNTAX =
+  "MemberExpression[object.name='Reflect'], MemberExpression[property.name='Reflect'], MemberExpression[property.value='Reflect']";
 const REFLECT_FIX =
   "`Reflect` is banned: reading or writing a property through it (Reflect.get(window, 'fetch'), Reflect.set(globalThis, 'history', x), Reflect.has(window, 'localStorage')) hides the accessed name from the global bans; use direct property access.";
 const NAMED_COLORS = new Set(
@@ -107,16 +110,20 @@ const NAMED_COLORS = new Set(
     'whitesmoke yellow yellowgreen'
   ).split(' '),
 );
-const URL_FRAGMENT_REFERENCE = /url\(\s*(['"]?)#[^)'"]*\1\s*\)/gi;
+const URL_FUNCTION = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\)/gi;
+const DATA_URL_SCHEME = /^url\(\s*["']?data:/i;
 const HEX_COLOR = /#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{4}|[\da-f]{3})\b/i;
 const CSS_ESCAPE = /\\(?:[\da-f]{6}|[\da-f]{1,5}\s)/i;
 const COLOR_FUNCTION_OPENING =
   /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix|color-contrast|light-dark|device-cmyk)\s*(?:\/\*.*?\*\/)?\s*\(/i;
 const COMPONENT_NAME = /^[A-Z]/;
 
+const maskNonDataUrls = (value) =>
+  value.replace(URL_FUNCTION, (url) => (DATA_URL_SCHEME.test(url) ? url : 'url()'));
+
 const rawColorIn = (value) => {
   const color = value.trim();
-  const body = color.replace(URL_FRAGMENT_REFERENCE, '').replaceAll('%23', '#');
+  const body = maskNonDataUrls(color).replaceAll('%23', '#');
   const hex = body.match(HEX_COLOR)?.[0];
   if (hex) return hex;
   if (CSS_ESCAPE.test(body) || COLOR_FUNCTION_OPENING.test(body)) return color;
@@ -167,6 +174,15 @@ function isHookCall(node, hookName) {
     callee.property.type === 'Identifier' &&
     callee.property.name === hookName
   );
+}
+
+function isHookCallFrom(node, hookNames) {
+  if (!node || node.type !== 'CallExpression') return false;
+  const { callee } = node;
+  if (callee.type === 'Identifier') return hookNames.has(callee.name);
+  if (callee.type !== 'MemberExpression') return false;
+  const property = callee.computed ? callee.property.value : callee.property.name;
+  return typeof property === 'string' && hookNames.has(property);
 }
 
 function locateSource(filename) {
@@ -241,44 +257,100 @@ const goruPlugin = {
         },
       },
       create(context) {
-        const callbackNames = new Set();
-        const aliases = [];
-        const arrayDeclarations = new Map();
-        const effectDeps = [];
+        const sourceCode = context.sourceCode;
+        const hookNames = new Set(['useCallback']);
+        const declarators = [];
+        const effects = [];
         return {
-          VariableDeclarator(node) {
-            if (node.id.type !== 'Identifier') return;
-            if (isHookCall(node.init, 'useCallback')) {
-              callbackNames.add(node.id.name);
-            } else if (node.init && node.init.type === 'Identifier') {
-              aliases.push([node.id.name, node.init.name]);
-            } else if (node.init && node.init.type === 'ArrayExpression') {
-              arrayDeclarations.set(node.id.name, node.init);
+          ImportDeclaration(node) {
+            for (const specifier of node.specifiers) {
+              if (
+                specifier.type === 'ImportSpecifier' &&
+                specifier.imported.type === 'Identifier' &&
+                specifier.imported.name === 'useCallback'
+              ) {
+                hookNames.add(specifier.local.name);
+              }
             }
+          },
+          VariableDeclarator(node) {
+            if (node.id.type === 'Identifier') declarators.push(node);
           },
           CallExpression(node) {
             const isEffect = isHookCall(node, 'useEffect') || isHookCall(node, 'useLayoutEffect');
             if (!isEffect || node.arguments.length < 2) return;
             const deps = node.arguments[1];
-            if (deps.type === 'ArrayExpression') effectDeps.push(deps);
-            else if (deps.type === 'Identifier' && arrayDeclarations.has(deps.name)) {
-              effectDeps.push(arrayDeclarations.get(deps.name));
+            if (deps.type === 'ArrayExpression' || deps.type === 'Identifier') {
+              effects.push(deps);
             }
           },
           'Program:exit'() {
-            let resolved = true;
-            while (resolved) {
-              resolved = false;
-              for (const [alias, target] of aliases) {
-                if (!callbackNames.has(alias) && callbackNames.has(target)) {
-                  callbackNames.add(alias);
-                  resolved = true;
+            let hookAliasChanged = true;
+            while (hookAliasChanged) {
+              hookAliasChanged = false;
+              for (const decl of declarators) {
+                const init = decl.init;
+                if (
+                  init &&
+                  init.type === 'Identifier' &&
+                  hookNames.has(init.name) &&
+                  !hookNames.has(decl.id.name)
+                ) {
+                  hookNames.add(decl.id.name);
+                  hookAliasChanged = true;
                 }
               }
             }
-            for (const deps of effectDeps) {
-              for (const element of deps.elements) {
-                if (element && element.type === 'Identifier' && callbackNames.has(element.name)) {
+            const variableFor = (node) => {
+              let scope = sourceCode.getScope(node);
+              while (scope) {
+                const variable = scope.set?.get(node.name);
+                if (variable) return variable;
+                scope = scope.upper;
+              }
+              return null;
+            };
+            const declaredVariable = (decl) => {
+              const variables = sourceCode.getDeclaredVariables(decl);
+              return variables.length === 1 ? variables[0] : null;
+            };
+            const callbackVars = new Set();
+            const arrayVars = new Map();
+            for (const decl of declarators) {
+              if (decl.init && decl.init.type === 'ArrayExpression') {
+                const variable = declaredVariable(decl);
+                if (variable) arrayVars.set(variable, decl.init);
+              }
+              if (isHookCallFrom(decl.init, hookNames)) {
+                const variable = declaredVariable(decl);
+                if (variable) callbackVars.add(variable);
+              }
+            }
+            let aliasChanged = true;
+            while (aliasChanged) {
+              aliasChanged = false;
+              for (const decl of declarators) {
+                if (!decl.init || decl.init.type !== 'Identifier') continue;
+                const target = variableFor(decl.init);
+                if (!target || !callbackVars.has(target)) continue;
+                const alias = declaredVariable(decl);
+                if (alias && !callbackVars.has(alias)) {
+                  callbackVars.add(alias);
+                  aliasChanged = true;
+                }
+              }
+            }
+            for (const deps of effects) {
+              let array = deps;
+              if (deps.type === 'Identifier') {
+                const variable = variableFor(deps);
+                array = variable ? arrayVars.get(variable) : undefined;
+              }
+              if (!array) continue;
+              for (const element of array.elements) {
+                if (!element || element.type !== 'Identifier') continue;
+                const variable = variableFor(element);
+                if (variable && callbackVars.has(variable)) {
                   context.report({
                     node: element,
                     messageId: 'forbidden',
@@ -382,8 +454,35 @@ const goruPlugin = {
           if (statement?.type !== 'TSInterfaceDeclaration') continue;
           interfaces.set(statement.id.name, interfaces.has(statement.id.name) ? null : statement);
         }
+        const scalarTypeNodes = new Set([
+          'TSAnyKeyword',
+          'TSArrayType',
+          'TSBigIntKeyword',
+          'TSBooleanKeyword',
+          'TSConstructorType',
+          'TSFunctionType',
+          'TSLiteralType',
+          'TSNeverKeyword',
+          'TSNullKeyword',
+          'TSNumberKeyword',
+          'TSObjectKeyword',
+          'TSStringKeyword',
+          'TSSymbolKeyword',
+          'TSTupleType',
+          'TSTypeOperator',
+          'TSTypeQuery',
+          'TSUndefinedKeyword',
+          'TSUnknownKeyword',
+          'TSVoidKeyword',
+        ]);
+        const isScalarAnnotation = (typeNode) => {
+          if (typeNode.type === 'TSParenthesizedType') return isScalarAnnotation(typeNode.typeAnnotation);
+          if (typeNode.type === 'TSUnionType') return true;
+          return scalarTypeNodes.has(typeNode.type);
+        };
         const declaredProps = (typeNode) => {
           if (typeNode.type === 'TSTypeLiteral') return typeNode.members.length;
+          if (isScalarAnnotation(typeNode)) return 1;
           if (typeNode.type !== 'TSTypeReference' || typeNode.typeArguments) return null;
           const declaration = interfaces.get(typeNode.typeName.name);
           return declaration && declaration.extends.length === 0 ? declaration.body.body.length : null;

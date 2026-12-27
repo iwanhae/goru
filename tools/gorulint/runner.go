@@ -125,6 +125,9 @@ func lintTargets(targets []string) ([]Violation, error) {
 		if readErr != nil {
 			return nil, fmt.Errorf("read %s: %w", modFile, readErr)
 		}
+		if _, parseErr := parseModuleDirective(src); parseErr != nil {
+			return nil, fmt.Errorf("%s: %w", formatDisplayPath(cwd, modFile), parseErr)
+		}
 		violations = append(violations, checkZeroExternalDeps(formatDisplayPath(cwd, modFile), src)...)
 		docRoots[filepath.Dir(modFile)] = true
 	}

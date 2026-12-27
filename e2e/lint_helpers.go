@@ -178,13 +178,18 @@ func makeLintGolangciArgs(t *testing.T) []string {
 
 const webNodeModulesImportPathFragment = "/web/node_modules/"
 
-func goListImportPaths(t *testing.T, dir string, patterns ...string) []string {
+func goListRawImportPaths(t *testing.T, dir string, patterns ...string) []string {
 	t.Helper()
 	res := runCmd(t, dir, nil, "", 2*time.Minute, "go", append([]string{"list", "-tags=e2e"}, patterns...)...)
 	if res.ExitCode != 0 {
 		t.Fatalf("go list -tags=e2e %v failed in %s (exit %d):\n%s", patterns, dir, res.ExitCode, res.Combined)
 	}
-	return slices.DeleteFunc(strings.Fields(res.Stdout), func(path string) bool {
+	return strings.Fields(res.Stdout)
+}
+
+func goListImportPaths(t *testing.T, dir string, patterns ...string) []string {
+	t.Helper()
+	return slices.DeleteFunc(goListRawImportPaths(t, dir, patterns...), func(path string) bool {
 		return strings.Contains(path, webNodeModulesImportPathFragment)
 	})
 }

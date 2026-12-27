@@ -246,9 +246,9 @@ func TestTier2_Tools_BashTimeoutAndCancelKillProcessGroup(t *testing.T) {
 	marker := filepath.Join(workdir, "bash_cancel_ready")
 
 	mock.Enqueue(
-		mockToolResp("b_timeout", "bash", `{"command":"sleep 30","timeout":1}`, &UsageDTO{PromptTokens: 15, CompletionTokens: 8, TotalTokens: 23}),
+		mockToolResp("b_timeout", "bash", `{"command":"echo $$ > bash_timeout_shell.pid; sleep 30 & echo $! > bash_timeout.pid; wait","timeout":1}`, &UsageDTO{PromptTokens: 15, CompletionTokens: 8, TotalTokens: 23}),
 		mockTextResp("timeout handled", &UsageDTO{PromptTokens: 25, CompletionTokens: 8, TotalTokens: 33}),
-		mockToolResp("b_cancel", "bash", `{"command":"touch bash_cancel_ready && sleep 30","timeout":30}`, &UsageDTO{PromptTokens: 30, CompletionTokens: 8, TotalTokens: 38}),
+		mockToolResp("b_cancel", "bash", `{"command":"sleep 30 & echo $! > bash_cancel.pid; echo $$ > bash_cancel_shell.pid; touch bash_cancel_ready; wait","timeout":30}`, &UsageDTO{PromptTokens: 30, CompletionTokens: 8, TotalTokens: 38}),
 		mockTextResp("after bash cancel", &UsageDTO{PromptTokens: 35, CompletionTokens: 8, TotalTokens: 43}),
 	)
 
@@ -264,11 +264,17 @@ func TestTier2_Tools_BashTimeoutAndCancelKillProcessGroup(t *testing.T) {
 	if len(res1) != 1 || !res1[0].IsError || !strings.Contains(strings.ToLower(res1[0].Output), "timed out") {
 		t.Fatalf("expected bash timeout tool_result error, got %+v", res1)
 	}
+	timeoutShellPID := waitForPIDFile(t, filepath.Join(workdir, "bash_timeout_shell.pid"), time.Second)
+	timeoutChildPID := waitForPIDFile(t, filepath.Join(workdir, "bash_timeout.pid"), time.Second)
+	waitForProcessGone(t, "timed-out bash shell", timeoutShellPID, 5*time.Second)
+	waitForProcessGone(t, "timed-out bash child", timeoutChildPID, 5*time.Second)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	stream2 := StartChatStreamAsync(ctx, ts, sess.ID, "run cancellable bash")
 	waitForFile(t, marker, 5*time.Second)
+	cancelShellPID := waitForPIDFile(t, filepath.Join(workdir, "bash_cancel_shell.pid"), time.Second)
+	cancelChildPID := waitForPIDFile(t, filepath.Join(workdir, "bash_cancel.pid"), time.Second)
 
 	c0 := time.Now()
 	cancelResp := ts.CancelSession(t, sess.ID)
@@ -279,6 +285,8 @@ func TestTier2_Tools_BashTimeoutAndCancelKillProcessGroup(t *testing.T) {
 	if time.Since(c0) > 5*time.Second {
 		t.Fatalf("cancelling bash tool took too long: %v", time.Since(c0))
 	}
+	waitForProcessGone(t, "cancelled bash shell", cancelShellPID, 5*time.Second)
+	waitForProcessGone(t, "cancelled bash child", cancelChildPID, 5*time.Second)
 }
 
 func TestTier2_Tools_BashLargeOutputSpillsAndTruncates(t *testing.T) {

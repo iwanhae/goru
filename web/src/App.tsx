@@ -13,6 +13,7 @@ import { readSidebarWidth, writeSidebarWidth } from './state/storage';
 import {
   isMobileViewport,
   reportedWorkspaceAlert,
+  sessionListRefreshFailed,
   toggleGlobalExpand,
 } from './state/workspace';
 import type { GlobalExpandState, SessionDetail, WorkspaceAlert } from './state/types';
@@ -36,6 +37,8 @@ export default function App() {
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composerFocusRef = useRef(true);
+  const focusTimerRef = useRef<number | undefined>(undefined);
+  const mountedRef = useRef(true);
 
   const { themeMode, cycleTheme } = useTheme();
   const chat = useChatStream();
@@ -102,10 +105,39 @@ export default function App() {
     textareaRef.current?.focus();
   }, [locked, resetScrollKey]);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      window.clearTimeout(focusTimerRef.current);
+    };
+  }, []);
+
   const finishTurn = useCallback(async () => {
-    await refreshSessions();
-    window.setTimeout(() => textareaRef.current?.focus(), 0);
-  }, [refreshSessions]);
+    const refresh = await refreshSessions();
+    if (!refresh.ok) {
+      showWorkspaceAlert(
+        sessionListRefreshFailed('updated', 'the updated session', refresh.reason),
+      );
+    }
+    if (!mountedRef.current) return;
+    window.clearTimeout(focusTimerRef.current);
+    focusTimerRef.current = window.setTimeout(() => {
+      focusTimerRef.current = undefined;
+      const target = textareaRef.current;
+      if (!target) return;
+      const active = document.activeElement;
+      if (
+        active &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        active !== target
+      ) {
+        return;
+      }
+      target.focus();
+    }, 0);
+  }, [refreshSessions, showWorkspaceAlert]);
 
   const handleSidebarWidthChange = useCallback((w: number) => {
     setSidebarWidth(w);
@@ -125,10 +157,11 @@ export default function App() {
         return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
-        if (e.code === 'KeyO') {
+        const key = e.key.toLowerCase();
+        if (key === 'o') {
           e.preventDefault();
           setGlobalExpand(toggleGlobalExpand);
-        } else if (e.code === 'KeyB') {
+        } else if (key === 'b') {
           e.preventDefault();
           setSidebarOpen((prev) => !prev);
         }

@@ -3,9 +3,11 @@ package main
 import (
 	"fmt"
 	"go/ast"
+	"strings"
 )
 
 var readOnlyOSMembers = map[string]bool{
+	"Open":        true,
 	"ReadFile":    true,
 	"Stat":        true,
 	"UserHomeDir": true,
@@ -16,6 +18,20 @@ var agentForbiddenImports = map[string]bool{
 	"net":       true,
 	"os/exec":   true,
 	"syscall":   true,
+}
+
+var agentForbiddenImportPrefixes = []string{"net/", "syscall/"}
+
+func isAgentForbiddenImport(path string) bool {
+	if agentForbiddenImports[path] {
+		return true
+	}
+	for _, prefix := range agentForbiddenImportPrefixes {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 const (
@@ -35,7 +51,7 @@ func checkNoDirectPersistence(ctx fileContext) []Violation {
 				`internal/agent must not dot-import "os" because bare names bypass the read-only allow list`,
 				"Import os under its package name so every os member stays visible to the read-only allow list")}
 		}
-		if agentForbiddenImports[imp.path] {
+		if isAgentForbiddenImport(imp.path) {
 			violations = append(violations, ctx.violation(imp.spec.Pos(), noDirectPersistenceRule,
 				fmt.Sprintf("internal/agent imports %q, which reaches filesystem, network, environment, or process state outside the read-only os allow list", imp.path),
 				noSideEffectImportFix))

@@ -361,7 +361,8 @@ func TestNoHTTPInCore(t *testing.T) {
 			"internal/agent/a_test.go": "package agent\nimport \"net/http\"\nvar _ = http.MethodGet\n",
 			"internal/tool/misc.go":    "package tool\nimport (\n\t_ \"net/http/httputil\"\n\t_ \"net/http/cgi\"\n)\n",
 		})
-		requireRules(t, vs, repeatRule("arch/no-http-in-core", 8))
+		wantRules := append([]string{"arch/no-direct-persistence"}, repeatRule("arch/no-http-in-core", 8)...)
+		requireRules(t, vs, wantRules)
 	})
 
 	t.Run("llm prod bans the full server-side surface", func(t *testing.T) {
@@ -643,6 +644,30 @@ func TestZeroExternalDeps(t *testing.T) {
 		writeFixture(t, root, map[string]string{"a.go": "package a\n"})
 		if _, err := lintTargets([]string{root}); err == nil || !strings.Contains(err.Error(), "not inside a Go module") {
 			t.Fatalf("expected a missing go.mod to fail explicitly, got %v", err)
+		}
+	})
+
+	t.Run("malformed or empty module directive fails closed", func(t *testing.T) {
+		cases := map[string]string{
+			"missing directive": "go 1.26\n",
+			"empty directive":   "module\n\ngo 1.26\n",
+			"empty quoted path": "module \"\"\n\ngo 1.26\n",
+			"block syntax":      "module (\n\tgoru\n)\n",
+			"extra tokens":      "module goru extra\n\ngo 1.26\n",
+		}
+		for name, content := range cases {
+			t.Run(name, func(t *testing.T) {
+				root := t.TempDir()
+				writeFixture(t, root, map[string]string{
+					"go.mod":  content,
+					"main.go": "package main\n\nfunc main() {}\n",
+				})
+				for _, target := range []string{root, filepath.Join(root, "go.mod")} {
+					if _, err := lintTargets([]string{target}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "module") {
+						t.Fatalf("target %q: expected a malformed go.mod module directive to fail explicitly, got %v", target, err)
+					}
+				}
+			})
 		}
 	})
 
@@ -1023,6 +1048,8 @@ func TestNoComments(t *testing.T) {
 				"",
 				"//go:embed a.go",
 				"var embedded string",
+				"//go:embed\ta.go",
+				"var embeddedTab string",
 				"",
 				"//go:generate echo hi",
 				"var s1 = \"// fake comment\"",
@@ -1133,10 +1160,10 @@ func TestNoInternalImportOutsideLayers(t *testing.T) {
 }
 
 func TestNoDirectPersistence(t *testing.T) {
-	t.Run("the three read-only os members, other layers, tests, and main.go are unaffected", func(t *testing.T) {
+	t.Run("the four read-only os members, other layers, tests, and main.go are unaffected", func(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
 			"go.mod":                   "module goru\n\ngo 1.26\n",
-			"internal/agent/prompt.go": "package agent\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\nfunc instruction(home string) (string, bool) {\n\tinfo, err := os.Stat(filepath.Join(home, \"SYSTEM.md\"))\n\tif err != nil || info.IsDir() {\n\t\treturn \"\", false\n\t}\n\tdata, err := os.ReadFile(info.Name())\n\tif err != nil {\n\t\treturn \"\", false\n\t}\n\treturn string(data), true\n}\nvar _, _ = os.Stat, os.UserHomeDir\n",
+			"internal/agent/prompt.go": "package agent\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\nfunc instruction(home string) (string, bool) {\n\tinfo, err := os.Stat(filepath.Join(home, \"SYSTEM.md\"))\n\tif err != nil || info.IsDir() {\n\t\treturn \"\", false\n\t}\n\tf, err := os.Open(info.Name())\n\tif err != nil {\n\t\treturn \"\", false\n\t}\n\t_ = f.Close()\n\tdata, err := os.ReadFile(info.Name())\n\tif err != nil {\n\t\treturn \"\", false\n\t}\n\treturn string(data), true\n}\nvar _, _ = os.Stat, os.UserHomeDir\n",
 			"internal/agent/w_test.go": "package agent\nimport (\n\t\"os\"\n\t\"os/exec\"\n)\nfunc f() { _ = os.WriteFile(\"x\", nil, 0o600); _, _ = os.Open(\"x\"); c, _ := exec.Command(\"sh\").Output(); _ = c }\n",
 			"internal/agent/shadow.go": "package agent\ntype os struct{ Remove int }\nfunc f(s os) int { return s.Remove }\n",
 			"internal/store/s.go":      "package store\nimport \"os\"\nfunc f() { _ = os.MkdirAll(\"x\", 0o700) }\n",
@@ -1153,8 +1180,8 @@ func TestNoDirectPersistence(t *testing.T) {
 			members = append(members, symbol)
 		}
 		sort.Strings(members)
-		if strings.Join(members, ",") != "ReadFile,Stat,UserHomeDir" {
-			t.Fatalf("the agent allow list must stay exactly the three members internal/agent uses, got %v", members)
+		if strings.Join(members, ",") != "Open,ReadFile,Stat,UserHomeDir" {
+			t.Fatalf("the agent allow list must stay exactly the four members internal/agent uses, got %v", members)
 		}
 
 		lines := []string{
@@ -1179,7 +1206,7 @@ func TestNoDirectPersistence(t *testing.T) {
 	})
 
 	t.Run("every other os member in agent production files is rejected", func(t *testing.T) {
-		denied := []string{"Chmod", "CopyFS", "Create", "CreateTemp", "DirFS", "File", "Getenv", "IsNotExist", "Lchown", "MkdirAll", "MkdirTemp", "O_WRONLY", "Open", "OpenFile", "OpenInRoot", "OpenRoot", "ReadDir", "Remove", "RemoveAll", "Rename", "Root", "Setenv", "Stderr", "Stdin", "Stdout", "Symlink", "WriteFile"}
+		denied := []string{"Chmod", "CopyFS", "Create", "CreateTemp", "DirFS", "File", "Getenv", "IsNotExist", "Lchown", "MkdirAll", "MkdirTemp", "O_WRONLY", "OpenFile", "OpenInRoot", "OpenRoot", "ReadDir", "Remove", "RemoveAll", "Rename", "Root", "Setenv", "Stderr", "Stdin", "Stdout", "Symlink", "WriteFile"}
 		lines := []string{"package agent", "", "import \"os\"", "", "func writes(name string) error {"}
 		for _, symbol := range denied {
 			if symbol == "File" || symbol == "Root" {
@@ -1236,27 +1263,33 @@ func TestNoDirectPersistence(t *testing.T) {
 		}
 	})
 
-	t.Run("io/ioutil, net, os/exec, and syscall imports are rejected in agent production files only", func(t *testing.T) {
+	t.Run("io/ioutil, net, os/exec, and syscall imports including subpackages are rejected in agent production files only", func(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
 			"go.mod":                   "module goru\n\ngo 1.26\n",
 			"internal/agent/s.go":      "package agent\n\nimport (\n\tsh \"os/exec\"\n\tsys \"syscall\"\n)\n\nfunc run(path, script string) error {\n\tfd, _ := sys.Open(path, sys.O_WRONLY|sys.O_CREAT, 0o644)\n\t_, _ = sys.Write(fd, nil)\n\treturn sh.Command(\"sh\", \"-c\", script).Run()\n}\n",
 			"internal/agent/t.go":      "package agent\n\nimport _ \"syscall\"\n",
 			"internal/agent/net.go":    "package agent\n\nimport \"net\"\n\nfunc dial(addr string) error {\n\tconn, err := net.Dial(\"tcp\", addr)\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn conn.Close()\n}\n",
+			"internal/agent/rpc.go":    "package agent\n\nimport _ \"net/rpc\"\n",
+			"internal/agent/smtp.go":   "package agent\n\nimport _ \"net/smtp\"\n",
+			"internal/agent/js.go":     "package agent\n\nimport _ \"syscall/js\"\n",
 			"internal/agent/legacy.go": "package agent\n\nimport \"io/ioutil\"\n\nfunc save(p string, b []byte) error { return ioutil.WriteFile(p, b, 0o600) }\n",
 			"internal/agent/e_test.go": "package agent\n\nimport \"os/exec\"\n\nfunc TestX(t *testing.T) { _, _ = exec.Command(\"true\").Output() }\n",
 			"internal/tool/t.go":       "package tool\n\nimport \"os/exec\"\n\nfunc f() error { return exec.Command(\"sh\").Run() }\n",
 		})
-		requireRules(t, vs, repeatRule("arch/no-direct-persistence", 5))
+		requireRules(t, vs, repeatRule("arch/no-direct-persistence", 8))
 		wantFix := "Keep internal/agent free of filesystem, network, environment, and process side effects: report data through the agent callback so internal/runtime persists it through internal/store, reach the network through internal/llm, and run subprocesses or syscalls through the tool registry in internal/tool"
 		for i, want := range []struct {
 			file    string
 			line    int
 			message string
 		}{
+			{"internal/agent/js.go", 3, `internal/agent imports "syscall/js", which reaches filesystem, network, environment, or process state outside the read-only os allow list`},
 			{"internal/agent/legacy.go", 3, `internal/agent imports "io/ioutil", which reaches filesystem, network, environment, or process state outside the read-only os allow list`},
 			{"internal/agent/net.go", 3, `internal/agent imports "net", which reaches filesystem, network, environment, or process state outside the read-only os allow list`},
+			{"internal/agent/rpc.go", 3, `internal/agent imports "net/rpc", which reaches filesystem, network, environment, or process state outside the read-only os allow list`},
 			{"internal/agent/s.go", 4, `internal/agent imports "os/exec", which reaches filesystem, network, environment, or process state outside the read-only os allow list`},
 			{"internal/agent/s.go", 5, `internal/agent imports "syscall", which reaches filesystem, network, environment, or process state outside the read-only os allow list`},
+			{"internal/agent/smtp.go", 3, `internal/agent imports "net/smtp", which reaches filesystem, network, environment, or process state outside the read-only os allow list`},
 			{"internal/agent/t.go", 3, `internal/agent imports "syscall", which reaches filesystem, network, environment, or process state outside the read-only os allow list`},
 		} {
 			if !strings.HasSuffix(vs[i].File, "/"+want.file) || vs[i].Line != want.line || vs[i].Message != want.message || vs[i].Fix != wantFix {
@@ -2009,13 +2042,13 @@ func TestCLIRunOrderingSkippedDirsAndErrors(t *testing.T) {
 	t.Run("node_modules and vendor are skipped only under web/ and .git everywhere unless root target", func(t *testing.T) {
 		root := t.TempDir()
 		writeFixture(t, root, map[string]string{
-			"go.mod":                                  "module goru\n\ngo 1.26\n",
-			"main.go":                                 "package main\nfunc main() {}\n",
-			".git/bad.go":                             "package bad\n// ignored\n",
-			"web/vendor/bad.go":                       "package bad\n// ignored\n",
-			"web/node_modules/bad.go":                 "package bad\n// ignored\n",
-			"web/deep/node_modules/bad.go":            "package bad\n// ignored\n",
-			"webx/node_modules/bad.go":                "package bad\n// not under web/\n",
+			"go.mod":                       "module goru\n\ngo 1.26\n",
+			"main.go":                      "package main\nfunc main() {}\n",
+			".git/bad.go":                  "package bad\n// ignored\n",
+			"web/vendor/bad.go":            "package bad\n// ignored\n",
+			"web/node_modules/bad.go":      "package bad\n// ignored\n",
+			"web/deep/node_modules/bad.go": "package bad\n// ignored\n",
+			"webx/node_modules/bad.go":     "package bad\n// not under web/\n",
 			"internal/server/web/node_modules/bad.go": "package web\n// embedded assets\n",
 			"e2e/node_modules/x/x.go":                 "package x\n// go list ./e2e/... includes this package\n",
 			"shim/vendor/v/v.go":                      "package v\n// vendored source is committed like any other package\n",

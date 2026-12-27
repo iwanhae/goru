@@ -137,6 +137,28 @@ func TestWriteToolFreshFileHonoursUmask(t *testing.T) {
 	}
 }
 
+func TestWriteToolRefusesADanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "dangling.txt")
+	missing := filepath.Join(dir, "missing-target.txt")
+	if err := os.Symlink(missing, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	res := NewWriteTool(dir).Execute(context.Background(), json.RawMessage(`{"path":"dangling.txt","content":"must not replace the link"}`))
+	if !res.IsError || !strings.Contains(res.Output, "dangling symlink") {
+		t.Fatalf("expected a dangling symlink to be refused explicitly, got %+v", res)
+	}
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected the dangling symlink to survive, got mode=%v err=%v", info, err)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("expected the dangling target not to be created, stat err=%v", err)
+	}
+	assertDirEntries(t, dir, "dangling.txt")
+}
+
 func TestOpenTempFileSkipsAnOccupiedName(t *testing.T) {
 	dir := t.TempDir()
 	occupied := filepath.Join(dir, ".notes.txt.occupied.tmp")

@@ -770,6 +770,82 @@ func TestErrorResponsesCarryNoSecurityHeaders(t *testing.T) {
 	})
 }
 
+func TestNetHTTPWrittenStatusesAndHeaders(t *testing.T) {
+	staticFS := fstest.MapFS{
+		"index.html": &fstest.MapFile{Data: []byte(`<div id="root"></div>`)},
+		"file.txt":   &fstest.MapFile{Data: []byte("hello world")},
+	}
+	ts := newStaticTestServer(t, &fakeService{list: []runtime.SessionSummary{}}, staticFS)
+	client := *ts.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	do := func(method, path string, headers map[string]string) testResponse {
+		t.Helper()
+		req, err := http.NewRequestWithContext(context.Background(), method, ts.URL+path, nil)
+		if err != nil {
+			t.Fatalf("build request %s %s: %v", method, path, err)
+		}
+		for key, value := range headers {
+			req.Header.Set(key, value)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("execute %s %s: %v", method, path, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read %s %s: %v", method, path, err)
+		}
+		return testResponse{Status: resp.StatusCode, Header: resp.Header.Clone(), Body: string(raw)}
+	}
+
+	cases := []struct {
+		name       string
+		path       string
+		headers    map[string]string
+		status     int
+		body       string
+		location   string
+		contentRan string
+		nosniff    bool
+	}{
+		{name: "206 satisfied range", path: "/file.txt", headers: map[string]string{"Range": "bytes=0-4"}, status: http.StatusPartialContent, body: "hello", contentRan: "bytes 0-4/11"},
+		{name: "412 failing If-Match", path: "/file.txt", headers: map[string]string{"If-Match": `"nope"`}, status: http.StatusPreconditionFailed},
+		{name: "416 unsatisfiable range", path: "/file.txt", headers: map[string]string{"Range": "bytes=99-100"}, status: http.StatusRequestedRangeNotSatisfiable, body: "invalid range: failed to overlap\n", contentRan: "bytes */11", nosniff: true},
+		{name: "416 malformed range", path: "/file.txt", headers: map[string]string{"Range": "bytes=not-a-range"}, status: http.StatusRequestedRangeNotSatisfiable, body: "invalid range\n", nosniff: true},
+		{name: "301 index redirect", path: "/index.html", status: http.StatusMovedPermanently, location: "./"},
+		{name: "301 static file trailing slash", path: "/file.txt/", status: http.StatusMovedPermanently, location: "../file.txt"},
+		{name: "304 If-None-Match star", path: "/file.txt", headers: map[string]string{"If-None-Match": "*"}, status: http.StatusNotModified},
+		{name: "307 mux cleans path", path: "/api//sessions", status: http.StatusTemporaryRedirect, body: "<a href=\"/api/sessions\">Temporary Redirect</a>.\n\n", location: "/api/sessions"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := do(http.MethodGet, tc.path, tc.headers)
+			if resp.Status != tc.status {
+				t.Fatalf("GET %s status = %d, want %d (body %q)", tc.path, resp.Status, tc.status, resp.Body)
+			}
+			if resp.Body != tc.body {
+				t.Fatalf("GET %s body = %q, want %q", tc.path, resp.Body, tc.body)
+			}
+			if got := resp.Header.Get("Location"); got != tc.location {
+				t.Fatalf("GET %s Location = %q, want %q", tc.path, got, tc.location)
+			}
+			if got := resp.Header.Get("Content-Range"); got != tc.contentRan {
+				t.Fatalf("GET %s Content-Range = %q, want %q", tc.path, got, tc.contentRan)
+			}
+			gotNosniff := resp.Header.Get("X-Content-Type-Options") == "nosniff"
+			if gotNosniff != tc.nosniff {
+				t.Fatalf("GET %s X-Content-Type-Options = %q, want nosniff=%v", tc.path, resp.Header.Get("X-Content-Type-Options"), tc.nosniff)
+			}
+			if resp.Status == http.StatusTemporaryRedirect && !strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
+				t.Fatalf("GET %s mux redirect must carry an HTML body content type, got %q", tc.path, resp.Header.Get("Content-Type"))
+			}
+		})
+	}
+}
+
 func assertNoSecurityHeaders(t *testing.T, resp testResponse, label string) {
 	t.Helper()
 	for _, header := range securityHeaders {
@@ -808,6 +884,7 @@ func TestJSONBodyValidation(t *testing.T) {
 		{name: "body without content type", contentType: "", body: `{"model":"alt"}`, status: http.StatusCreated},
 		{name: "trailing data", contentType: "application/json", body: `{} {}`, status: http.StatusBadRequest},
 		{name: "trailing garbage", contentType: "application/json", body: `{"model":"x"} and more`, status: http.StatusBadRequest},
+		{name: "trailing whitespace over cap", contentType: "application/json", body: `{}` + strings.Repeat(" ", maxBodyBytes+1), status: http.StatusRequestEntityTooLarge},
 		{name: "oversized body", contentType: "application/json", body: `{"model":"` + strings.Repeat("x", maxBodyBytes) + `"}`, status: http.StatusRequestEntityTooLarge},
 	}
 	for _, tc := range cases {

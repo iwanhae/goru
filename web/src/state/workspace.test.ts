@@ -4,6 +4,7 @@ import {
   applyIfNewest,
   createModelPickQueue,
   createRequestSequence,
+  effectiveSessionModel,
   ensureActivation,
   initErrorMessage,
   isMobileViewport,
@@ -392,6 +393,13 @@ test('isSameSessionModel requires both the session and the model to match', () =
     isSameSessionModel({ sessionId: null, model: 'm1' }, { sessionId: 's1', model: 'm1' }),
     false,
   );
+});
+
+test('effectiveSessionModel falls back to the default model for a legacy empty session model', () => {
+  assert.equal(effectiveSessionModel('chosen', 'default-model'), 'chosen');
+  assert.equal(effectiveSessionModel('', 'default-model'), 'default-model');
+  assert.equal(effectiveSessionModel('', undefined), '');
+  assert.equal(effectiveSessionModel('', null), '');
 });
 
 test('isMobileViewport treats the breakpoint itself and everything narrower as mobile', () => {

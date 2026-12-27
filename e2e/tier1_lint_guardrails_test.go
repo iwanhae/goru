@@ -147,8 +147,13 @@ func TestTier1_GoLint_GolangciLintSkipsWebNodeModules(t *testing.T) {
 		"internal/x/x.go": fmt.Sprintf(spill, "x"),
 		"web/node_modules/flatted/golang/pkg/flatted/flatted.go": fmt.Sprintf(spill, "flatted"),
 	})
+	raw := goListRawImportPaths(t, scratch, "./...")
+	const flattedPackage = "goru/web/node_modules/flatted/golang/pkg/flatted"
+	if !slices.Contains(raw, flattedPackage) {
+		t.Fatalf("the fixture must make raw go list ./... include the dependency package %s, got %v", flattedPackage, raw)
+	}
 	if got := goListImportPaths(t, scratch, "./..."); !slices.Equal(got, []string{"goru/internal/x"}) {
-		t.Fatalf("go list ./... must yield only the module's own packages because web/node_modules is a dependency tree, got %v", got)
+		t.Fatalf("the Makefile package comparison must ignore web/node_modules while keeping the module's own packages, got %v", got)
 	}
 	res := runCmd(t, scratch, nil, "", 3*time.Minute, "golangci-lint", "run", "--build-tags=e2e", "./...")
 	if res.ExitCode == 0 || !strings.Contains(res.Combined, "internal/x/x.go") || strings.Contains(res.Combined, "node_modules") {

@@ -31,8 +31,8 @@ var allowedGoDirectives = map[string]bool{
 }
 
 func isGoDirective(text string) bool {
-	verb := strings.SplitN(text, " ", 2)[0]
-	return allowedGoDirectives[verb]
+	fields := strings.Fields(text)
+	return len(fields) > 0 && allowedGoDirectives[fields[0]]
 }
 
 func checkMaxFileLines(ctx fileContext) []Violation {

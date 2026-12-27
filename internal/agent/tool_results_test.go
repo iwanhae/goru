@@ -678,21 +678,25 @@ func TestRunRequestKeepsTheCallsDistinctWhenBothResultsShareAnID(t *testing.T) {
 		{Role: llm.RoleUser, Content: "continue"},
 	}
 	req := requestFor(t, history)
-	if got, want := strings.Join(roles(req), ","), "system,user,assistant,tool,tool,tool,user"; got != want {
-		t.Fatalf("exactly one result must be added, for the second call, got roles %s want %s: %+v", got, want, req)
+	if got, want := strings.Join(roles(req), ","), "system,user,assistant,tool,tool,user"; got != want {
+		t.Fatalf("no synthetic result may be added when both recorded results can be paired, got roles %s want %s: %+v", got, want, req)
 	}
 	if got, want := toolCallIDs(req[2]), "x,call_2"; got != want {
 		t.Fatalf("only the first call may adopt the shared id; once it is held the second call needs its own, got %q want %q", got, want)
 	}
-	if got, want := toolResultIDs(req[3:6]), "x,x,call_2"; got != want {
-		t.Fatalf("the recorded results pass through unchanged and only the second call is completed, got %q want %q", got, want)
+	if got, want := toolResultIDs(req[3:5]), "x,call_2"; got != want {
+		t.Fatalf("the duplicate result must be reassigned to the second call so its output survives, got %q want %q", got, want)
 	}
-	if got := req[5]; got.Role != llm.RoleTool || got.ToolName != "write" || got.Content != unrecordedToolResult {
-		t.Fatalf("the second call must be completed once under its own id, got %+v", got)
+	if req[3].Content != "block ran" || req[4].Content != "write ran" || req[4].ToolName != "write" {
+		t.Fatalf("both recorded outputs must pass through in place, got %+v", req[3:5])
+	}
+	if strings.Contains(messageText(req), unrecordedToolResult) {
+		t.Fatalf("a fully recorded step must not be completed synthetically: %+v", req)
 	}
 	if got := unansweredToolCalls(req); len(got) != 0 {
 		t.Fatalf("every call must be answered, got %v unanswered: %+v", got, req)
 	}
+	assertToolPairing(t, req)
 	if got, want := toolCallIDs(history[1]), ","; got != want {
 		t.Fatalf("the request builder must not rewrite the caller's history, got ids %q want %q", got, want)
 	}

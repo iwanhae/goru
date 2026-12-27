@@ -3,11 +3,15 @@ package runtime
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"goru/internal/store"
 )
@@ -54,6 +58,52 @@ func TestDiscoveryFailureLogOmitsTheBaseURLPath(t *testing.T) {
 	}
 	if !strings.Contains(out, `provider "p" (https://api.example.com): upstream 503`) {
 		t.Fatalf("expected the warning to name only the endpoint origin: %q", out)
+	}
+}
+
+func TestDiscoveryFailureSanitizesURLInLogAndDTO(t *testing.T) {
+	const token = "sk-live-path-secret-0123456789"
+	const baseURL = "https://api.example.com/" + token + "/v1"
+	cfg := testConfig()
+	cfg.Providers["p"] = store.ProviderConfig{Type: "openai", BaseURL: baseURL, AutoDiscover: true}
+	urlErr := &url.Error{Op: "Get", URL: baseURL + "/models", Err: errors.New("dial tcp: connection refused")}
+	p := &scriptedProvider{listErr: fmt.Errorf("openai provider: list models failed: %w", urlErr)}
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": p})
+	logs := captureLog(t)
+
+	snapshot := h.mustConfig(t, false)
+	if len(snapshot.DiscoveryErrors) != 1 {
+		t.Fatalf("expected the discovery failure to be reported: %+v", snapshot.DiscoveryErrors)
+	}
+	dtoError := snapshot.DiscoveryErrors[0].Error
+	if strings.Contains(dtoError, token) {
+		t.Fatalf("the base URL path reached discovery_errors: %q", dtoError)
+	}
+	if !strings.Contains(dtoError, "https://api.example.com") || !strings.Contains(dtoError, "dial tcp: connection refused") {
+		t.Fatalf("expected the sanitized DTO error to keep the origin and cause: %q", dtoError)
+	}
+	out := logs.String()
+	if strings.Contains(out, token) {
+		t.Fatalf("the base URL path reached the log: %q", out)
+	}
+	if !strings.Contains(out, `provider "p" (https://api.example.com):`) {
+		t.Fatalf("expected the log to name only the endpoint origin: %q", out)
+	}
+}
+
+func TestCachedModelsIgnoresEntriesFromAnotherGeneration(t *testing.T) {
+	c := newModelCatalog(nil)
+	c.now = func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+	c.gen = 2
+	c.discovered = map[string]discoveredCacheEntry{
+		"p": {models: []string{"new-model"}, fetchedAt: c.now()},
+	}
+	if got, ok := c.cachedModels(1, "p"); ok || got != nil {
+		t.Fatalf("a cache lookup for an older generation must miss, got %v ok=%v", got, ok)
+	}
+	got, ok := c.cachedModels(2, "p")
+	if !ok || !slices.Equal(got, []string{"new-model"}) {
+		t.Fatalf("a cache lookup for the current generation must hit, got %v ok=%v", got, ok)
 	}
 }
 

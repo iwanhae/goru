@@ -76,7 +76,7 @@ interface CompactRequest {
 
 interface CancelRequest {
   sessionId: string;
-  answer: Deferred<void>;
+  answer: Deferred<boolean>;
 }
 
 interface Harness {
@@ -121,7 +121,7 @@ function harness(): Harness {
       return entry.promise;
     },
     cancelSession(sessionId) {
-      const answer = deferred<void>();
+      const answer = deferred<boolean>();
       cancels.push({ sessionId, answer });
       return answer.promise;
     },
@@ -324,7 +324,7 @@ test('a failure that arrives while a Stop is pending stays silent once the Stop 
   const h = harness();
   const { stops } = await failedUnderStop(h, 1);
   const before = last(h);
-  h.cancels[0].answer.resolve();
+  h.cancels[0].answer.resolve(true);
   await stops[0];
   assert.equal(last(h), before, 'an accepted Stop commits nothing');
   assert.deepEqual(errorTexts(last(h)), []);
@@ -342,19 +342,51 @@ test('a failure that arrives while a Stop is pending is reported once the Stop i
   assert.equal(last(h).runStatus, null);
 });
 
-test('a failure that arrives while two Stops are pending is released by the first rejection only, whatever the second Stop answers', async () => {
-  for (const secondAccepted of [false, true]) {
-    const h = harness();
-    const { stops } = await failedUnderStop(h, 2);
-    h.cancels[0].answer.reject(new Error('HTTP 500: cancel failed'));
-    await stops[0];
-    assert.deepEqual(errorTexts(last(h)), ['HTTP 500: upstream failed'], 'the first rejection releases the card');
-    if (secondAccepted) h.cancels[1].answer.resolve();
-    else h.cancels[1].answer.reject(new Error('HTTP 500: cancel failed'));
-    await stops[1];
-    assert.deepEqual(errorTexts(last(h)), ['HTTP 500: upstream failed'], 'the card is not repeated');
-    assert.equal(h.chat[0].signal?.aborted, false);
-  }
+test('a failure that arrives while two Stops are pending stays swallowed until every Stop settles', async () => {
+  const h = harness();
+  const { stops } = await failedUnderStop(h, 2);
+  h.cancels[0].answer.reject(new Error('HTTP 500: cancel failed'));
+  await stops[0];
+  assert.deepEqual(errorTexts(last(h)), [], 'one rejection while another Stop is pending keeps the card swallowed');
+  h.cancels[1].answer.reject(new Error('HTTP 500: cancel failed'));
+  await stops[1];
+  assert.deepEqual(errorTexts(last(h)), ['HTTP 500: upstream failed'], 'the last rejection releases the card once');
+  assert.equal(h.chat[0].signal?.aborted, false);
+
+  const accepted = harness();
+  const { stops: acceptedStops } = await failedUnderStop(accepted, 2);
+  accepted.cancels[0].answer.reject(new Error('HTTP 500: cancel failed'));
+  await acceptedStops[0];
+  assert.deepEqual(errorTexts(last(accepted)), []);
+  accepted.cancels[1].answer.resolve(true);
+  await acceptedStops[1];
+  assert.deepEqual(errorTexts(last(accepted)), [], 'an accepted Stop suppresses the swallowed failure');
+  assert.equal(accepted.chat[0].signal?.aborted, false);
+});
+
+test('a Stop the server reports as not cancelled aborts the active request locally without recording it as accepted', async () => {
+  const chat = harness();
+  const chatCtx = turn();
+  const chatRun = chat.controller.send('hello', chatCtx);
+  const chatStop = chat.controller.cancel('s1');
+  chat.cancels[0].answer.resolve(false);
+  await chatStop;
+  assert.equal(chat.chat[0].signal?.aborted, true, 'the chat request signal is aborted');
+  chat.chat[0].fail(new Error('The user aborted a request.'));
+  await chatRun;
+  assert.deepEqual(errorTexts(last(chat)), [], 'the user-initiated abort shows no error card');
+  assertFinished(chat, chatCtx);
+
+  const compacting = harness();
+  const compactCtx = turn();
+  const compactRun = compacting.controller.compact('focus', compactCtx);
+  const compactStop = compacting.controller.cancel('s1');
+  compacting.cancels[0].answer.resolve(false);
+  await compactStop;
+  assert.equal(compacting.compactions[0].signal?.aborted, true, 'the compaction request signal is aborted');
+  await compactRun;
+  assert.deepEqual(errorTexts(last(compacting)), [], 'the aborted compaction shows no error card');
+  assertFinished(compacting, compactCtx);
 });
 
 test('a Stop pressed after the run finished makes no request and commits nothing', async () => {
@@ -406,7 +438,7 @@ test('a second Stop while the first is pending posts again, and a rejected dupli
     h.cancels.map((cancel) => cancel.sessionId),
     ['s1', 's1'],
   );
-  h.cancels[0].answer.resolve();
+  h.cancels[0].answer.resolve(true);
   await first;
   assert.equal(h.chat[0].signal?.aborted, false, 'a chat request is left to the server');
   h.cancels[1].answer.reject(new Error('HTTP 409: run already active'));
@@ -433,7 +465,7 @@ test('an old Stop that is accepted after a new run started aborts the old reques
   const ctx = turn();
   const run = h.controller.send('next', ctx);
   const before = last(h);
-  h.cancels[0].answer.resolve();
+  h.cancels[0].answer.resolve(true);
   await stop;
   assert.equal(last(h), before, 'the accepted Stop commits nothing onto the new run');
   assert.equal(h.chat[0].signal?.aborted, false, 'the new run keeps its request');
@@ -553,7 +585,7 @@ test('an accepted Stop aborts a manual compaction locally but leaves a chat requ
   const compactCtx = turn();
   const compaction = compacting.controller.compact('focus', compactCtx);
   const compactStop = compacting.controller.cancel('s1');
-  compacting.cancels[0].answer.resolve();
+  compacting.cancels[0].answer.resolve(true);
   await compactStop;
   assert.equal(compacting.compactions[0].signal?.aborted, true, 'the compaction request is aborted');
   await compaction;
@@ -565,7 +597,7 @@ test('an accepted Stop aborts a manual compaction locally but leaves a chat requ
   const ctx = turn();
   const run = h.controller.send('hello', ctx);
   const stop = h.controller.cancel('s1');
-  h.cancels[0].answer.resolve();
+  h.cancels[0].answer.resolve(true);
   await stop;
   assert.equal(h.chat[0].signal?.aborted, false, 'the chat request is not aborted');
   h.chat[0].emit({ type: 'assistant_delta', text: 'partial' });

@@ -94,7 +94,7 @@ export function messagesToTimeline(
   let restoreSeq = 1;
   const makeRestoreId = (prefix: string): string => `${prefix}-r-${restoreSeq++}`;
   const items: TimelineItem[] = [];
-  const toolByCallId = new Map<string, ToolItem>();
+  let toolByCallId = new Map<string, ToolItem>();
   const unansweredTools = new Set<ToolItem>();
   const cmpByIndex = new Map<number, CompactionEntry[]>();
   const stamps = messages.map(timestampOf);
@@ -118,6 +118,7 @@ export function messagesToTimeline(
     pushCompactionsAt(i);
     const msg = messages[i];
     const stampedAt = stamps[i] ?? now;
+    if (msg.role !== 'tool') toolByCallId = new Map();
 
     if (msg.role === 'user') {
       items.push({ id: makeRestoreId('user'), kind: 'user', text: msg.content ?? '' });

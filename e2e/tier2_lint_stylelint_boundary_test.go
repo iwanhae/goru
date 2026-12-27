@@ -57,6 +57,18 @@ func TestTier2_WebLint_StylelintIgnoresFragmentsRemoteUrlsAndColorlessDataUrls(t
 			name: "at_rule_without_a_color",
 			css:  "@supports (display: grid) and (selector(a:hover)) {\n  .probe-box {\n    color: var(--fg);\n  }\n}\n",
 		},
+		{
+			name: "non_data_url_with_a_color_like_name",
+			css:  ".probe-box {\n  background-image: url(\"https://example.com/color(1).png\");\n  color: var(--fg);\n}\n",
+		},
+		{
+			name: "quoted_content_string_with_color_like_text",
+			css:  ".probe-box {\n  content: \"rgb(1,2,3)\";\n  color: var(--fg);\n}\n",
+		},
+		{
+			name: "at_rule_with_a_non_data_url_color_like_name",
+			css:  "@supports (background-image: url(\"https://example.com/color(1).png\")) {\n  .probe-box {\n    color: var(--fg);\n  }\n}\n",
+		},
 	}
 	for _, tc := range cases {
 		res := runStylelintStdin(t, "src/styles/chat.css", tc.css)

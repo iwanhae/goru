@@ -8,6 +8,7 @@ const MAX_LINES = 400;
 const HEX_COLOR = /#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{4}|[\da-f]{3})\b/i;
 const URL_FUNCTION = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\)/gi;
 const DATA_URL_SCHEME = /^url\(\s*["']?data:/i;
+const QUOTED_STRING = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
 const RAW_COLOR_FUNCTION_OPENING =
   /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|device-cmyk)\s*(?:\/\*.*?\*\/)?\s*\(/i;
 
@@ -16,9 +17,35 @@ const dataUrlHasHex = (value) =>
     .match(URL_FUNCTION)
     ?.some((url) => DATA_URL_SCHEME.test(url) && HEX_COLOR.test(url.replaceAll('%23', '#')));
 
-const rawColorIn = (value) => RAW_COLOR_FUNCTION_OPENING.test(value) || Boolean(dataUrlHasHex(value));
+const sanitizeColorValue = (value) => {
+  let result = '';
+  let last = 0;
+  URL_FUNCTION.lastIndex = 0;
+  let match = URL_FUNCTION.exec(value);
+  while (match) {
+    result += value.slice(last, match.index).replace(QUOTED_STRING, '');
+    const url = match[0];
+    result += DATA_URL_SCHEME.test(url) ? url : 'url()';
+    last = match.index + url.length;
+    match = URL_FUNCTION.exec(value);
+  }
+  result += value.slice(last).replace(QUOTED_STRING, '');
+  return result;
+};
 
-const atRuleHasRawColor = (params) => rawColorIn(params) || HEX_COLOR.test(params.replace(URL_FUNCTION, ''));
+const rawColorIn = (value) => {
+  const sanitized = sanitizeColorValue(value);
+  return RAW_COLOR_FUNCTION_OPENING.test(sanitized) || Boolean(dataUrlHasHex(value));
+};
+
+const atRuleHasRawColor = (params) => {
+  const sanitized = sanitizeColorValue(params);
+  return (
+    RAW_COLOR_FUNCTION_OPENING.test(sanitized) ||
+    Boolean(dataUrlHasHex(params)) ||
+    HEX_COLOR.test(sanitized.replace(URL_FUNCTION, ''))
+  );
+};
 
 const TOKENS_FIX =
   'Declare the color once in web/src/styles/tokens.css and reference it here with var(--token) so light and dark themes stay consistent.';

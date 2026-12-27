@@ -43,7 +43,7 @@ export interface StreamControllerDeps {
     signal?: AbortSignal,
   ): Promise<void>;
   compactSession(sessionId: string, instructions?: string, signal?: AbortSignal): Promise<CompactionEntry>;
-  cancelSession(sessionId: string): Promise<void>;
+  cancelSession(sessionId: string): Promise<boolean>;
   commit(state: TimelineState): void;
   setStreaming(streaming: boolean): void;
   now?(): number;
@@ -62,6 +62,7 @@ interface ActiveStream {
   controller: AbortController;
   kind: StreamKind;
   cancel: CancelRecord;
+  pendingCancels: number;
   terminal: boolean;
 }
 
@@ -115,6 +116,7 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
       controller: new AbortController(),
       kind,
       cancel: createCancelRecord(),
+      pendingCancels: 0,
       terminal: false,
     };
     active = stream;
@@ -199,11 +201,26 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
     const stream = active;
     if (!stream) return;
     stream.cancel = requestCancel(stream.cancel);
+    stream.pendingCancels += 1;
     const token = runToken;
-    const accepted = sessionId
-      ? await deps.cancelSession(sessionId).then(() => true, () => false)
-      : true;
-    const answer = { accepted, sameRun: token === runToken };
+    let outcome: 'accepted' | 'not-cancelled' | 'failed';
+    if (sessionId) {
+      outcome = await deps.cancelSession(sessionId).then(
+        (cancelled): 'accepted' | 'not-cancelled' => (cancelled ? 'accepted' : 'not-cancelled'),
+        (): 'failed' => 'failed',
+      );
+    } else {
+      outcome = 'accepted';
+    }
+    stream.pendingCancels -= 1;
+    if (outcome === 'not-cancelled') {
+      if (stream.cancel.status !== 'accepted') stream.controller.abort();
+      return;
+    }
+    if (outcome === 'failed' && stream.cancel.status === 'pending' && stream.pendingCancels > 0) {
+      return;
+    }
+    const answer = { accepted: outcome === 'accepted', sameRun: token === runToken };
     const settled = settleCancel(timeline, stream.kind, answer, stream.cancel);
     settle(stream, settled);
     if (settled.abort) stream.controller.abort();

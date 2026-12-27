@@ -187,6 +187,14 @@ func TestTier2_WebLint_TwelvePropsPassInEveryComponentDeclarationForm(t *testing
 			name:   "lowercase_helper_next_to_component",
 			source: props + "const renderLabel = (props: CardProps) => <span>{props.p1}</span>;\nexport function Card(props: CardProps) {\n  return <div>{renderLabel(props)}</div>;\n}\n",
 		},
+		{
+			name:   "plain_scalar_prop",
+			source: "export function Countdown(seconds: number) {\n  return <span>{seconds}</span>;\n}\n",
+		},
+		{
+			name:   "union_scalar_prop",
+			source: "export function Tone(tone: 'light' | 'dark') {\n  return <span>{tone}</span>;\n}\n",
+		},
 	}
 	for _, tc := range cases {
 		res, parsed := runESLintStdin(t, "src/components/Card.tsx", tc.source)
@@ -209,6 +217,20 @@ func TestTier2_WebLint_SynchronousHooksAndLatestValueRefsPass(t *testing.T) {
 		"});\n"
 	res, parsed := runESLintStdin(t, "src/components/Counter.tsx", source)
 	assertESLintPasses(t, "synchronous_hooks_and_latest_value_refs", res, parsed)
+
+	scoped := "import { useCallback, useEffect } from 'react';\n" +
+		"export function ButtonGroup() {\n" +
+		"  const handler = useCallback(() => {}, []);\n" +
+		"  return <button onClick={handler}>go</button>;\n" +
+		"}\n" +
+		"export function Field({ handler }: { handler: () => void }) {\n" +
+		"  useEffect(() => {\n" +
+		"    handler();\n" +
+		"  }, [handler]);\n" +
+		"  return <div />;\n" +
+		"}\n"
+	resScoped, parsedScoped := runESLintStdin(t, "src/components/Fields.tsx", scoped)
+	assertESLintPasses(t, "callback_rule_scopes_bindings_to_their_component", resScoped, parsedScoped)
 }
 
 func TestTier2_WebLint_TokensClassNamesAndGradientURLsPassInTSX(t *testing.T) {

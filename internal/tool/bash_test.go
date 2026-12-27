@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 var (
@@ -184,6 +186,82 @@ func TestSyncBufferDiscardsTheSpillFileWhenClosingItFails(t *testing.T) {
 		t.Fatalf("a failed close must report no path and its error, got path=%q err=%v", path, spillErr)
 	}
 	assertDirEntries(t, dir)
+}
+
+func TestSyncBufferSerializesLiveOutputInOrder(t *testing.T) {
+	var mu sync.Mutex
+	var emissions []string
+	active := 0
+	concurrent := false
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+
+	ctx := WithOutputCallback(context.Background(), func(chunk string) {
+		mu.Lock()
+		active++
+		if active > 1 {
+			concurrent = true
+		}
+		mu.Unlock()
+		if strings.HasPrefix(chunk, "A") {
+			close(firstEntered)
+			<-releaseFirst
+		}
+		mu.Lock()
+		emissions = append(emissions, chunk)
+		active--
+		mu.Unlock()
+	})
+	buf := newSyncBuffer(ctx, t.TempDir(), createSpillFile)
+	first := "A" + strings.Repeat("a", bashFlushThresholdByte-1)
+	writeErr := make(chan error, 1)
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		_, err := buf.Write([]byte(first))
+		writeErr <- err
+	}()
+	select {
+	case <-firstEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first chunk was never emitted")
+	}
+	writeChunk(t, buf, []byte("B"))
+	flushDone := make(chan struct{})
+	go func() {
+		defer close(flushDone)
+		buf.flush(true)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	gotConcurrent := concurrent
+	gotEmissions := len(emissions)
+	mu.Unlock()
+	if gotConcurrent || gotEmissions != 0 {
+		t.Fatalf("a second emission must wait for the first callback: concurrent=%v emissions=%d", gotConcurrent, gotEmissions)
+	}
+	close(releaseFirst)
+	select {
+	case <-writeDone:
+		if err := <-writeErr; err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first write did not return after releasing the callback")
+	}
+	select {
+	case <-flushDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("flush did not return after releasing the callback")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if concurrent {
+		t.Fatal("output callbacks ran concurrently")
+	}
+	if got, want := strings.Join(emissions, ""), first+"B"; got != want {
+		t.Fatalf("emitted output = %q, want %q", got, want)
+	}
 }
 
 func TestBashSpillFailureDoesNotAdvertiseAPartialFile(t *testing.T) {

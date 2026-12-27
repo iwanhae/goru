@@ -173,6 +173,13 @@ export function isSameSessionModel(a: SessionModelTarget, b: SessionModelTarget)
   return a.sessionId === b.sessionId && a.model === b.model;
 }
 
+export function effectiveSessionModel(
+  shownModel: string,
+  defaultModel: string | null | undefined,
+): string {
+  return shownModel || defaultModel || '';
+}
+
 function shouldFollowPersistedModel(shown: SessionModelTarget, pick: SessionModelTarget): boolean {
   return shown.sessionId === pick.sessionId && shown.model !== pick.model;
 }

@@ -127,7 +127,20 @@ func TestAppendMessagesPersistsAStepAsOneRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,messages,messages"; got != want {
-		t.Fatalf("a turn message must use the same record type, got %q", got)
+		t.Fatalf("a turn without meta must use the messages record type, got %q", got)
+	}
+	if err := st.AppendTurn("aaaa1111", &SessionMeta{ID: "aaaa1111", Title: "titled", UpdatedAt: time.Now().UTC()}, MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "titled turn"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,messages,messages,turn"; got != want {
+		t.Fatalf("a turn with meta must land as one combined record, got %q", got)
+	}
+	loaded, err = st.LoadSession("aaaa1111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.Title != "titled" || loaded.Messages[len(loaded.Messages)-1].Content != "titled turn" {
+		t.Fatalf("the combined turn record must load both meta and message: %+v", loaded)
 	}
 }
 

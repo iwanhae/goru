@@ -33,7 +33,6 @@ type MockResponse struct {
 	StartedCh          chan struct{}
 	ReleaseCh          <-chan struct{}
 	BlockUntilCanceled bool
-	Repeat             bool
 }
 
 type RecordedChatMessage struct {
@@ -224,9 +223,7 @@ func (m *MockOpenAIServer) nextResponse(rec RecordedChatRequest) MockResponse {
 		}
 	}
 	resp := m.queue[0]
-	if !resp.Repeat {
-		m.queue = m.queue[1:]
-	}
+	m.queue = m.queue[1:]
 	m.mu.Unlock()
 	return resp
 }

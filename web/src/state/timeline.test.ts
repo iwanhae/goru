@@ -978,6 +978,33 @@ test('a user message after the first result ends the step: a later tool message 
   );
 });
 
+test('a later tool message only pairs with a contiguous tool block, not across intervening messages', () => {
+  const messages: StoredMessage[] = [
+    { role: 'user', content: 'run', ts: stamp(10) },
+    {
+      role: 'assistant',
+      content: 'calling',
+      tool_calls: [{ id: 'tc-late', name: 'bash', arguments: '{}' }],
+      ts: stamp(11),
+    },
+    { role: 'user', content: 'actually stop', ts: stamp(12) },
+    { role: 'tool', tool_call_id: 'tc-late', tool_name: 'bash', content: 'late output', ts: stamp(13) },
+  ];
+  const items = messagesToTimeline(messages);
+  assert.deepEqual(
+    items.map((item) => item.kind),
+    ['user', 'assistant', 'tool', 'user', 'tool'],
+  );
+  const tools = items.flatMap((item) => (item.kind === 'tool' ? [item] : []));
+  assert.deepEqual(
+    tools.map((tool) => [tool.toolCallId, tool.status, tool.output]),
+    [
+      ['tc-late', 'error', TOOL_NEVER_RAN_NOTE],
+      ['tc-late', 'ok', 'late output'],
+    ],
+  );
+});
+
 test('an agent event type without a reducer case fails loudly instead of returning undefined', () => {
   const state = createInitialTimelineState();
   assert.throws(

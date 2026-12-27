@@ -345,6 +345,9 @@ func TestBashReturnsWhenBackgroundChildKeepsThePipeOpen(t *testing.T) {
 }
 
 func TestBashReturnsWhenChildEscapesTheProcessGroup(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid is not available on PATH")
+	}
 	bt := newBashTool(t, bashOptions(t.TempDir(), ""))
 	start := time.Now()
 	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"setsid sh -c 'sleep 8' & echo spawned","timeout":1}`))

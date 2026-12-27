@@ -57,8 +57,8 @@ func TestTier1_Server_FirstRunAutoCreatesConfig(t *testing.T) {
 	}
 
 	cfgResp, _ := ts.GetConfig(t, "")
-	if cfgResp.HomeDir != goruHome {
-		t.Fatalf("expected home_dir %q, got %q", goruHome, cfgResp.HomeDir)
+	if cfgResp.HomeDir != ts.GoruHome {
+		t.Fatalf("expected home_dir %q, got %q", ts.GoruHome, cfgResp.HomeDir)
 	}
 
 	code := ts.Stop(t)
@@ -118,10 +118,9 @@ func TestTier1_Server_SPAFallbackServesIndexHTML(t *testing.T) {
 
 func TestTier1_Server_ShutdownTerminatesRunningBashJobs(t *testing.T) {
 	mock := newMockOpenAI(t)
-	marker := "goru-e2e-shutdown-sleep-7f3a"
 	started := make(chan struct{})
 	mock.Enqueue(
-		mockToolResp("job", "bash", `{"command":"touch job.started && sleep 45 # `+marker+`","timeout":60}`, &UsageDTO{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}),
+		mockToolResp("job", "bash", `{"command":"echo $$ > job.shell.pid; touch job.started; sleep 45 & echo $! > job.child.pid; wait","timeout":60}`, &UsageDTO{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}),
 		MockResponse{ContentChunks: []string{"never finishes"}, StartedCh: started, BlockUntilCanceled: true},
 	)
 	workdir := t.TempDir()
@@ -132,6 +131,8 @@ func TestTier1_Server_ShutdownTerminatesRunningBashJobs(t *testing.T) {
 	defer cancel()
 	stream := StartChatStreamAsync(ctx, ts, sess.ID, "start a long job")
 	waitForFile(t, filepath.Join(workdir, "job.started"), 5*time.Second)
+	shellPID := waitForPIDFile(t, filepath.Join(workdir, "job.shell.pid"), 5*time.Second)
+	childPID := waitForPIDFile(t, filepath.Join(workdir, "job.child.pid"), 5*time.Second)
 
 	if code := ts.Stop(t); code != 0 {
 		t.Fatalf("expected a clean shutdown while a bash job runs, got exit code %d:\n%s", code, ts.Logs())
@@ -141,36 +142,8 @@ func TestTier1_Server_ShutdownTerminatesRunningBashJobs(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("client stream stayed open after the server shut down")
 	}
-
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if !processExistsWithCmdline(t, marker) {
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("the bash job survived the server shutdown; logs:\n%s", ts.Logs())
-}
-
-func processExistsWithCmdline(t *testing.T, marker string) bool {
-	t.Helper()
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		t.Skipf("cannot inspect /proc on this platform: %v", err)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
-		if err != nil {
-			continue
-		}
-		if strings.Contains(string(raw), marker) {
-			return true
-		}
-	}
-	return false
+	waitForProcessGone(t, "bash shell", shellPID, 5*time.Second)
+	waitForProcessGone(t, "bash child", childPID, 5*time.Second)
 }
 
 func TestTier1_Server_GracefulShutdownOnSIGTERM(t *testing.T) {

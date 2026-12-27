@@ -543,6 +543,13 @@ func TestTier1_WebLint_LayerAndEffectDependencyMessagesStateTheFix(t *testing.T)
 			rule:    "goru/no-callback-in-effect-deps",
 			message: "Avoid putting useCallback identifier 'cb' " + effectDepsFix,
 		},
+		{
+			name:    "aliased_use_callback_import_in_effect_deps",
+			file:    "src/hooks/probe.ts",
+			source:  "import { useEffect, useCallback as useStable } from 'react';\nexport function useProbe() {\n  const cb = useStable(() => {}, []);\n  useEffect(() => {\n    void cb;\n  }, [cb]);\n  return null;\n}\n",
+			rule:    "goru/no-callback-in-effect-deps",
+			message: "Avoid putting useCallback identifier 'cb' " + effectDepsFix,
+		},
 	}
 	for _, tc := range cases {
 		res, parsed := runESLintStdin(t, tc.file, tc.source)

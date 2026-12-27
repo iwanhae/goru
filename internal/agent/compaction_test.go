@@ -195,6 +195,47 @@ func TestCompactManualShortSessionSummarizesWholeConversation(t *testing.T) {
 	}
 }
 
+func TestCompactManualNeverSplitsASingleLongTurn(t *testing.T) {
+	var calls int
+	var seenPrompt string
+	p := &mockProvider{
+		fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			calls++
+			seenPrompt = req.Messages[len(req.Messages)-1].Content
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "## Goal\nWhole single-turn summary"}}, nil
+		},
+	}
+
+	msgs := []llm.Message{
+		{Role: llm.RoleUser, Content: "single long request " + strings.Repeat("u", 400)},
+		{Role: llm.RoleAssistant, Content: "long answer " + strings.Repeat("a", 400)},
+	}
+
+	res, err := Compact(context.Background(), CompactRequest{
+		Provider:         p,
+		Model:            "m",
+		Messages:         msgs,
+		BaseMessageIndex: 3,
+		KeepRecentTokens: 10,
+		Trigger:          "manual",
+	})
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected the single long turn to be summarized once, got %d calls", calls)
+	}
+	if !strings.Contains(seenPrompt, "single long request") || !strings.Contains(seenPrompt, "long answer") {
+		t.Fatalf("expected the whole conversation in the summary prompt, got:\n%s", seenPrompt)
+	}
+	if strings.Contains(res.Summary, "Turn Context (split turn)") {
+		t.Fatalf("manual compaction must never split a turn, got:\n%s", res.Summary)
+	}
+	if res.FirstKeptIndex != 5 || res.AtMessageIndex != 5 {
+		t.Fatalf("summarizing the whole conversation must keep nothing behind the checkpoint: %+v", res)
+	}
+}
+
 func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 	t.Run("auto compaction before step", func(t *testing.T) {
 		var sawCompacted, sawSummarized bool

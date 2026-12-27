@@ -326,6 +326,10 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, optionalBody bo
 		return &requestError{status: http.StatusBadRequest, message: "invalid JSON body"}
 	}
 	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return &requestError{status: http.StatusRequestEntityTooLarge, message: "request body exceeds 1 MiB"}
+		}
 		return &requestError{status: http.StatusBadRequest, message: "unexpected data after the JSON body"}
 	}
 	return nil

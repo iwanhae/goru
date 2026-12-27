@@ -49,6 +49,7 @@ const (
 	recordTypeMeta       = "meta"
 	recordTypeMessage    = "message"
 	recordTypeMessages   = "messages"
+	recordTypeTurn       = "turn"
 	recordTypeCompaction = "compaction"
 )
 
@@ -239,14 +240,27 @@ func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
 	return s.appendRecords(id, messagesRecord(entries, time.Now().UTC()))
 }
 
+func turnRecord(id string, meta SessionMeta, entry MessageEntry, now time.Time) jsonlRecord {
+	if meta.ID == "" {
+		meta.ID = id
+	}
+	if entry.Timestamp.IsZero() {
+		entry.Timestamp = now
+	}
+	return jsonlRecord{
+		Type:    recordTypeTurn,
+		Meta:    &meta,
+		Message: &entry,
+		TS:      entry.Timestamp,
+	}
+}
+
 func (s *Store) AppendTurn(id string, meta *SessionMeta, entry MessageEntry) error {
 	now := time.Now().UTC()
-	records := make([]jsonlRecord, 0, 2)
 	if meta != nil {
-		records = append(records, metaRecord(id, *meta, now))
+		return s.appendRecords(id, turnRecord(id, *meta, entry, now))
 	}
-	records = append(records, messagesRecord([]MessageEntry{entry}, now))
-	return s.appendRecords(id, records...)
+	return s.appendRecords(id, messagesRecord([]MessageEntry{entry}, now))
 }
 
 func (s *Store) AppendCompaction(id string, entry CompactionEntry) error {
@@ -336,6 +350,16 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 		case recordTypeMessages:
 			for i := range rec.Messages {
 				addMessage(&rec.Messages[i], rec.TS)
+			}
+		case recordTypeTurn:
+			if rec.Meta != nil {
+				ss.Meta = *rec.Meta
+				if ss.Meta.ID == "" {
+					ss.Meta.ID = id
+				}
+			}
+			if rec.Message != nil {
+				addMessage(rec.Message, rec.TS)
 			}
 		case recordTypeCompaction:
 			if rec.Compaction != nil {

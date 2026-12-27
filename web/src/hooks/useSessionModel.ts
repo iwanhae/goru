@@ -4,6 +4,8 @@ import { errorMessage } from '../state/errors';
 import { deriveContextWindow } from '../state/timeline';
 import {
   createModelPickQueue,
+  effectiveSessionModel,
+  sessionListRefreshFailed,
   settleFailedPick,
   settlePersistedPick,
   type ModelPick,
@@ -75,7 +77,8 @@ export function useSessionModel({
   const applySettlement = ({ persistedModel, shownModel }: ModelSettlement) => {
     if (persistedModel !== null) persistedModelRef.current = persistedModel;
     if (shownModel === null) return;
-    applyContextWindow(deriveContextWindow(optionFor(shownModel)));
+    const effectiveModel = effectiveSessionModel(shownModel, config?.default_model);
+    applyContextWindow(deriveContextWindow(optionFor(effectiveModel)));
     showModel(shownModel);
   };
 
@@ -89,7 +92,10 @@ export function useSessionModel({
         picks.isLatest(pick),
       );
       applySettlement(settlement);
-      await refreshSessions();
+      const refresh = await refreshSessions();
+      if (!refresh.ok) {
+        onError(sessionListRefreshFailed('updated', 'the new model', refresh.reason));
+      }
     },
     fail: (pick, reason) => {
       applySettlement(settleFailedPick(currentView(), pick));

@@ -3,11 +3,15 @@
 package e2e
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTier1_Tools_WriteAndReadFileAndDirectory(t *testing.T) {
@@ -85,14 +89,72 @@ func TestTier1_Tools_EditSingleAndReplaceAll(t *testing.T) {
 func TestTier1_Tools_BashExecutesAndStreamsOutputDelta(t *testing.T) {
 	t.Parallel()
 	mock := newMockOpenAI(t)
+	workdir := t.TempDir()
+	gate := filepath.Join(workdir, "continue-second-chunk")
+	command := `echo chunk-one; i=0; while [ ! -f continue-second-chunk ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done; if [ "$i" -ge 100 ]; then touch stream_timed_out; fi; echo chunk-two`
+	args, err := json.Marshal(map[string]any{"command": command, "timeout": 10})
+	if err != nil {
+		t.Fatalf("marshal bash args: %v", err)
+	}
 	mock.Enqueue(
-		mockToolResp("call_b1", "bash", `{"command":"echo chunk-one; sleep 0.2; echo chunk-two","timeout":10}`, &UsageDTO{PromptTokens: 20, CompletionTokens: 10, TotalTokens: 30}),
+		mockToolResp("call_b1", "bash", string(args), &UsageDTO{PromptTokens: 20, CompletionTokens: 10, TotalTokens: 30}),
 		mockTextResp("bash completed", &UsageDTO{PromptTokens: 35, CompletionTokens: 8, TotalTokens: 43}),
 	)
 
-	ts := startServer(t, ServerOptions{Config: defaultMockConfig(mock.BaseURL())})
+	ts := startServer(t, ServerOptions{Workdir: workdir, Config: defaultMockConfig(mock.BaseURL())})
 	sess, _ := ts.CreateSession(t, "")
-	events := ChatStreamMustSucceed(t, ts, sess.ID, "run streaming bash")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.BaseURL+"/api/sessions/"+sess.ID+"/chat", strings.NewReader(`{"message":"run streaming bash"}`))
+	if err != nil {
+		t.Fatalf("create chat request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := ts.Client.Do(req)
+	if err != nil {
+		t.Fatalf("execute chat request: %v", err)
+	}
+	defer closeQuietly(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 SSE chat, got %d", resp.StatusCode)
+	}
+	var events []AgentEventDTO
+	gateWritten := false
+	deltaBeforeCompletion := false
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var ev AgentEventDTO
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
+			t.Fatalf("decode SSE event %q: %v", line, err)
+		}
+		if !gateWritten && ev.Type == "tool_output_delta" && strings.Contains(ev.Output, "chunk-one") {
+			if !hasEventType(events, "tool_result") && !hasEventType(events, "done") {
+				deltaBeforeCompletion = true
+			}
+			gateWritten = true
+			if err := os.WriteFile(gate, []byte("continue"), 0o600); err != nil {
+				t.Fatalf("write stream gate: %v", err)
+			}
+		}
+		events = append(events, ev)
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("scan SSE stream: %v", err)
+	}
+	if !gateWritten || !deltaBeforeCompletion {
+		t.Fatalf("expected chunk-one tool_output_delta before the command could finish, got gateWritten=%v beforeCompletion=%v events=%+v", gateWritten, deltaBeforeCompletion, events)
+	}
+	if _, err := os.Stat(filepath.Join(workdir, "stream_timed_out")); !os.IsNotExist(err) {
+		t.Fatalf("the first delta arrived only after the command's wait timed out, stat err=%v", err)
+	}
+	if !hasEventType(events, "done") {
+		t.Fatalf("expected done event in stream, got events=%+v", events)
+	}
 
 	deltas := findEventsByType(events, "tool_output_delta")
 	if len(deltas) == 0 {
@@ -109,6 +171,82 @@ func TestTier1_Tools_BashExecutesAndStreamsOutputDelta(t *testing.T) {
 	results := findEventsByType(events, "tool_result")
 	if len(results) != 1 || results[0].IsError || !strings.Contains(results[0].Output, "chunk-two") {
 		t.Fatalf("unexpected bash tool_result: %+v", results)
+	}
+}
+
+func TestTier1_Tools_MissingProviderToolCallIDGetsGeneratedID(t *testing.T) {
+	t.Parallel()
+	mock := newMockOpenAI(t)
+	mock.Enqueue(
+		MockResponse{
+			ToolCalls: []MockToolCall{{Name: "write", Arguments: `{"path":"no_id.txt","content":"from omitted id"}`, OmitID: true}},
+			Usage:     &UsageDTO{PromptTokens: 20, CompletionTokens: 10, TotalTokens: 30},
+		},
+		mockTextResp("omitted id handled", &UsageDTO{PromptTokens: 35, CompletionTokens: 8, TotalTokens: 43}),
+	)
+	workdir := t.TempDir()
+	ts := startServer(t, ServerOptions{Workdir: workdir, Config: defaultMockConfig(mock.BaseURL())})
+	sess, _ := ts.CreateSession(t, "")
+
+	events := ChatStreamMustSucceed(t, ts, sess.ID, "run a tool call without an id")
+	calls := findEventsByType(events, "tool_call")
+	if len(calls) != 1 || calls[0].ToolCallID != "call_1_1" {
+		t.Fatalf("expected the missing tool call id to be filled as call_1_1, got %+v", calls)
+	}
+	results := findEventsByType(events, "tool_result")
+	if len(results) != 1 || results[0].IsError || results[0].ToolCallID != "call_1_1" || results[0].ToolName != "write" {
+		t.Fatalf("expected the tool result to pair with call_1_1, got %+v", results)
+	}
+	if data, err := os.ReadFile(filepath.Join(workdir, "no_id.txt")); err != nil || string(data) != "from omitted id" {
+		t.Fatalf("expected the tool call to run despite the omitted id, got %q err=%v", data, err)
+	}
+	detail, _ := ts.GetSession(t, sess.ID)
+	assertToolRecordsPaired(t, detail)
+	reqs := mock.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("expected two provider requests, got %d", len(reqs))
+	}
+	replayCall := false
+	replayResult := false
+	for _, m := range reqs[1].Messages {
+		if m.Role == "assistant" && len(m.ToolCalls) == 1 && m.ToolCalls[0].ID == "call_1_1" {
+			replayCall = true
+		}
+		if m.Role == "tool" && m.ToolCallID == "call_1_1" {
+			replayResult = true
+		}
+	}
+	if !replayCall || !replayResult {
+		t.Fatalf("expected the replay request to carry the generated id on call and result, got %+v", reqs[1].Messages)
+	}
+}
+
+func assertToolRecordsPaired(t *testing.T, detail SessionDetailResponse) {
+	t.Helper()
+	var callIDs []string
+	for _, m := range detail.Messages {
+		if m.Role == "assistant" {
+			for _, tc := range m.ToolCalls {
+				if tc.ID == "" {
+					t.Fatalf("persisted tool call has an empty id: %+v", m)
+				}
+				callIDs = append(callIDs, tc.ID)
+			}
+		}
+		if m.Role == "tool" {
+			matched := false
+			for _, id := range callIDs {
+				if id == m.ToolCallID {
+					matched = true
+				}
+			}
+			if !matched {
+				t.Fatalf("persisted tool result %q pairs with no call in %+v", m.ToolCallID, detail.Messages)
+			}
+		}
+	}
+	if len(callIDs) != 1 {
+		t.Fatalf("expected exactly one persisted tool call, got %v", callIDs)
 	}
 }
 

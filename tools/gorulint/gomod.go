@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -34,9 +35,13 @@ func lookupModuleRoot(cache map[string]modRootInfo, startDir string) (modRootInf
 			if readErr != nil {
 				return modRootInfo{}, fmt.Errorf("read %s: %w", candidate, readErr)
 			}
+			modulePath, parseErr := parseModuleDirective(src)
+			if parseErr != nil {
+				return modRootInfo{}, fmt.Errorf("parse %s: %w", candidate, parseErr)
+			}
 			info := modRootInfo{
 				root:       dir,
-				modulePath: parseModulePath(src),
+				modulePath: modulePath,
 				found:      true,
 			}
 			for _, v := range visited {
@@ -60,18 +65,55 @@ func lookupModuleRoot(cache map[string]modRootInfo, startDir string) (modRootInf
 	}
 }
 
-func parseModulePath(src []byte) string {
-	for _, raw := range strings.Split(string(src), "\n") {
+func parseModuleDirective(src []byte) (string, error) {
+	var modulePath string
+	found := false
+	inBlock := false
+	for idx, raw := range strings.Split(string(src), "\n") {
+		lineNum := idx + 1
 		code := strings.TrimSpace(stripGoModComment(strings.TrimSuffix(raw, "\r")))
 		if code == "" {
 			continue
 		}
+		if inBlock {
+			if strings.HasPrefix(code, ")") {
+				inBlock = false
+			}
+			continue
+		}
 		fields := strings.Fields(code)
-		if len(fields) >= 2 && fields[0] == "module" {
-			return strings.Trim(fields[1], "\"`")
+		if fields[0] == "module" {
+			if found {
+				return "", fmt.Errorf("line %d: duplicate module directive", lineNum)
+			}
+			if len(fields) != 2 {
+				return "", fmt.Errorf("line %d: malformed module directive %q", lineNum, code)
+			}
+			value := fields[1]
+			if strings.HasPrefix(value, "\"") || strings.HasPrefix(value, "`") {
+				unquoted, err := strconv.Unquote(value)
+				if err != nil {
+					return "", fmt.Errorf("line %d: malformed module directive %q: %w", lineNum, code, err)
+				}
+				value = unquoted
+			} else if strings.ContainsAny(value, "\"`") {
+				return "", fmt.Errorf("line %d: malformed module directive %q", lineNum, code)
+			}
+			if value == "" || strings.ContainsAny(value, " \t\r\n\"`()") {
+				return "", fmt.Errorf("line %d: empty or malformed module path %q", lineNum, value)
+			}
+			modulePath = value
+			found = true
+			continue
+		}
+		if len(fields) >= 2 && fields[1] == "(" && !strings.HasSuffix(code, ")") {
+			inBlock = true
 		}
 	}
-	return ""
+	if !found {
+		return "", fmt.Errorf("go.mod has no module directive")
+	}
+	return modulePath, nil
 }
 
 func checkZeroExternalDeps(displayPath string, src []byte) []Violation {

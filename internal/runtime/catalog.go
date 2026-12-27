@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -113,9 +114,12 @@ func (c *modelCatalog) snapshot(cfg store.Config, gen uint64) map[string]provide
 	return providers
 }
 
-func (c *modelCatalog) cachedModels(provName string) ([]string, bool) {
+func (c *modelCatalog) cachedModels(gen uint64, provName string) ([]string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.gen != gen {
+		return nil, false
+	}
 	entry, ok := c.discovered[provName]
 	if !ok || c.now().Sub(entry.fetchedAt) >= modelDiscoverTTL {
 		return nil, false
@@ -134,7 +138,7 @@ func (c *modelCatalog) storeModels(gen uint64, provName string, models []string)
 
 func (c *modelCatalog) discover(ctx context.Context, cfg store.Config, gen uint64, providers map[string]provider, provName string, forceRefresh bool) ([]string, *DiscoveryError) {
 	if !forceRefresh {
-		if models, ok := c.cachedModels(provName); ok {
+		if models, ok := c.cachedModels(gen, provName); ok {
 			return models, nil
 		}
 	}
@@ -142,11 +146,28 @@ func (c *modelCatalog) discover(ctx context.Context, cfg store.Config, gen uint6
 	fetched, err := providers[provName].ListModels(dctx)
 	cancel()
 	if err != nil {
-		log.Printf("warning: model auto-discovery failed for provider %q (%s): %v", provName, publicBaseURL(cfg.Providers[provName].BaseURL), err)
-		return nil, &DiscoveryError{Provider: provName, Error: err.Error()}
+		message := sanitizeDiscoveryError(err, cfg.Providers[provName].BaseURL)
+		log.Printf("warning: model auto-discovery failed for provider %q (%s): %s", provName, publicBaseURL(cfg.Providers[provName].BaseURL), message)
+		return nil, &DiscoveryError{Provider: provName, Error: message}
 	}
 	c.storeModels(gen, provName, fetched)
 	return fetched, nil
+}
+
+func sanitizeDiscoveryError(err error, baseURL string) string {
+	text := err.Error()
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.URL != "" {
+		if safe := publicBaseURL(urlErr.URL); safe != "" {
+			text = strings.ReplaceAll(text, urlErr.URL, safe)
+		}
+	}
+	if trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/"); trimmed != "" {
+		if safe := publicBaseURL(trimmed); safe != "" && safe != trimmed {
+			text = strings.ReplaceAll(text, trimmed, safe)
+		}
+	}
+	return text
 }
 
 func (c *modelCatalog) listOptions(ctx context.Context, cfg store.Config, gen uint64, forceRefresh bool) ([]ModelOption, []DiscoveryError) {

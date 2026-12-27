@@ -16,7 +16,9 @@ import {
 } from '../state/storage';
 import { DEFAULT_CONTEXT_WINDOW, deriveContextWindow } from '../state/timeline';
 import {
+  applyIfNewest,
   createRequestSequence,
+  effectiveSessionModel,
   ensureActivation,
   initErrorMessage,
   isMobileViewport,
@@ -31,6 +33,7 @@ import type {
   ConfigLoad,
   ContextWindowUpdate,
   SessionDetail,
+  SessionListRefresh,
   SessionSummary,
 } from '../state/types';
 import { useSessionList } from './useSessionList';
@@ -56,6 +59,9 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   const [savingCtxWindow, setSavingCtxWindow] = useState<boolean>(false);
   const [pending, setPending] = useState(0);
   const [activations] = useState(createRequestSequence);
+  const [configRequests] = useState(createRequestSequence);
+  const savingCtxWindowRef = useRef(false);
+  const refreshingModelsRef = useRef(0);
   const config = configLoad.status === 'ready' ? configLoad.config : null;
   const busy = pending > 0 || configLoad.status === 'pending';
 
@@ -75,6 +81,22 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   );
   const refreshSessionsRef = useRef(refreshSessions);
   refreshSessionsRef.current = refreshSessions;
+
+  const reportRefreshFailure = useCallback(
+    (action: string, visibleAfterReload: string, refresh: SessionListRefresh) => {
+      if (!refresh.ok) {
+        callbacksRef.current.onWorkspaceError(
+          sessionListRefreshFailed(action, visibleAfterReload, refresh.reason),
+        );
+      }
+    },
+    [],
+  );
+
+  const refreshAfterCreate = useCallback(async () => {
+    const refresh = await refreshSessions();
+    reportRefreshFailure('created', 'the new session', refresh);
+  }, [refreshSessions, reportRefreshFailure]);
 
   const beginWork = useCallback(() => setPending((count) => count + 1), []);
   const endWork = useCallback(() => setPending((count) => Math.max(0, count - 1)), []);
@@ -152,15 +174,27 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
           },
         );
         if (created.status === 'superseded') {
-          void refreshSessions();
+          await refreshAfterCreate();
           return;
         }
-        await runActivation(activations, ticket, refreshSessions, closeMobileSidebar);
+        await runActivation(activations, ticket, refreshSessions, (refresh) => {
+          reportRefreshFailure('created', 'the new session', refresh);
+          closeMobileSidebar();
+        });
       } finally {
         endWork();
       }
     },
-    [activations, applyDetail, beginWork, closeMobileSidebar, endWork, refreshSessions],
+    [
+      activations,
+      applyDetail,
+      beginWork,
+      closeMobileSidebar,
+      endWork,
+      refreshAfterCreate,
+      refreshSessions,
+      reportRefreshFailure,
+    ],
   );
 
   const ensureSession = useCallback(async () => {
@@ -175,14 +209,14 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
         () => createSession(sessionModelRef.current || undefined),
         applyDetail,
         () => {
-          void refreshSessions();
+          void refreshAfterCreate();
         },
       );
       return created.id;
     } finally {
       endWork();
     }
-  }, [activations, applyDetail, beginWork, endWork, refreshSessions, sessionModelRef]);
+  }, [activations, applyDetail, beginWork, endWork, refreshAfterCreate, sessionModelRef]);
 
   const renameSession = useCallback(
     async (id: string, title: string) => {
@@ -248,34 +282,48 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   );
 
   const refreshModels = useCallback(async () => {
+    const ticket = configRequests.next();
+    refreshingModelsRef.current += 1;
     setRefreshingModels(true);
     try {
-      setConfigLoad({ status: 'ready', config: await fetchConfig(true) });
+      const nextConfig = await fetchConfig(true);
+      await applyIfNewest(configRequests, ticket, nextConfig, (config) =>
+        setConfigLoad({ status: 'ready', config }),
+      );
     } catch (err) {
-      callbacksRef.current.onWorkspaceError(errorMessage(err));
+      if (configRequests.isCurrent(ticket)) {
+        callbacksRef.current.onWorkspaceError(errorMessage(err));
+      }
     } finally {
-      setRefreshingModels(false);
+      refreshingModelsRef.current = Math.max(0, refreshingModelsRef.current - 1);
+      if (refreshingModelsRef.current === 0) setRefreshingModels(false);
     }
-  }, []);
+  }, [configRequests]);
 
   const saveContextWindow = useCallback(
     async (value: number) => {
       const target = activeModelTarget();
-      if (!target.model || !Number.isFinite(value) || value <= 0) return;
+      if (!target.model || !Number.isFinite(value) || value <= 0 || savingCtxWindowRef.current) return;
+      savingCtxWindowRef.current = true;
+      const ticket = configRequests.next();
       setSavingCtxWindow(true);
       try {
         const updated = await updateModelContextWindow(target.model, Math.round(value));
         if (isSameSessionModel(target, activeModelTarget())) {
           applyContextWindow(deriveContextWindow(updated));
         }
-        setConfigLoad({ status: 'ready', config: await fetchConfig() });
+        const nextConfig = await fetchConfig();
+        await applyIfNewest(configRequests, ticket, nextConfig, (config) =>
+          setConfigLoad({ status: 'ready', config }),
+        );
       } catch (err) {
         callbacksRef.current.onWorkspaceError(errorMessage(err));
       } finally {
+        savingCtxWindowRef.current = false;
         setSavingCtxWindow(false);
       }
     },
-    [activeModelTarget, applyContextWindow],
+    [activeModelTarget, applyContextWindow, configRequests],
   );
 
   openSessionRef.current = openSession;
@@ -318,7 +366,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   }, []);
 
   const { contextWindow, isDefault: contextWindowDefault } = ctxWindow;
-  const activeModel = sessionModel || config?.default_model || '';
+  const activeModel = effectiveSessionModel(sessionModel, config?.default_model);
   const modelOptions = config?.models ?? [];
 
   return {

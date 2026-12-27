@@ -86,8 +86,17 @@ export async function deleteSession(sessionId: string): Promise<void> {
   });
 }
 
-export async function cancelSession(sessionId: string): Promise<void> {
-  await request(sessionUrl(sessionId, '/cancel'), 'failed to cancel the run', { method: 'POST' });
+interface CancelResult {
+  cancelled?: boolean;
+}
+
+export async function cancelSession(sessionId: string): Promise<boolean> {
+  const result = await requestJson<CancelResult>(
+    sessionUrl(sessionId, '/cancel'),
+    'failed to cancel the run',
+    { method: 'POST' },
+  );
+  return result.cancelled === true;
 }
 
 export function compactSession(

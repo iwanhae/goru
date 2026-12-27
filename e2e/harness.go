@@ -305,6 +305,16 @@ func launchServer(t *testing.T, opts ServerOptions) *TestServer {
 	if err := os.MkdirAll(workdir, 0o750); err != nil {
 		t.Fatalf("create workdir: %v", err)
 	}
+	resolvedHome, err := filepath.EvalSymlinks(goruHome)
+	if err != nil {
+		t.Fatalf("resolve GORU_HOME %s: %v", goruHome, err)
+	}
+	goruHome = resolvedHome
+	resolvedWorkdir, err := filepath.EvalSymlinks(workdir)
+	if err != nil {
+		t.Fatalf("resolve workdir %s: %v", workdir, err)
+	}
+	workdir = resolvedWorkdir
 
 	addr := opts.Addr
 

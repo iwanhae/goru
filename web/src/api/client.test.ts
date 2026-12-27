@@ -201,6 +201,21 @@ test('deleteSession treats 404 as already gone and other statuses as failures', 
   );
 });
 
+test('cancelSession reports whether the server actually cancelled an active run', async () => {
+  await withFetch(
+    () => jsonResponse(200, { cancelled: true }),
+    async () => {
+      assert.equal(await cancelSession('abc'), true);
+    },
+  );
+  await withFetch(
+    () => jsonResponse(200, { cancelled: false }),
+    async () => {
+      assert.equal(await cancelSession('abc'), false);
+    },
+  );
+});
+
 test('compactSession forwards its abort signal so Stop can cancel a manual compaction', async () => {
   const controller = new AbortController();
   const entry = { id: 'c1', trigger: 'manual', first_kept_index: 1, at_message_index: 2, tokens_before: 10, summary: 's' };

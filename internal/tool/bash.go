@@ -102,6 +102,7 @@ type syncBuffer struct {
 	spillDir     string
 	newSpillFile func(dir string) (spillWriter, error)
 	mu           sync.Mutex
+	emitMu       sync.Mutex
 	tail         []byte
 	totalBytes   int
 	newlineCount int
@@ -127,7 +128,6 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 		return 0, nil
 	}
 
-	var chunk string
 	b.mu.Lock()
 	if b.spillFile == nil && b.spillErr == nil && b.totalBytes+len(p) > defaultMaxBytes {
 		b.openSpillLocked()
@@ -154,13 +154,11 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.lastByte = p[len(p)-1]
 
 	b.pending = append(b.pending, p...)
-	if len(b.pending) >= bashFlushThresholdByte || time.Since(b.lastFlush) >= bashFlushInterval {
-		chunk = b.drainPendingLocked(false)
-	}
+	shouldFlush := len(b.pending) >= bashFlushThresholdByte || time.Since(b.lastFlush) >= bashFlushInterval
 	b.mu.Unlock()
 
-	if chunk != "" {
-		emitOutput(b.ctx, chunk)
+	if shouldFlush {
+		b.emitPending(false)
 	}
 	return len(p), nil
 }
@@ -220,6 +218,12 @@ func (b *syncBuffer) drainPendingLocked(force bool) string {
 }
 
 func (b *syncBuffer) flush(force bool) {
+	b.emitPending(force)
+}
+
+func (b *syncBuffer) emitPending(force bool) {
+	b.emitMu.Lock()
+	defer b.emitMu.Unlock()
 	b.mu.Lock()
 	chunk := b.drainPendingLocked(force)
 	b.mu.Unlock()

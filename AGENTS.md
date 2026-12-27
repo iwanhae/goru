@@ -16,6 +16,9 @@ Guidelines and principles for working in this repository. For project overview, 
 4. **English by Default**
    Keep all repository-internal content in English — source code, comments, identifiers, documentation, tests, and commit messages.
 
+5. **Test Admission**
+   Every test owns one realistic failure scenario: before adding a test, name the observable bug it prevents, confirm no existing test, type, or lint already catches it, and assert the contract rather than the implementation. Extend an existing test over creating a new file; fix a bug with the smallest focused regression test at the cheapest layer; use unit tests over e2e duplicates; and delete or merge tests that only mirror branches, pin internal details, or chase coverage or mutation scores. If none of those answers names a real failure, do not add the test.
+
 ## Technical Constraints & Conventions
 
 - The Go backend uses only the standard library (zero external Go dependencies in `go.mod`).
@@ -24,7 +27,7 @@ Guidelines and principles for working in this repository. For project overview, 
 
 Prefer the `make` targets below over invoking `go` or `npm` commands directly.
 
-- `make build` — Build `web/` and compile `./goru`.
+- `make build` — Check Go formatting, build `web/`, and compile `./goru`.
 - `make run` — Build `web/` and run `go run .`.
 - `make test` — Build `web/`, run the web unit tests (`node --test`), and run `go test -race ./...`.
 - `make lint` — Check formatting and module tidiness, then run `golangci-lint` (including `go vet`) over every package, `gorulint`, and the web typecheck, ESLint, and Stylelint; run it from the repository root (`make -C <repo-root> lint` from elsewhere; a subdirectory is refused because `./...` would narrow the checks); fails closed when `golangci-lint` or `gofmt` is missing.

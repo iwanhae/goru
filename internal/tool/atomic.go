@@ -19,6 +19,9 @@ func writeFileAtomic(path string, data []byte) (string, error) {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		target = resolved
 	} else if errors.Is(err, fs.ErrNotExist) {
+		if info, lstatErr := os.Lstat(path); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%s is a dangling symlink", path)
+		}
 		if dir, dirErr := filepath.EvalSymlinks(filepath.Dir(path)); dirErr == nil {
 			target = filepath.Join(dir, filepath.Base(path))
 		}

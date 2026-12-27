@@ -344,6 +344,18 @@ func TestTier2_WebLint_ESLintRejectsGlobalsReadOffAFrame(t *testing.T) {
 			source:  "export const load = () => frames[0].fetch('/api/config');\n",
 			message: frameFetchFix,
 		},
+		{
+			name:    "fetch_off_a_frame_through_a_computed_string_key",
+			file:    "src/hooks/probe.ts",
+			source:  "export const load = () => frames[0]['fetch']('/api/config');\n",
+			message: frameFetchFix,
+		},
+		{
+			name:    "storage_off_a_frame_through_a_computed_string_key",
+			file:    "src/hooks/probe.ts",
+			source:  "export const read = () => frames[0]['localStorage'].getItem('goru.theme');\n",
+			message: frameStorageFix,
+		},
 	}
 	for _, tc := range cases {
 		res, parsed := runESLintStdin(t, tc.file, tc.source)
@@ -420,6 +432,9 @@ func TestTier2_WebLint_ESLintRejectsRawColorEvasions(t *testing.T) {
 
 	resFragments, parsedFragments := runESLintStdin(t, "src/components/Probe.tsx", "export function Probe() {\n  return <path stroke=\"url(#fade)\" style={{ maskImage: \"url('#abc')\" }} fill=\"currentColor\" />;\n}\n")
 	assertESLintPasses(t, "url_fragment_references_are_not_colors", resFragments, parsedFragments)
+
+	resNonDataUrl, parsedNonDataUrl := runESLintStdin(t, "src/components/Probe.tsx", "export function Probe() {\n  return <div style={{ backgroundImage: \"url('https://example.com/color(1).png')\" }} />;\n}\n")
+	assertESLintPasses(t, "non_data_url_color_like_names_are_not_colors", resNonDataUrl, parsedNonDataUrl)
 }
 
 func TestTier2_WebLint_LintScriptLintsMtsAndCtsSources(t *testing.T) {
@@ -465,6 +480,7 @@ func TestTier2_WebLint_ESLintBansPropertyAccessThroughReflect(t *testing.T) {
 		{name: "storage_probed_through_reflect_has", file: "src/hooks/probe.ts", source: "export const has = () => Reflect.has(window, 'localStorage');\n"},
 		{name: "reflect_reached_through_a_computed_key", file: "src/hooks/probe.ts", source: "export const load = () => Reflect['get'](window, 'fetch');\n"},
 		{name: "reflect_reached_through_global_this", file: "src/hooks/probe.ts", source: "export const load = () => globalThis.Reflect.get(window, 'fetch');\n"},
+		{name: "reflect_reached_through_a_computed_key_on_global_this", file: "src/hooks/probe.ts", source: "export const load = () => globalThis['Reflect'].get(window, 'fetch')('/api/config');\n"},
 		{name: "fetch_read_through_reflect_in_the_storage_owner", file: "src/state/storage.ts", source: "export const load = () => Reflect.get(window, 'fetch')('/api/config');\n"},
 	}
 	for _, tc := range cases {

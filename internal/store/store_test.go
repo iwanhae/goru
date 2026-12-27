@@ -639,7 +639,7 @@ func transcriptLines(t *testing.T, path string) int {
 	return bytes.Count(raw, []byte{'\n'})
 }
 
-func TestAppendTurnAppendsMetaThenMessageAndRejectsUnknownSessions(t *testing.T) {
+func TestAppendTurnWritesOneAtomicRecordAndRejectsUnknownSessions(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -653,15 +653,15 @@ func TestAppendTurnAppendsMetaThenMessageAndRejectsUnknownSessions(t *testing.T)
 	if err := st.AppendTurn("aaaa1111", &SessionMeta{Title: "derived"}, entry); err != nil {
 		t.Fatalf("AppendTurn with meta: %v", err)
 	}
-	if got := transcriptLines(t, p); got != 3 {
-		t.Fatalf("expected the create meta plus one batch of meta and message, got %d lines", got)
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,turn"; got != want {
+		t.Fatalf("expected the create meta plus one combined turn record, got %q", got)
 	}
 
 	if err := st.AppendTurn("aaaa1111", nil, MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "second"}}); err != nil {
 		t.Fatalf("AppendTurn without meta: %v", err)
 	}
-	if got := transcriptLines(t, p); got != 4 {
-		t.Fatalf("expected a turn without meta to append exactly one record, got %d lines", got)
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,turn,messages"; got != want {
+		t.Fatalf("expected a turn without meta to append one messages record, got %q", got)
 	}
 
 	loaded, err := st.LoadSession("aaaa1111")
@@ -731,6 +731,30 @@ func TestAppendTurnWritesTheMetaAndTheMessageAllOrNothing(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a torn turn record commits neither meta nor message", func(t *testing.T) {
+		st, p := newSessionStore(t, "aaaa1111")
+		if err := st.AppendTurn("aaaa1111", &SessionMeta{ID: "aaaa1111", Title: "derived"}, entry); err != nil {
+			t.Fatal(err)
+		}
+		raw := readTranscript(t, p)
+		metaEnd := bytes.Index(raw, []byte("\n")) + 1
+		turnBytes := len(raw) - metaEnd
+		if turnBytes <= 1 {
+			t.Fatalf("fixture turn record too small to tear: %d bytes", turnBytes)
+		}
+		if err := os.Truncate(p, int64(metaEnd+turnBytes/2)); err != nil {
+			t.Fatal(err)
+		}
+
+		loaded, err := st.LoadSession("aaaa1111")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.Meta.Title != "shape" || len(loaded.Messages) != 0 {
+			t.Fatalf("a torn turn must keep neither derived meta nor its message, got meta=%+v messages=%+v", loaded.Meta, loaded.Messages)
+		}
+	})
 }
 
 func TestDeleteSessionCleansUpSessionLock(t *testing.T) {
