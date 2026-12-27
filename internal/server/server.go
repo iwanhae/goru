@@ -43,12 +43,17 @@ type Service interface {
 }
 
 type Server struct {
-	svc        Service
-	staticFS   fs.FS
-	fileServer http.Handler
+	svc             Service
+	staticFS        fs.FS
+	fileServer      http.Handler
+	bodyReadTimeout time.Duration
 }
 
 func New(svc Service, listenAddr string) (http.Handler, error) {
+	return newServer(svc, listenAddr, bodyReadTimeout)
+}
+
+func newServer(svc Service, listenAddr string, bodyReadTimeout time.Duration) (http.Handler, error) {
 	if svc == nil {
 		return nil, fmt.Errorf("server: service is required")
 	}
@@ -60,9 +65,10 @@ func New(svc Service, listenAddr string) (http.Handler, error) {
 		log.Printf("warning: server.addr %s is reachable from other hosts; goru has no authentication, keep it on a trusted network", listenAddr)
 	}
 	s := &Server{
-		svc:        svc,
-		staticFS:   staticFS,
-		fileServer: http.FileServer(http.FS(staticFS)),
+		svc:             svc,
+		staticFS:        staticFS,
+		fileServer:      http.FileServer(http.FS(staticFS)),
+		bodyReadTimeout: bodyReadTimeout,
 	}
 	return s.routes(), nil
 }
@@ -87,15 +93,19 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/chat", s.handleChat)
 	mux.HandleFunc("POST /api/sessions/{id}/compact", s.handleCompactSession)
 	mux.HandleFunc("POST /api/sessions/{id}/cancel", s.handleCancel)
-	mux.HandleFunc("/api/", http.NotFound)
+	mux.HandleFunc("/api/", serveNotFound)
 	mux.HandleFunc("/", s.handleStatic)
 	return mux
+}
+
+func serveNotFound(w http.ResponseWriter, _ *http.Request) {
+	writePlainText(w, http.StatusNotFound, "404 page not found")
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writePlainText(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -111,7 +121,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if strings.HasPrefix(cleaned, "assets/") {
-		http.NotFound(w, r)
+		serveNotFound(w, r)
 		return
 	}
 	s.serveIndexHTML(w)
@@ -120,7 +130,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveIndexHTML(w http.ResponseWriter) {
 	data, err := fs.ReadFile(s.staticFS, "index.html")
 	if err != nil {
-		http.Error(w, "frontend assets not found", http.StatusInternalServerError)
+		writePlainText(w, http.StatusInternalServerError, "frontend assets not found")
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -145,7 +155,7 @@ type updateModelConfigRequest struct {
 
 func (s *Server) handleUpdateModelConfig(w http.ResponseWriter, r *http.Request) {
 	var req updateModelConfigRequest
-	if err := decodeJSON(w, r, &req, false); err != nil {
+	if err := s.decodeJSON(w, r, &req, false); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -171,7 +181,7 @@ type createSessionRequest struct {
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var req createSessionRequest
-	if err := decodeJSON(w, r, &req, true); err != nil {
+	if err := s.decodeJSON(w, r, &req, true); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -194,7 +204,7 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePatchSession(w http.ResponseWriter, r *http.Request) {
 	var patch runtime.PatchSessionInput
-	if err := decodeJSON(w, r, &patch, false); err != nil {
+	if err := s.decodeJSON(w, r, &patch, false); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -220,13 +230,13 @@ type chatRequest struct {
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	var req chatRequest
-	if err := decodeJSON(w, r, &req, false); err != nil {
+	if err := s.decodeJSON(w, r, &req, false); err != nil {
 		writeError(w, err)
 		return
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		writePlainText(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
 
@@ -285,7 +295,7 @@ type compactRequest struct {
 
 func (s *Server) handleCompactSession(w http.ResponseWriter, r *http.Request) {
 	var req compactRequest
-	if err := decodeJSON(w, r, &req, true); err != nil {
+	if err := s.decodeJSON(w, r, &req, true); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -315,11 +325,19 @@ func (e *requestError) Error() string {
 	return e.message
 }
 
-func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, optionalBody bool) error {
+func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any, optionalBody bool) error {
 	controller := http.NewResponseController(w)
-	_ = controller.SetReadDeadline(time.Now().Add(bodyReadTimeout))
-	defer func() { _ = controller.SetReadDeadline(time.Time{}) }()
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	_ = controller.SetReadDeadline(time.Now().Add(s.bodyReadTimeout))
+	err := decodeBody(http.MaxBytesReader(w, r.Body, maxBodyBytes), dst, optionalBody)
+	if err != nil {
+		return err
+	}
+	_ = controller.SetReadDeadline(time.Time{})
+	return nil
+}
+
+func decodeBody(body io.Reader, dst any, optionalBody bool) error {
+	dec := json.NewDecoder(body)
 	err := dec.Decode(dst)
 	if errors.Is(err, io.EOF) && optionalBody {
 		return nil
@@ -359,7 +377,13 @@ func errorStatus(err error) int {
 }
 
 func writeError(w http.ResponseWriter, err error) {
-	http.Error(w, err.Error(), errorStatus(err))
+	writePlainText(w, errorStatus(err), err.Error())
+}
+
+func writePlainText(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintln(w, message)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"goru/internal/runtime"
@@ -52,6 +53,7 @@ type fakeService struct {
 	cancelErr      error
 	compact        runtime.Compaction
 	compactErr     error
+	chatErr        error
 	chatFn         func(ctx context.Context, onStart func(), onEvent func(runtime.Event)) error
 }
 
@@ -113,6 +115,9 @@ func (f *fakeService) DeleteSession(id string) error {
 
 func (f *fakeService) Chat(ctx context.Context, id, message string, onStart func(), onEvent func(runtime.Event)) error {
 	f.record(recordedCall{path: "chat", id: id, message: message})
+	if f.chatErr != nil {
+		return f.chatErr
+	}
 	if f.chatFn != nil {
 		return f.chatFn(ctx, onStart, onEvent)
 	}
@@ -150,6 +155,29 @@ func newTestServer(t *testing.T, svc Service) *httptest.Server {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	return startHandler(t, handler)
+}
+
+func newTestServerWithReadTimeout(t *testing.T, svc Service, readTimeout time.Duration) *httptest.Server {
+	t.Helper()
+	handler, err := newServer(svc, "127.0.0.1:8080", readTimeout)
+	if err != nil {
+		t.Fatalf("newServer: %v", err)
+	}
+	return startHandler(t, handler)
+}
+
+func newStaticTestServer(t *testing.T, svc Service, staticFS fs.FS) *httptest.Server {
+	t.Helper()
+	return startHandler(t, staticServer(svc, staticFS).routes())
+}
+
+func staticServer(svc Service, staticFS fs.FS) *Server {
+	return &Server{svc: svc, staticFS: staticFS, fileServer: http.FileServer(http.FS(staticFS)), bodyReadTimeout: bodyReadTimeout}
+}
+
+func startHandler(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
 	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
 	return ts
@@ -528,6 +556,9 @@ func TestChatStreamsServiceEvents(t *testing.T) {
 	if strings.Join(types, ",") != "step_start,done" {
 		t.Fatalf("unexpected SSE events: %v", types)
 	}
+	if resp.Header.Get("Cache-Control") != "no-cache" || resp.Header.Get("Connection") != "keep-alive" {
+		t.Fatalf("expected the functional SSE headers Cache-Control: no-cache and Connection: keep-alive, got %v", resp.Header)
+	}
 	if last := svc.lastCall(); last.path != "chat" || last.id != "abc" || last.message != "hello" {
 		t.Fatalf("unexpected chat call: %+v", last)
 	}
@@ -635,15 +666,89 @@ func TestResponsesCarryNoSecurityHeaders(t *testing.T) {
 		if resp.Status != http.StatusOK {
 			t.Fatalf("GET %s status=%d body=%s", path, resp.Status, resp.Body)
 		}
-		for _, header := range securityHeaders {
-			if got := resp.Header.Values(header); len(got) > 0 {
-				t.Errorf("GET %s must not set %s, got %q", path, header, got)
-			}
-		}
+		assertNoSecurityHeaders(t, resp, "GET "+path)
 		if strings.HasPrefix(path, "/api/") && resp.Header.Get("Cache-Control") != "" {
 			t.Errorf("GET %s must not set Cache-Control, got %q", path, resp.Header.Get("Cache-Control"))
 		}
 	}
+}
+
+type nonFlushingWriter struct {
+	http.ResponseWriter
+}
+
+func TestErrorResponsesCarryNoSecurityHeaders(t *testing.T) {
+	notFound := fmt.Errorf("%w: %q", runtime.ErrSessionNotFound, "abc")
+	running := fmt.Errorf("%w: %q", runtime.ErrSessionRunning, "abc")
+	cancelled := fmt.Errorf("run: %w", context.Canceled)
+	probes := []struct {
+		name    string
+		setup   func(svc *fakeService)
+		method  string
+		path    string
+		body    string
+		status  int
+		message string
+	}{
+		{name: "malformed json", method: http.MethodPost, path: "/api/sessions", body: `{bad`, status: http.StatusBadRequest, message: "invalid JSON body\n"},
+		{name: "trailing data", method: http.MethodPost, path: "/api/sessions", body: `{} {}`, status: http.StatusBadRequest, message: "unexpected data after the JSON body\n"},
+		{name: "invalid input", method: http.MethodPatch, path: "/api/config/models", body: `{"model":"fast"}`, status: http.StatusBadRequest, message: "context_window is required\n"},
+		{name: "unknown session id", setup: func(svc *fakeService) { svc.getErr = notFound }, method: http.MethodGet, path: "/api/sessions/abc", status: http.StatusNotFound, message: notFound.Error() + "\n"},
+		{name: "unknown api path", method: http.MethodGet, path: "/api/nonexistent", status: http.StatusNotFound, message: "404 page not found\n"},
+		{name: "missing asset", method: http.MethodGet, path: "/assets/does-not-exist.js", status: http.StatusNotFound, message: "404 page not found\n"},
+		{name: "method not allowed", method: http.MethodPost, path: "/", status: http.StatusMethodNotAllowed, message: "method not allowed\n"},
+		{name: "session running", setup: func(svc *fakeService) { svc.chatErr = running }, method: http.MethodPost, path: "/api/sessions/abc/chat", body: `{"message":"hello"}`, status: http.StatusConflict, message: running.Error() + "\n"},
+		{name: "oversized body", method: http.MethodPost, path: "/api/sessions", body: `{"model":"` + strings.Repeat("x", maxBodyBytes) + `"}`, status: http.StatusRequestEntityTooLarge, message: "request body exceeds 1 MiB\n"},
+		{name: "cancelled chat", setup: func(svc *fakeService) { svc.chatErr = cancelled }, method: http.MethodPost, path: "/api/sessions/abc/chat", body: `{"message":"hello"}`, status: statusCancelled, message: cancelled.Error() + "\n"},
+		{name: "internal error", setup: func(svc *fakeService) { svc.configErr = errors.New("boom") }, method: http.MethodGet, path: "/api/config", status: http.StatusInternalServerError, message: "boom\n"},
+	}
+	for _, tc := range probes {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeService{}
+			if tc.setup != nil {
+				tc.setup(svc)
+			}
+			resp := doRequest(t, newTestServer(t, svc), tc.method, tc.path, tc.body)
+			assertPlainErrorResponse(t, resp, tc.status, tc.message)
+		})
+	}
+
+	t.Run("missing frontend", func(t *testing.T) {
+		resp := doRequest(t, newStaticTestServer(t, &fakeService{}, fstest.MapFS{}), http.MethodGet, "/", "")
+		assertPlainErrorResponse(t, resp, http.StatusInternalServerError, "frontend assets not found\n")
+	})
+
+	t.Run("streaming unsupported", func(t *testing.T) {
+		svc := &fakeService{}
+		recorder := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/sessions/abc/chat", strings.NewReader(`{"message":"hello"}`))
+		staticServer(svc, fstest.MapFS{}).routes().ServeHTTP(nonFlushingWriter{recorder}, req)
+		resp := testResponse{Status: recorder.Code, Header: recorder.Header(), Body: recorder.Body.String()}
+		assertPlainErrorResponse(t, resp, http.StatusInternalServerError, "streaming unsupported\n")
+		if svc.callCount() != 0 {
+			t.Fatalf("service must not be called without streaming support: %+v", svc.lastCall())
+		}
+	})
+}
+
+func assertNoSecurityHeaders(t *testing.T, resp testResponse, label string) {
+	t.Helper()
+	for _, header := range securityHeaders {
+		if got := resp.Header.Values(header); len(got) > 0 {
+			t.Errorf("%s must not set %s, got %q", label, header, got)
+		}
+	}
+}
+
+func assertPlainErrorResponse(t *testing.T, resp testResponse, status int, message string) {
+	t.Helper()
+	if resp.Status != status || resp.Body != message {
+		t.Errorf("expected %d with body %q, got %d %q", status, message, resp.Status, resp.Body)
+	}
+	if got := resp.Header.Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Errorf("expected Content-Type text/plain; charset=utf-8, got %q", got)
+	}
+	assertNoSecurityHeaders(t, resp, fmt.Sprintf("%d response", status))
 }
 
 func TestJSONBodyValidation(t *testing.T) {
