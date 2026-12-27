@@ -18,8 +18,11 @@ import { DEFAULT_CONTEXT_WINDOW } from '../state/timeline';
 import {
   createRequestSequence,
   deriveContextWindow,
+  ensureActivation,
   isMobileViewport,
   isSameSessionModel,
+  runActivation,
+  settleDeletion,
 } from '../state/workspace';
 import type { Config, ContextWindowUpdate, SessionDetail, SessionSummary } from '../state/types';
 import { useSessionList } from './useSessionList';
@@ -37,14 +40,8 @@ interface ConfigLoad {
   error: string | null;
 }
 
-const ACTIVATION_SUPERSEDED =
-  'The active session changed while a new one was being created. Send the message again.';
-
 const loadedConfig = (config: Config): ConfigLoad => ({ config, error: null });
 const failedConfig = (error: string): ConfigLoad => ({ config: null, error });
-
-const sessionListRefreshFailed = (reason: string) =>
-  `The session was deleted, but the session list could not be refreshed (${reason}). Reload the page to see the remaining sessions.`;
 
 const renamedSessionListRefreshFailed = (reason: string) =>
   `The session was renamed, but the session list could not be refreshed (${reason}). Reload the page to see the new title.`;
@@ -145,13 +142,11 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
       const ticket = activations.next();
       beginWork();
       try {
-        const detail = await getSession(id);
-        if (!activations.isCurrent(ticket)) return;
-        applyDetail(detail);
-        callbacksRef.current.onSessionLoaded(detail);
-        closeMobileSidebar();
-      } catch (err) {
-        if (activations.isCurrent(ticket)) throw err;
+        await runActivation(activations, ticket, () => getSession(id), (detail) => {
+          applyDetail(detail);
+          callbacksRef.current.onSessionLoaded(detail);
+          closeMobileSidebar();
+        });
       } finally {
         endWork();
       }
@@ -164,18 +159,20 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
       const ticket = activations.next();
       beginWork();
       try {
-        const created = await createSession(preferredModel);
-        if (!activations.isCurrent(ticket)) {
+        const created = await runActivation(
+          activations,
+          ticket,
+          () => createSession(preferredModel),
+          (detail) => {
+            applyDetail(detail);
+            callbacksRef.current.onSessionReset();
+          },
+        );
+        if (created.status === 'superseded') {
           void refreshSessions();
           return;
         }
-        applyDetail(created);
-        callbacksRef.current.onSessionReset();
-        await refreshSessions();
-        if (!activations.isCurrent(ticket)) return;
-        closeMobileSidebar();
-      } catch (err) {
-        if (activations.isCurrent(ticket)) throw err;
+        await runActivation(activations, ticket, refreshSessions, closeMobileSidebar);
       } finally {
         endWork();
       }
@@ -189,12 +186,15 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     const ticket = activations.next();
     beginWork();
     try {
-      const created = await createSession(sessionModelRef.current || undefined);
-      if (!activations.isCurrent(ticket)) {
-        void refreshSessions();
-        throw new Error(ACTIVATION_SUPERSEDED);
-      }
-      applyDetail(created);
+      const created = await ensureActivation(
+        activations,
+        ticket,
+        () => createSession(sessionModelRef.current || undefined),
+        applyDetail,
+        () => {
+          void refreshSessions();
+        },
+      );
       return created.id;
     } finally {
       endWork();
@@ -239,15 +239,13 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
       beginWork();
       try {
         await deleteSessionApi(id);
-        const refresh = await refreshSessions();
-        if (!activations.isCurrent(ticket)) return;
-        const wasActive = sessionIdRef.current === id;
-        if (!refresh.ok) {
-          if (wasActive) clearActiveSession();
-          callbacksRef.current.onWorkspaceError(sessionListRefreshFailed(refresh.reason));
-        } else if (wasActive) {
-          await replaceActiveSession(refresh.sessions);
-        }
+        await runActivation(activations, ticket, refreshSessions, (refresh) =>
+          settleDeletion(refresh, sessionIdRef.current === id, {
+            clearActiveSession,
+            report: (message) => callbacksRef.current.onWorkspaceError(message),
+            replaceActiveSession,
+          }),
+        );
       } catch (err) {
         callbacksRef.current.onWorkspaceError(errorMessage(err));
       } finally {

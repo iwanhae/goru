@@ -1,12 +1,8 @@
 import { useCallback, useState } from 'react';
 import { listSessions } from '../api/client';
 import { errorMessage } from '../state/errors';
-import { createRequestSequence } from '../state/workspace';
-import type { SessionSummary } from '../state/types';
-
-export type SessionListRefresh =
-  | { ok: true; sessions: SessionSummary[] }
-  | { ok: false; reason: string };
+import { applyIfCurrent, createRequestSequence } from '../state/workspace';
+import type { SessionListRefresh, SessionSummary } from '../state/types';
 
 export function useSessionList() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -16,7 +12,7 @@ export function useSessionList() {
     const ticket = requests.next();
     try {
       const list = await listSessions();
-      if (requests.isCurrent(ticket)) setSessions(list);
+      await applyIfCurrent(requests, ticket, list, setSessions);
       return { ok: true, sessions: list };
     } catch (err) {
       return { ok: false, reason: errorMessage(err) };

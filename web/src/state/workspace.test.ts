@@ -2,17 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_CONTEXT_WINDOW } from './timeline.ts';
 import {
+  ACTIVATION_SUPERSEDED,
   MOBILE_BREAKPOINT_PX,
+  applyIfCurrent,
   createModelPickQueue,
   createRequestSequence,
   deriveContextWindow,
+  ensureActivation,
   isMobileViewport,
   isSameSessionModel,
   reportedWorkspaceAlert,
+  runActivation,
+  settleDeletion,
   toggleGlobalExpand,
+  type DeletionEffects,
   type ModelPick,
 } from './workspace.ts';
-import type { ModelOption, SessionDetail } from './types.ts';
+import type { ModelOption, SessionDetail, SessionSummary } from './types.ts';
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -29,6 +35,8 @@ function deferred<T>(): Deferred<T> {
   });
   return { promise, resolve: (value) => settle(value), reject: (reason) => fail(reason) };
 }
+
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 test('request sequences hand out monotonic tickets and honor only the latest one', () => {
   const sequence = createRequestSequence();
@@ -47,51 +55,212 @@ test('request sequences hand out monotonic tickets and honor only the latest one
   assert.equal(sequence.isCurrent(first), false);
 });
 
+const appliedTo = (applied: string[]) => (id: string) => {
+  applied.push(id);
+};
+
 test('only the latest of two overlapping activations applies its response', async () => {
   const sequence = createRequestSequence();
+  const applied: string[] = [];
+  const activate = (response: Promise<string>) =>
+    runActivation(sequence, sequence.next(), () => response, appliedTo(applied));
+
+  const solo = deferred<string>();
+  const loading = activate(solo.promise);
+  solo.resolve('only');
+  assert.deepEqual(await loading, { status: 'applied', value: 'only' });
+  assert.deepEqual(applied, ['only']);
+
   const stale = deferred<string>();
   const fresh = deferred<string>();
-  const applied: string[] = [];
-  const activate = async (response: Promise<string>) => {
-    const ticket = sequence.next();
-    const id = await response;
-    if (sequence.isCurrent(ticket)) applied.push(id);
-  };
-
   const opening = activate(stale.promise);
   const starting = activate(fresh.promise);
   stale.resolve('stale');
-  await opening;
-  assert.deepEqual(applied, []);
-
+  assert.deepEqual(await opening, { status: 'superseded' });
+  assert.deepEqual(applied, ['only']);
   fresh.resolve('fresh');
-  await starting;
-  assert.deepEqual(applied, ['fresh']);
+  assert.deepEqual(await starting, { status: 'applied', value: 'fresh' });
+  assert.deepEqual(applied, ['only', 'fresh']);
+
+  const slow = deferred<string>();
+  const quick = deferred<string>();
+  const first = activate(slow.promise);
+  const second = activate(quick.promise);
+  quick.resolve('quick');
+  assert.deepEqual(await second, { status: 'applied', value: 'quick' });
+  slow.resolve('slow');
+  assert.deepEqual(await first, { status: 'superseded' });
+  assert.deepEqual(applied, ['only', 'fresh', 'quick']);
 });
 
 test('a superseded activation swallows its failure while the latest one reports it', async () => {
   const sequence = createRequestSequence();
-  const reported: string[] = [];
-  const activate = async (response: Promise<string>) => {
-    const ticket = sequence.next();
-    try {
-      await response;
-    } catch (err) {
-      if (sequence.isCurrent(ticket)) reported.push(String(err));
-    }
-  };
+  const applied: string[] = [];
+  const activate = (response: Promise<string>) =>
+    runActivation(sequence, sequence.next(), () => response, appliedTo(applied));
+
+  const solo = deferred<string>();
+  const loading = activate(solo.promise);
+  solo.reject(new Error('solo failure'));
+  await assert.rejects(loading, { message: 'solo failure' });
 
   const stale = deferred<string>();
   const fresh = deferred<string>();
   const opening = activate(stale.promise);
   const starting = activate(fresh.promise);
   stale.reject(new Error('stale failure'));
-  await opening;
-  assert.deepEqual(reported, []);
-
+  assert.deepEqual(await opening, { status: 'superseded' });
   fresh.reject(new Error('latest failure'));
-  await starting;
-  assert.deepEqual(reported, ['Error: latest failure']);
+  await assert.rejects(starting, { message: 'latest failure' });
+  assert.deepEqual(applied, []);
+
+  const slow = deferred<string>();
+  const first = activate(slow.promise);
+  const second = activate(Promise.resolve('second'));
+  assert.deepEqual(await second, { status: 'applied', value: 'second' });
+  slow.reject(new Error('failure after the replacement applied'));
+  assert.deepEqual(await first, { status: 'superseded' });
+  assert.deepEqual(applied, ['second']);
+
+  const immediate = runActivation(
+    sequence,
+    sequence.next(),
+    () => {
+      throw new Error('failure before awaiting');
+    },
+    appliedTo(applied),
+  );
+  await assert.rejects(immediate, { message: 'failure before awaiting' });
+  assert.deepEqual(applied, ['second']);
+});
+
+test('applyIfCurrent applies an awaited value only while its activation is still current', async () => {
+  const sequence = createRequestSequence();
+  const applied: string[] = [];
+  const stale = sequence.next();
+  const current = sequence.next();
+
+  const dropped = await applyIfCurrent(sequence, stale, 'stale', appliedTo(applied));
+  assert.deepEqual(dropped, { status: 'superseded' });
+  const kept = await applyIfCurrent(sequence, current, 'current', appliedTo(applied));
+  assert.deepEqual(kept, { status: 'applied', value: 'current' });
+  assert.deepEqual(applied, ['current']);
+
+  const order: string[] = [];
+  let finishApply: () => void = () => undefined;
+  const applying = applyIfCurrent(sequence, current, 'current', async (value) => {
+    await new Promise<void>((resolve) => {
+      finishApply = resolve;
+    });
+    order.push(`applied:${value}`);
+  });
+  assert.deepEqual(order, []);
+  finishApply();
+  assert.deepEqual(await applying, { status: 'applied', value: 'current' });
+  assert.deepEqual(order, ['applied:current']);
+
+  await assert.rejects(
+    applyIfCurrent(sequence, current, 'current', () => {
+      throw new Error('apply failed');
+    }),
+    { message: 'apply failed' },
+  );
+});
+
+test('ensureActivation returns the applied value or rejects with ACTIVATION_SUPERSEDED once superseded', async () => {
+  const sequence = createRequestSequence();
+  const applied: string[] = [];
+  const refreshed: string[] = [];
+  const ensure = (response: Promise<string>) =>
+    ensureActivation(
+      sequence,
+      sequence.next(),
+      () => response,
+      appliedTo(applied),
+      () => {
+        refreshed.push('refreshed');
+      },
+    );
+
+  const solo = deferred<string>();
+  const creating = ensure(solo.promise);
+  solo.resolve('solo');
+  assert.equal(await creating, 'solo');
+  assert.deepEqual(applied, ['solo']);
+  assert.deepEqual(refreshed, []);
+
+  const stale = deferred<string>();
+  const losing = ensure(stale.promise);
+  const winning = ensure(Promise.resolve('winner'));
+  assert.equal(await winning, 'winner');
+  stale.resolve('stale');
+  await assert.rejects(losing, { message: ACTIVATION_SUPERSEDED });
+  assert.deepEqual(applied, ['solo', 'winner']);
+  assert.deepEqual(refreshed, ['refreshed']);
+
+  const failing = deferred<string>();
+  const losingEarly = ensure(failing.promise);
+  sequence.next();
+  failing.reject(new Error('HTTP 500: create failed'));
+  await assert.rejects(losingEarly, { message: ACTIVATION_SUPERSEDED });
+  assert.deepEqual(refreshed, ['refreshed', 'refreshed']);
+
+  const current = deferred<string>();
+  const failingCurrent = ensure(current.promise);
+  current.reject(new Error('HTTP 500: create failed'));
+  await assert.rejects(failingCurrent, { message: 'HTTP 500: create failed' });
+  assert.deepEqual(applied, ['solo', 'winner']);
+  assert.deepEqual(refreshed, ['refreshed', 'refreshed']);
+});
+
+test('settleDeletion replaces the deleted active session, or clears it and reports a failed refresh', async () => {
+  const calls: string[] = [];
+  const replacement = deferred<void>();
+  const effects: DeletionEffects = {
+    clearActiveSession: () => {
+      calls.push('clear');
+    },
+    report: (message) => {
+      calls.push(`report:${message}`);
+    },
+    replaceActiveSession: async (sessions) => {
+      calls.push(`replace:${sessions.map((session) => session.id).join('+')}`);
+      await replacement.promise;
+      calls.push('replaced');
+    },
+  };
+  const summary = (id: string): SessionSummary => ({
+    id,
+    title: id,
+    created_at: '',
+    updated_at: '',
+    message_count: 0,
+  });
+  const remaining = [summary('b'), summary('c')];
+  const refreshFailed =
+    'report:The session was deleted, but the session list could not be refreshed (HTTP 500: list failed). ' +
+    'Reload the page to see the remaining sessions.';
+  let settled = false;
+  const settling = settleDeletion({ ok: true, sessions: remaining }, true, effects).then(() => {
+    settled = true;
+  });
+
+  await flush();
+  assert.equal(settled, false);
+  assert.deepEqual(calls, ['replace:b+c']);
+  replacement.resolve();
+  await settling;
+  assert.deepEqual(calls, ['replace:b+c', 'replaced']);
+
+  await settleDeletion({ ok: true, sessions: [] }, false, effects);
+  await settleDeletion({ ok: false, reason: 'HTTP 500: list failed' }, false, effects);
+  assert.deepEqual(calls, ['replace:b+c', 'replaced', refreshFailed]);
+
+  await settleDeletion({ ok: false, reason: 'HTTP 500: list failed' }, true, effects);
+  assert.deepEqual(calls, ['replace:b+c', 'replaced', refreshFailed, 'clear', refreshFailed]);
+
+  await settleDeletion({ ok: true, sessions: [] }, true, effects);
+  assert.deepEqual(calls.slice(-2), ['replace:', 'replaced']);
 });
 
 test('deriveContextWindow trusts a positive context_window and otherwise reports the default', () => {
@@ -191,24 +360,23 @@ test('model picks persist one at a time and a newer pick for the same session su
     },
     (pick, reason) => failures.push(`${label(pick)}:${String(reason)}`),
   );
-  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
   queue.enqueue('s1', 'first');
   queue.enqueue('s1', 'second');
-  await settle();
+  await flush();
   assert.deepEqual(persisted, ['s1:second']);
   assert.deepEqual(failures, []);
 
   const gate = deferred<void>();
   outcome = (pick) => (pick.model === 'slow' ? gate.promise : Promise.resolve());
   queue.enqueue('s1', 'slow');
-  await settle();
+  await flush();
   queue.enqueue('s2', 'other-session');
   queue.enqueue('s1', 'after-slow');
-  await settle();
+  await flush();
   assert.deepEqual(persisted, ['s1:second', 's1:slow']);
   gate.resolve();
-  await settle();
+  await flush();
   assert.deepEqual(persisted, ['s1:second', 's1:slow', 's2:other-session', 's1:after-slow']);
 
   outcome = async (pick) => {
@@ -217,19 +385,19 @@ test('model picks persist one at a time and a newer pick for the same session su
   queue.enqueue('s2', 'bad');
   queue.enqueue('s3', 'bad');
   queue.enqueue('s3', 'good');
-  await settle();
+  await flush();
   assert.deepEqual(persisted.slice(-2), ['s2:bad', 's3:good']);
   assert.deepEqual(failures, ['s2:bad:Error: HTTP 400: invalid model']);
 
   const failing = deferred<never>();
   outcome = (pick) => (pick.model === 'slow-bad' ? failing.promise : Promise.resolve());
   queue.enqueue('s1', 'slow-bad');
-  await settle();
+  await flush();
   queue.enqueue('s1', 'replacement');
-  await settle();
+  await flush();
   assert.deepEqual(persisted.slice(-1), ['s1:slow-bad']);
   failing.reject(new Error('HTTP 500'));
-  await settle();
+  await flush();
   assert.deepEqual(persisted.slice(-1), ['s1:replacement']);
   assert.deepEqual(failures, ['s2:bad:Error: HTTP 400: invalid model']);
 });

@@ -1,5 +1,11 @@
 import { DEFAULT_CONTEXT_WINDOW } from './timeline.ts';
-import type { ContextWindowUpdate, GlobalExpandState, WorkspaceAlert } from './types.ts';
+import type {
+  ContextWindowUpdate,
+  GlobalExpandState,
+  SessionListRefresh,
+  SessionSummary,
+  WorkspaceAlert,
+} from './types.ts';
 
 export const MOBILE_BREAKPOINT_PX = 720;
 
@@ -25,6 +31,79 @@ export function createRequestSequence(): RequestSequence {
     },
     isCurrent: (ticket) => ticket === latest,
   };
+}
+
+export const ACTIVATION_SUPERSEDED =
+  'The active session changed while a new one was being created. Send the message again.';
+
+const sessionListRefreshFailed = (reason: string) =>
+  `The session was deleted, but the session list could not be refreshed (${reason}). Reload the page to see the remaining sessions.`;
+
+export type ActivationResult<T> =
+  | { status: 'applied'; value: T }
+  | { status: 'superseded' };
+
+export type ActivationApply<T> = (value: T) => void | Promise<void>;
+
+export async function applyIfCurrent<T>(
+  sequence: RequestSequence,
+  ticket: number,
+  value: T,
+  apply: ActivationApply<T>,
+): Promise<ActivationResult<T>> {
+  if (!sequence.isCurrent(ticket)) return { status: 'superseded' };
+  await apply(value);
+  return { status: 'applied', value };
+}
+
+export async function runActivation<T>(
+  sequence: RequestSequence,
+  ticket: number,
+  work: () => Promise<T>,
+  apply: ActivationApply<T>,
+): Promise<ActivationResult<T>> {
+  let value: T;
+  try {
+    value = await work();
+  } catch (err) {
+    if (sequence.isCurrent(ticket)) throw err;
+    return { status: 'superseded' };
+  }
+  return applyIfCurrent(sequence, ticket, value, apply);
+}
+
+export async function ensureActivation<T>(
+  sequence: RequestSequence,
+  ticket: number,
+  work: () => Promise<T>,
+  apply: ActivationApply<T>,
+  onSuperseded: () => void,
+): Promise<T> {
+  const result = await runActivation(sequence, ticket, work, apply);
+  if (result.status === 'superseded') {
+    onSuperseded();
+    throw new Error(ACTIVATION_SUPERSEDED);
+  }
+  return result.value;
+}
+
+export interface DeletionEffects {
+  clearActiveSession: () => void;
+  report: (message: string) => void;
+  replaceActiveSession: (sessions: SessionSummary[]) => Promise<void>;
+}
+
+export async function settleDeletion(
+  refresh: SessionListRefresh,
+  wasActive: boolean,
+  effects: DeletionEffects,
+): Promise<void> {
+  if (!refresh.ok) {
+    if (wasActive) effects.clearActiveSession();
+    effects.report(sessionListRefreshFailed(refresh.reason));
+    return;
+  }
+  if (wasActive) await effects.replaceActiveSession(refresh.sessions);
 }
 
 export interface ContextWindowSource {

@@ -34,6 +34,10 @@ export interface SessionSummary {
   message_count: number;
 }
 
+export type SessionListRefresh =
+  | { ok: true; sessions: SessionSummary[] }
+  | { ok: false; reason: string };
+
 interface StoredToolCall {
   id: string;
   name: string;

@@ -6,8 +6,7 @@ import {
   deriveContextWindow,
   type ModelPick,
 } from '../state/workspace';
-import type { Config, ContextWindowUpdate } from '../state/types';
-import type { SessionListRefresh } from './useSessionList';
+import type { Config, ContextWindowUpdate, SessionListRefresh } from '../state/types';
 
 interface UseSessionModelOptions {
   sessionIdRef: RefObject<string | null>;
