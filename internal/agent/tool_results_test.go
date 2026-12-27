@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -325,6 +326,233 @@ func TestRunFillsInMissingToolCallIDsBeforeRecordingAStep(t *testing.T) {
 	if got := unansweredToolCalls(steps.messages()); len(got) != 0 {
 		t.Fatalf("got %v unanswered", got)
 	}
+}
+
+func toolCallIDs(msg llm.Message) string {
+	ids := make([]string, len(msg.ToolCalls))
+	for i, call := range msg.ToolCalls {
+		ids[i] = call.ID
+	}
+	return strings.Join(ids, ",")
+}
+
+func toolResultIDs(messages []llm.Message) string {
+	ids := make([]string, len(messages))
+	for i, m := range messages {
+		ids[i] = m.ToolCallID
+	}
+	return strings.Join(ids, ",")
+}
+
+func toolPairingViolations(messages []llm.Message) []string {
+	var violations []string
+	for i := 0; i < len(messages); {
+		calls := messages[i].ToolCalls
+		if len(calls) == 0 {
+			i++
+			continue
+		}
+		callMsg := i
+		i++
+		answered := make(map[string]int)
+		for ; i < len(messages) && messages[i].Role == llm.RoleTool; i++ {
+			if id := messages[i].ToolCallID; id == "" {
+				violations = append(violations, fmt.Sprintf("message %d: tool result without tool_call_id", i))
+			} else {
+				answered[id]++
+			}
+		}
+		for _, call := range calls {
+			switch {
+			case call.ID == "":
+				violations = append(violations, fmt.Sprintf("message %d: call %s without id", callMsg, call.Name))
+			case answered[call.ID] != 1:
+				violations = append(violations, fmt.Sprintf("message %d: call %s answered %d times", callMsg, call.ID, answered[call.ID]))
+			}
+		}
+	}
+	return violations
+}
+
+func assertToolPairing(t *testing.T, messages []llm.Message) {
+	t.Helper()
+	if violations := toolPairingViolations(messages); len(violations) != 0 {
+		t.Fatalf("every call needs a non-empty id answered by exactly one tool result, got %v: %+v", violations, messages)
+	}
+}
+
+func requestFor(t *testing.T, history []llm.Message) []llm.Message {
+	t.Helper()
+	var request []llm.Message
+	p := &mockProvider{
+		fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			request = req.Messages
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "ok"}}, nil
+		},
+	}
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	steps := &stepRecorder{}
+	if err := ag.Run(context.Background(), RunRequest{
+		Provider:       p,
+		Model:          "test",
+		History:        history,
+		OnStepMessages: steps.onStep,
+	}, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(steps.records) != 1 || steps.records[0].Message.Role != llm.RoleAssistant {
+		t.Fatalf("only the final answer may be persisted, never a request-side completion: %+v", steps.records)
+	}
+	return request
+}
+
+func legacyIDlessStep() []llm.ToolCall {
+	return []llm.ToolCall{
+		{Name: "block", Arguments: "{}"},
+		{Name: "write", Arguments: `{"path":"never.txt","content":"must not be written"}`},
+	}
+}
+
+func TestRunRequestKeepsALegacyIDlessCallAnsweredAtItsPosition(t *testing.T) {
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: "run one tool"},
+		{Role: llm.RoleAssistant, ToolCalls: legacyIDlessStep()[:1]},
+		{Role: llm.RoleTool, ToolCallID: "call_1_1", ToolName: "block", Content: "block ran"},
+		{Role: llm.RoleUser, Content: "continue"},
+	}
+	req := requestFor(t, history)
+	if got, want := strings.Join(roles(req), ","), "system,user,assistant,tool,user"; got != want {
+		t.Fatalf("an answered legacy call must not gain a second result, got roles %s want %s: %+v", got, want, req)
+	}
+	if got, want := toolCallIDs(req[2]), "call_1_1"; got != want {
+		t.Fatalf("an id-less call must take the tool_call_id of the result at its position, got %q want %q", got, want)
+	}
+	if got := req[3]; got.ToolCallID != "call_1_1" || got.ToolName != "block" || got.Content != "block ran" {
+		t.Fatalf("the recorded result must pass through unchanged, got %+v", got)
+	}
+	assertToolPairing(t, req)
+	if got := history[1].ToolCalls[0].ID; got != "" {
+		t.Fatalf("the request builder must not rewrite the caller's history, got id %q", got)
+	}
+}
+
+func TestRunRequestCompletesOnlyTheUnansweredHalfOfALegacyIDlessStep(t *testing.T) {
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: "run two tools"},
+		{Role: llm.RoleAssistant, ToolCalls: legacyIDlessStep()},
+		{Role: llm.RoleTool, ToolCallID: "call_1_1", ToolName: "block", Content: "block ran"},
+		{Role: llm.RoleUser, Content: "continue"},
+	}
+	req := requestFor(t, history)
+	if got, want := strings.Join(roles(req), ","), "system,user,assistant,tool,tool,user"; got != want {
+		t.Fatalf("exactly one result must be added, for the second call, got roles %s want %s: %+v", got, want, req)
+	}
+	if got, want := toolCallIDs(req[2]), "call_1_1,call_2"; got != want {
+		t.Fatalf("the first call must take its recorded id and the second a generated one, got %q want %q", got, want)
+	}
+	if got := req[3]; got.ToolCallID != "call_1_1" || got.ToolName != "block" || got.Content != "block ran" {
+		t.Fatalf("the recorded result of the first call must come first, got %+v", got)
+	}
+	if got := req[4]; got.Role != llm.RoleTool || got.ToolCallID != "call_2" || got.ToolName != "write" || got.Content != unrecordedToolResult {
+		t.Fatalf("the unanswered second call must be completed once under the generated id, got %+v", got)
+	}
+	assertToolPairing(t, req)
+	if got, want := toolCallIDs(history[1]), ","; got != want {
+		t.Fatalf("the request builder must not rewrite the caller's history, got ids %q", got)
+	}
+}
+
+func TestRunRequestMatchesNonEmptyToolCallIDsByIDNeverByPosition(t *testing.T) {
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: "run two tools"},
+		{Role: llm.RoleAssistant, ToolCalls: twoCallStep()},
+		{Role: llm.RoleTool, ToolCallID: "c2", ToolName: "write", Content: "write ran"},
+		{Role: llm.RoleUser, Content: "continue"},
+	}
+	req := requestFor(t, history)
+	if got, want := strings.Join(roles(req), ","), "system,user,assistant,tool,tool,user"; got != want {
+		t.Fatalf("c1 is unanswered even though a result sits at its position, got roles %s want %s: %+v", got, want, req)
+	}
+	if got, want := toolCallIDs(req[2]), "c1,c2"; got != want {
+		t.Fatalf("non-empty ids must pass through exactly, got %q want %q", got, want)
+	}
+	if got := req[3]; got.ToolCallID != "c2" || got.Content != "write ran" {
+		t.Fatalf("the recorded result must keep its place, got %+v", got)
+	}
+	if got := req[4]; got.Role != llm.RoleTool || got.ToolCallID != "c1" || got.ToolName != "block" || got.Content != unrecordedToolResult {
+		t.Fatalf("only c1 must be completed, after the recorded result, got %+v", got)
+	}
+	assertToolPairing(t, req)
+}
+
+func TestAppendCompletedToolResultsCompletesALegacyIDlessStepWithoutResults(t *testing.T) {
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: "run two tools"},
+		{Role: llm.RoleAssistant, ToolCalls: legacyIDlessStep()},
+		{Role: llm.RoleUser, Content: "continue"},
+	}
+	got := appendCompletedToolResults(nil, history)
+	if want := "user,assistant,tool,tool,user"; strings.Join(roles(got), ",") != want {
+		t.Fatalf("every id-less call without a result must be completed once, got roles %v want %s: %+v", roles(got), want, got)
+	}
+	if want := "call_1,call_2"; toolCallIDs(got[1]) != want {
+		t.Fatalf("id-less calls without a result must get generated ids, got %q want %q", toolCallIDs(got[1]), want)
+	}
+	if want := "call_1,call_2"; toolResultIDs(got[2:4]) != want {
+		t.Fatalf("the synthetic results must answer the generated ids, got %q want %q", toolResultIDs(got[2:4]), want)
+	}
+	if got[2].Role != llm.RoleTool || got[2].ToolName != "block" || got[3].Role != llm.RoleTool || got[3].ToolName != "write" ||
+		got[2].Content != unrecordedToolResult || got[3].Content != unrecordedToolResult {
+		t.Fatalf("each synthetic result must name and describe its call: %+v", got[2:4])
+	}
+	assertToolPairing(t, got)
+	if want := ","; toolCallIDs(history[1]) != want {
+		t.Fatalf("the caller's history must keep its empty ids, got %q", toolCallIDs(history[1]))
+	}
+}
+
+func TestRunReplaysAnIDlessProviderStepWithTheIDsItRecorded(t *testing.T) {
+	writeDir := t.TempDir()
+	var replay []llm.Message
+	p := &mockProvider{
+		fn: func(_ context.Context, call int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if call == 1 {
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+					{Name: "write", Arguments: `{"path":"a.txt","content":"a"}`},
+					{Name: "write", Arguments: `{"path":"b.txt","content":"b"}`},
+				}}}, nil
+			}
+			replay = req.Messages
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}, nil
+		},
+	}
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(tool.NewWriteTool(writeDir))})
+	steps := &stepRecorder{}
+	if err := ag.Run(context.Background(), RunRequest{
+		Provider:       p,
+		Model:          "test",
+		History:        []llm.Message{{Role: llm.RoleUser, Content: "write twice"}},
+		OnStepMessages: steps.onStep,
+	}, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p.calls != 2 {
+		t.Fatalf("expected the tool step and one replay, got %d provider calls", p.calls)
+	}
+	if got, want := strings.Join(roles(replay), ","), "system,user,assistant,tool,tool"; got != want {
+		t.Fatalf("a recorded id-less step must replay as recorded, got roles %s want %s: %+v", got, want, replay)
+	}
+	if got, want := toolCallIDs(replay[2]), "call_1_1,call_1_2"; got != want {
+		t.Fatalf("the ids written into the recorded assistant message must reach the provider, got %q want %q", got, want)
+	}
+	if got, want := toolResultIDs(replay[3:]), "call_1_1,call_1_2"; got != want {
+		t.Fatalf("the recorded results must reference those ids, got %q want %q", got, want)
+	}
+	if strings.Contains(messageText(replay), unrecordedToolResult) {
+		t.Fatalf("a fully recorded step must not be completed again: %+v", replay)
+	}
+	assertToolPairing(t, replay)
+	assertToolPairing(t, steps.messages())
 }
 
 func TestRunSkipsOverflowRecoveryWhenCompactionIsDisabled(t *testing.T) {
