@@ -11,6 +11,8 @@ import (
 const maxFileLines = 600
 
 func countPhysicalLines(src []byte) int {
+	src = bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
+	src = bytes.ReplaceAll(src, []byte("\r"), []byte("\n"))
 	if len(src) == 0 {
 		return 0
 	}

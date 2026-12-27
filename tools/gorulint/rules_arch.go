@@ -8,7 +8,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -84,17 +83,18 @@ var allowedLLMHTTPSymbolPrefixes = []string{"Method", "Status"}
 
 var processExitImports = []string{"os", "syscall"}
 
+var processExitNames = map[string]bool{"Exit": true}
+
 var fatalMethods = map[string]bool{"Fatal": true, "Fatalf": true, "Fatalln": true}
 
 var testHandleTypes = map[string]bool{"B": true, "F": true, "T": true, "TB": true}
 
+var testHandleFields = map[string]bool{"b": true, "t": true, "tb": true}
+
 func collectImports(file *ast.File) []importBinding {
 	bindings := make([]importBinding, 0, len(file.Imports))
 	for _, spec := range file.Imports {
-		impPath, err := strconv.Unquote(spec.Path.Value)
-		if err != nil {
-			continue
-		}
+		impPath := unquote(spec.Path)
 		binding := importBinding{
 			spec: spec,
 			path: impPath,
@@ -117,9 +117,9 @@ type importScope struct {
 	dot   bool
 }
 
-func importScopeFor(file *ast.File, impPath string) importScope {
+func importScopeFor(imports []importBinding, impPath string) importScope {
 	scope := importScope{names: make(map[string]bool)}
-	for _, imp := range collectImports(file) {
+	for _, imp := range imports {
 		if imp.path != impPath || imp.isBlank {
 			continue
 		}
@@ -130,6 +130,15 @@ func importScopeFor(file *ast.File, impPath string) importScope {
 		scope.names[imp.localName] = true
 	}
 	return scope
+}
+
+func (s importScope) qualifies(x ast.Expr) bool {
+	pkg, ok := x.(*ast.Ident)
+	return ok && s.names[pkg.Name]
+}
+
+func (s importScope) selects(sel *ast.SelectorExpr, members map[string]bool) bool {
+	return s.qualifies(sel.X) && members[sel.Sel.Name]
 }
 
 func resolveLayer(absFile, baseRoot string) string {
@@ -156,7 +165,7 @@ func checkLayerImports(ctx fileContext) []Violation {
 	var violations []Violation
 	const rule = "arch/layer-imports"
 	internalTreeRoot := ctx.modulePath + "/internal"
-	for _, imp := range collectImports(ctx.file) {
+	for _, imp := range ctx.imports {
 		if imp.path != internalTreeRoot {
 			continue
 		}
@@ -182,7 +191,7 @@ func checkLayerImports(ctx fileContext) []Violation {
 	}
 
 	internalPrefix := ctx.modulePath + "/internal/"
-	for _, imp := range collectImports(ctx.file) {
+	for _, imp := range ctx.imports {
 		if !strings.HasPrefix(imp.path, internalPrefix) {
 			continue
 		}
@@ -222,26 +231,73 @@ func layerViolationText(srcLayer, impPath, dstLayer string) (string, string) {
 	}
 }
 
-func checkNoHTTPInCore(ctx fileContext) []Violation {
-	if coreHTTPLayers[ctx.layer] {
-		return checkNoHTTPInCoreLayer(ctx)
+func checkNoInternalImportOutsideLayers(ctx fileContext) []Violation {
+	if ctx.relPath == "main.go" || strings.HasPrefix(ctx.relPath, "internal/") {
+		return nil
 	}
-	if ctx.layer == "llm" && !ctx.isTest {
-		return checkNoHTTPServerInLLM(ctx)
+
+	internalPkg := ctx.modulePath + "/internal"
+	var violations []Violation
+	for _, imp := range ctx.imports {
+		if imp.path != internalPkg && !strings.HasPrefix(imp.path, internalPkg+"/") {
+			continue
+		}
+		violations = append(violations, ctx.violation(imp.spec.Path.Pos(), "arch/no-internal-import-outside-layers",
+			fmt.Sprintf("%s imports %s from outside the layer DAG", ctx.displayPath, imp.path),
+			"Only main.go and the registered internal layers may import internal packages; move the code under internal/ and register it in allowedLayerImports of tools/gorulint/rules_arch.go"))
 	}
-	return nil
+	return violations
 }
 
-func checkNoHTTPInCoreLayer(ctx fileContext) []Violation {
+func checkNoHTTPInCore(ctx fileContext) []Violation {
+	const rule = "arch/no-http-in-core"
 	var violations []Violation
-	for _, imp := range collectImports(ctx.file) {
-		allowedInTest := ctx.isTest && imp.path == "net/http/httptest"
-		if strings.HasPrefix(imp.path, "net/http") && !allowedInTest {
-			violations = append(violations, ctx.violation(imp.spec.Path.Pos(), "arch/no-http-in-core",
-				fmt.Sprintf("core package internal/%s must not import %q", ctx.layer, imp.path),
-				fmt.Sprintf("Keep HTTP transport handling in internal/server and pass domain types or interfaces into internal/%s", ctx.layer)))
+	if coreHTTPLayers[ctx.layer] {
+		for _, imp := range ctx.imports {
+			allowedInTest := ctx.isTest && imp.path == "net/http/httptest"
+			if strings.HasPrefix(imp.path, "net/http") && !allowedInTest {
+				violations = append(violations, ctx.violation(imp.spec.Path.Pos(), rule,
+					fmt.Sprintf("core package internal/%s must not import %q", ctx.layer, imp.path),
+					fmt.Sprintf("Keep HTTP transport handling in internal/server and pass domain types or interfaces into internal/%s", ctx.layer)))
+			}
 		}
+		return violations
 	}
+	if ctx.layer != "llm" || ctx.isTest {
+		return nil
+	}
+
+	for _, imp := range ctx.imports {
+		dotImportedHTTP := imp.path == "net/http" && imp.localName == "."
+		if !strings.HasPrefix(imp.path, "net/http/") && !dotImportedHTTP {
+			continue
+		}
+		message := fmt.Sprintf("production file in internal/llm must not import %q: net/http is client-only here", imp.path)
+		fix := "Move server-side net/http subpackages such as net/http/httputil and net/http/pprof to internal/server"
+		switch {
+		case imp.path == "net/http/httptest":
+			fix = "Keep httptest usage strictly inside *_test.go files"
+		case dotImportedHTTP:
+			message = `internal/llm must not dot-import "net/http" because bare server symbols bypass the client-only check`
+			fix = "Move HTTP server handlers and routing to internal/server; import net/http under its package name so every server symbol stays visible to the client-only check"
+		}
+		violations = append(violations, ctx.violation(imp.spec.Path.Pos(), rule, message, fix))
+	}
+
+	httpScope := importScopeFor(ctx.imports, "net/http")
+	if len(httpScope.names) == 0 {
+		return violations
+	}
+	ast.Inspect(ctx.file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok || !httpScope.qualifies(sel.X) || isAllowedLLMHTTPSymbol(sel.Sel.Name) {
+			return true
+		}
+		violations = append(violations, ctx.violation(sel.Pos(), rule,
+			fmt.Sprintf("internal/llm may only use net/http as an HTTP client (forbidden symbol %s.%s)", types.ExprString(sel.X), sel.Sel.Name),
+			"If it is a client-only symbol, add it to allowedLLMHTTPSymbols in tools/gorulint/rules_arch.go; otherwise move the server-side code to internal/server"))
+		return true
+	})
 	return violations
 }
 
@@ -255,46 +311,6 @@ func isAllowedLLMHTTPSymbol(name string) bool {
 		}
 	}
 	return false
-}
-
-func checkNoHTTPServerInLLM(ctx fileContext) []Violation {
-	var violations []Violation
-	for _, imp := range collectImports(ctx.file) {
-		dotImportedHTTP := imp.path == "net/http" && imp.localName == "."
-		if !strings.HasPrefix(imp.path, "net/http/") && !dotImportedHTTP {
-			continue
-		}
-		message := fmt.Sprintf("production file in internal/llm must not import %q: net/http is client-only here", imp.path)
-		fix := "Move server-side net/http subpackages such as httputil, pprof, or expvar to internal/server"
-		if imp.path == "net/http/httptest" {
-			fix = "Keep httptest usage strictly inside *_test.go files"
-		}
-		if dotImportedHTTP {
-			message = `internal/llm must not dot-import "net/http" because bare server symbols bypass the client-only check`
-			fix = "Move HTTP server handlers and routing to internal/server; import net/http under its package name so every server symbol stays visible to the client-only check"
-		}
-		violations = append(violations, ctx.violation(imp.spec.Path.Pos(), "arch/no-http-in-core", message, fix))
-	}
-	httpScope := importScopeFor(ctx.file, "net/http")
-	if len(httpScope.names) == 0 {
-		return violations
-	}
-
-	ast.Inspect(ctx.file, func(n ast.Node) bool {
-		sel, ok := n.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		x, ok := sel.X.(*ast.Ident)
-		if !ok || !httpScope.names[x.Name] || isAllowedLLMHTTPSymbol(sel.Sel.Name) {
-			return true
-		}
-		violations = append(violations, ctx.violation(sel.Pos(), "arch/no-http-in-core",
-			fmt.Sprintf("internal/llm may only use net/http as an HTTP client (forbidden symbol %s.%s)", x.Name, sel.Sel.Name),
-			"Move HTTP server handlers and routing to internal/server"))
-		return true
-	})
-	return violations
 }
 
 func testMainRange(ctx fileContext) (token.Pos, token.Pos) {
@@ -315,8 +331,7 @@ func isTestHandleType(expr ast.Expr, testingScope importScope) bool {
 	}
 	switch typed := expr.(type) {
 	case *ast.SelectorExpr:
-		pkg, ok := typed.X.(*ast.Ident)
-		return ok && testingScope.names[pkg.Name] && testHandleTypes[typed.Sel.Name]
+		return testingScope.selects(typed, testHandleTypes)
 	case *ast.Ident:
 		return testingScope.dot && testHandleTypes[typed.Name]
 	}
@@ -324,24 +339,34 @@ func isTestHandleType(expr ast.Expr, testingScope importScope) bool {
 }
 
 func isTestHandle(receiver ast.Expr, ancestors []ast.Node, testingScope importScope) bool {
-	ident, ok := receiver.(*ast.Ident)
-	if !ok {
+	var root *ast.Ident
+	anyType := false
+	switch typed := receiver.(type) {
+	case *ast.Ident:
+		root = typed
+	case *ast.SelectorExpr:
+		ident, ok := typed.X.(*ast.Ident)
+		if !ok || !testHandleFields[typed.Sel.Name] {
+			return false
+		}
+		root, anyType = ident, true
+	default:
 		return false
 	}
 	for _, node := range ancestors {
-		var params *ast.FieldList
+		var inputs []*ast.Field
 		switch fn := node.(type) {
 		case *ast.FuncDecl:
-			params = fn.Type.Params
+			if fn.Recv != nil {
+				inputs = append(inputs, fn.Recv.List...)
+			}
+			inputs = append(inputs, fn.Type.Params.List...)
 		case *ast.FuncLit:
-			params = fn.Type.Params
+			inputs = fn.Type.Params.List
 		}
-		if params == nil {
-			continue
-		}
-		for _, field := range params.List {
-			if isTestHandleType(field.Type, testingScope) && slices.ContainsFunc(field.Names, func(name *ast.Ident) bool { return name.Name == ident.Name }) {
-				return true
+		for _, field := range inputs {
+			if slices.ContainsFunc(field.Names, func(name *ast.Ident) bool { return name.Name == root.Name }) {
+				return anyType || isTestHandleType(field.Type, testingScope)
 			}
 		}
 	}
@@ -354,10 +379,10 @@ func checkNoFatalOutsideMain(ctx fileContext) []Violation {
 	}
 	exitScopes := make(map[string]importScope, len(processExitImports))
 	for _, pkg := range processExitImports {
-		exitScopes[pkg] = importScopeFor(ctx.file, pkg)
+		exitScopes[pkg] = importScopeFor(ctx.imports, pkg)
 	}
-	logScope := importScopeFor(ctx.file, "log")
-	testingScope := importScopeFor(ctx.file, "testing")
+	logScope := importScopeFor(ctx.imports, "log")
+	testingScope := importScopeFor(ctx.imports, "testing")
 	testMainStart, testMainEnd := testMainRange(ctx)
 
 	var violations []Violation
@@ -372,14 +397,12 @@ func checkNoFatalOutsideMain(ctx fileContext) []Violation {
 	ast.PreorderStack(ctx.file, nil, func(n ast.Node, stack []ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.SelectorExpr:
-			if pkg, ok := node.X.(*ast.Ident); ok {
-				for path, scope := range exitScopes {
-					if scope.names[pkg.Name] && node.Sel.Name == "Exit" {
-						report(node.Pos(), path+".Exit")
-					}
+			for path, scope := range exitScopes {
+				if scope.selects(node, processExitNames) {
+					report(node.Pos(), path+".Exit")
 				}
 			}
-			if fatalMethods[node.Sel.Name] && !isTestHandle(node.X, stack, testingScope) {
+			if fatalMethods[node.Sel.Name] && (!ctx.testOnly || !isTestHandle(node.X, stack, testingScope)) {
 				report(node.Pos(), types.ExprString(node))
 			}
 		case *ast.CallExpr:

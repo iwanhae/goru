@@ -76,6 +76,11 @@ func parseModulePath(src []byte) string {
 
 func checkZeroExternalDeps(displayPath string, src []byte) []Violation {
 	var violations []Violation
+	report := func(line, col int, dep string) {
+		violations = append(violations, violationAt(displayPath, line, col, "arch/zero-external-deps",
+			fmt.Sprintf("external dependency %q is forbidden in go.mod (zero external Go dependencies policy)", dep),
+			"Remove the require directive and implement the functionality using only the Go standard library"))
+	}
 	inRequireBlock := false
 
 	for idx, raw := range strings.Split(string(src), "\n") {
@@ -94,11 +99,11 @@ func checkZeroExternalDeps(displayPath string, src []byte) []Violation {
 			case strings.HasSuffix(code, ")"):
 				entry := strings.TrimSpace(strings.TrimSuffix(code, ")"))
 				if entry != "" {
-					violations = append(violations, newExternalDepViolation(displayPath, lineNum, col, entry))
+					report(lineNum, col, entry)
 				}
 				inRequireBlock = false
 			default:
-				violations = append(violations, newExternalDepViolation(displayPath, lineNum, col, code))
+				report(lineNum, col, code)
 			}
 			continue
 		}
@@ -117,14 +122,14 @@ func checkZeroExternalDeps(displayPath string, src []byte) []Violation {
 			case strings.HasSuffix(inner, ")"):
 				entry := strings.TrimSpace(strings.TrimSuffix(inner, ")"))
 				if entry != "" {
-					violations = append(violations, newExternalDepViolation(displayPath, lineNum, col, entry))
+					report(lineNum, col, entry)
 				}
 			default:
-				violations = append(violations, newExternalDepViolation(displayPath, lineNum, col, inner))
+				report(lineNum, col, inner)
 				inRequireBlock = true
 			}
 		case rest != "":
-			violations = append(violations, newExternalDepViolation(displayPath, lineNum, col, rest))
+			report(lineNum, col, rest)
 		}
 	}
 
@@ -181,15 +186,4 @@ func firstNonSpaceCol(line string) int {
 		}
 	}
 	return 1
-}
-
-func newExternalDepViolation(displayPath string, line, col int, dep string) Violation {
-	return Violation{
-		File:    displayPath,
-		Line:    line,
-		Col:     col,
-		Rule:    "arch/zero-external-deps",
-		Message: fmt.Sprintf("external dependency %q is forbidden in go.mod (zero external Go dependencies policy)", dep),
-		Fix:     "Remove the require directive and implement the functionality using only the Go standard library",
-	}
 }

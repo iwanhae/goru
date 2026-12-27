@@ -34,8 +34,7 @@ func isAPIKeyName(name string) bool {
 func referencesSecretBearingType(expr ast.Expr, store importScope, local map[string]bool) bool {
 	switch typed := expr.(type) {
 	case *ast.SelectorExpr:
-		pkg, ok := typed.X.(*ast.Ident)
-		return ok && store.names[pkg.Name] && secretBearingStoreTypes[typed.Sel.Name]
+		return store.selects(typed, secretBearingStoreTypes)
 	case *ast.Ident:
 		return (store.dot && secretBearingStoreTypes[typed.Name]) || local[typed.Name]
 	case *ast.StarExpr:
@@ -48,10 +47,12 @@ func referencesSecretBearingType(expr ast.Expr, store importScope, local map[str
 		return referencesSecretBearingType(typed.Elt, store, local)
 	case *ast.MapType:
 		return referencesSecretBearingType(typed.Key, store, local) || referencesSecretBearingType(typed.Value, store, local)
+	case *ast.ChanType:
+		return referencesSecretBearingType(typed.Value, store, local)
 	case *ast.StructType:
-		return typed.Fields != nil && slices.ContainsFunc(typed.Fields.List, func(field *ast.Field) bool {
-			return referencesSecretBearingType(field.Type, store, local)
-		})
+		return referencesSecretBearingFields(typed.Fields, store, local)
+	case *ast.FuncType:
+		return referencesSecretBearingFields(typed.Results, store, local)
 	case *ast.IndexExpr:
 		return referencesSecretBearingType(typed.Index, store, local)
 	case *ast.IndexListExpr:
@@ -62,25 +63,26 @@ func referencesSecretBearingType(expr ast.Expr, store importScope, local map[str
 	return false
 }
 
-func secretBearingLocalTypes(files []*ast.File, storePath string) map[string]bool {
+func referencesSecretBearingFields(fields *ast.FieldList, store importScope, local map[string]bool) bool {
+	return fields != nil && slices.ContainsFunc(fields.List, func(field *ast.Field) bool {
+		return referencesSecretBearingType(field.Type, store, local)
+	})
+}
+
+func secretBearingLocalTypes(packageContexts []fileContext, storePath string) map[string]bool {
 	type localType struct {
 		spec  *ast.TypeSpec
 		store importScope
 	}
 	var specs []localType
-	for _, file := range files {
-		store := importScopeFor(file, storePath)
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.TYPE {
-				continue
+	for _, ctx := range packageContexts {
+		store := importScopeFor(ctx.imports, storePath)
+		ast.Inspect(ctx.file, func(n ast.Node) bool {
+			if typeSpec, ok := n.(*ast.TypeSpec); ok {
+				specs = append(specs, localType{spec: typeSpec, store: store})
 			}
-			for _, spec := range gen.Specs {
-				if typeSpec, ok := spec.(*ast.TypeSpec); ok {
-					specs = append(specs, localType{spec: typeSpec, store: store})
-				}
-			}
-		}
+			return true
+		})
 	}
 
 	local := make(map[string]bool)
@@ -97,14 +99,12 @@ func secretBearingLocalTypes(files []*ast.File, storePath string) map[string]boo
 	return local
 }
 
-func goStringLiteral(ctx fileContext, lit *ast.BasicLit) (string, []Violation) {
+func unquote(lit *ast.BasicLit) string {
 	value, err := strconv.Unquote(lit.Value)
 	if err != nil {
-		return "", []Violation{ctx.violation(lit.Pos(), leakRule,
-			fmt.Sprintf("string literal %s in internal/%s is not a valid Go string literal, so it cannot be checked for api_key", lit.Value, ctx.layer),
-			"Quote the literal as a valid Go string so the lint can verify that it does not expose api_key")}
+		panic(fmt.Sprintf("gorulint: %s is not a Go string literal, but resolveFileContext only hands over parsed files", lit.Value))
 	}
-	return value, nil
+	return value
 }
 
 func isWellFormedStructTag(tag string) bool {
@@ -138,27 +138,24 @@ func isWellFormedStructTag(tag string) bool {
 	return true
 }
 
-func fieldJSONTag(ctx fileContext, tag *ast.BasicLit) (string, []Violation) {
+func fieldJSONTag(tag *ast.BasicLit) (string, bool) {
 	if tag == nil {
-		return "", nil
+		return "", false
 	}
-	raw, bad := goStringLiteral(ctx, tag)
-	if bad != nil {
-		return "", bad
-	}
+	raw := unquote(tag)
 	name, found := reflect.StructTag(raw).Lookup("json")
 	if !found && !isWellFormedStructTag(raw) {
-		return "", []Violation{ctx.violation(tag.Pos(), leakRule,
-			fmt.Sprintf("struct tag %s in internal/%s is malformed, so its json name cannot be verified", tag.Value, ctx.layer),
-			leakTagFix)}
+		return "", true
 	}
-	return name, nil
+	return name, false
 }
 
 func checkAPIKeyField(ctx fileContext, field *ast.Field) []Violation {
-	jsonTag, malformed := fieldJSONTag(ctx, field.Tag)
-	if malformed != nil {
-		return malformed
+	jsonTag, malformed := fieldJSONTag(field.Tag)
+	if malformed {
+		return []Violation{ctx.violation(field.Tag.Pos(), leakRule,
+			fmt.Sprintf("struct tag %s in internal/%s is malformed, so its json name cannot be verified", field.Tag.Value, ctx.layer),
+			leakTagFix)}
 	}
 	if jsonTag == "-" {
 		return nil
@@ -204,11 +201,7 @@ func checkMapLiteralKeys(ctx fileContext, literal *ast.CompositeLit) []Violation
 		if !ok || keyLit.Kind != token.STRING {
 			continue
 		}
-		keyVal, bad := goStringLiteral(ctx, keyLit)
-		if bad != nil {
-			violations = append(violations, bad...)
-			continue
-		}
+		keyVal := unquote(keyLit)
 		if isAPIKeyName(keyVal) {
 			violations = append(violations, ctx.violation(keyLit.Pos(), leakRule,
 				fmt.Sprintf("map literal key %q in internal/%s risks leaking api_key in API responses", keyVal, ctx.layer),
@@ -222,8 +215,9 @@ func checkNoAPIKeyJSONLeak(ctx fileContext) []Violation {
 	if ctx.layer != "server" && ctx.layer != "runtime" {
 		return nil
 	}
-	store := importScopeFor(ctx.file, ctx.modulePath+"/internal/store")
-	local := secretBearingLocalTypes(ctx.packageFiles, ctx.modulePath+"/internal/store")
+	storePath := ctx.modulePath + "/internal/store"
+	store := importScopeFor(ctx.imports, storePath)
+	local := secretBearingLocalTypes(ctx.packageContexts, storePath)
 
 	var violations []Violation
 	ast.Inspect(ctx.file, func(n ast.Node) bool {

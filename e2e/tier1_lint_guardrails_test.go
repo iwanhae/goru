@@ -100,236 +100,61 @@ func TestTier1_GoLint_MakeLintCoversEveryPackageAndRootGoFile(t *testing.T) {
 	})
 }
 
-func TestTier1_GoLint_LayerImportsRejectsDAGViolation(t *testing.T) {
+func TestTier1_GoLint_GorulintCLICleanViolationAndUsageExitCodes(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name  string
-		files map[string]string
-	}{
-		{
-			name: "server_imports_store",
-			files: map[string]string{
-				"internal/store/s.go":  "package store\n\nconst X = 1\n",
-				"internal/server/s.go": "package server\n\nimport \"goru/internal/store\"\n\nvar _ = store.X\n",
-			},
-		},
-		{
-			name: "server_test_imports_store",
-			files: map[string]string{
-				"internal/store/s.go":       "package store\n\nconst X = 1\n",
-				"internal/server/s_test.go": "package server\n\nimport \"goru/internal/store\"\n\nvar _ = store.X\n",
-			},
-		},
-		{
-			name: "agent_imports_store",
-			files: map[string]string{
-				"internal/store/s.go": "package store\n\nconst X = 1\n",
-				"internal/agent/a.go": "package agent\n\nimport \"goru/internal/store\"\n\nvar _ = store.X\n",
-			},
-		},
-		{
-			name: "llm_imports_tool",
-			files: map[string]string{
-				"internal/tool/t.go": "package tool\n\nconst X = 1\n",
-				"internal/llm/l.go":  "package llm\n\nimport \"goru/internal/tool\"\n\nvar _ = tool.X\n",
-			},
-		},
+	bin := ensureGorulintBinary(t)
+	clean := t.TempDir()
+	writeFixtureFiles(t, clean, map[string]string{
+		"go.mod":          "module goru\n\ngo 1.26\n",
+		"ARCHITECTURE.md": defaultArchitectureDoc,
+		"main.go":         "package main\n\nfunc main() {}\n",
+	})
+	if res := runCmd(t, clean, nil, "", 30*time.Second, bin, "./..."); res.ExitCode != 0 || res.Combined != "" {
+		t.Fatalf("a clean fixture must exit 0 silently, got exit %d:\n%s", res.ExitCode, res.Combined)
 	}
 
-	for _, tc := range cases {
-		res := runGorulintFixture(t, tc.files)
-		assertGorulintRejects(t, tc.name, res, "arch/layer-imports")
+	dirty := t.TempDir()
+	writeFixtureFiles(t, dirty, map[string]string{
+		"go.mod":          "module goru\n\ngo 1.26\n",
+		"ARCHITECTURE.md": defaultArchitectureDoc,
+		"main.go":         "package main\n\n// prose\nfunc init() {}\n\nfunc main() {}\n",
+	})
+	res := runCmd(t, dirty, nil, "", 30*time.Second, bin, "./...", "go.mod")
+	if res.ExitCode != 1 || res.Stderr != "" {
+		t.Fatalf("violations must exit 1 on stdout only, got exit %d:\n%s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "main.go:3:1: [style/no-comments] comments are forbidden in Go source files (only //go:build, //go:debug, //go:embed, //go:generate directives are allowed). Remove this comment and express intent via clear naming and structure") || !strings.HasPrefix(lines[1], "main.go:4:1: [arch/no-init-func] package-level func init() is forbidden. Perform explicit initialization") {
+		t.Fatalf("unexpected diagnostics:\n%s", res.Stdout)
+	}
+	usage := runCmd(t, dirty, nil, "", 30*time.Second, bin, "-unknown-flag")
+	if usage.ExitCode != 2 || usage.Stdout != "" || !strings.Contains(usage.Stderr, "flag provided but not defined") {
+		t.Fatalf("an unknown flag must exit 2 with the usage on stderr, got exit %d:\n%s%s", usage.ExitCode, usage.Stdout, usage.Stderr)
 	}
 }
 
-func TestTier1_GoLint_NoCommentsRejectsCommentsAndSuppressions(t *testing.T) {
+func TestTier1_GoLint_GorulintCLIFailsClosedOnUnparsableFileAndMissingDoc(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name string
-		src  string
-	}{
-		{name: "line_comment", src: "package agent\n\n// line note\nconst X = 1\n"},
-		{name: "block_comment", src: "package agent\n\n/* block note */\nconst X = 1\n"},
-		{name: "nolint_directive", src: "package agent\n\n//nolint:errcheck\nconst X = 1\n"},
-		{name: "gorulint_ignore", src: "package agent\n\n//gorulint:ignore\nconst X = 1\n"},
+	bin := ensureGorulintBinary(t)
+	brokenDir := t.TempDir()
+	writeFixtureFiles(t, brokenDir, map[string]string{
+		"go.mod":          "module goru\n\ngo 1.26\n",
+		"ARCHITECTURE.md": defaultArchitectureDoc,
+		"broken.go":       "package broken\n\nfunc (\n",
+	})
+	broken := runCmd(t, brokenDir, nil, "", 30*time.Second, bin, "broken.go")
+	if broken.ExitCode != 2 || broken.Stdout != "" || !strings.Contains(broken.Stderr, "gorulint: parse broken.go:") {
+		t.Fatalf("a single unparsable file target must exit 2 with the parse error instead of being skipped, got exit %d:\n%s%s", broken.ExitCode, broken.Stdout, broken.Stderr)
 	}
 
-	for _, tc := range cases {
-		res := runGorulintFixture(t, map[string]string{"internal/agent/a.go": tc.src})
-		assertGorulintRejects(t, tc.name, res, "style/no-comments")
-	}
-}
-
-func TestTier1_GoLint_NoAPIKeyJSONLeakRejectsServerAndRuntime(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name  string
-		files map[string]string
-	}{
-		{
-			name: "server_struct_tag",
-			files: map[string]string{
-				"internal/server/dto.go": "package server\n\ntype Resp struct {\n\tKey string `json:\"api_key\"`\n}\n",
-			},
-		},
-		{
-			name: "runtime_map_literal",
-			files: map[string]string{
-				"internal/runtime/dto.go": "package runtime\n\nvar M = map[string]any{\"api_key\": \"x\"}\n",
-			},
-		},
-		{
-			name: "server_untagged_field",
-			files: map[string]string{
-				"internal/server/dto.go": "package server\n\ntype Resp struct {\n\tAPIKey string\n}\n",
-			},
-		},
-		{
-			name: "server_renamed_tag",
-			files: map[string]string{
-				"internal/server/dto.go": "package server\n\ntype Resp struct {\n\tKey string `json:\"api-key\"`\n}\n",
-			},
-		},
-		{
-			name: "runtime_embedded_store_config",
-			files: map[string]string{
-				"internal/runtime/dto.go": "package runtime\n\nimport \"goru/internal/store\"\n\ntype Snapshot struct {\n\tstore.ProviderConfig\n}\n",
-			},
-		},
-		{
-			name: "runtime_aliased_store_config",
-			files: map[string]string{
-				"internal/runtime/dto.go": "package runtime\n\nimport st \"goru/internal/store\"\n\ntype Snapshot struct {\n\tCfg *st.Config\n}\n",
-			},
-		},
-		{
-			name: "runtime_dot_imported_store_config",
-			files: map[string]string{
-				"internal/runtime/dto.go": "package runtime\n\nimport . \"goru/internal/store\"\n\ntype Snapshot struct {\n\tProviderConfig\n}\n",
-			},
-		},
-		{
-			name: "runtime_dot_imported_pointer_store_config",
-			files: map[string]string{
-				"internal/runtime/dto.go": "package runtime\n\nimport . \"goru/internal/store\"\n\ntype Snapshot struct {\n\tCfg *Config\n}\n",
-			},
-		},
-		{
-			name: "runtime_alias_of_secret_type_declared_in_another_file",
-			files: map[string]string{
-				"internal/runtime/a.go": "package runtime\n\nimport \"goru/internal/store\"\n\ntype providerView struct{ Conf store.ProviderConfig }\n",
-				"internal/runtime/b.go": "package runtime\n\ntype wrapper struct{ P providerView }\n",
-			},
-		},
-		{
-			name: "runtime_generic_type_instantiated_with_secret_type",
-			files: map[string]string{
-				"internal/runtime/b.go": "package runtime\n\nimport \"goru/internal/store\"\n\ntype box[T any] struct{ Inner T }\n\ntype holder struct{ B box[store.ProviderConfig] }\n",
-			},
-		},
-		{
-			name: "server_provider_prefixed_api_key_name_and_tag",
-			files: map[string]string{
-				"internal/server/dto.go": "package server\n\ntype Resp struct {\n\tProviderAPIKey string `json:\"provider_api_key\"`\n}\n",
-			},
-		},
-		{
-			name: "server_unterminated_json_tag",
-			files: map[string]string{
-				"internal/server/dto.go": "package server\n\ntype Resp struct {\n\tKey string `json:\"api_key`\n}\n",
-			},
-		},
-	}
-
-	for _, tc := range cases {
-		res := runGorulintFixture(t, tc.files)
-		assertGorulintRejects(t, tc.name, res, "security/no-apikey-json-leak")
-	}
-}
-
-func TestTier1_GoLint_CoreRulesRejectHttpInitFatalAndExternalDeps(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name  string
-		rule  string
-		files map[string]string
-	}{
-		{
-			name: "http_in_core",
-			rule: "arch/no-http-in-core",
-			files: map[string]string{
-				"internal/agent/a.go": "package agent\n\nimport \"net/http\"\n\nvar _ = http.MethodGet\n",
-			},
-		},
-		{
-			name: "init_func",
-			rule: "arch/no-init-func",
-			files: map[string]string{
-				"internal/agent/a.go": "package agent\n\nfunc init() {}\n",
-			},
-		},
-		{
-			name: "fatal_outside_main",
-			rule: "arch/no-fatal-outside-main",
-			files: map[string]string{
-				"internal/runtime/r.go": "package runtime\n\nimport \"os\"\n\nfunc Stop() { os.Exit(1) }\n",
-			},
-		},
-		{
-			name: "fatal_on_logger_instance_outside_main",
-			rule: "arch/no-fatal-outside-main",
-			files: map[string]string{
-				"internal/runtime/r.go": "package runtime\n\nimport (\n\t\"log\"\n\t\"os\"\n)\n\nfunc Stop() { log.New(os.Stderr, \"\", 0).Fatalf(\"stopping: %v\", os.ErrNotExist) }\n",
-			},
-		},
-		{
-			name: "llm_imports_httputil_subpackage",
-			rule: "arch/no-http-in-core",
-			files: map[string]string{
-				"internal/llm/proxy.go": "package llm\n\nimport \"net/http/httputil\"\n\nvar _ *httputil.ReverseProxy\n",
-			},
-		},
-		{
-			name: "external_deps",
-			rule: "arch/zero-external-deps",
-			files: map[string]string{
-				"go.mod":              "module goru\n\ngo 1.26\n\nrequire example.com/dep v1.0.0\n",
-				"internal/agent/a.go": "package agent\n\nconst X = 1\n",
-			},
-		},
-		{
-			name: "unregistered_layer",
-			rule: "arch/layer-imports",
-			files: map[string]string{
-				"internal/config/loader.go": "package config\n\nimport _ \"goru/internal/server\"\n",
-			},
-		},
-		{
-			name: "llm_http_server",
-			rule: "arch/no-http-in-core",
-			files: map[string]string{
-				"internal/llm/s.go": "package llm\n\nimport \"net/http\"\n\nvar _ = &http.Server{}\n",
-			},
-		},
-		{
-			name: "core_httputil",
-			rule: "arch/no-http-in-core",
-			files: map[string]string{
-				"internal/tool/misc.go": "package tool\n\nimport _ \"net/http/httputil\"\n",
-			},
-		},
-		{
-			name: "prose_go_directive",
-			rule: "style/no-comments",
-			files: map[string]string{
-				"internal/agent/a.go": "package agent\n\n//go:note this is prose\nconst X = 1\n",
-			},
-		},
-	}
-
-	for _, tc := range cases {
-		res := runGorulintFixture(t, tc.files)
-		assertGorulintRejects(t, tc.name, res, tc.rule)
+	missingDocDir := t.TempDir()
+	writeFixtureFiles(t, missingDocDir, map[string]string{
+		"go.mod":              "module goru\n\ngo 1.26\n",
+		"internal/agent/a.go": "package agent\n\nconst X = 1\n",
+	})
+	missing := runCmd(t, missingDocDir, nil, "", 30*time.Second, bin, "./...", "go.mod", "internal")
+	if missing.ExitCode != 1 || missing.Stderr != "" || strings.Count(missing.Stdout, "[docs/architecture-max-lines]") != 1 || !strings.Contains(missing.Stdout, "ARCHITECTURE.md:1:1: [docs/architecture-max-lines] ARCHITECTURE.md is missing. Add it next to go.mod and describe the layers, data flow, and conventions in under 100 lines") {
+		t.Fatalf("a missing ARCHITECTURE.md must fail closed exactly once per module, got exit %d:\n%s%s", missing.ExitCode, missing.Stdout, missing.Stderr)
 	}
 }
 
