@@ -1808,7 +1808,7 @@ func TestArchitectureDoc(t *testing.T) {
 				if want := fmt.Sprintf("ARCHITECTURE.md has %d lines (maximum 99)", tc.wantLines); vs[0].Message != want {
 					t.Errorf("unexpected message: %q, want %q", vs[0].Message, want)
 				}
-				if vs[0].Fix != "Do not delete information: compress the description by stating microscopic detail at a higher level of abstraction (per-file and per-function detail becomes layer responsibilities; usage goes to README.md; fix instructions live in lint messages)" {
+				if vs[0].Fix != "Describe only the layers, package dependencies, and data flow in under 100 lines" {
 					t.Errorf("unexpected fix: %q", vs[0].Fix)
 				}
 			})

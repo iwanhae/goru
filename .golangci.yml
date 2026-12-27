@@ -38,7 +38,7 @@ linters:
     paths:
       - ^web/node_modules/
     rules:
-      # writePlainText echoes request-derived ids into text/plain responses; gosec's XSS taint rule cannot see the content type (see ARCHITECTURE.md "Security posture").
+      # writePlainText echoes request-derived ids into text/plain responses; gosec's XSS taint rule cannot see the content type.
       - path: internal/server/server\.go
         text: G705
 

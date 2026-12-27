@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidelines and principles for working in this repository. For project overview, configuration, layout, and usage, treat `README.md` as the single source of truth (SSoT); for the layers, data flow, and conventions a lint cannot check, see `ARCHITECTURE.md`, and for every enforceable rule, the lint messages (`make lint`).
+Guidelines and principles for working in this repository. For an overview and quick start see `README.md`; for layers, package dependencies, and data flow see `ARCHITECTURE.md`. Behavior contracts live in code and tests, and every enforceable rule is in the lint messages (`make lint`).
 
 ## Core Principles
 
@@ -24,6 +24,10 @@ Guidelines and principles for working in this repository. For project overview, 
 ## Technical Constraints & Conventions
 
 - The Go backend uses only the standard library (zero external Go dependencies in `go.mod`).
+
+## Documentation
+
+Code and tests are the documentation. Keep behavior contracts in code, tests, and lint messages rather than prose. `README.md` is a short entry point covering the overview, quick start, repository layout, and links; it must not gain a configuration reference, API tables, or detailed behavior specs. `ARCHITECTURE.md` is limited to package dependencies and data flow and stays under the existing line cap. Do not add reference docs under `docs/`; when behavior changes, update the code, test, or lint message that defines it instead of prose.
 
 ## Commands
 

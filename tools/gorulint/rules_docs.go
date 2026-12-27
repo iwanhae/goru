@@ -43,6 +43,6 @@ func checkArchitectureDoc(cwd, modRoot string) ([]Violation, error) {
 		1,
 		architectureDocRule,
 		fmt.Sprintf("ARCHITECTURE.md has %d lines (maximum %d)", lines, maxArchitectureDocLines),
-		"Do not delete information: compress the description by stating microscopic detail at a higher level of abstraction (per-file and per-function detail becomes layer responsibilities; usage goes to README.md; fix instructions live in lint messages)",
+		"Describe only the layers, package dependencies, and data flow in under 100 lines",
 	)}, nil
 }
