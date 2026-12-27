@@ -38,7 +38,6 @@ type fakeService struct {
 	mu             sync.Mutex
 	calls          []recordedCall
 	config         runtime.ConfigSnapshot
-	configErr      error
 	updateModel    runtime.ModelContextUpdate
 	updateModelErr error
 	list           []runtime.SessionSummary
@@ -78,9 +77,9 @@ func (f *fakeService) callCount() int {
 	return len(f.calls)
 }
 
-func (f *fakeService) Config(_ context.Context, forceRefresh bool) (runtime.ConfigSnapshot, error) {
+func (f *fakeService) Config(_ context.Context, forceRefresh bool) runtime.ConfigSnapshot {
 	f.record(recordedCall{path: "config", forceRefresh: forceRefresh})
-	return f.config, f.configErr
+	return f.config
 }
 
 func (f *fakeService) UpdateModelContextWindow(modelKey string, contextWindow int) (runtime.ModelContextUpdate, error) {
@@ -312,7 +311,6 @@ func TestConfigRoutesDelegateToService(t *testing.T) {
 	svc := &fakeService{
 		config: runtime.ConfigSnapshot{
 			DefaultModel: "fast",
-			BaseURL:      "http://p/v1",
 			Workdir:      "/work",
 			HomeDir:      "/home",
 			Tools:        []string{"read"},
@@ -497,7 +495,6 @@ func TestErrorStatusMapping(t *testing.T) {
 		path   string
 		inject func(svc *fakeService, err error)
 	}{
-		{method: http.MethodGet, path: "/api/config", inject: func(svc *fakeService, err error) { svc.configErr = err }},
 		{method: http.MethodGet, path: "/api/sessions/abc", inject: func(svc *fakeService, err error) { svc.getErr = err }},
 		{method: http.MethodPost, path: "/api/sessions", inject: func(svc *fakeService, err error) { svc.createErr = err }},
 		{method: http.MethodPost, path: "/api/sessions/abc/compact", inject: func(svc *fakeService, err error) { svc.compactErr = err }},
@@ -696,7 +693,7 @@ func TestErrorResponsesCarryNoSecurityHeaders(t *testing.T) {
 		{name: "session running", setup: func(svc *fakeService) { svc.chatErr = running }, method: http.MethodPost, path: "/api/sessions/abc/chat", body: `{"message":"hello"}`, status: http.StatusConflict, message: running.Error() + "\n"},
 		{name: "oversized body", method: http.MethodPost, path: "/api/sessions", body: `{"model":"` + strings.Repeat("x", maxBodyBytes) + `"}`, status: http.StatusRequestEntityTooLarge, message: "request body exceeds 1 MiB\n"},
 		{name: "cancelled chat", setup: func(svc *fakeService) { svc.chatErr = cancelled }, method: http.MethodPost, path: "/api/sessions/abc/chat", body: `{"message":"hello"}`, status: statusCancelled, message: cancelled.Error() + "\n"},
-		{name: "internal error", setup: func(svc *fakeService) { svc.configErr = errors.New("boom") }, method: http.MethodGet, path: "/api/config", status: http.StatusInternalServerError, message: "boom\n"},
+		{name: "internal error", setup: func(svc *fakeService) { svc.getErr = errors.New("boom") }, method: http.MethodGet, path: "/api/sessions/abc", status: http.StatusInternalServerError, message: "boom\n"},
 	}
 	for _, tc := range probes {
 		t.Run(tc.name, func(t *testing.T) {

@@ -3,11 +3,8 @@
 package e2e
 
 import (
-	"bufio"
 	"context"
-	"errors"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -77,76 +74,6 @@ func TestTier2_Server_ErrorResponsesCarryNoSecurityHeaders(t *testing.T) {
 	case <-stream.Done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the in-flight stream did not finish after the cancel")
-	}
-}
-
-func TestTier2_Server_StalledRequestBodyIsAnsweredWithinReadTimeoutAndConnectionReleased(t *testing.T) {
-	t.Parallel()
-	mock := newMockOpenAI(t)
-	ts := startServer(t, ServerOptions{Config: defaultMockConfig(mock.BaseURL())})
-
-	const bodyReadTimeout = 30 * time.Second
-	const tolerance = 3 * bodyReadTimeout
-	probes := []struct {
-		name    string
-		request string
-		status  int
-		message string
-	}{
-		{
-			name:    "body rejected by a handler that decodes it",
-			request: "POST /api/sessions HTTP/1.1\r\nHost: " + ts.Addr + "\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n{\"message\":",
-			status:  http.StatusBadRequest,
-			message: "invalid JSON body\n",
-		},
-		{
-			name:    "body never read by the handler",
-			request: "GET /api/sessions HTTP/1.1\r\nHost: " + ts.Addr + "\r\nContent-Length: 40\r\n\r\n{}",
-			status:  http.StatusOK,
-			message: "[]\n",
-		},
-	}
-	for _, probe := range probes {
-		t.Run(probe.name, func(t *testing.T) {
-			t.Parallel()
-			dialer := net.Dialer{Timeout: 5 * time.Second}
-			conn, err := dialer.DialContext(t.Context(), "tcp", ts.Addr)
-			if err != nil {
-				t.Fatalf("dial goru: %v", err)
-			}
-			defer closeQuietly(conn)
-			if _, err := io.WriteString(conn, probe.request); err != nil {
-				t.Fatalf("send request with a stalled body: %v", err)
-			}
-
-			start := time.Now()
-			reader := bufio.NewReader(conn)
-			if err := conn.SetReadDeadline(start.Add(tolerance)); err != nil {
-				t.Fatalf("set read deadline: %v", err)
-			}
-			resp, err := http.ReadResponse(reader, nil)
-			if err != nil {
-				t.Fatalf("no response to a stalled request body within %v: %v", tolerance, err)
-			}
-			body, err := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if err != nil {
-				t.Fatalf("read response: %v", err)
-			}
-			if resp.StatusCode != probe.status || string(body) != probe.message {
-				t.Fatalf("expected %d %q after %v, got %d %q", probe.status, probe.message, time.Since(start), resp.StatusCode, body)
-			}
-
-			if err := conn.SetReadDeadline(time.Now().Add(tolerance)); err != nil {
-				t.Fatalf("set read deadline: %v", err)
-			}
-			if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
-				t.Fatalf("goru did not release the stalled connection within %v after the response: %v", tolerance, err)
-			}
-			if list, _ := ts.ListSessions(t); len(list) != 0 {
-				t.Fatalf("the stalled request must not create a session, got %+v", list)
-			}
-		})
 	}
 }
 

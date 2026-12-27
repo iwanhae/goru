@@ -106,11 +106,7 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	rec := jsonlRecord{
-		Type: recordTypeMeta,
-		Meta: &meta,
-		TS:   time.Now().UTC(),
-	}
+	rec := metaRecord(meta.ID, meta, time.Now().UTC())
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("marshal session meta: %w", err)
@@ -206,18 +202,15 @@ func repairTornTail(f *os.File) error {
 	return fmt.Errorf("session file %s holds one unterminated record of %d bytes; refusing to append after it", f.Name(), size)
 }
 
-func metaRecord(id string, meta SessionMeta, now time.Time) (jsonlRecord, error) {
+func metaRecord(id string, meta SessionMeta, now time.Time) jsonlRecord {
 	if meta.ID == "" {
 		meta.ID = id
-	}
-	if meta.ID != id {
-		return jsonlRecord{}, fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
 	}
 	return jsonlRecord{
 		Type: recordTypeMeta,
 		Meta: &meta,
 		TS:   now,
-	}, nil
+	}
 }
 
 func messagesRecord(entries []MessageEntry, now time.Time) jsonlRecord {
@@ -236,11 +229,7 @@ func messagesRecord(entries []MessageEntry, now time.Time) jsonlRecord {
 }
 
 func (s *Store) UpdateSessionMeta(id string, meta SessionMeta) error {
-	rec, err := metaRecord(id, meta, time.Now().UTC())
-	if err != nil {
-		return err
-	}
-	return s.appendRecords(id, rec)
+	return s.appendRecords(id, metaRecord(id, meta, time.Now().UTC()))
 }
 
 func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
@@ -254,11 +243,7 @@ func (s *Store) AppendTurn(id string, meta *SessionMeta, entry MessageEntry) err
 	now := time.Now().UTC()
 	records := make([]jsonlRecord, 0, 2)
 	if meta != nil {
-		rec, err := metaRecord(id, *meta, now)
-		if err != nil {
-			return err
-		}
-		records = append(records, rec)
+		records = append(records, metaRecord(id, *meta, now))
 	}
 	records = append(records, messagesRecord([]MessageEntry{entry}, now))
 	return s.appendRecords(id, records...)
@@ -285,10 +270,10 @@ func (s *Store) LoadSession(id string) (*StoredSession, error) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	return loadSessionFile(id, p, true)
+	return loadSessionFile(id, p)
 }
 
-func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, error) {
+func loadSessionFile(id, path string) (*StoredSession, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -297,17 +282,13 @@ func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, err
 
 	reader := bufio.NewReader(f)
 	ss := &StoredSession{
-		Meta: SessionMeta{ID: id},
-	}
-	if includeMessages {
-		ss.Messages = []MessageEntry{}
-		ss.Compactions = []CompactionEntry{}
+		Meta:        SessionMeta{ID: id},
+		Messages:    []MessageEntry{},
+		Compactions: []CompactionEntry{},
 	}
 
-	msgCount := 0
 	var lastMsgTS time.Time
 	addMessage := func(entry *MessageEntry, fallbackTS time.Time) {
-		msgCount++
 		ts := entry.Timestamp
 		if ts.IsZero() {
 			ts = fallbackTS
@@ -315,9 +296,7 @@ func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, err
 		if ts.After(lastMsgTS) {
 			lastMsgTS = ts
 		}
-		if includeMessages {
-			ss.Messages = append(ss.Messages, *entry)
-		}
+		ss.Messages = append(ss.Messages, *entry)
 	}
 
 	lineNo := 0
@@ -327,7 +306,7 @@ func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, err
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				if len(bytes.TrimSpace(line)) > 0 {
-					log.Printf("warning: dropping the unterminated last record of session %s on line %d; loaded %d messages before it", id, lineNo, msgCount)
+					log.Printf("warning: dropping the unterminated last record of session %s on line %d; loaded %d messages before it", id, lineNo, len(ss.Messages))
 				}
 				break
 			}
@@ -339,7 +318,7 @@ func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, err
 		}
 		var rec jsonlRecord
 		if err := json.Unmarshal(trimmed, &rec); err != nil {
-			log.Printf("warning: stopping session %s at corrupt record on line %d; loaded %d messages before it: %v", id, lineNo, msgCount, err)
+			log.Printf("warning: stopping session %s at corrupt record on line %d; loaded %d messages before it: %v", id, lineNo, len(ss.Messages), err)
 			break
 		}
 		switch rec.Type {
@@ -367,9 +346,7 @@ func loadSessionFile(id, path string, includeMessages bool) (*StoredSession, err
 				if ts.After(lastMsgTS) {
 					lastMsgTS = ts
 				}
-				if includeMessages {
-					ss.Compactions = append(ss.Compactions, *rec.Compaction)
-				}
+				ss.Compactions = append(ss.Compactions, *rec.Compaction)
 			}
 		}
 	}
@@ -408,7 +385,7 @@ func (s *Store) ListSessions() ([]SessionMeta, error) {
 		p := filepath.Join(s.SessionsDir(), name)
 		mu := s.sessionLock(id)
 		mu.Lock()
-		ss, loadErr := loadSessionFile(id, p, false)
+		ss, loadErr := loadSessionFile(id, p)
 		mu.Unlock()
 		if loadErr != nil {
 			log.Printf("warning: skipping unreadable session %s: %v", id, loadErr)

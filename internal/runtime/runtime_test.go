@@ -315,11 +315,7 @@ func (h *harness) chat(t *testing.T, id, message string) []Event {
 
 func (h *harness) mustConfig(t *testing.T, forceRefresh bool) ConfigSnapshot {
 	t.Helper()
-	snapshot, err := h.rt.Config(context.Background(), forceRefresh)
-	if err != nil {
-		t.Fatalf("config: %v", err)
-	}
-	return snapshot
+	return h.rt.Config(context.Background(), forceRefresh)
 }
 
 func eventTypes(events []Event) []string {

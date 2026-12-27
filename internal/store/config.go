@@ -449,13 +449,6 @@ func (m *ConfigManager) CurrentWithGeneration() (Config, uint64) {
 
 func (m *ConfigManager) UpdateModelContextWindow(modelKey string, contextWindow int) (Config, error) {
 	key := strings.TrimSpace(modelKey)
-	if key == "" {
-		return Config{}, fmt.Errorf("model is required")
-	}
-	if contextWindow < 0 {
-		return Config{}, fmt.Errorf("context_window must be >= 0")
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

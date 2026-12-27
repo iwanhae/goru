@@ -2,6 +2,7 @@ package tool
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -58,7 +59,7 @@ func TestOpenTempFileCreatesTheFileOnceWithTheUmaskAppliedMode(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			path, handle, err := createTempIn(dir, "notes.txt", tc.perm, tc.exactMode)
+			path, handle, err := openTempFile(dir, "notes.txt", tc.perm, tc.exactMode, rand.Text)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -70,28 +70,18 @@ func New(cfg Config) (*Runtime, error) {
 	return rt, nil
 }
 
-func (r *Runtime) Config(ctx context.Context, forceRefresh bool) (ConfigSnapshot, error) {
+func (r *Runtime) Config(ctx context.Context, forceRefresh bool) ConfigSnapshot {
 	cfg, gen := r.config.CurrentWithGeneration()
 	models, discoveryErrors := r.catalog.listOptions(ctx, cfg, gen, forceRefresh)
-	defaultModel := defaultModelKey(cfg, models)
-	baseURL := ""
-	if defaultModel != "" {
-		rm, err := r.catalog.resolve(ctx, cfg, gen, defaultModel)
-		if err != nil {
-			return ConfigSnapshot{}, fmt.Errorf("default model: %w", err)
-		}
-		baseURL = rm.BaseURL
-	}
 	return ConfigSnapshot{
-		DefaultModel:    defaultModel,
-		BaseURL:         baseURL,
+		DefaultModel:    defaultModelKey(cfg, models),
 		Workdir:         r.workdir,
 		HomeDir:         r.homeDir,
 		Tools:           r.registry.Names(),
 		MaxSteps:        cfg.Agent.MaxSteps,
 		Models:          models,
 		DiscoveryErrors: discoveryErrors,
-	}, nil
+	}
 }
 
 func (r *Runtime) UpdateModelContextWindow(modelKey string, contextWindow int) (ModelContextUpdate, error) {

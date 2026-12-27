@@ -126,19 +126,8 @@ func ValidateRunRequest(req RunRequest) error {
 	if req.UsageBaseline != nil && (req.UsageBaseline.Index < 0 || req.UsageBaseline.Index >= len(req.History)) {
 		return fmt.Errorf("agent: usage_baseline index must point into history")
 	}
-	if req.Compaction != nil {
-		if req.Compaction.Provider == nil {
-			return fmt.Errorf("agent: compaction provider is required")
-		}
-		if strings.TrimSpace(req.Compaction.Model) == "" {
-			return fmt.Errorf("agent: compaction model is required")
-		}
-		if req.Compaction.KeepRecentTokens <= 0 {
-			return fmt.Errorf("agent: compaction keep_recent_tokens must be positive")
-		}
-		if req.Compaction.Enabled && req.Compaction.ReserveTokens <= 0 {
-			return fmt.Errorf("agent: compaction reserve_tokens must be positive when enabled")
-		}
+	if req.Compaction != nil && req.Compaction.Enabled && req.Compaction.ReserveTokens <= 0 {
+		return fmt.Errorf("agent: compaction reserve_tokens must be positive when enabled")
 	}
 	return nil
 }

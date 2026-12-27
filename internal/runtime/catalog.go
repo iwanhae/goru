@@ -73,7 +73,6 @@ type resolvedModel struct {
 	Key      string
 	Provider llm.Provider
 	ModelID  string
-	BaseURL  string
 }
 
 type discoveredCacheEntry struct {
@@ -223,7 +222,6 @@ func (c *modelCatalog) resolve(ctx context.Context, cfg store.Config, gen uint64
 		Key:      key,
 		Provider: providers[ref.Provider],
 		ModelID:  ref.Model,
-		BaseURL:  cfg.Providers[ref.Provider].BaseURL,
 	}, nil
 }
 

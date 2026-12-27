@@ -28,7 +28,7 @@ const (
 )
 
 type Service interface {
-	Config(ctx context.Context, forceRefresh bool) (runtime.ConfigSnapshot, error)
+	Config(ctx context.Context, forceRefresh bool) runtime.ConfigSnapshot
 	UpdateModelContextWindow(modelKey string, contextWindow int) (runtime.ModelContextUpdate, error)
 	ListSessions() []runtime.SessionSummary
 	CreateSession(ctx context.Context, model string) (runtime.SessionDetail, error)
@@ -132,12 +132,7 @@ func (s *Server) serveIndexHTML(w http.ResponseWriter) {
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	refresh := r.URL.Query().Get("refresh")
 	forceRefresh := refresh == "1" || strings.EqualFold(refresh, "true")
-	snapshot, err := s.svc.Config(r.Context(), forceRefresh)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, snapshot)
+	writeJSON(w, http.StatusOK, s.svc.Config(r.Context(), forceRefresh))
 }
 
 type updateModelConfigRequest struct {

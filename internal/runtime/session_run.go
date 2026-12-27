@@ -53,9 +53,6 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 		return r.appendCompaction(sess, res)
 	}
 
-	if !r.registered(id, sess) {
-		return sessionNotFound(id)
-	}
 	sess.mu.Lock()
 	err = r.openTurnLocked(sess, message, &req)
 	sess.mu.Unlock()
@@ -217,20 +214,13 @@ func (r *Runtime) appendStepMessages(sess *session, records []agent.MessageRecor
 		return nil
 	}
 	entries := make([]store.MessageEntry, len(records))
-	lastTS := time.Now().UTC()
 	for i, rec := range records {
-		ts := rec.Timestamp
-		if ts.IsZero() {
-			ts = lastTS
-		} else {
-			lastTS = ts
-		}
 		entries[i] = store.MessageEntry{
 			Message:    rec.Message,
 			IsError:    rec.IsError,
 			DurationMs: rec.DurationMs,
 			Usage:      rec.Usage,
-			Timestamp:  ts,
+			Timestamp:  rec.Timestamp,
 		}
 	}
 	sess.mu.Lock()
@@ -239,7 +229,7 @@ func (r *Runtime) appendStepMessages(sess *session, records []agent.MessageRecor
 		return err
 	}
 	sess.entries = append(sess.entries, entries...)
-	sess.meta.UpdatedAt = lastTS
+	sess.meta.UpdatedAt = entries[len(entries)-1].Timestamp
 	return nil
 }
 

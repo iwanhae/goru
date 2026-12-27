@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 )
 
-const tempNameAttempts = 32
+const (
+	tempNameAttempts = 32
+	newFilePerm      = 0o644
+)
 
-func writeFileAtomic(path string, data []byte, perm os.FileMode) (string, error) {
+func writeFileAtomic(path string, data []byte) (string, error) {
 	target := path
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		target = resolved
@@ -22,6 +25,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) (string, error)
 	}
 
 	info, err := os.Stat(target)
+	perm := os.FileMode(newFilePerm)
 	switch {
 	case err == nil:
 		if !info.Mode().IsRegular() {
@@ -41,7 +45,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) (string, error)
 		_ = probe.Close()
 	}
 
-	tmpPath, tmp, err := createTempIn(filepath.Dir(target), filepath.Base(target), perm, info != nil)
+	tmpPath, tmp, err := openTempFile(filepath.Dir(target), filepath.Base(target), perm, info != nil, rand.Text)
 	if err != nil {
 		return "", err
 	}
@@ -66,10 +70,6 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) (string, error)
 		return "", err
 	}
 	return target, nil
-}
-
-func createTempIn(dir, base string, perm os.FileMode, exactMode bool) (string, *os.File, error) {
-	return openTempFile(dir, base, perm, exactMode, rand.Text)
 }
 
 func openTempFile(dir, base string, perm os.FileMode, exactMode bool, suffix func() string) (string, *os.File, error) {

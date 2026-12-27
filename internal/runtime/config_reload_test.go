@@ -58,7 +58,7 @@ func TestConfigSnapshotListsModelsAndCachesDiscoveryPerTTL(t *testing.T) {
 	h.rt.catalog.now = func() time.Time { return now }
 
 	snapshot := h.mustConfig(t, false)
-	if snapshot.DefaultModel != "fast" || snapshot.BaseURL != "http://one/v1" || snapshot.MaxSteps != 5 || len(snapshot.DiscoveryErrors) != 0 {
+	if snapshot.DefaultModel != "fast" || snapshot.MaxSteps != 5 || len(snapshot.DiscoveryErrors) != 0 {
 		t.Fatalf("unexpected snapshot metadata: %+v", snapshot)
 	}
 	if snapshot.Workdir != h.workdir || snapshot.HomeDir != h.st.HomeDir() {
@@ -127,7 +127,7 @@ func TestConfigHotReloadRebuildsProvidersAndDiscoveryCache(t *testing.T) {
 	}
 
 	snapshot := h.mustConfig(t, false)
-	if snapshot.DefaultModel != "alt" || snapshot.BaseURL != "http://two/v1" {
+	if snapshot.DefaultModel != "alt" {
 		t.Fatalf("expected hot-reloaded default model, got %+v", snapshot)
 	}
 	if findOption(snapshot, "two/auto-c") == nil {

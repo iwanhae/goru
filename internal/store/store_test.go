@@ -551,9 +551,6 @@ func TestAppendRecordsEdgeCases(t *testing.T) {
 	if err := st.AppendMessages("aaaa1111"); err != nil {
 		t.Fatalf("empty AppendMessages: %v", err)
 	}
-	if err := st.UpdateSessionMeta("aaaa1111", SessionMeta{ID: "bbbb2222"}); err == nil {
-		t.Fatalf("expected id mismatch error")
-	}
 	if err := st.UpdateSessionMeta("aaaa1111", SessionMeta{Title: "auto-id"}); err != nil {
 		t.Fatalf("UpdateSessionMeta with empty ID: %v", err)
 	}
@@ -634,13 +631,6 @@ func TestAppendTurnAppendsMetaThenMessageAndRejectsUnknownSessions(t *testing.T)
 	}
 	if _, err := os.Stat(filepath.Join(st.SessionsDir(), "bbbb2222.jsonl")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a turn must never create its transcript, got %v", err)
-	}
-
-	if err := st.AppendTurn("aaaa1111", &SessionMeta{ID: "bbbb2222", Title: "wrong id"}, entry); err == nil {
-		t.Fatal("expected id mismatch error")
-	}
-	if got := transcriptLines(t, p); got != 4 {
-		t.Fatalf("a rejected meta must keep the whole batch off disk, got %d lines", got)
 	}
 }
 

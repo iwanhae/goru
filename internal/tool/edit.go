@@ -106,7 +106,7 @@ func (t *editTool) Execute(_ context.Context, raw json.RawMessage) Result {
 		replaced = 1
 	}
 
-	target, err := writeFileAtomic(resolved, []byte(updated), info.Mode().Perm())
+	target, err := writeFileAtomic(resolved, []byte(updated))
 	if err != nil {
 		return Result{Output: fmt.Sprintf("write %s: %v", resolved, err), IsError: true}
 	}

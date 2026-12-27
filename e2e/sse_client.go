@@ -87,7 +87,6 @@ type DiscoveryErrorDTO struct {
 type ConfigResponse struct {
 	Model           string              `json:"model"`
 	DefaultModel    string              `json:"default_model"`
-	BaseURL         string              `json:"base_url"`
 	Workdir         string              `json:"workdir"`
 	HomeDir         string              `json:"home_dir"`
 	Tools           []string            `json:"tools"`

@@ -96,14 +96,7 @@ func run() error {
 
 	runCtx, cancelRuns := context.WithCancel(context.Background())
 	defer cancelRuns()
-	httpServer := &http.Server{
-		Addr:              cfg.Server.Addr,
-		Handler:           handler,
-		ReadHeaderTimeout: readHeaderTimeout,
-		ReadTimeout:       readTimeout,
-		IdleTimeout:       idleTimeout,
-		BaseContext:       func(net.Listener) context.Context { return runCtx },
-	}
+	httpServer := newHTTPServer(cfg.Server.Addr, handler, runCtx)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -148,6 +141,17 @@ func run() error {
 		return err
 	}
 	return nil
+}
+
+func newHTTPServer(addr string, handler http.Handler, connCtx context.Context) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		IdleTimeout:       idleTimeout,
+		BaseContext:       func(net.Listener) context.Context { return connCtx },
+	}
 }
 
 func buildRegistry(workdir string, st *store.Store, cfgMgr *store.ConfigManager) (*tool.Registry, error) {
