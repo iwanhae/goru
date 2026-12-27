@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,9 +29,37 @@ func TestTier1_GoLint_GolangciLintAndGoVetPassOnRealRepo(t *testing.T) {
 	if verRes.ExitCode != 0 || !strings.Contains(verRes.Combined, "version 2.") {
 		t.Fatalf("expected golangci-lint v2, exit=%d output=%s", verRes.ExitCode, verRes.Combined)
 	}
-	lintRes := runCmd(t, repoRoot, nil, "", 3*time.Minute, "golangci-lint", "run", "./...")
+	lintArgs := makeLintGolangciArgs(t)
+	lintRes := runCmd(t, repoRoot, nil, "", 3*time.Minute, "golangci-lint", lintArgs...)
 	if lintRes.ExitCode != 0 {
-		t.Fatalf("golangci-lint run ./... failed (exit %d):\n%s", lintRes.ExitCode, lintRes.Combined)
+		t.Fatalf("golangci-lint %s (the make lint invocation) failed (exit %d):\n%s", strings.Join(lintArgs[1:], " "), lintRes.ExitCode, lintRes.Combined)
+	}
+}
+
+func TestTier1_GoLint_GolangciLintGosecRuleFiresUnderInternalTool(t *testing.T) {
+	t.Parallel()
+	repoRoot := findRepoRoot(t)
+	config, err := os.ReadFile(filepath.Join(repoRoot, ".golangci.yml"))
+	if err != nil {
+		t.Fatalf("read .golangci.yml: %v", err)
+	}
+	scratch := t.TempDir()
+	writeFixtureFiles(t, scratch, map[string]string{
+		"go.mod":        "module goru\n\ngo 1.26\n",
+		".golangci.yml": string(config),
+	})
+	for _, pkg := range []string{"tool", "llm"} {
+		if err := os.CopyFS(filepath.Join(scratch, "internal", pkg), os.DirFS(filepath.Join(repoRoot, "internal", pkg))); err != nil {
+			t.Fatalf("copy internal/%s into the scratch module: %v", pkg, err)
+		}
+	}
+	writeFixtureFiles(t, scratch, map[string]string{
+		"internal/tool/zz_gosec_probe.go": "package tool\n\nimport \"os\"\n\nfunc ProbeSpill(name string) {\n\t_ = os.WriteFile(os.Getenv(\"PROBE_DIR\")+\"/\"+name, nil, 0o600)\n}\n",
+	})
+
+	res := runCmd(t, scratch, nil, "", 3*time.Minute, "golangci-lint", "run", "./internal/tool/...")
+	if res.ExitCode == 0 || !strings.Contains(res.Combined, "internal/tool/zz_gosec_probe.go") || !strings.Contains(res.Combined, "G703") {
+		t.Fatalf("expected gosec G703 for the probe under internal/tool with the repository .golangci.yml (a path-based gosec exclusion for internal/tool must not come back), got exit %d:\n%s", res.ExitCode, res.Combined)
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"path"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 )
@@ -81,15 +80,10 @@ var allowedLLMHTTPSymbols = map[string]bool{
 
 var allowedLLMHTTPSymbolPrefixes = []string{"Method", "Status"}
 
-var secretBearingStoreTypes = map[string]bool{
-	"Config":         true,
-	"ProviderConfig": true,
-}
-
-var bannedLogFatal = map[string]bool{
-	"Fatal":   true,
-	"Fatalf":  true,
-	"Fatalln": true,
+var bannedProcessExits = map[string]map[string]bool{
+	"log":     {"Fatal": true, "Fatalf": true, "Fatalln": true},
+	"os":      {"Exit": true},
+	"syscall": {"Exit": true},
 }
 
 func collectImports(file *ast.File) []importBinding {
@@ -152,45 +146,70 @@ func resolveLayer(absFile, baseRoot string) string {
 	return parts[0]
 }
 
+func strayInternalFile(ctx fileContext) bool {
+	return ctx.layer == "" && strings.HasPrefix(ctx.relPath, "internal/")
+}
+
 func checkLayerImports(ctx fileContext) []Violation {
+	var violations []Violation
+	internalTreeRoot := ctx.modulePath + "/internal"
+	for _, imp := range collectImports(ctx.file) {
+		if imp.path != internalTreeRoot {
+			continue
+		}
+		pos := ctx.fset.Position(imp.spec.Path.Pos())
+		violations = append(violations, Violation{
+			File:    ctx.displayPath,
+			Line:    pos.Line,
+			Col:     pos.Column,
+			Rule:    "arch/layer-imports",
+			Message: fmt.Sprintf("%s must not import %q: the root of the internal tree is not a layer", ctx.relPath, imp.path),
+			Fix:     fmt.Sprintf("Import a registered layer package such as %s/internal/runtime instead", ctx.modulePath),
+		})
+	}
+
+	pos := ctx.fset.Position(ctx.file.Pos())
+	if strayInternalFile(ctx) {
+		return append(violations, Violation{
+			File:    ctx.displayPath,
+			Line:    pos.Line,
+			Col:     pos.Column,
+			Rule:    "arch/layer-imports",
+			Message: fmt.Sprintf("%s sits directly under internal/ instead of inside a registered layer package", ctx.relPath),
+			Fix:     "Move the file into internal/<package>/ and register <package> in allowedLayerImports of tools/gorulint/rules_arch.go together with the layers it may import",
+		})
+	}
+
 	allowed, known := allowedLayerImports[ctx.layer]
 	if !known {
 		if ctx.layer == "" {
-			return nil
+			return violations
 		}
-		pos := ctx.fset.Position(ctx.file.Pos())
-		return []Violation{{
+		return append(violations, Violation{
 			File:    ctx.displayPath,
 			Line:    pos.Line,
 			Col:     pos.Column,
 			Rule:    "arch/layer-imports",
 			Message: fmt.Sprintf("internal/%s is not a registered layer of the dependency DAG", ctx.layer),
 			Fix:     "Register the package in allowedLayerImports of tools/gorulint/rules_arch.go together with the layers it may import, or move the code into an existing layer (server -> runtime -> {agent, store, llm, tool} -> llm)",
-		}}
+		})
 	}
 
 	internalPrefix := ctx.modulePath + "/internal/"
-	var violations []Violation
-
 	for _, imp := range collectImports(ctx.file) {
 		if !strings.HasPrefix(imp.path, internalPrefix) {
 			continue
 		}
-		rest := strings.TrimPrefix(imp.path, internalPrefix)
-		dstLayer := strings.SplitN(rest, "/", 2)[0]
-		if dstLayer == "" || dstLayer == ctx.layer {
+		dstLayer := strings.SplitN(strings.TrimPrefix(imp.path, internalPrefix), "/", 2)[0]
+		if dstLayer == "" || dstLayer == ctx.layer || allowed[dstLayer] {
 			continue
 		}
-		if allowed[dstLayer] {
-			continue
-		}
-
-		pos := ctx.fset.Position(imp.spec.Path.Pos())
+		impPos := ctx.fset.Position(imp.spec.Path.Pos())
 		msg, fix := layerViolationText(ctx.layer, imp.path, dstLayer)
 		violations = append(violations, Violation{
 			File:    ctx.displayPath,
-			Line:    pos.Line,
-			Col:     pos.Column,
+			Line:    impPos.Line,
+			Col:     impPos.Column,
 			Rule:    "arch/layer-imports",
 			Message: msg,
 			Fix:     fix,
@@ -321,15 +340,9 @@ func checkNoFatalOutsideMain(ctx fileContext) []Violation {
 	if filepath.Base(ctx.absPath) == "main.go" && ctx.file.Name != nil && ctx.file.Name.Name == "main" {
 		return nil
 	}
-
-	aliases := make(map[string]string)
-	for _, imp := range collectImports(ctx.file) {
-		if (imp.path == "log" || imp.path == "os") && !imp.isBlank {
-			aliases[imp.localName] = imp.path
-		}
-	}
-	if len(aliases) == 0 {
-		return nil
+	scopes := make(map[string]importScope, len(bannedProcessExits))
+	for pkg := range bannedProcessExits {
+		scopes[pkg] = importScopeFor(ctx.file, pkg)
 	}
 
 	var testMainStart, testMainEnd token.Pos
@@ -341,32 +354,43 @@ func checkNoFatalOutsideMain(ctx fileContext) []Violation {
 	}
 
 	var violations []Violation
-	ast.Inspect(ctx.file, func(n ast.Node) bool {
-		sel, ok := n.(*ast.SelectorExpr)
-		if !ok {
-			return true
+	report := func(pkg, name string, pos token.Pos) {
+		if testMainStart.IsValid() && pos >= testMainStart && pos <= testMainEnd {
+			return
 		}
-		x, ok := sel.X.(*ast.Ident)
-		if !ok {
-			return true
-		}
-		pkg, imported := aliases[x.Name]
-		fatal := imported && ((pkg == "log" && bannedLogFatal[sel.Sel.Name]) || (pkg == "os" && sel.Sel.Name == "Exit"))
-		if !fatal {
-			return true
-		}
-		if testMainStart.IsValid() && sel.Pos() >= testMainStart && sel.End() <= testMainEnd {
-			return true
-		}
-		pos := ctx.fset.Position(sel.Pos())
+		p := ctx.fset.Position(pos)
 		violations = append(violations, Violation{
 			File:    ctx.displayPath,
-			Line:    pos.Line,
-			Col:     pos.Column,
+			Line:    p.Line,
+			Col:     p.Column,
 			Rule:    "arch/no-fatal-outside-main",
-			Message: fmt.Sprintf("forbidden use of %s.%s outside a package main main.go entrypoint", x.Name, sel.Sel.Name),
+			Message: fmt.Sprintf("forbidden use of %s.%s outside a package main main.go entrypoint", pkg, name),
 			Fix:     "Return an error to the caller instead of terminating the process directly; handle fatal errors in main.go",
 		})
+	}
+	ast.Inspect(ctx.file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.SelectorExpr:
+			pkg, ok := node.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			for path, scope := range scopes {
+				if scope.names[pkg.Name] && bannedProcessExits[path][node.Sel.Name] {
+					report(path, node.Sel.Name, node.Pos())
+				}
+			}
+		case *ast.CallExpr:
+			ident, ok := node.Fun.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			for path, scope := range scopes {
+				if scope.dot && bannedProcessExits[path][ident.Name] {
+					report(path, ident.Name, node.Pos())
+				}
+			}
+		}
 		return true
 	})
 	return violations
@@ -389,131 +413,5 @@ func checkNoInitFunc(ctx fileContext) []Violation {
 			Fix:     "Perform explicit initialization in constructors (e.g., New(...)) and wire dependencies in main.go",
 		})
 	}
-	return violations
-}
-
-func normalizeAPIKeyName(name string) string {
-	return strings.ToLower(strings.NewReplacer("_", "", "-", "", " ", "").Replace(name))
-}
-
-func isAPIKeyName(name string) bool {
-	return normalizeAPIKeyName(name) == "apikey"
-}
-
-func referencesSecretBearingStoreType(expr ast.Expr, store importScope) bool {
-	switch t := expr.(type) {
-	case *ast.SelectorExpr:
-		pkg, ok := t.X.(*ast.Ident)
-		return ok && store.names[pkg.Name] && secretBearingStoreTypes[t.Sel.Name]
-	case *ast.Ident:
-		return store.dot && secretBearingStoreTypes[t.Name]
-	case *ast.StarExpr:
-		return referencesSecretBearingStoreType(t.X, store)
-	case *ast.ArrayType:
-		return referencesSecretBearingStoreType(t.Elt, store)
-	case *ast.MapType:
-		return referencesSecretBearingStoreType(t.Key, store) || referencesSecretBearingStoreType(t.Value, store)
-	default:
-		return false
-	}
-}
-
-func checkNoAPIKeyJSONLeak(ctx fileContext) []Violation {
-	if ctx.layer != "server" && ctx.layer != "runtime" {
-		return nil
-	}
-	store := importScopeFor(ctx.file, ctx.modulePath+"/internal/store")
-
-	var violations []Violation
-	ast.Inspect(ctx.file, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.StructType:
-			if node.Fields == nil {
-				return true
-			}
-			for _, field := range node.Fields.List {
-				if referencesSecretBearingStoreType(field.Type, store) {
-					pos := ctx.fset.Position(field.Pos())
-					violations = append(violations, Violation{
-						File:    ctx.displayPath,
-						Line:    pos.Line,
-						Col:     pos.Column,
-						Rule:    "security/no-apikey-json-leak",
-						Message: fmt.Sprintf("field in internal/%s carries a store config type whose JSON includes api_key", ctx.layer),
-						Fix:     "Map store config onto an explicit runtime DTO that omits provider credentials instead of embedding or returning the store type",
-					})
-					continue
-				}
-				excluded := false
-				if field.Tag != nil {
-					rawTag, err := strconv.Unquote(field.Tag.Value)
-					if err != nil {
-						continue
-					}
-					jsonTag, ok := reflect.StructTag(rawTag).Lookup("json")
-					if ok && jsonTag == "-" {
-						excluded = true
-					}
-					if ok && !excluded && isAPIKeyName(strings.Split(jsonTag, ",")[0]) {
-						pos := ctx.fset.Position(field.Tag.Pos())
-						violations = append(violations, Violation{
-							File:    ctx.displayPath,
-							Line:    pos.Line,
-							Col:     pos.Column,
-							Rule:    "security/no-apikey-json-leak",
-							Message: fmt.Sprintf("struct JSON tag %q in internal/%s exposes api_key", jsonTag, ctx.layer),
-							Fix:     "Remove the API key field from HTTP/runtime DTOs or set json:\"-\"; persist api_key only in internal/store",
-						})
-						continue
-					}
-				}
-				if excluded {
-					continue
-				}
-				for _, name := range field.Names {
-					if !isAPIKeyName(name.Name) {
-						continue
-					}
-					pos := ctx.fset.Position(name.Pos())
-					violations = append(violations, Violation{
-						File:    ctx.displayPath,
-						Line:    pos.Line,
-						Col:     pos.Column,
-						Rule:    "security/no-apikey-json-leak",
-						Message: fmt.Sprintf("field %q in internal/%s serialises an API key under its own or a renamed JSON name", name.Name, ctx.layer),
-						Fix:     "Remove the API key field from HTTP/runtime DTOs or set json:\"-\"; persist api_key only in internal/store",
-					})
-				}
-			}
-		case *ast.CompositeLit:
-			for _, elt := range node.Elts {
-				kv, ok := elt.(*ast.KeyValueExpr)
-				if !ok {
-					continue
-				}
-				keyLit, ok := kv.Key.(*ast.BasicLit)
-				if !ok || keyLit.Kind != token.STRING {
-					continue
-				}
-				keyVal, err := strconv.Unquote(keyLit.Value)
-				if err != nil {
-					continue
-				}
-				if isAPIKeyName(keyVal) {
-					pos := ctx.fset.Position(keyLit.Pos())
-					violations = append(violations, Violation{
-						File:    ctx.displayPath,
-						Line:    pos.Line,
-						Col:     pos.Column,
-						Rule:    "security/no-apikey-json-leak",
-						Message: fmt.Sprintf("map literal key %q in internal/%s risks leaking api_key in API responses", keyVal, ctx.layer),
-						Fix:     "Remove api_key from response payloads and keep credentials confined to internal/store and internal/llm",
-					})
-				}
-			}
-		}
-		return true
-	})
-
 	return violations
 }

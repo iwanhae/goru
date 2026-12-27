@@ -548,7 +548,7 @@ func Run() { fail() }
 		"goru/max-component-props",
 	)
 
-	badCSS := ".probe-card {\n  /* stylelint-disable-next-line goru/no-raw-colors */\n  color: #112233;\n}\n"
+	badCSS := ".probe-card {\n  /* stylelint-disable-next-line color-no-hex */\n  color: #112233;\n}\n"
 	cssRes := runStylelintStdin(t, "src/styles/chat.css", badCSS)
 	assertStylelintHasRules(t, "multi_rule_stylelint", cssRes, "goru/no-comments", "color-no-hex")
 }

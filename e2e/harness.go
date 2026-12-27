@@ -242,7 +242,11 @@ func writeConfigFileAtomic(path string, data []byte) error {
 func startServer(t *testing.T, opts ServerOptions) *TestServer {
 	t.Helper()
 	if opts.Addr != "" || opts.ExpectStartupFail {
-		return launchServer(t, opts)
+		ts := launchServer(t, opts)
+		if !opts.ExpectStartupFail && ts.readyErr != nil {
+			t.Fatalf("goru did not become ready on the requested address %s: %v\ngoru logs:\n%s", ts.Addr, ts.readyErr, ts.Logs())
+		}
+		return ts
 	}
 	ts := launchServer(t, opts)
 	if ts.readyErr == nil {

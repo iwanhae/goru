@@ -78,7 +78,7 @@ func checkNoComments(ctx fileContext) []Violation {
 			msg := fmt.Sprintf("comments are forbidden in Go source files (only %s directives are allowed)", allowedDirectivesText())
 			fix := "Remove this comment and express intent via clear naming and structure"
 			if strings.HasPrefix(comment.Text, "//go:") {
-				msg = fmt.Sprintf("unknown //go: directive; only %s are compiler directives, everything else is a comment", allowedDirectivesText())
+				msg = fmt.Sprintf("unknown //go: directive; only %s are toolchain directives, everything else is a comment", allowedDirectivesText())
 			}
 			for _, pattern := range suppressionPatterns {
 				if pattern.MatchString(comment.Text) {

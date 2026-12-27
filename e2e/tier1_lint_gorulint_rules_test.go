@@ -138,44 +138,45 @@ func TestTier1_GoLint_NoDirectPersistenceRejectsAgentFilesystemWrites(t *testing
 			files: map[string]string{
 				"internal/agent/w.go": "package agent\n\nimport \"os\"\n\nfunc Save(p string, b []byte) error { return os.WriteFile(p, b, 0o600) }\n",
 			},
-			want: "internal/agent writes the filesystem directly through os.WriteFile",
+			want: "internal/agent uses os.WriteFile, which is not in the read-only os allow list",
 		},
 		{
 			name: "agent_remove_all",
 			files: map[string]string{
 				"internal/agent/w.go": "package agent\n\nimport \"os\"\n\nfunc Clean(p string) error { return os.RemoveAll(p) }\n",
 			},
-			want: "internal/agent writes the filesystem directly through os.RemoveAll",
+			want: "internal/agent uses os.RemoveAll, which is not in the read-only os allow list",
 		},
 		{
 			name: "agent_aliased_os",
 			files: map[string]string{
 				"internal/agent/w.go": "package agent\n\nimport o \"os\"\n\nfunc f(p string) { _ = o.MkdirAll(p, 0o700) }\n",
 			},
-			want: "internal/agent writes the filesystem directly through os.MkdirAll",
-		},
-		{
-			name: "agent_dot_imported_os",
-			files: map[string]string{
-				"internal/agent/w.go": "package agent\n\nimport . \"os\"\n\nfunc f(p string) { _ = Rename(p, p+\".bak\") }\n",
-			},
-			want: "internal/agent writes the filesystem directly through os.Rename",
+			want: "internal/agent uses os.MkdirAll, which is not in the read-only os allow list",
 		},
 		{
 			name: "agent_open_file",
 			files: map[string]string{
 				"internal/agent/w.go": "package agent\n\nimport \"os\"\n\nvar _ = os.OpenFile\n",
 			},
-			want: "internal/agent writes the filesystem directly through os.OpenFile",
+			want: "internal/agent uses os.OpenFile, which is not in the read-only os allow list",
 		},
 	}
 
 	for _, tc := range cases {
 		res := runGorulintFixture(t, tc.files)
 		assertGorulintRejects(t, tc.name, res, "arch/no-direct-persistence")
-		if !strings.Contains(res.Combined, tc.want) || !strings.Contains(res.Combined, "Report the data through the agent callback and let internal/runtime persist it through internal/store") {
+		if !strings.Contains(res.Combined, tc.want) || !strings.Contains(res.Combined, "report data through the agent callback so internal/runtime persists it through internal/store; extend readOnlyOSFunctions or readOnlyOSValues in tools/gorulint/rules_persistence.go only with pure reads") {
 			t.Fatalf("%s: expected output to contain %q and the callback fix, got:\n%s", tc.name, tc.want, res.Combined)
 		}
+	}
+
+	resDot := runGorulintFixture(t, map[string]string{
+		"internal/agent/w.go": "package agent\n\nimport . \"os\"\n\nfunc f(p string) { _ = Rename(p, p+\".bak\") }\n",
+	})
+	assertGorulintReportsExactly(t, "agent_dot_imported_os", resDot, "arch/no-direct-persistence", 1)
+	if !strings.Contains(resDot.Combined, `internal/agent/w.go:3:8: [arch/no-direct-persistence] internal/agent must not dot-import "os" because bare names bypass the read-only allow list. Import os under its package name so every os member stays visible to the read-only allow list`) {
+		t.Fatalf("agent_dot_imported_os: unexpected output:\n%s", resDot.Combined)
 	}
 }
 
@@ -221,6 +222,34 @@ func TestTier1_GoLint_NoSwallowedErrorRejectsLoggedAndDroppedErrors(t *testing.T
 			},
 			want: "f logs the error without returning it",
 		},
+		{
+			name: "return_nil_inside_the_error_branch",
+			files: map[string]string{
+				"internal/runtime/r.go": "package runtime\n\nimport \"log\"\n\nfunc load(p string) error {\n\terr := read(p)\n\tif err != nil {\n\t\tlog.Printf(\"read %s: %v\", p, err)\n\t\treturn nil\n\t}\n\treturn nil\n}\n",
+			},
+			want: "load logs the error without returning it",
+		},
+		{
+			name: "break_inside_nested_select",
+			files: map[string]string{
+				"internal/runtime/r.go": "package runtime\n\nimport \"log\"\n\nfunc poll(ch chan int, err error) {\n\tfor {\n\t\tselect {\n\t\tcase <-ch:\n\t\t\tif err != nil {\n\t\t\t\tlog.Printf(\"select %v\", err)\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t}\n}\n",
+			},
+			want: "poll logs the error without returning it",
+		},
+		{
+			name: "goto_to_a_label_that_returns_nil",
+			files: map[string]string{
+				"internal/runtime/r.go": "package runtime\n\nimport \"log\"\n\nfunc load(p string) error {\n\tif err := read(p); err != nil {\n\t\tlog.Printf(\"goto %v\", err)\n\t\tgoto done\n\t}\n\treturn nil\ndone:\n\treturn nil\n}\n",
+			},
+			want: "load logs the error without returning it",
+		},
+		{
+			name: "fallthrough_after_logging",
+			files: map[string]string{
+				"internal/runtime/r.go": "package runtime\n\nimport \"log\"\n\nfunc classify(p string) string {\n\tswitch p {\n\tcase \"a\":\n\t\tif err := read(p); err != nil {\n\t\t\tlog.Printf(\"fall %v\", err)\n\t\t}\n\t\tfallthrough\n\tcase \"b\":\n\t\treturn p\n\t}\n\treturn \"\"\n}\n",
+			},
+			want: "classify logs the error without returning it",
+		},
 	}
 
 	for _, tc := range cases {
@@ -242,7 +271,7 @@ func TestTier1_GoLint_ArchitectureDocRejectsMissingAndOversized(t *testing.T) {
 	})
 	missing := runGorulintIn(t, missingDir)
 	assertGorulintReportsExactly(t, "architecture_doc_missing", missing, "docs/architecture-max-lines", 1)
-	if !strings.Contains(missing.Combined, "ARCHITECTURE.md:1:1: [docs/architecture-max-lines] ARCHITECTURE.md is missing. Add it at the repository root and describe the layers, data flow, and conventions in under 100 lines") {
+	if !strings.Contains(missing.Combined, "ARCHITECTURE.md:1:1: [docs/architecture-max-lines] ARCHITECTURE.md is missing. Add it next to go.mod and describe the layers, data flow, and conventions in under 100 lines") {
 		t.Fatalf("architecture_doc_missing: unexpected output:\n%s", missing.Combined)
 	}
 

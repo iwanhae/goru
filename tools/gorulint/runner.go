@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,6 +43,7 @@ type fileContext struct {
 	displayPath string
 	layer       string
 	modulePath  string
+	modRoot     string
 	isTest      bool
 	src         []byte
 	fset        *token.FileSet
@@ -57,6 +59,8 @@ var skippedDirs = map[string]bool{
 	"vendor":       true,
 	"node_modules": true,
 }
+
+var guardedSourceDirs = []string{"internal", "tools"}
 
 func run(args []string, stdout, stderr io.Writer) int {
 	flagSet := flag.NewFlagSet("gorulint", flag.ContinueOnError)
@@ -92,30 +96,35 @@ func lintTargets(targets []string) ([]Violation, error) {
 		return nil, fmt.Errorf("resolve working directory: %w", err)
 	}
 
-	goFiles, modFiles, err := collectTargets(targets)
+	modCache := make(map[string]modRootInfo)
+	goFiles, modFiles, err := collectTargets(targets, modCache)
 	if err != nil {
 		return nil, err
 	}
 
-	modCache := make(map[string]modRootInfo)
+	docRoots := make(map[string]bool)
 	var violations []Violation
-
-	for _, cf := range goFiles {
-		fileViolations, fileErr := lintGoFile(cf, cwd, modCache)
-		if fileErr != nil {
-			return nil, fileErr
-		}
-		violations = append(violations, fileViolations...)
-	}
 
 	for _, modFile := range modFiles {
 		src, readErr := os.ReadFile(modFile)
 		if readErr != nil {
 			return nil, fmt.Errorf("read %s: %w", modFile, readErr)
 		}
-		displayPath := formatDisplayPath(cwd, modFile)
-		violations = append(violations, checkZeroExternalDeps(displayPath, src)...)
-		docViolations, docErr := checkArchitectureDoc(cwd, filepath.Dir(modFile))
+		violations = append(violations, checkZeroExternalDeps(formatDisplayPath(cwd, modFile), src)...)
+		docRoots[filepath.Dir(modFile)] = true
+	}
+
+	for _, cf := range goFiles {
+		ctx, fileErr := resolveFileContext(cf, cwd, modCache)
+		if fileErr != nil {
+			return nil, fileErr
+		}
+		docRoots[ctx.modRoot] = true
+		violations = append(violations, lintFile(ctx)...)
+	}
+
+	for _, root := range slices.Sorted(maps.Keys(docRoots)) {
+		docViolations, docErr := checkArchitectureDoc(cwd, root)
 		if docErr != nil {
 			return nil, docErr
 		}
@@ -140,7 +149,7 @@ func incompleteViolationError(violations []Violation) error {
 	return nil
 }
 
-func collectTargets(targets []string) ([]collectedFile, []string, error) {
+func collectTargets(targets []string, modCache map[string]modRootInfo) ([]collectedFile, []string, error) {
 	seenGo := make(map[string]bool)
 	seenMod := make(map[string]bool)
 	var goFiles []collectedFile
@@ -188,7 +197,13 @@ func collectTargets(targets []string) ([]collectedFile, []string, error) {
 			}
 			if d.IsDir() {
 				if path != absTarget && skippedDirs[d.Name()] {
-					return filepath.SkipDir
+					guarded, guardErr := insideGuardedSourceTree(path, modCache)
+					if guardErr != nil {
+						return guardErr
+					}
+					if !guarded {
+						return filepath.SkipDir
+					}
 				}
 				return nil
 			}
@@ -220,6 +235,21 @@ func collectTargets(targets []string) ([]collectedFile, []string, error) {
 	return goFiles, modFiles, nil
 }
 
+func insideGuardedSourceTree(dir string, cache map[string]modRootInfo) (bool, error) {
+	info, err := lookupModuleRoot(cache, dir)
+	if err != nil || !info.found {
+		return false, err
+	}
+	rel, err := filepath.Rel(info.root, dir)
+	if err != nil {
+		return false, fmt.Errorf("relativize %s against module root %s: %w", dir, info.root, err)
+	}
+	relSlash := filepath.ToSlash(rel)
+	return slices.ContainsFunc(guardedSourceDirs, func(guarded string) bool {
+		return relSlash == guarded || strings.HasPrefix(relSlash, guarded+"/")
+	}), nil
+}
+
 func normalizeTarget(arg string) (string, error) {
 	if strings.TrimSpace(arg) == "" {
 		return "", fmt.Errorf("empty target argument")
@@ -239,42 +269,45 @@ func normalizeTarget(arg string) (string, error) {
 	}
 }
 
-func lintGoFile(cf collectedFile, cwd string, modCache map[string]modRootInfo) ([]Violation, error) {
+func resolveFileContext(cf collectedFile, cwd string, modCache map[string]modRootInfo) (fileContext, error) {
 	modInfo, err := lookupModuleRoot(modCache, filepath.Dir(cf.absPath))
 	if err != nil {
-		return nil, err
+		return fileContext{}, err
 	}
 	if !modInfo.found || modInfo.modulePath == "" {
-		return nil, fmt.Errorf("%s is not inside a Go module with a module path; gorulint needs a go.mod above the linted files", formatDisplayPath(cwd, cf.absPath))
+		return fileContext{}, fmt.Errorf("%s is not inside a Go module with a module path; gorulint needs a go.mod above the linted files", formatDisplayPath(cwd, cf.absPath))
 	}
 	relPath, err := filepath.Rel(modInfo.root, cf.absPath)
 	if err != nil {
-		return nil, fmt.Errorf("relativize %s against module root %s: %w", formatDisplayPath(cwd, cf.absPath), modInfo.root, err)
+		return fileContext{}, fmt.Errorf("relativize %s against module root %s: %w", formatDisplayPath(cwd, cf.absPath), modInfo.root, err)
 	}
 
 	src, err := os.ReadFile(cf.absPath)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", cf.absPath, err)
+		return fileContext{}, fmt.Errorf("read %s: %w", cf.absPath, err)
 	}
 
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, cf.absPath, src, parser.ParseComments)
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", formatDisplayPath(cwd, cf.absPath), err)
+		return fileContext{}, fmt.Errorf("parse %s: %w", formatDisplayPath(cwd, cf.absPath), err)
 	}
 
-	ctx := fileContext{
+	return fileContext{
 		absPath:     cf.absPath,
 		relPath:     filepath.ToSlash(relPath),
 		displayPath: formatDisplayPath(cwd, cf.absPath),
 		layer:       resolveLayer(cf.absPath, modInfo.root),
 		modulePath:  modInfo.modulePath,
+		modRoot:     modInfo.root,
 		isTest:      strings.HasSuffix(cf.absPath, "_test.go"),
 		src:         src,
 		fset:        fset,
 		file:        file,
-	}
+	}, nil
+}
 
+func lintFile(ctx fileContext) []Violation {
 	var violations []Violation
 	violations = append(violations, checkLayerImports(ctx)...)
 	violations = append(violations, checkNoInternalImportOutsideLayers(ctx)...)
@@ -286,7 +319,7 @@ func lintGoFile(cf collectedFile, cwd string, modCache map[string]modRootInfo) (
 	violations = append(violations, checkNoSwallowedError(ctx)...)
 	violations = append(violations, checkMaxFileLines(ctx)...)
 	violations = append(violations, checkNoComments(ctx)...)
-	return violations, nil
+	return violations
 }
 
 func formatDisplayPath(cwd, absPath string) string {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -32,11 +33,19 @@ func checkArchitectureDoc(cwd, modRoot string) ([]Violation, error) {
 			displayPath,
 			1,
 			"ARCHITECTURE.md is missing",
-			"Add it at the repository root and describe the layers, data flow, and conventions in under 100 lines",
+			"Add it next to go.mod and describe the layers, data flow, and conventions in under 100 lines",
 		)}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", displayPath, err)
+	}
+	if len(bytes.TrimSpace(src)) == 0 {
+		return []Violation{architectureDocViolation(
+			displayPath,
+			1,
+			"ARCHITECTURE.md is empty",
+			"Describe the layers, data flow, and conventions in under 100 lines",
+		)}, nil
 	}
 
 	lines := countPhysicalLines(src)
