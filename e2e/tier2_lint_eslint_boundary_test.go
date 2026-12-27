@@ -45,7 +45,7 @@ func TestTier2_WebLint_ESLintIgnoresLocalFetchAndMemberChains(t *testing.T) {
 	}
 }
 
-func TestTier2_WebLint_OwnerFilesAndTestsMayUseTheirOwnGlobal(t *testing.T) {
+func TestTier2_WebLint_OwnerFilesAndTheirTestsMayUseTheirOwnGlobal(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name   string
@@ -63,15 +63,70 @@ func TestTier2_WebLint_OwnerFilesAndTestsMayUseTheirOwnGlobal(t *testing.T) {
 			source: "export const readHash = () => window.location.hash;\n",
 		},
 		{
-			name:   "fetch_and_local_storage_in_tests",
-			file:   "src/hooks/probe.test.ts",
-			source: "export const load = () => fetch('/api/config');\nexport const read = () => localStorage.getItem('goru.theme');\n",
+			name:   "stubbed_global_fetch_in_api_test",
+			file:   "src/api/client.test.ts",
+			source: "export function withFetch(stub: typeof fetch) {\n  globalThis.fetch = stub;\n}\n",
+		},
+		{
+			name:   "window_and_local_storage_in_storage_test",
+			file:   "src/state/storage.test.ts",
+			source: "Object.assign(globalThis, { window: { history: [] }, localStorage: {} });\n(window.location as unknown as { pathname: string }).pathname = '/app/index.html';\n",
 		},
 	}
 	for _, tc := range cases {
 		res, parsed := runESLintStdin(t, tc.file, tc.source)
 		assertESLintPasses(t, tc.name, res, parsed)
 	}
+}
+
+func TestTier2_WebLint_TypeOnlyReactImportsAndNamedAliasesPass(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		file   string
+		source string
+	}{
+		{
+			name:   "type_only_namespace_import",
+			file:   "src/components/Card.tsx",
+			source: "import type * as React from 'react';\nexport const Card: React.FC<{ label: string }> = ({ label }) => <div>{label}</div>;\n",
+		},
+		{
+			name:   "inline_type_suspense_specifier",
+			file:   "src/components/Probe.tsx",
+			source: "import { type Suspense, useState } from 'react';\nexport function Probe() {\n  const [fallback] = useState<Suspense | null>(null);\n  return <div>{fallback}</div>;\n}\n",
+		},
+		{
+			name:   "aliased_allowed_import",
+			file:   "src/components/Probe.tsx",
+			source: "import { useState as useLocalState } from 'react';\nexport function Probe() {\n  const [count] = useLocalState(0);\n  return <div>{count}</div>;\n}\n",
+		},
+	}
+	for _, tc := range cases {
+		res, parsed := runESLintStdin(t, tc.file, tc.source)
+		assertESLintPasses(t, tc.name, res, parsed)
+	}
+}
+
+func TestTier2_WebLint_OnlySetTimelineRejectsUpdaterFunctions(t *testing.T) {
+	t.Parallel()
+	source := "const compute = (fn: (prev: number) => number) => fn(0);\n\n" +
+		"export function useProbe(\n" +
+		"  setTimeline: (next: number, onApplied?: (prev: number) => number) => void,\n" +
+		"  update: (fn: (prev: number) => number) => void,\n" +
+		"  setStreamingState: (next: boolean | ((prev: boolean) => boolean)) => void,\n" +
+		"  setOther: (next: number | ((prev: number) => number)) => void,\n" +
+		") {\n" +
+		"  update((prev) => prev + 1);\n" +
+		"  setStreamingState((prev) => !prev);\n" +
+		"  setOther((prev) => prev);\n" +
+		"  setTimeline(compute((prev) => prev + 1));\n" +
+		"  setTimeline(1, (prev: number) => prev);\n" +
+		"  setTimeline(2);\n" +
+		"  return null;\n" +
+		"}\n"
+	res, parsed := runESLintStdin(t, "src/hooks/probe.ts", source)
+	assertESLintPasses(t, "updaters_outside_set_timeline_and_whole_value_set_timeline", res, parsed)
 }
 
 func TestTier2_WebLint_TwelvePropsPassInEveryComponentDeclarationForm(t *testing.T) {
@@ -143,18 +198,27 @@ func TestTier2_WebLint_TokensClassNamesAndGradientURLsPassInTSX(t *testing.T) {
 	source := "const ICON_FILL = 'currentColor';\n\n" +
 		"export function Sparkline() {\n" +
 		"  return (\n" +
-		"    <svg id=\"fade\" className=\"chart-accent\" style={{ color: 'var(--fg)', backgroundImage: 'url(#fade)', fontFamily: 'Red Hat Display, tan', animationName: 'tan' }}>\n" +
+		"    <svg id=\"sparkline\" className=\"chart-accent\" style={{ color: 'var(--fg)', backgroundImage: 'url(#sparkline)', fontFamily: 'Red Hat Display, tan', boxShadow: '0 0 0 var(--shadow)', animationName: 'pulse' }}>\n" +
 		"      <defs>\n" +
-		"        <linearGradient id=\"fade\">\n" +
+		"        <linearGradient id=\"sparkline\">\n" +
 		"          <stop offset=\"0%\" stopColor=\"var(--gradient-from)\" />\n" +
 		"        </linearGradient>\n" +
 		"      </defs>\n" +
-		"      <path d=\"M0 0\" fill={ICON_FILL} stroke=\"url(#fade)\" />\n" +
+		"      <path d=\"M0 0\" fill={ICON_FILL} stroke=\"url(#sparkline)\" />\n" +
 		"      <path d=\"M1 1\" fill=\"transparent\" stroke=\"inherit\" />\n" +
-		"      <a href=\"#fade\">link</a>\n" +
+		"      <a href=\"#sparkline\">link</a>\n" +
 		"    </svg>\n" +
 		"  );\n" +
 		"}\n"
 	res, parsed := runESLintStdin(t, "src/components/Sparkline.tsx", source)
 	assertESLintPasses(t, "tokens_class_names_and_gradient_urls", res, parsed)
+}
+
+func TestTier2_WebLint_TestFilesStayExemptFromSizeAndColorCaps(t *testing.T) {
+	t.Parallel()
+	resColors, parsedColors := runESLintStdin(t, "src/hooks/probe.test.ts", "export const accent = '#fff';\n")
+	assertESLintPasses(t, "raw_color_in_test_file", resColors, parsedColors)
+
+	resLines, parsedLines := runESLintStdin(t, "src/hooks/probe.test.ts", generateTSLines(401))
+	assertESLintPasses(t, "test_file_over_400_lines", resLines, parsedLines)
 }

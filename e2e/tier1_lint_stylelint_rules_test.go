@@ -87,3 +87,30 @@ func TestTier1_WebLint_StylelintDisableCommentCannotSuppressRawColorFunction(t *
 	res := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  /* stylelint-disable-next-line goru/no-raw-colors */\n  color: rgb(1 2 3);\n}\n")
 	assertStylelintHasRules(t, "css_disable_raw_color_bypass", res, "goru/no-comments", "goru/no-raw-colors")
 }
+
+func TestTier1_WebLint_StylelintCustomRuleMessagesStateTheFix(t *testing.T) {
+	t.Parallel()
+	resComment := runStylelintStdin(t, "src/styles/chat.css", "/* header */\n.probe-box {\n  color: var(--fg);\n}\n")
+	assertStylelintMessageContains(t, "comment_fix", resComment, "goru/no-comments", "Comments are forbidden in CSS. Delete this comment and express intent through class and token naming; fix lint violations at their source instead of suppressing them.")
+
+	resRawFunction := runStylelintStdin(t, "src/styles/chat.css", ".probe-box {\n  color: rgb(10 20 30);\n}\n")
+	assertStylelintMessageContains(t, "raw_color_function_fix", resRawFunction, "goru/no-raw-colors", "Raw color in \"color\". "+stylelintTokensFix)
+
+	resLines := runStylelintStdin(t, "src/styles/chat.css", generateCSSLines(401))
+	assertStylelintMessageContains(t, "file_lines_fix", resLines, "goru/max-lines", "File has 401 lines (maximum 400). Split it by responsibility under web/src/styles/ and import the new module from web/src/styles/index.css (each module <= 400 lines).")
+}
+
+func TestTier1_WebLint_StylelintClassPatternRejectsNonKebabCaseClasses(t *testing.T) {
+	t.Parallel()
+	res := runStylelintStdin(t, "src/styles/chat.css", ".probeBox,\n.probe-box__title,\n._probe-box {\n  color: var(--fg);\n}\n")
+	assertStylelintMessageContains(t, "non_kebab_case_classes", res, "selector-class-pattern", "Expected class selector to be kebab-case (a trailing _suffix is reserved for highlight.js scopes). Rename the class in the TSX and the CSS module together.")
+}
+
+func TestTier1_WebLint_StylelintLintsRootStylesheets(t *testing.T) {
+	t.Parallel()
+	resHex := runStylelintStdin(t, "theme.css", ".probe-box {\n  color: #fff;\n}\n")
+	assertStylelintMessageContains(t, "hex_in_root_stylesheet", resHex, "color-no-hex", "Hex colors are raw colors. "+stylelintTokensFix)
+
+	resPalette := runStylelintStdin(t, "tokens.css", ":root {\n  --probe-fg: #fff;\n}\n")
+	assertStylelintMessageContains(t, "root_palette_is_not_the_token_file", resPalette, "color-no-hex", "Hex colors are raw colors. "+stylelintTokensFix)
+}

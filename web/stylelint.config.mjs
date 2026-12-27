@@ -72,6 +72,7 @@ const noRawColors = () => (root, result) => {
 export default {
   extends: ['stylelint-config-standard'],
   ignoreDisables: true,
+  ignoreFiles: ['node_modules/**', 'dist/**'],
   plugins: [
     stylelint.createPlugin(maxLinesName, maxLines),
     stylelint.createPlugin(noCommentsName, noComments),

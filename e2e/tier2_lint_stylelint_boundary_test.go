@@ -53,3 +53,24 @@ func TestTier2_WebLint_StylelintColorNoHexAllowsEveryRawColorFormInsideTokensCSS
 	res := runStylelintStdin(t, "src/styles/tokens.css", paletteCSS)
 	assertStylelintPasses(t, "every_raw_color_form_in_tokens_css", res)
 }
+
+func TestTier2_WebLint_StylelintClassPatternAllowsKebabCaseAndHighlightJSScopes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		css  string
+	}{
+		{name: "kebab_case_classes", css: ".probe-box,\n.probe-box-title2,\n.hljs-keyword .hljs-literal {\n  color: var(--fg);\n}\n"},
+		{name: "highlight_js_scope_suffixes", css: ".hljs-title.function_,\n.hljs-title.class_ {\n  color: var(--hljs-fg);\n}\n"},
+	}
+	for _, tc := range cases {
+		res := runStylelintStdin(t, "src/styles/markdown.css", tc.css)
+		assertStylelintPasses(t, tc.name, res)
+	}
+}
+
+func TestTier2_WebLint_StylelintPassesTokenOnlyRootStylesheet(t *testing.T) {
+	t.Parallel()
+	res := runStylelintStdin(t, "theme.css", ".probe-box {\n  color: var(--fg);\n  background-color: var(--bg);\n}\n")
+	assertStylelintPasses(t, "token_only_root_stylesheet", res)
+}

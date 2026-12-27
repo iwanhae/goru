@@ -29,17 +29,19 @@ const FETCH_FIX =
   'Add a function in web/src/api/client.ts and call that instead so every request shares error handling.';
 const STORAGE_FIX =
   'Add an accessor in web/src/state/storage.ts and call that instead so storage keys and URLs stay in one place.';
+const FETCH_OWNER_FILES = ['src/api/client.ts', 'src/api/*.test.ts'];
+const STORAGE_OWNER_FILES = ['src/state/storage.ts', 'src/state/storage.test.ts'];
 const FETCH_BAN = {
   names: ['fetch'],
-  holders: ['window', 'globalThis', 'self'],
+  holders: ['window', 'globalThis', 'self', 'top', 'parent', 'frames'],
   message: FETCH_FIX,
 };
 const STORAGE_BAN = {
   names: ['localStorage', 'sessionStorage', 'location', 'history'],
-  holders: ['window', 'globalThis', 'self', 'document'],
+  holders: ['window', 'globalThis', 'self', 'document', 'top', 'parent', 'frames'],
   message: STORAGE_FIX,
 };
-const TEST_FILES = ['src/**/*.{test,spec}.{ts,tsx}', 'src/**/__tests__/**'];
+const CONCURRENT_IMPORTS = ['startTransition', 'useTransition', 'useDeferredValue', 'Suspense'];
 const CONCURRENT_SYNTAX = [
   'CallExpression[callee.name=/^(startTransition|useTransition|useDeferredValue)$/]',
   'CallExpression[callee.property.name=/^(startTransition|useTransition|useDeferredValue)$/]',
@@ -48,6 +50,18 @@ const CONCURRENT_SYNTAX = [
 ].join(', ');
 const CONCURRENT_FIX =
   'Concurrent React features are banned here: latest-value refs are assigned during render, so a render that React discards would leave them stale. Keep updates synchronous (no startTransition, useTransition, useDeferredValue, or Suspense) and see ARCHITECTURE.md.';
+const REACT_ALIAS_SYNTAX = [
+  "ImportDeclaration[source.value='react']:not([importKind='type']) > ImportDefaultSpecifier",
+  "ImportExpression[source.value='react']",
+].join(', ');
+const REACT_ALIAS_FIX =
+  "Import 'react' only through named specifiers or a type-only namespace (import { useState } from 'react'; import type * as React from 'react') so the ban on startTransition, useTransition, useDeferredValue, and Suspense cannot be bypassed through aliases such as const { startTransition: st } = React.";
+const TIMELINE_UPDATER_SYNTAX = [
+  "CallExpression[callee.name='setTimeline'] > :matches(ArrowFunctionExpression, FunctionExpression):first-child",
+  "CallExpression[callee.property.name='setTimeline'] > :matches(ArrowFunctionExpression, FunctionExpression):first-child",
+].join(', ');
+const TIMELINE_UPDATER_FIX =
+  'Timeline state is reduced in state/timeline.ts and applied as a whole value. Compute the next state from timelineRef.current and call setTimeline(next) instead of passing an updater function.';
 const NAMED_COLORS = new Set(
   (
     'aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown ' +
@@ -68,34 +82,18 @@ const NAMED_COLORS = new Set(
     'whitesmoke yellow yellowgreen'
   ).split(' '),
 );
-const CUSTOM_IDENT_STYLE_KEYS = new Set([
-  'animation',
-  'animationname',
-  'font',
-  'fontfamily',
-  'counterincrement',
-  'gridrow',
-  'gridcolumn',
-  'gridarea',
-  'liststyle',
-  'liststyletype',
-]);
-const COLOR_ATTRIBUTES = new Set(['fill', 'stroke', 'color', 'stopcolor', 'floodcolor', 'lightingcolor']);
-const CSS_TRIVIA =
-  /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\)|"[^"]*"|'[^']*'|\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix)\(\s*from\b(?:[^()]*|\([^()]*\))*\)/gi;
-const HEX_COLOR = /#[\da-f]{3,8}\b/i;
+const URL_REFERENCE = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\)/gi;
+const HEX_COLOR = /#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{4}|[\da-f]{3})\b/i;
 const COLOR_FUNCTION =
   /\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|light-dark)\((?:[^()]*|\([^()]*\))*\)/i;
 
-const rawColorIn = (value, allowNamed) => {
-  const css = value.replace(CSS_TRIVIA, '');
+const rawColorIn = (value) => {
+  const color = value.trim();
+  const body = color.replace(URL_REFERENCE, '');
   return (
-    css.match(HEX_COLOR)?.[0] ??
-    css.match(COLOR_FUNCTION)?.[0] ??
-    (allowNamed
-      ? css.split(/[^\w-]+/).find((word) => NAMED_COLORS.has(word.toLowerCase()))
-      : undefined) ??
-    null
+    body.match(HEX_COLOR)?.[0] ??
+    body.match(COLOR_FUNCTION)?.[0] ??
+    (NAMED_COLORS.has(color.toLowerCase()) ? color : null)
   );
 };
 
@@ -156,19 +154,14 @@ function countPhysicalLines(text) {
   return text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 }
 
-const isStyleObject = (objectNode) => {
-  const { parent } = objectNode;
-  if (parent.type === 'JSXExpressionContainer') {
-    return parent.parent.type === 'JSXAttribute' && parent.parent.name.name === 'style';
+const colorContext = (node) => {
+  const { parent } = node;
+  if (parent.type === 'JSXAttribute') return `the ${parent.name.name} attribute`;
+  if (parent.type === 'Property' && parent.value === node) return `the ${parent.key.name ?? parent.key.value} property`;
+  if (parent.type === 'VariableDeclarator' && parent.init === node && parent.id.type === 'Identifier') {
+    return `the ${parent.id.name} constant`;
   }
-  return (
-    (parent.type === 'Property' &&
-      !parent.computed &&
-      (parent.key.name ?? parent.key.value) === 'style') ||
-    (parent.type === 'VariableDeclarator' &&
-      parent.id.type === 'Identifier' &&
-      parent.id.name === 'style')
-  );
+  return node.type === 'TemplateLiteral' ? 'a template literal' : 'a string literal';
 };
 
 const goruPlugin = {
@@ -246,7 +239,7 @@ const goruPlugin = {
           forbidden:
             '{{relFile}} must not import {{source}} ({{target}}). Dependencies must point downward ({{guide}}); from src/{{layer}}/ import only from {{allowed}}.',
           unregistered:
-            '{{relFile}} sits in a src/ directory that is not a registered layer ({{layers}}). Move the file into the matching layer, or register the directory in ALLOWED_LAYER_IMPORTS in web/eslint.config.js together with the layers it may import.',
+            '{{relFile}} sits in a src/ directory that is not a registered layer ({{layers}}). Move the file into the matching layer, or register the directory in `LAYERS` and `ALLOWED_LAYER_IMPORTS` in web/eslint.config.js together with the layers it may import.',
           unresolved:
             '{{relFile}} uses a dynamic import whose specifier cannot be resolved statically. Import from a literal path so layer-boundaries can verify it ({{guide}}).',
         },
@@ -318,7 +311,7 @@ const goruPlugin = {
       },
       create(context) {
         const { relFile } = locateSource(context.filename);
-        if (!relFile || (!relFile.endsWith('.tsx') && !relFile.startsWith('src/components/'))) {
+        if (!context.filename.endsWith('.tsx') && !relFile?.startsWith('src/components/')) {
           return {};
         }
         const typeDeclarations = new Map();
@@ -497,7 +490,7 @@ const goruPlugin = {
     'max-file-lines': {
       meta: {
         type: 'problem',
-        docs: { description: `Cap production web/src TS/TSX files at ${MAX_FILE_LINES} physical lines.` },
+        docs: { description: `Cap production web/ TS/TSX files at ${MAX_FILE_LINES} physical lines.` },
         schema: [],
         messages: {
           tooLong:
@@ -506,7 +499,7 @@ const goruPlugin = {
       },
       create(context) {
         const { relFile } = locateSource(context.filename);
-        if (!relFile || isTestFile(relFile)) return {};
+        if (relFile && isTestFile(relFile)) return {};
         return {
           'Program:exit'(node) {
             const count = countPhysicalLines(context.sourceCode.text);
@@ -520,7 +513,10 @@ const goruPlugin = {
     'no-raw-colors': {
       meta: {
         type: 'problem',
-        docs: { description: 'Confine raw colors to web/src/styles/tokens.css instead of TSX attributes and inline styles.' },
+        docs: {
+          description:
+            'Confine raw colors to web/src/styles/tokens.css by rejecting every raw color string or template literal in web/ TS/TSX sources.',
+        },
         schema: [],
         messages: {
           forbidden:
@@ -528,44 +524,22 @@ const goruPlugin = {
         },
       },
       create(context) {
-        const stringConstants = new Map();
-        for (const declaration of topLevelDeclarations(context.sourceCode)) {
-          if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const') continue;
-          for (const { id, init } of declaration.declarations) {
-            if (id.type === 'Identifier' && init?.type === 'Literal' && typeof init.value === 'string') {
-              stringConstants.set(id.name, init.value);
-            }
+        const { relFile } = locateSource(context.filename);
+        if (relFile && isTestFile(relFile)) return {};
+        const report = (node, value) => {
+          const color = rawColorIn(value);
+          if (color) {
+            context.report({ node, messageId: 'forbidden', data: { value: color, context: colorContext(node) } });
           }
-        }
-        const report = (node, value, where, allowNamed = true) => {
-          if (typeof value !== 'string') return;
-          const color = rawColorIn(value, allowNamed);
-          if (color) context.report({ node, messageId: 'forbidden', data: { value: color, context: where } });
-        };
-        const stringValue = (node) => {
-          if (node?.type === 'Literal' && typeof node.value === 'string') return node.value;
-          return node?.type === 'Identifier' ? stringConstants.get(node.name) : undefined;
         };
         return {
-          JSXAttribute(node) {
-            if (node.name.type !== 'JSXIdentifier') return;
-            const { name } = node.name;
-            const value = node.value?.type === 'JSXExpressionContainer' ? node.value.expression : node.value;
-            if (COLOR_ATTRIBUTES.has(name.toLowerCase().replace(/-/g, ''))) {
-              report(node, stringValue(value), `the ${name} attribute`);
-            } else if (name === 'style') {
-              report(node, stringValue(value), 'the style attribute');
-            }
+          Literal: (node) => {
+            if (typeof node.value === 'string') report(node, node.value);
           },
-          Property(node) {
-            if (!isStyleObject(node.parent) || node.computed) return;
-            const key = String(node.key.type === 'Identifier' ? node.key.name : node.key.value);
-            report(
-              node,
-              stringValue(node.value),
-              `the style.${key} property`,
-              !CUSTOM_IDENT_STYLE_KEYS.has(key.toLowerCase()),
-            );
+          TemplateLiteral: (node) => {
+            if (node.expressions.length === 0) {
+              report(node, node.quasis.map((quasi) => quasi.value.cooked).join(''));
+            }
           },
         };
       },
@@ -573,60 +547,55 @@ const goruPlugin = {
   },
 };
 
+const SOURCE_RULES = {
+  'react-hooks/rules-of-hooks': 'error',
+  'react-hooks/exhaustive-deps': 'error',
+  'goru/no-callback-in-effect-deps': 'error',
+  'goru/layer-boundaries': 'error',
+  'goru/max-component-props': 'error',
+  'goru/no-comments': 'error',
+  'goru/max-file-lines': 'error',
+  'goru/no-raw-colors': 'error',
+  'no-restricted-syntax': [
+    'error',
+    { selector: CONCURRENT_SYNTAX, message: CONCURRENT_FIX },
+    { selector: REACT_ALIAS_SYNTAX, message: REACT_ALIAS_FIX },
+    { selector: TIMELINE_UPDATER_SYNTAX, message: TIMELINE_UPDATER_FIX },
+  ],
+  'no-restricted-imports': [
+    'error',
+    {
+      paths: [{ name: 'react', importNames: CONCURRENT_IMPORTS, message: CONCURRENT_FIX, allowTypeImports: true }],
+    },
+  ],
+  ...restrictAccess(FETCH_BAN, STORAGE_BAN),
+};
+
+const typescriptSources = (files, environment) => ({
+  files,
+  extends: [js.configs.recommended, ...tseslint.configs.recommended],
+  linterOptions: { noInlineConfig: true },
+  languageOptions: { ecmaVersion: 2022, globals: environment },
+  plugins: { 'react-hooks': reactHooks, goru: goruPlugin },
+  rules: SOURCE_RULES,
+});
+
 export default tseslint.config(
   { ignores: ['dist/**', 'node_modules/**'] },
+  typescriptSources(['src/**/*.{js,jsx,mjs,cjs,ts,tsx}'], globals.browser),
+  { files: FETCH_OWNER_FILES, rules: restrictAccess(STORAGE_BAN) },
+  { files: STORAGE_OWNER_FILES, rules: restrictAccess(FETCH_BAN) },
   {
-    files: ['src/**/*.{js,jsx,mjs,cjs,ts,tsx}'],
-    extends: [js.configs.recommended, ...tseslint.configs.recommended],
-    linterOptions: { noInlineConfig: true },
-    languageOptions: {
-      ecmaVersion: 2022,
-      globals: globals.browser,
-    },
-    plugins: {
-      'react-hooks': reactHooks,
-      goru: goruPlugin,
-    },
-    rules: {
-      'react-hooks/rules-of-hooks': 'error',
-      'react-hooks/exhaustive-deps': 'error',
-      'goru/no-callback-in-effect-deps': 'error',
-      'goru/layer-boundaries': 'error',
-      'goru/max-component-props': 'error',
-      'goru/no-comments': 'error',
-      'goru/max-file-lines': 'error',
-      'goru/no-raw-colors': 'error',
-      'no-restricted-syntax': ['error', { selector: CONCURRENT_SYNTAX, message: CONCURRENT_FIX }],
-      ...restrictAccess(FETCH_BAN, STORAGE_BAN),
-    },
-  },
-  { files: ['src/api/client.ts'], rules: restrictAccess(STORAGE_BAN) },
-  { files: ['src/state/storage.ts'], rules: restrictAccess(FETCH_BAN) },
-  { files: TEST_FILES, rules: { 'no-restricted-globals': 'off', 'no-restricted-properties': 'off' } },
-  {
-    files: ['*.{js,mjs}'],
+    files: ['*.{js,mjs,cjs,jsx}'],
     extends: [js.configs.recommended],
     linterOptions: { noInlineConfig: true },
     languageOptions: {
       ecmaVersion: 2022,
       globals: globals.node,
+      parserOptions: { ecmaFeatures: { jsx: true } },
     },
     plugins: { goru: goruPlugin },
-    rules: {
-      'goru/no-comments': 'error',
-    },
+    rules: { 'goru/no-comments': 'error' },
   },
-  {
-    files: ['*.ts'],
-    extends: [js.configs.recommended, ...tseslint.configs.recommended],
-    linterOptions: { noInlineConfig: true },
-    languageOptions: {
-      ecmaVersion: 2022,
-      globals: globals.node,
-    },
-    plugins: { goru: goruPlugin },
-    rules: {
-      'goru/no-comments': 'error',
-    },
-  },
+  typescriptSources(['*.{ts,tsx}'], globals.node),
 );
