@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -167,5 +169,37 @@ func TestTier1_Server_GracefulShutdownOnSIGTERM(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("expected graceful shutdown within 5s, took %v", elapsed)
+	}
+}
+
+func TestTier1_Server_EmbedsBuiltWebAssetsAndSPAFallback(t *testing.T) {
+	t.Parallel()
+	mock := newMockOpenAI(t)
+	ts := startServer(t, ServerOptions{Config: defaultMockConfig(mock.BaseURL())})
+
+	status, headers, index := ts.DoRequest(t, http.MethodGet, "/", nil, "")
+	if status != http.StatusOK || !strings.Contains(headers.Get("Content-Type"), "text/html") || !strings.Contains(string(index), `id="root"`) {
+		t.Fatalf("GET / must serve the built index HTML with the root mount, status=%d content-type=%q body=%s", status, headers.Get("Content-Type"), string(index))
+	}
+
+	assets := regexp.MustCompile(`/assets/[^"'\s<>]+`).FindAllString(string(index), -1)
+	if len(assets) == 0 {
+		t.Fatalf("GET / index HTML must reference /assets/ files, got:\n%s", string(index))
+	}
+	seen := map[string]bool{}
+	for _, asset := range assets {
+		if seen[asset] {
+			continue
+		}
+		seen[asset] = true
+		assetStatus, _, body := ts.DoRequest(t, http.MethodGet, asset, nil, "")
+		if assetStatus != http.StatusOK || len(body) == 0 {
+			t.Fatalf("GET %s must serve the embedded asset, status=%d len=%d", asset, assetStatus, len(body))
+		}
+	}
+
+	status, headers, fallback := ts.DoRequest(t, http.MethodGet, "/sessions/arbitrary-client-route", nil, "")
+	if status != http.StatusOK || !strings.Contains(headers.Get("Content-Type"), "text/html") || string(fallback) != string(index) {
+		t.Fatalf("GET /sessions/arbitrary-client-route must fall back to index HTML, status=%d content-type=%q", status, headers.Get("Content-Type"))
 	}
 }

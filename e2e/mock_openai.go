@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 )
@@ -30,34 +29,12 @@ type MockResponse struct {
 }
 
 type RecordedChatMessage struct {
-	Role       string `json:"role"`
-	Content    string `json:"content"`
-	ToolCallID string `json:"tool_call_id,omitempty"`
-	Name       string `json:"name,omitempty"`
-	ToolCalls  []struct {
-		ID       string `json:"id"`
-		Type     string `json:"type"`
-		Function struct {
-			Name      string `json:"name"`
-			Arguments string `json:"arguments"`
-		} `json:"function"`
-	} `json:"tool_calls,omitempty"`
-}
-
-type RecordedChatTool struct {
-	Type     string `json:"type"`
-	Function struct {
-		Name string `json:"name"`
-	} `json:"function"`
+	Role    string `json:"role"`
+	Content string `json:"content"`
 }
 
 type RecordedChatRequest struct {
-	AuthHeader string
-	Model      string
-	Messages   []RecordedChatMessage
-	Tools      []RecordedChatTool
-	Stream     bool
-	RawBody    string
+	Messages []RecordedChatMessage
 }
 
 func (r RecordedChatRequest) SystemPrompt() string {
@@ -67,10 +44,6 @@ func (r RecordedChatRequest) SystemPrompt() string {
 		}
 	}
 	return ""
-}
-
-func (r RecordedChatRequest) IsCompactionRequest() bool {
-	return strings.Contains(strings.ToLower(r.SystemPrompt()), "context compaction assistant")
 }
 
 type MockOpenAIServer struct {
@@ -170,21 +143,14 @@ func (m *MockOpenAIServer) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var decoded struct {
-		Model    string                `json:"model"`
 		Messages []RecordedChatMessage `json:"messages"`
-		Tools    []RecordedChatTool    `json:"tools"`
-		Stream   bool                  `json:"stream"`
 	}
-	_ = json.Unmarshal(bodyBytes, &decoded)
+	if err := json.Unmarshal(bodyBytes, &decoded); err != nil {
+		http.Error(w, "decode body failed", http.StatusBadRequest)
+		return
+	}
 
-	rec := RecordedChatRequest{
-		AuthHeader: r.Header.Get("Authorization"),
-		Model:      decoded.Model,
-		Messages:   decoded.Messages,
-		Tools:      decoded.Tools,
-		Stream:     decoded.Stream,
-		RawBody:    string(bodyBytes),
-	}
+	rec := RecordedChatRequest{Messages: decoded.Messages}
 
 	resp := m.nextResponse(rec)
 	if resp.StatusCode != 0 && resp.StatusCode != http.StatusOK {

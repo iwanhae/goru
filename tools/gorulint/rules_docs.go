@@ -12,6 +12,7 @@ const (
 	architectureDocRule     = "docs/architecture-max-lines"
 	architectureDocName     = "ARCHITECTURE.md"
 	maxArchitectureDocLines = 99
+	architectureDocFix      = "Describe only the layers, package dependencies, and data flow in under 100 lines"
 )
 
 func checkArchitectureDoc(cwd, modRoot string) ([]Violation, error) {
@@ -21,7 +22,7 @@ func checkArchitectureDoc(cwd, modRoot string) ([]Violation, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return []Violation{violationAt(displayPath, 1, 1, architectureDocRule,
 			"ARCHITECTURE.md is missing",
-			"Add it next to go.mod and describe the layers, data flow, and conventions in under 100 lines")}, nil
+			architectureDocFix)}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", displayPath, err)
@@ -30,7 +31,7 @@ func checkArchitectureDoc(cwd, modRoot string) ([]Violation, error) {
 	if len(bytes.TrimSpace(src)) == 0 {
 		return []Violation{violationAt(displayPath, 1, 1, architectureDocRule,
 			"ARCHITECTURE.md is empty",
-			"Describe the layers, data flow, and conventions in under 100 lines")}, nil
+			architectureDocFix)}, nil
 	}
 
 	lines := countPhysicalLines(src)
@@ -43,6 +44,6 @@ func checkArchitectureDoc(cwd, modRoot string) ([]Violation, error) {
 		1,
 		architectureDocRule,
 		fmt.Sprintf("ARCHITECTURE.md has %d lines (maximum %d)", lines, maxArchitectureDocLines),
-		"Describe only the layers, package dependencies, and data flow in under 100 lines",
+		architectureDocFix,
 	)}, nil
 }

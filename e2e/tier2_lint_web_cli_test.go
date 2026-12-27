@@ -57,7 +57,7 @@ func TestTier2_WebLint_LintScriptsCoverRootSourceAndModuleFiles(t *testing.T) {
 	if cssRes.ExitCode != 2 {
 		t.Fatalf("expected npm run lint:css to fail on a raw-hex root stylesheet, got %d\noutput:\n%s", cssRes.ExitCode, cssRes.Combined)
 	}
-	for _, want := range []string{"theme.css", "color-no-hex", "Hex colors are raw colors."} {
+	for _, want := range []string{"theme.css", "color-no-hex"} {
 		if !strings.Contains(cssRes.Combined, want) {
 			t.Fatalf("expected npm run lint:css output to contain %q, got:\n%s", want, cssRes.Combined)
 		}

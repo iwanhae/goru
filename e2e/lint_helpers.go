@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +90,7 @@ func writeFakeWebFixture(t *testing.T, dir string) {
   "private": true,
   "scripts": {
     "build": "node -e \"process.exit(0)\"",
+    "test": "node -e \"process.exit(0)\"",
     "typecheck": "node -e \"process.exit(0)\"",
     "lint": "node -e \"process.exit(0)\"",
     "lint:css": "node -e \"process.exit(0)\""
@@ -125,8 +125,6 @@ func readMakefile(t *testing.T) string {
 	return string(raw)
 }
 
-const webNodeModulesImportPathFragment = "/web/node_modules/"
-
 func goListRawImportPaths(t *testing.T, dir string, patterns ...string) []string {
 	t.Helper()
 	res := runCmd(t, dir, nil, "", 2*time.Minute, "go", append([]string{"list", "-tags=e2e"}, patterns...)...)
@@ -136,11 +134,29 @@ func goListRawImportPaths(t *testing.T, dir string, patterns ...string) []string
 	return strings.Fields(res.Stdout)
 }
 
-func goListImportPaths(t *testing.T, dir string, patterns ...string) []string {
+func copyGorulintSources(t *testing.T, dir string) {
 	t.Helper()
-	return slices.DeleteFunc(goListRawImportPaths(t, dir, patterns...), func(path string) bool {
-		return strings.Contains(path, webNodeModulesImportPathFragment)
-	})
+	srcDir := filepath.Join(findRepoRoot(t), "tools", "gorulint")
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		t.Fatalf("read the gorulint source directory %s: %v", srcDir, err)
+	}
+	files := map[string]string{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(srcDir, name))
+		if err != nil {
+			t.Fatalf("read gorulint source %s: %v", name, err)
+		}
+		files[filepath.Join("tools", "gorulint", name)] = string(raw)
+	}
+	if len(files) == 0 {
+		t.Fatalf("no non-test gorulint Go files found in %s", srcDir)
+	}
+	writeFixtureFiles(t, dir, files)
 }
 
 func generateTSLines(totalLines int) string {

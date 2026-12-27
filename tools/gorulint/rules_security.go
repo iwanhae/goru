@@ -54,9 +54,9 @@ func referencesSecretBearingType(expr ast.Expr, store importScope, local map[str
 	case *ast.FuncType:
 		return referencesSecretBearingFields(typed.Results, store, local)
 	case *ast.IndexExpr:
-		return referencesSecretBearingType(typed.Index, store, local)
+		return referencesSecretBearingType(typed.X, store, local) || referencesSecretBearingType(typed.Index, store, local)
 	case *ast.IndexListExpr:
-		return slices.ContainsFunc(typed.Indices, func(index ast.Expr) bool {
+		return referencesSecretBearingType(typed.X, store, local) || slices.ContainsFunc(typed.Indices, func(index ast.Expr) bool {
 			return referencesSecretBearingType(index, store, local)
 		})
 	}

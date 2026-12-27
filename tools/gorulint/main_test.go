@@ -896,11 +896,24 @@ func TestNoAPIKeyJSONLeak(t *testing.T) {
 				"\tP pair[string, st.Config]",
 				"\tS box[string]",
 				"}",
+				"type secretBox[T any] struct {",
+				"\tConf st.ProviderConfig",
+				"\tTag  T",
+				"}",
+				"type secretPair[K, V any] struct {",
+				"\tConf st.Config",
+				"\tKey  K",
+				"\tVal  V",
+				"}",
+				"type genericHolder struct {",
+				"\tOne secretBox[string]",
+				"\tTwo secretPair[string, int]",
+				"}",
 			}, "\n"),
 			"internal/server/c.go": "package server\ntype Resp struct{ ProviderAPIKey string `json:\"provider_api_key\"` }\n",
 			"internal/server/d.go": "package server\ntype Resp2 struct{ ProviderAPIKey string }\ntype Resp3 struct{ Key string `json:\"key\"` }\nvar _ = map[string]any{\"provider_api_key\": \"x\", \"OpenAIKey\": \"y\"}\n",
 		})
-		requireRules(t, vs, repeatRule("security/no-apikey-json-leak", 7))
+		requireRules(t, vs, repeatRule("security/no-apikey-json-leak", 11))
 		carriesStoreConfig := "field in internal/runtime carries a store config type whose JSON includes api_key"
 		wantPositions := []struct {
 			file    string
@@ -911,6 +924,10 @@ func TestNoAPIKeyJSONLeak(t *testing.T) {
 			{"internal/runtime/b.go", 2, carriesStoreConfig},
 			{"internal/runtime/g.go", 7, carriesStoreConfig},
 			{"internal/runtime/g.go", 8, carriesStoreConfig},
+			{"internal/runtime/g.go", 12, carriesStoreConfig},
+			{"internal/runtime/g.go", 16, carriesStoreConfig},
+			{"internal/runtime/g.go", 21, carriesStoreConfig},
+			{"internal/runtime/g.go", 22, carriesStoreConfig},
 			{"internal/server/c.go", 2, `struct JSON tag "provider_api_key" in internal/server exposes api_key`},
 			{"internal/server/d.go", 2, `field "ProviderAPIKey" in internal/server serialises an API key under its own or a renamed JSON name`},
 			{"internal/server/d.go", 4, `map literal key "provider_api_key" in internal/server risks leaking api_key in API responses`},
@@ -1835,7 +1852,7 @@ func TestArchitectureDoc(t *testing.T) {
 		if vs[0].Message != "ARCHITECTURE.md is missing" {
 			t.Errorf("unexpected message: %q", vs[0].Message)
 		}
-		if vs[0].Fix != "Add it next to go.mod and describe the layers, data flow, and conventions in under 100 lines" {
+		if vs[0].Fix != "Describe only the layers, package dependencies, and data flow in under 100 lines" {
 			t.Errorf("unexpected fix: %q", vs[0].Fix)
 		}
 
@@ -1870,7 +1887,7 @@ func TestArchitectureDoc(t *testing.T) {
 				if !strings.HasSuffix(vs[0].File, "/ARCHITECTURE.md") || vs[0].Line != 1 || vs[0].Col != 1 {
 					t.Errorf("violation position = %s:%d:%d, want ARCHITECTURE.md:1:1", vs[0].File, vs[0].Line, vs[0].Col)
 				}
-				if vs[0].Message != "ARCHITECTURE.md is empty" || vs[0].Fix != "Describe the layers, data flow, and conventions in under 100 lines" {
+				if vs[0].Message != "ARCHITECTURE.md is empty" || vs[0].Fix != "Describe only the layers, package dependencies, and data flow in under 100 lines" {
 					t.Errorf("unexpected diagnostic: %s", vs[0].String())
 				}
 			})

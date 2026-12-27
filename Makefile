@@ -8,7 +8,7 @@ REPO_ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 ROOT_TARGET := $(if $(MAKECMDGOALS),$(firstword $(MAKECMDGOALS)),build)
 
 ifneq ($(CURDIR),$(REPO_ROOT))
-$(info make $(ROOT_TARGET) must run from the repository root: it was started from $(CURDIR), so ./... would check only that subtree; run 'make -C $(REPO_ROOT) $(ROOT_TARGET)' or cd to $(REPO_ROOT) and rerun 'make $(ROOT_TARGET)')
+$(info make $(ROOT_TARGET) must run from the repository root: it was started from $(CURDIR), so relative paths and ./... patterns would resolve below it; run 'make -C $(REPO_ROOT) $(ROOT_TARGET)' or cd to $(REPO_ROOT) and rerun 'make $(ROOT_TARGET)')
 $(error stopped from a subdirectory)
 endif
 
@@ -40,7 +40,10 @@ _web-test: $(WEB_INSTALL_STAMP)
 	cd $(WEB_DIR) && npm test
 
 _go-test: _web-build
-	go test -race $(GO_PACKAGES)
+	@packages="$$(go list ./...)" || { echo "go list ./... failed: fix the module error reported above"; exit 1; }; \
+	packages="$$(printf '%s\n' "$$packages" | awk 'index($$0, "/web/node_modules/") == 0')" || { echo "failed to filter go list output"; exit 1; }; \
+	test -n "$$packages" || { echo "no Go packages remain outside web/node_modules"; exit 1; }; \
+	go test -race $$packages
 
 _lint-mod: _web-build
 	@go mod tidy -diff || { echo "go.mod/go.sum are not tidy: run go mod tidy and commit the result"; exit 1; }

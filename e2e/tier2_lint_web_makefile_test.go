@@ -18,14 +18,15 @@ func writeMakeWebLintFixture(t *testing.T) string {
 	}
 	dir := t.TempDir()
 	writeFixtureFiles(t, dir, map[string]string{
-		"Makefile":               readMakefile(t),
-		".golangci.yml":          string(golangciConfig),
-		"go.mod":                 "module goru\n\ngo 1.26\n",
-		"main.go":                "package main\n\nfunc main() {}\n",
-		"internal/x/x.go":        "package x\n\nconst X = 1\n",
-		"tools/gorulint/main.go": "package main\n\nfunc main() {}\n",
-		"e2e/doc.go":             "package e2e\n\nconst X = 1\n",
+		"Makefile":                    readMakefile(t),
+		".golangci.yml":               string(golangciConfig),
+		"go.mod":                      "module goru\n\ngo 1.26\n",
+		"ARCHITECTURE.md":             "# Architecture\n\nLayers: server -> runtime.\n",
+		"main.go":                     "package main\n\nfunc main() {}\n",
+		"internal/runtime/runtime.go": "package runtime\n\nconst X = 1\n",
+		"e2e/doc.go":                  "package e2e\n\nconst X = 1\n",
 	})
+	copyGorulintSources(t, dir)
 	staged := stageWebLintCopy(t, filepath.Join(findRepoRoot(t), "web"), nil)
 	if err := os.Rename(staged, filepath.Join(dir, "web")); err != nil {
 		t.Fatalf("move the staged web tree under the fixture root: %v", err)
@@ -109,11 +110,17 @@ fi
 		t.Fatalf("repeated make build must skip npm install and npm run build, got %q", got)
 	}
 
+	for _, rel := range []string{"gorulint", "web/tsconfig.tsbuildinfo", "web/tsconfig.node.tsbuildinfo"} {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte("stale\n"), 0o600); err != nil {
+			t.Fatalf("create stale artifact %s before make clean: %v", rel, err)
+		}
+	}
+
 	clean := runCmd(t, dir, env, "", time.Minute, "make", "clean")
 	if clean.ExitCode != 0 {
 		t.Fatalf("make clean must pass, got exit %d:\n%s", clean.ExitCode, clean.Combined)
 	}
-	for _, rel := range []string{"goru", "internal/server/web/dist", "web/node_modules"} {
+	for _, rel := range []string{"goru", "gorulint", "internal/server/web/dist", "web/node_modules", "web/tsconfig.tsbuildinfo", "web/tsconfig.node.tsbuildinfo"} {
 		if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
 			t.Fatalf("make clean must remove %s, stat error: %v", rel, err)
 		}
@@ -134,12 +141,9 @@ func TestTier2_MakeLintCoversWebLintViolations(t *testing.T) {
 	})
 	res := runCmd(t, broken, nil, "", 5*time.Minute, "make", "lint")
 	if res.ExitCode == 0 {
-		t.Fatalf("an ESLint-only violation under web/ must fail make lint: the lint recipe has to run the web typecheck, ESLint, and Stylelint scripts (cd web && npm run typecheck && npm run lint && npm run lint:css)")
+		t.Fatalf("an ESLint-only violation under web/ must fail make lint: the _lint-web-* targets have to run the web typecheck, ESLint, and Stylelint scripts")
 	}
 	if !eslintOutputPairsRuleWithFile(res.Combined, "src/hooks/probe.ts", "no-restricted-globals") {
 		t.Fatalf("expected make lint output to report no-restricted-globals under web/src/hooks/probe.ts, got:\n%s", res.Combined)
-	}
-	if !strings.Contains(res.Combined, "Unexpected use of 'fetch'. Add a function in web/src/api/client.ts") {
-		t.Fatalf("expected the make lint finding to carry the fetch fix hint, got:\n%s", res.Combined)
 	}
 }

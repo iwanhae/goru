@@ -28,7 +28,7 @@ Frontend:
 - `hooks/` — bind state to React.
 - `components/` — render the UI.
 
-The frontend layer graph is registered in `LAYERS`/`ALLOWED_LAYER_IMPORTS` (`web/eslint.config.js`) and enforced by `goru/layer-boundaries`. Concurrent React features are banned because latest-value refs rely on renders never being discarded.
+The frontend layer graph is registered in `LAYERS`/`ALLOWED_LAYER_IMPORTS` (`web/eslint.config.js`) and enforced by `goru/layer-boundaries`.
 
 ## Data flows
 

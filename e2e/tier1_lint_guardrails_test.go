@@ -47,14 +47,15 @@ func writeMakeLintFixture(t *testing.T) string {
 	}
 	dir := t.TempDir()
 	writeFixtureFiles(t, dir, map[string]string{
-		"Makefile":               readMakefile(t),
-		".golangci.yml":          string(golangciConfig),
-		"go.mod":                 "module goru\n\ngo 1.26\n",
-		"main.go":                "package main\n\nfunc main() {}\n",
-		"internal/x/x.go":        "package x\n\nconst X = 1\n",
-		"tools/gorulint/main.go": "package main\n\nfunc main() {}\n",
-		"e2e/doc.go":             "package e2e\n\nconst X = 1\n",
+		"Makefile":                    readMakefile(t),
+		".golangci.yml":               string(golangciConfig),
+		"go.mod":                      "module goru\n\ngo 1.26\n",
+		"ARCHITECTURE.md":             "# Architecture\n\nLayers: server -> runtime.\n",
+		"main.go":                     "package main\n\nfunc main() {}\n",
+		"internal/runtime/runtime.go": "package runtime\n\nconst X = 1\n",
+		"e2e/doc.go":                  "package e2e\n\nconst X = 1\n",
 	})
+	copyGorulintSources(t, dir)
 	writeFakeWebFixture(t, dir)
 	return dir
 }
@@ -79,11 +80,38 @@ func TestTier1_GoLint_MakeLintCoversEveryPackageAndRootGoFile(t *testing.T) {
 			t.Fatalf("a lint violation in a new top-level package must fail make lint, got exit %d:\n%s", res.ExitCode, res.Combined)
 		}
 	})
+
+	t.Run("comment in a registered layer package", func(t *testing.T) {
+		commented := writeMakeLintFixture(t)
+		writeFixtureFiles(t, commented, map[string]string{"internal/runtime/zz_probe.go": "package runtime\n\n// stale comment\nconst Y = 1\n"})
+		res := runCmd(t, commented, nil, "", 3*time.Minute, "make", "lint")
+		if res.ExitCode == 0 || !strings.Contains(res.Combined, "internal/runtime/zz_probe.go") || !strings.Contains(res.Combined, "style/no-comments") {
+			t.Fatalf("a comment in internal/runtime must fail make lint through gorulint, got exit %d:\n%s", res.ExitCode, res.Combined)
+		}
+	})
+}
+
+func TestTier1_GoLint_MakeTestIgnoresWebNodeModules(t *testing.T) {
+	t.Parallel()
+	dir := writeMakeLintFixture(t)
+	writeFixtureFiles(t, dir, map[string]string{
+		"web/node_modules/flatted/golang/pkg/flatted/flatted.go":      "package flatted\n\nconst X = 1\n",
+		"web/node_modules/flatted/golang/pkg/flatted/flatted_test.go": "package flatted\n\nimport \"testing\"\n\nfunc TestFail(t *testing.T) {\n\tt.Fatal(\"web/node_modules tests must not run under make test\")\n}\n",
+	})
+	raw := goListRawImportPaths(t, dir, "./...")
+	const flattedPackage = "goru/web/node_modules/flatted/golang/pkg/flatted"
+	if !slices.Contains(raw, flattedPackage) {
+		t.Fatalf("the fixture must make raw go list ./... include the dependency package %s, got %v", flattedPackage, raw)
+	}
+	res := runCmd(t, dir, nil, "", 3*time.Minute, "make", "test")
+	if res.ExitCode != 0 {
+		t.Fatalf("make test must ignore Go packages under web/node_modules, got exit %d:\n%s", res.ExitCode, res.Combined)
+	}
 }
 
 func TestTier1_GoLint_MakeLintRefusesToRunFromASubdirectory(t *testing.T) {
 	t.Parallel()
-	const refusal = "make lint must run from the repository root: it was started from %s, so ./... would check only that subtree; run 'make -C %s lint' or cd to %s and rerun 'make lint'"
+	const refusal = "make lint must run from the repository root: it was started from %s, so relative paths and ./... patterns would resolve below it; run 'make -C %s lint' or cd to %s and rerun 'make lint'"
 
 	t.Run("started in a subdirectory", func(t *testing.T) {
 		root, err := filepath.EvalSymlinks(writeMakeLintFixture(t))
@@ -127,9 +155,6 @@ func TestTier1_GoLint_GolangciLintSkipsWebNodeModules(t *testing.T) {
 	const flattedPackage = "goru/web/node_modules/flatted/golang/pkg/flatted"
 	if !slices.Contains(raw, flattedPackage) {
 		t.Fatalf("the fixture must make raw go list ./... include the dependency package %s, got %v", flattedPackage, raw)
-	}
-	if got := goListImportPaths(t, scratch, "./..."); !slices.Equal(got, []string{"goru/internal/x"}) {
-		t.Fatalf("the Makefile package comparison must ignore web/node_modules while keeping the module's own packages, got %v", got)
 	}
 	res := runCmd(t, scratch, nil, "", 3*time.Minute, "golangci-lint", "run", "--build-tags=e2e", "./...")
 	if res.ExitCode == 0 || !strings.Contains(res.Combined, "internal/x/x.go") || strings.Contains(res.Combined, "node_modules") {

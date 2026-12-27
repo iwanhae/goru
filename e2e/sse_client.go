@@ -128,10 +128,6 @@ type AgentEventDTO struct {
 	Error                string                   `json:"error"`
 }
 
-type CancelResponse struct {
-	Cancelled bool `json:"cancelled"`
-}
-
 type AsyncChatResult struct {
 	Status      int
 	ContentType string
@@ -346,19 +342,6 @@ func (ts *TestServer) GetSession(t *testing.T, id string) (SessionDetailResponse
 		t.Fatalf("unmarshal get session: %v\nbody=%s", err, string(raw))
 	}
 	return sess, raw
-}
-
-func (ts *TestServer) CancelSession(t *testing.T, id string) CancelResponse {
-	t.Helper()
-	status, _, raw := ts.DoRequest(t, http.MethodPost, "/api/sessions/"+id+"/cancel", nil, "")
-	if status != http.StatusOK {
-		t.Fatalf("POST /api/sessions/%s/cancel status=%d body=%s", id, status, string(raw))
-	}
-	var out CancelResponse
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("unmarshal cancel response: %v\nbody=%s", err, string(raw))
-	}
-	return out
 }
 
 func defaultMockConfig(baseURL string) *ConfigSpec {
