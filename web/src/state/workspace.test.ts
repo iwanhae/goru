@@ -17,10 +17,14 @@ import {
   reportedWorkspaceAlert,
   runActivation,
   settleDeletion,
+  settleFailedPick,
+  settlePersistedPick,
   shouldFollowPersistedModel,
   toggleGlobalExpand,
   type DeletionEffects,
   type ModelPick,
+  type ModelSettlement,
+  type ModelView,
 } from './workspace.ts';
 import type { ConfigLoad, ModelOption, SessionDetail, SessionSummary } from './types.ts';
 
@@ -293,7 +297,6 @@ test('settleDeletion replaces the deleted active session, or clears it and repor
     title: id,
     created_at: '',
     updated_at: '',
-    message_count: 0,
   });
   const remaining = [summary('b'), summary('c')];
   const refreshFailed =
@@ -361,7 +364,6 @@ test('pickInitialSession prefers the hash session, then the stored one, then the
     title: id,
     created_at: '',
     updated_at: '',
-    message_count: 0,
   });
   const list = [summary('a'), summary('b'), summary('c')];
 
@@ -514,4 +516,63 @@ test('model picks persist one at a time and a newer pick for the same session su
   await flush();
   assert.deepEqual(persisted.slice(-1), ['s1:replacement']);
   assert.deepEqual(failures, ['s2:bad:Error: HTTP 400: invalid model']);
+});
+
+const noModelChange: ModelSettlement = { persistedModel: null, shownModel: null };
+
+const view = (sessionId: string | null, model: string, persistedModel = 'm1'): ModelView => ({
+  shown: { sessionId, model },
+  persistedModel,
+});
+
+test('settleFailedPick rolls back to the persisted model only while the failed pick is still shown', () => {
+  const pick: ModelPick = { sessionId: 's1', model: 'm2', ticket: 3 };
+  const rollback = (shownModel: string): ModelSettlement => ({ persistedModel: null, shownModel });
+  const cases: Array<[string, ModelView, ModelSettlement]> = [
+    ['active session still shows the pick', view('s1', 'm2'), rollback('m1')],
+    ['nothing was persisted for the active session yet', view('s1', 'm2', ''), rollback('')],
+    ['active session moved on to another model', view('s1', 'm3'), noModelChange],
+    ['another session is active', view('s2', 'm2'), noModelChange],
+    ['no session is active', view(null, 'm2'), noModelChange],
+  ];
+  for (const [name, current, expected] of cases) {
+    const before = structuredClone(current);
+    assert.deepEqual(settleFailedPick(current, pick), expected, name);
+    assert.deepEqual(current, before, `${name}: leaves the view untouched`);
+  }
+});
+
+test('settlePersistedPick refreshes the persisted model only for the active session and follows it only when another model is shown', () => {
+  const pick: ModelPick = { sessionId: 's1', model: 'm2', ticket: 1 };
+  const remembers = (persistedModel: string): ModelSettlement => ({
+    persistedModel,
+    shownModel: null,
+  });
+  const follows = (persistedModel: string): ModelSettlement => ({
+    persistedModel,
+    shownModel: persistedModel,
+  });
+  const cases: Array<[string, ModelView, string, ModelSettlement]> = [
+    ['active session shows the pick', view('s1', 'm2'), 'm2', remembers('m2')],
+    [
+      'active session shows the pick and the server normalised it',
+      view('s1', 'm2'),
+      'm2-alias',
+      remembers('m2-alias'),
+    ],
+    ['active session shows another model', view('s1', 'm1'), 'm2', follows('m2')],
+    [
+      'active session shows another model and the server normalised the pick',
+      view('s1', 'm1'),
+      'm2-alias',
+      follows('m2-alias'),
+    ],
+    ['another session is active', view('s2', 'm1'), 'm2', noModelChange],
+    ['no session is active', view(null, ''), 'm2', noModelChange],
+  ];
+  for (const [name, current, persistedModel, expected] of cases) {
+    const before = structuredClone(current);
+    assert.deepEqual(settlePersistedPick(current, pick, persistedModel), expected, name);
+    assert.deepEqual(current, before, `${name}: leaves the view untouched`);
+  }
 });

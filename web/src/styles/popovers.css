@@ -111,10 +111,6 @@
   color: var(--fg-primary);
 }
 
-.model-option-btn:hover {
-  background: var(--surface-l1-hover);
-}
-
 .model-option-btn.selected {
   background: var(--surface-l2-active);
 }
@@ -269,10 +265,6 @@
 .popover-action-btn:disabled {
   color: var(--fg-tertiary);
   opacity: 0.55;
-}
-
-.popover-action-btn:hover:not(:disabled) {
-  background: var(--surface-l1-hover);
 }
 
 .popover-action-hint {

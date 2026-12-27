@@ -13,6 +13,10 @@ import {
   reduceAgentEvent,
   runStatusFor,
   setRunStatus,
+  settleCancel,
+  settleFailedStream,
+  type CancelSettlement,
+  type StreamKind,
 } from './timeline.ts';
 import {
   TOOL_NEVER_RAN_NOTE,
@@ -27,6 +31,7 @@ import type {
   CompactionEntry,
   StoredMessage,
   TimelineItem,
+  TimelineState,
 } from './types.ts';
 
 const thinkingBlocks = (items: TimelineItem[]): ClosedThinkingItem[] =>
@@ -915,4 +920,86 @@ test('formatTokensCompact formats raw, k, and M values accurately', () => {
   assert.equal(formatTokensCompact(1_250_000), '1.3M');
   assert.equal(formatTokensCompact(999_949), '999.9k');
   assert.equal(formatTokensCompact(999_999), '1M');
+});
+
+const errorTexts = (items: TimelineItem[]): string[] =>
+  items.flatMap((item) => (item.kind === 'error' ? [item.text] : []));
+
+const liveState = (...events: AgentEvent[]): TimelineState =>
+  events.reduce(
+    (state, event, index) => reduceAgentEvent(state, event, { now: 110 + index * 10 }).state,
+    appendUserMessage(createInitialTimelineState(), 'run it', 8, 100),
+  );
+
+const thinking = { type: 'reasoning_delta', text: 'plan' } as const;
+const answering = { type: 'assistant_delta', text: 'Hello' } as const;
+const callingTool = {
+  type: 'tool_call',
+  tool_call_id: 'tc-1',
+  tool_name: 'bash',
+  arguments: '{}',
+} as const;
+const toolOutput = { type: 'tool_output_delta', tool_call_id: 'tc-1', output: 'partial' } as const;
+
+test('settleFailedStream closes a cancelled run without an error card and reports a real failure as exactly one error card', () => {
+  const cases: Array<[string, TimelineState, boolean, string | undefined, string[]]> = [
+    ['cancelled run while thinking', liveState(thinking), true, 'The user aborted a request.', []],
+    ['cancelled run without a message', liveState(thinking, answering), true, undefined, []],
+    ['cancelled run while a tool was running', liveState(callingTool, toolOutput), true, '', []],
+    [
+      'real failure while thinking',
+      liveState(thinking),
+      false,
+      'HTTP 500: upstream failed',
+      ['HTTP 500: upstream failed'],
+    ],
+    ['real failure without a message', liveState(thinking, answering), false, undefined, ['Unknown error']],
+    ['real failure with an empty message', liveState(callingTool, toolOutput), false, '', ['Unknown error']],
+  ];
+  for (const [name, running, cancelled, error, expectedErrors] of cases) {
+    const before = structuredClone(running);
+    const next = settleFailedStream(running, cancelled, error, 200);
+
+    assert.deepEqual(errorTexts(next.items), expectedErrors, `${name}: error cards`);
+    assert.equal(next.items.length, running.items.length + expectedErrors.length, `${name}: item count`);
+    assert.equal(next.activeThinkingId, null, `${name}: thinking closed`);
+    assert.equal(next.activeAssistantId, null, `${name}: answer closed`);
+    assert.equal(
+      next.items.some((item) => item.kind === 'tool' && item.status === 'running'),
+      false,
+      `${name}: no tool left running`,
+    );
+    assert.deepEqual(next.runStatus, running.runStatus, `${name}: run status untouched`);
+    assert.deepEqual(running, before, `${name}: input state untouched`);
+  }
+});
+
+test('settleFailedStream stamps the block it closes with the given time in both branches', () => {
+  const closedAt = (state: TimelineState): number | undefined =>
+    state.items.flatMap((item) =>
+      item.kind === 'thinking' && !item.active ? [item.endedAt] : [],
+    )[0];
+
+  assert.equal(closedAt(settleFailedStream(liveState(thinking), true, 'aborted', 500)), 500);
+  assert.equal(closedAt(settleFailedStream(liveState(thinking), false, 'boom', 700)), 700);
+});
+
+test('settleCancel aborts only an accepted cancel of a compact run and a rejected cancel keeps later failures reportable', () => {
+  const cases: Array<[string, StreamKind, boolean, CancelSettlement]> = [
+    ['compact run, cancel accepted', 'compact', true, { cancelRequested: true, abort: true }],
+    ['chat run, cancel accepted', 'chat', true, { cancelRequested: true, abort: false }],
+    ['compact run, cancel rejected', 'compact', false, { cancelRequested: false, abort: false }],
+    ['chat run, cancel rejected', 'chat', false, { cancelRequested: false, abort: false }],
+  ];
+  const running = liveState(callingTool, toolOutput);
+  for (const [name, kind, accepted, expected] of cases) {
+    const settled = settleCancel(kind, accepted);
+    assert.deepEqual(settled, expected, name);
+    const afterFailure = settleFailedStream(running, settled.cancelRequested, 'late failure', 200);
+    assert.deepEqual(
+      errorTexts(afterFailure.items),
+      accepted ? [] : ['late failure'],
+      `${name}: error card once the stream then fails`,
+    );
+  }
 });

@@ -147,6 +147,10 @@ button:disabled {
   transition: background-color 150ms ease;
 }
 
+.row-btn:hover:where(:not(:disabled)) {
+  background: var(--surface-l1-hover);
+}
+
 .tag {
   border-radius: var(--radius-full);
   background: var(--surface-l2);

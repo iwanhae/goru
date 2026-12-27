@@ -152,7 +152,7 @@ export function deriveContextWindow(source: ContextWindowSource | undefined): Co
     : DEFAULT_CONTEXT_WINDOW;
 }
 
-interface SessionModelTarget {
+export interface SessionModelTarget {
   sessionId: string | null;
   model: string;
 }
@@ -205,4 +205,33 @@ export function createModelPickQueue(
       });
     },
   };
+}
+
+export interface ModelView {
+  shown: SessionModelTarget;
+  persistedModel: string;
+}
+
+export interface ModelSettlement {
+  persistedModel: string | null;
+  shownModel: string | null;
+}
+
+const noModelChange: ModelSettlement = { persistedModel: null, shownModel: null };
+
+export function settlePersistedPick(
+  view: ModelView,
+  pick: ModelPick,
+  persistedModel: string,
+): ModelSettlement {
+  if (view.shown.sessionId !== pick.sessionId) return noModelChange;
+  return {
+    persistedModel,
+    shownModel: shouldFollowPersistedModel(view.shown, pick) ? persistedModel : null,
+  };
+}
+
+export function settleFailedPick(view: ModelView, pick: ModelPick): ModelSettlement {
+  if (!isSameSessionModel(view.shown, pick)) return noModelChange;
+  return { persistedModel: null, shownModel: view.persistedModel };
 }

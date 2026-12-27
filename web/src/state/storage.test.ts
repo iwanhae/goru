@@ -1,6 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import type { ThemeMode } from './types.ts';
+
+const quotaExceeded = () => new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+const accessDenied = () => new DOMException('Access is denied for this document.', 'SecurityError');
+
+const denyStorageOn = (holder: object): void => {
+  Object.defineProperty(holder, 'localStorage', {
+    configurable: true,
+    get(): never {
+      throw accessDenied();
+    },
+  });
+};
+
+denyStorageOn(globalThis);
+const storageModule = await import('./storage.ts');
+const {
   DEFAULT_SIDEBAR_WIDTH,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
@@ -12,8 +28,7 @@ import {
   readThemeMode,
   writeSidebarWidth,
   writeThemeMode,
-} from './storage.ts';
-import type { ThemeMode } from './types.ts';
+} = storageModule;
 
 interface StorageStub {
   getItem(key: string): string | null;
@@ -42,10 +57,7 @@ const blockedStorage = (failure: () => DOMException): StorageStub => {
   return { getItem: refuse, setItem: refuse, removeItem: refuse };
 };
 
-const quotaExceeded = () => new DOMException('The quota has been exceeded.', 'QuotaExceededError');
-const accessDenied = () => new DOMException('Access is denied for this document.', 'SecurityError');
-
-function installBrowser(storage: StorageStub, hash: string): Browser {
+function installBrowser(storage: StorageStub | null, hash: string): Browser {
   const replacedUrls: string[] = [];
   const fakeWindow = {
     location: { hash, pathname: '/', search: '' },
@@ -55,11 +67,22 @@ function installBrowser(storage: StorageStub, hash: string): Browser {
         fakeWindow.location.hash = url.startsWith('#') ? url : '';
       },
     },
-    get localStorage() {
+    get localStorage(): StorageStub {
+      if (storage === null) throw accessDenied();
       return storage;
     },
   };
-  Object.assign(globalThis, { window: fakeWindow, localStorage: storage });
+  Object.assign(globalThis, { window: fakeWindow });
+  if (storage === null) {
+    denyStorageOn(globalThis);
+    denyStorageOn(fakeWindow);
+  } else {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: storage,
+    });
+  }
   return { replacedUrls };
 }
 
@@ -68,6 +91,50 @@ function setPath(pathname: string, search: string): void {
   location.pathname = pathname;
   location.search = search;
 }
+
+test('the module evaluates while storage access is denied and still exports every accessor', () => {
+  denyStorageOn(globalThis);
+  assert.throws(() => globalThis.localStorage, { name: 'SecurityError' });
+  assert.deepEqual(Object.keys(storageModule).sort(), [
+    'DEFAULT_SIDEBAR_WIDTH',
+    'MAX_SIDEBAR_WIDTH',
+    'MIN_SIDEBAR_WIDTH',
+    'clearActiveSessionId',
+    'persistActiveSessionId',
+    'readHashSessionId',
+    'readLastSessionId',
+    'readSidebarWidth',
+    'readThemeMode',
+    'writeSidebarWidth',
+    'writeThemeMode',
+  ]);
+});
+
+test('a storage getter that denies access keeps every accessor on its fallback and still rewrites the URL', () => {
+  const browser = installBrowser(null, '#session=0123456789abcdef');
+  setPath('/app/index.html', '?x=1');
+  assert.throws(() => window.localStorage, { name: 'SecurityError' });
+  assert.throws(() => globalThis.localStorage, { name: 'SecurityError' });
+
+  assert.equal(readHashSessionId(), '0123456789abcdef');
+  assert.equal(readLastSessionId(), null);
+  assert.equal(readThemeMode(), 'system');
+  assert.equal(readSidebarWidth(), DEFAULT_SIDEBAR_WIDTH);
+
+  assert.doesNotThrow(() => writeThemeMode('dark'));
+  assert.doesNotThrow(() => writeSidebarWidth(300));
+  assert.equal(readThemeMode(), 'system');
+  assert.equal(readSidebarWidth(), DEFAULT_SIDEBAR_WIDTH);
+
+  assert.doesNotThrow(() => persistActiveSessionId('0123456789abcdef'));
+  assert.equal(window.location.hash, '#session=0123456789abcdef');
+  assert.equal(readLastSessionId(), null);
+
+  assert.doesNotThrow(() => clearActiveSessionId());
+  assert.equal(window.location.hash, '');
+  assert.equal(readLastSessionId(), null);
+  assert.deepEqual(browser.replacedUrls, ['#session=0123456789abcdef', '/app/index.html?x=1']);
+});
 
 test('readHashSessionId accepts lowercase hex ids only', () => {
   for (const [hash, expected] of [

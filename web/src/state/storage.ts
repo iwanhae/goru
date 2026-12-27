@@ -13,68 +13,48 @@ export function readHashSessionId(): string | null {
   return m ? m[1] : null;
 }
 
-export function readLastSessionId(): string | null {
+function withStorage<T>(fallback: T, run: () => T): T {
   try {
-    return localStorage.getItem(LAST_SESSION_KEY);
+    return run();
   } catch {
-    return null;
+    return fallback;
   }
+}
+
+export function readLastSessionId(): string | null {
+  return withStorage(null, () => localStorage.getItem(LAST_SESSION_KEY));
 }
 
 export function persistActiveSessionId(id: string): void {
   window.history.replaceState(null, '', `#session=${id}`);
-  try {
-    localStorage.setItem(LAST_SESSION_KEY, id);
-  } catch {
-    return;
-  }
+  withStorage(undefined, () => localStorage.setItem(LAST_SESSION_KEY, id));
 }
 
 export function clearActiveSessionId(): void {
   window.history.replaceState(null, '', window.location.pathname + window.location.search);
-  try {
-    localStorage.removeItem(LAST_SESSION_KEY);
-  } catch {
-    return;
-  }
+  withStorage(undefined, () => localStorage.removeItem(LAST_SESSION_KEY));
 }
 
 export function readThemeMode(): ThemeMode {
-  try {
+  return withStorage('system', () => {
     const saved = localStorage.getItem(THEME_KEY);
-    if (saved === 'light' || saved === 'dark' || saved === 'system') {
-      return saved;
-    }
-  } catch {
-    return 'system';
-  }
-  return 'system';
+    return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'system';
+  });
 }
 
 export function writeThemeMode(mode: ThemeMode): void {
-  try {
-    localStorage.setItem(THEME_KEY, mode);
-  } catch {
-    return;
-  }
+  withStorage(undefined, () => localStorage.setItem(THEME_KEY, mode));
 }
 
 export function readSidebarWidth(): number {
-  try {
+  return withStorage(DEFAULT_SIDEBAR_WIDTH, () => {
     const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
-    if (Number.isFinite(saved) && saved >= MIN_SIDEBAR_WIDTH && saved <= MAX_SIDEBAR_WIDTH) {
-      return saved;
-    }
-  } catch {
-    return DEFAULT_SIDEBAR_WIDTH;
-  }
-  return DEFAULT_SIDEBAR_WIDTH;
+    return Number.isFinite(saved) && saved >= MIN_SIDEBAR_WIDTH && saved <= MAX_SIDEBAR_WIDTH
+      ? saved
+      : DEFAULT_SIDEBAR_WIDTH;
+  });
 }
 
 export function writeSidebarWidth(width: number): void {
-  try {
-    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(width));
-  } catch {
-    return;
-  }
+  withStorage(undefined, () => localStorage.setItem(SIDEBAR_WIDTH_KEY, String(width)));
 }

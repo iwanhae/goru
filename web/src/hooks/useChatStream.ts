@@ -10,6 +10,9 @@ import {
   reduceAgentEvent,
   runStatusFor,
   setRunStatus,
+  settleCancel,
+  settleFailedStream,
+  type StreamKind,
 } from '../state/timeline';
 import type { ContextWindowUpdate, SessionDetail, TimelineState } from '../state/types';
 
@@ -24,8 +27,8 @@ interface SendChatContext {
 
 interface ActiveStream {
   controller: AbortController;
+  kind: StreamKind;
   cancelRequested: boolean;
-  abortOnCancel: boolean;
 }
 
 const COMPACT_COMMAND = /^\/compact(?:\s+([\s\S]*))?$/i;
@@ -76,14 +79,9 @@ export function useChatStream() {
   }, [update]);
 
   const failStream = useCallback(
-    (stream: ActiveStream, error: string | undefined) => {
-      if (stream.cancelRequested) {
-        update((prev) => finalizeStream(prev, Date.now()));
-        return;
-      }
-      reportError(error);
-    },
-    [reportError, update],
+    (stream: ActiveStream, error: string | undefined) =>
+      update((prev) => settleFailedStream(prev, stream.cancelRequested, error)),
+    [update],
   );
 
   const compact = useCallback(
@@ -93,8 +91,8 @@ export function useChatStream() {
       update((prev) => setRunStatus(prev, runStatusFor(null, 'compact', Date.now(), 0)));
       const stream: ActiveStream = {
         controller: new AbortController(),
+        kind: 'compact',
         cancelRequested: false,
-        abortOnCancel: true,
       };
       activeStreamRef.current = stream;
       try {
@@ -143,8 +141,8 @@ export function useChatStream() {
 
       const stream: ActiveStream = {
         controller: new AbortController(),
+        kind: 'chat',
         cancelRequested: false,
-        abortOnCancel: false,
       };
       activeStreamRef.current = stream;
       try {
@@ -184,12 +182,10 @@ export function useChatStream() {
       const stream = activeStreamRef.current;
       if (!sessionId || !stream) return;
       stream.cancelRequested = true;
-      try {
-        await cancelSession(sessionId);
-        if (stream.abortOnCancel) stream.controller.abort();
-      } catch {
-        stream.cancelRequested = false;
-      }
+      const accepted = await cancelSession(sessionId).then(() => true, () => false);
+      const settled = settleCancel(stream.kind, accepted);
+      stream.cancelRequested = settled.cancelRequested;
+      if (settled.abort) stream.controller.abort();
     },
     [],
   );

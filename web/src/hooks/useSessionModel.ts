@@ -4,8 +4,11 @@ import { errorMessage } from '../state/errors';
 import {
   createModelPickQueue,
   deriveContextWindow,
-  shouldFollowPersistedModel,
+  settleFailedPick,
+  settlePersistedPick,
   type ModelPick,
+  type ModelSettlement,
+  type ModelView,
 } from '../state/workspace';
 import type { Config, ContextWindowUpdate, SessionListRefresh } from '../state/types';
 
@@ -64,27 +67,26 @@ export function useSessionModel({
     [showModel],
   );
 
+  const currentView = (): ModelView => ({
+    shown: { sessionId: sessionIdRef.current, model: sessionModelRef.current },
+    persistedModel: persistedModelRef.current,
+  });
+
+  const applySettlement = ({ persistedModel, shownModel }: ModelSettlement) => {
+    if (persistedModel !== null) persistedModelRef.current = persistedModel;
+    if (shownModel === null) return;
+    applyContextWindow(deriveContextWindow(optionFor(shownModel)));
+    showModel(shownModel);
+  };
+
   handlersRef.current = {
     persist: async (pick) => {
       const summary = await patchSession(pick.sessionId, { model: pick.model });
-      const persisted = summary.model || '';
-      if (sessionIdRef.current === pick.sessionId) {
-        persistedModelRef.current = persisted;
-        const shown = { sessionId: sessionIdRef.current, model: sessionModelRef.current };
-        if (shouldFollowPersistedModel(shown, pick)) {
-          applyContextWindow(deriveContextWindow(optionFor(persisted)));
-          applyModel(persisted);
-        }
-      }
+      applySettlement(settlePersistedPick(currentView(), pick, summary.model || ''));
       await refreshSessions();
     },
     fail: (pick, reason) => {
-      const showingPick =
-        sessionIdRef.current === pick.sessionId && sessionModelRef.current === pick.model;
-      if (showingPick) {
-        applyContextWindow(deriveContextWindow(optionFor(persistedModelRef.current)));
-        showModel(persistedModelRef.current);
-      }
+      applySettlement(settleFailedPick(currentView(), pick));
       onError(errorMessage(reason));
     },
   };

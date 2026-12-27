@@ -51,10 +51,6 @@
   color: var(--fg-tertiary);
 }
 
-.sidebar-new-row:hover:not(:disabled) {
-  background: var(--surface-l1-hover);
-}
-
 .sidebar-new-row:active:not(:disabled) {
   background: var(--surface-l2-active);
 }
@@ -137,7 +133,6 @@
 }
 
 .session-title-btn:hover:not(:disabled) {
-  background: var(--surface-l1-hover);
   color: var(--fg-primary);
 }
 
@@ -247,7 +242,6 @@
 }
 
 .sidebar-theme-btn:hover {
-  background: var(--surface-l1-hover);
   color: var(--fg-primary);
 }
 

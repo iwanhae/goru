@@ -159,6 +159,29 @@ export function finalizeStream(state: TimelineState, now: number = Date.now()): 
   return { ...state, items, activeThinkingId: null, activeAssistantId: null };
 }
 
+export type StreamKind = 'chat' | 'compact';
+
+export interface CancelSettlement {
+  cancelRequested: boolean;
+  abort: boolean;
+}
+
+export function settleCancel(kind: StreamKind, accepted: boolean): CancelSettlement {
+  if (!accepted) return { cancelRequested: false, abort: false };
+  return { cancelRequested: true, abort: kind === 'compact' };
+}
+
+export function settleFailedStream(
+  state: TimelineState,
+  cancelled: boolean,
+  error: string | undefined,
+  now: number = Date.now(),
+): TimelineState {
+  return cancelled
+    ? finalizeStream(state, now)
+    : reduceAgentEvent(state, { type: 'error', error }, { now }).state;
+}
+
 export function reduceAgentEvent(
   state: TimelineState,
   event: AgentEvent,
