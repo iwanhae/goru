@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"goru/internal/llm"
 	"goru/internal/tool"
@@ -174,6 +175,45 @@ func TestRunPersistsTheUnansweredCallsWhenTheProviderCancelsTheRun(t *testing.T)
 	}
 	if last := events[len(events)-1]; last.Error != context.Canceled.Error() {
 		t.Fatalf("the run must end with the cancellation itself, got %+v", last)
+	}
+}
+
+func TestRunReportsAnExpiredDeadlineAsNotRunInsteadOfCancelled(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	p := &mockProvider{
+		fn: func(callCtx context.Context, _ int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			<-callCtx.Done()
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: twoCallStep()}}, nil
+		},
+	}
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	steps := &stepRecorder{}
+	err := ag.Run(ctx, RunRequest{
+		Provider:       p,
+		Model:          "test",
+		History:        []llm.Message{{Role: llm.RoleUser, Content: "outlive the deadline"}},
+		OnStepMessages: steps.onStep,
+	}, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got: %v", err)
+	}
+
+	want := "[not run: " + context.DeadlineExceeded.Error() + "]"
+	if len(steps.batches) != 1 || len(steps.records) != 3 {
+		t.Fatalf("the expired run must hand over the assistant record and one result per call in a single batch, got %+v", steps.batches)
+	}
+	for i, call := range twoCallStep() {
+		result := steps.records[i+1]
+		if result.Message.Role != llm.RoleTool || result.Message.ToolCallID != call.ID || result.Message.ToolName != call.Name {
+			t.Fatalf("call %s must be answered in the recorded transcript, got %+v", call.ID, result)
+		}
+		if !result.IsError || result.Message.Content != want {
+			t.Fatalf("a deadline is not a cancellation, so the recorded result must name the cause, got %+v want content %q", result, want)
+		}
+	}
+	if got := unansweredToolCalls(steps.messages()); len(got) != 0 {
+		t.Fatalf("the recorded transcript must answer every tool call, got %v unanswered", got)
 	}
 }
 
@@ -481,6 +521,32 @@ func TestRunRequestMatchesNonEmptyToolCallIDsByIDNeverByPosition(t *testing.T) {
 	}
 	if got := req[4]; got.Role != llm.RoleTool || got.ToolCallID != "c1" || got.ToolName != "block" || got.Content != unrecordedToolResult {
 		t.Fatalf("only c1 must be completed, after the recorded result, got %+v", got)
+	}
+	assertToolPairing(t, req)
+}
+
+func TestRunRequestJudgesEachStepOnlyByTheToolMessagesThatFollowIt(t *testing.T) {
+	reused := []llm.ToolCall{{ID: "call_1_1", Name: "block", Arguments: "{}"}}
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: "turn one"},
+		{Role: llm.RoleAssistant, ToolCalls: reused},
+		{Role: llm.RoleTool, ToolCallID: "call_1_1", ToolName: "block", Content: "block ran"},
+		{Role: llm.RoleUser, Content: "turn two"},
+		{Role: llm.RoleAssistant, ToolCalls: reused},
+		{Role: llm.RoleUser, Content: "turn three"},
+	}
+	req := requestFor(t, history)
+	if got, want := strings.Join(roles(req), ","), "system,user,assistant,tool,user,assistant,tool,user"; got != want {
+		t.Fatalf("only the step that never got a result may be completed, got roles %s want %s: %+v", got, want, req)
+	}
+	if got := req[3]; got.ToolCallID != "call_1_1" || got.Content != "block ran" {
+		t.Fatalf("the answered earlier step must pass through as recorded, got %+v", got)
+	}
+	if got := req[6]; got.Role != llm.RoleTool || got.ToolCallID != "call_1_1" || got.ToolName != "block" || got.Content != unrecordedToolResult {
+		t.Fatalf("a result recorded for an earlier step must not answer the later call that reuses its id, got %+v", got)
+	}
+	if got := strings.Count(messageText(req), unrecordedToolResult); got != 1 {
+		t.Fatalf("exactly one result must be synthesized, got %d: %+v", got, req)
 	}
 	assertToolPairing(t, req)
 }

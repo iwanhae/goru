@@ -136,6 +136,35 @@ func TestChatLeavesNothingBehindWhenTheFirstTurnCannotBePersisted(t *testing.T) 
 	}
 }
 
+func TestChatFailsBeforeStreamingWhenTheRunRequestIsInvalid(t *testing.T) {
+	deps := buildDependencies(t, "", "", nil)
+	deps.factory = func(string, store.ProviderConfig) provider { return nil }
+	deps.writeConfig(t, testConfig())
+	h := startHarness(t, deps, nil)
+	detail := h.createSession(t, "local")
+	transcript := h.sessionPath(detail.ID)
+	linesBefore := countLines(t, transcript)
+
+	started := false
+	var events []Event
+	err := h.rt.Chat(context.Background(), detail.ID, "hello", func() { started = true }, func(ev Event) { events = append(events, ev) })
+	if err == nil || !strings.Contains(err.Error(), "agent: provider is required") {
+		t.Fatalf("expected the run request validation to reject the turn, got %v", err)
+	}
+	if started || len(events) != 0 {
+		t.Fatalf("an invalid run request must fail before the stream opens: started=%v events=%v", started, eventTypes(events))
+	}
+	if got := countLines(t, transcript); got != linesBefore {
+		t.Fatalf("a rejected turn must not add records, had %d lines and got %d", linesBefore, got)
+	}
+	if list := h.rt.ListSessions(); len(list) != 1 || list[0].Title != "" || !list[0].UpdatedAt.Equal(detail.UpdatedAt) {
+		t.Fatalf("memory must not run ahead of disk: %+v", list)
+	}
+	if stored, _ := h.rt.GetSession(detail.ID); len(stored.Messages) != 0 || stored.Title != "" {
+		t.Fatalf("memory must not run ahead of disk: %+v", stored)
+	}
+}
+
 func TestChatFailsTheRunWhenStepMessagesCannotBePersisted(t *testing.T) {
 	requireUnprivileged(t)
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})

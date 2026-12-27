@@ -164,6 +164,8 @@ func TestChatRunsToolLoopStreamsEventsAndPersists(t *testing.T) {
 func TestChatRejectsBlankMessageBeforeTouchingProvider(t *testing.T) {
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	detail := h.createSession(t, "")
+	transcript := h.sessionPath(detail.ID)
+	linesBefore := countLines(t, transcript)
 
 	for _, message := range []string{"", "   \n\t  "} {
 		err := h.rt.Chat(context.Background(), detail.ID, message, func() {
@@ -172,6 +174,9 @@ func TestChatRejectsBlankMessageBeforeTouchingProvider(t *testing.T) {
 		if !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("expected ErrInvalidInput for %q, got %v", message, err)
 		}
+	}
+	if got := countLines(t, transcript); got != linesBefore {
+		t.Fatalf("a rejected message must not add records, had %d lines and got %d", linesBefore, got)
 	}
 	if got := h.providers["p"].requestCount(); got != 0 {
 		t.Fatalf("provider must not be called, got %d requests", got)

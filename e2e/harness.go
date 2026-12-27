@@ -165,16 +165,31 @@ func allocateFreeAddr(t *testing.T) string {
 	return addr
 }
 
+const requireCoverageEnv = "GORU_REQUIRE_PERMISSION_COVERAGE"
+
+func skipUnlessCoverageIsRequired(t *testing.T, reason string) {
+	t.Helper()
+	switch mode := os.Getenv(requireCoverageEnv); mode {
+	case "":
+		t.Skip(reason)
+	case "1":
+		t.Fatalf("%s=1 forbids skipping this test: %s", requireCoverageEnv, reason)
+	default:
+		t.Fatalf("%s must be 1 or unset, got %q", requireCoverageEnv, mode)
+	}
+}
+
 type ServerOptions struct {
-	GoruHome          string
-	Workdir           string
-	Addr              string
-	Config            *ConfigSpec
-	RawConfig         string
-	SkipWriteConfig   bool
-	ExtraEnv          []string
-	OverridePATH      string
-	ExpectStartupFail bool
+	GoruHome           string
+	Workdir            string
+	Addr               string
+	Config             *ConfigSpec
+	RawConfig          string
+	SkipWriteConfig    bool
+	ExtraEnv           []string
+	OverridePATH       string
+	ExpectStartupFail  bool
+	RetryWhenPortTaken bool
 }
 
 type TestServer struct {
@@ -241,28 +256,23 @@ func writeConfigFileAtomic(path string, data []byte) error {
 
 func startServer(t *testing.T, opts ServerOptions) *TestServer {
 	t.Helper()
-	if opts.Addr != "" || opts.ExpectStartupFail {
-		ts := launchServer(t, opts)
-		if !opts.ExpectStartupFail && ts.readyErr != nil {
-			t.Fatalf("goru did not become ready on the requested address %s: %v\ngoru logs:\n%s", ts.Addr, ts.readyErr, ts.Logs())
-		}
-		return ts
+	if opts.Addr == "" {
+		opts.Addr = allocateFreeAddr(t)
+		opts.RetryWhenPortTaken = true
 	}
 	ts := launchServer(t, opts)
-	if ts.readyErr == nil {
+	if opts.ExpectStartupFail {
 		return ts
 	}
-	if !strings.Contains(ts.Logs(), "address already in use") {
-		t.Fatalf("goru failed to become ready on %s:\n%s", ts.Addr, ts.Logs())
+	if ts.readyErr != nil && opts.RetryWhenPortTaken && strings.Contains(ts.Logs(), "address already in use") {
+		t.Logf("port %s was taken between allocation and start; retrying on a fresh port", ts.Addr)
+		opts.Addr = allocateFreeAddr(t)
+		ts = launchServer(t, opts)
 	}
-	retry := opts
-	retry.Addr = allocateFreeAddr(t)
-	t.Logf("port %s was taken between allocation and start; retrying on %s", ts.Addr, retry.Addr)
-	retried := launchServer(t, retry)
-	if retried.readyErr != nil {
-		t.Fatalf("goru failed to become ready on %s:\n%s", retried.Addr, retried.Logs())
+	if ts.readyErr != nil {
+		t.Fatalf("goru did not become ready on %s: %v\ngoru logs:\n%s", ts.Addr, ts.readyErr, ts.Logs())
 	}
-	return retried
+	return ts
 }
 
 func launchServer(t *testing.T, opts ServerOptions) *TestServer {
@@ -286,9 +296,6 @@ func launchServer(t *testing.T, opts ServerOptions) *TestServer {
 	}
 
 	addr := opts.Addr
-	if addr == "" {
-		addr = allocateFreeAddr(t)
-	}
 
 	cfgPath := filepath.Join(goruHome, "config.json")
 	if !opts.SkipWriteConfig {
@@ -486,39 +493,25 @@ func (ts *TestServer) Restart(t *testing.T, extraEnv ...string) *TestServer {
 	if code != 0 {
 		t.Fatalf("expected clean exit code 0 before restart, got %d:\n%s", code, ts.Logs())
 	}
-	newAddr := allocateFreeAddr(t)
 	cfgPath := filepath.Join(ts.GoruHome, "config.json")
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatalf("read config.json for restart: %v", err)
 	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	var cfg ConfigSpec
+	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("unmarshal config.json for restart: %v", err)
 	}
-	srvMap, ok := doc["server"].(map[string]any)
-	if !ok || srvMap == nil {
-		srvMap = map[string]any{}
-		doc["server"] = srvMap
-	}
-	srvMap["addr"] = newAddr
-	updated, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		t.Fatalf("marshal updated config.json: %v", err)
-	}
-	if err := writeConfigFileAtomic(cfgPath, updated); err != nil {
-		t.Fatalf("write updated config.json: %v", err)
-	}
+	cfg.Server = ServerConfigSpec{}
 	env := ts.extraEnv
 	if len(extraEnv) > 0 {
 		env = extraEnv
 	}
 	return startServer(t, ServerOptions{
-		GoruHome:        ts.GoruHome,
-		Workdir:         ts.Workdir,
-		Addr:            newAddr,
-		SkipWriteConfig: true,
-		ExtraEnv:        env,
-		OverridePATH:    ts.overridePATH,
+		GoruHome:     ts.GoruHome,
+		Workdir:      ts.Workdir,
+		Config:       &cfg,
+		ExtraEnv:     env,
+		OverridePATH: ts.overridePATH,
 	})
 }

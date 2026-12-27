@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -20,7 +21,7 @@ func TestTier1_Server_FirstRunAutoCreatesConfig(t *testing.T) {
 	probe, err := (&net.ListenConfig{}).Listen(probeCtx, "tcp", "127.0.0.1:8080")
 	probeCancel()
 	if err != nil {
-		t.Skipf("port 8080 is already in use, the first-run default cannot be exercised: %v", err)
+		skipUnlessCoverageIsRequired(t, fmt.Sprintf("port 8080 is already in use, the first-run default cannot be exercised: %v", err))
 	}
 	_ = probe.Close()
 

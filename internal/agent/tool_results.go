@@ -16,7 +16,7 @@ const (
 )
 
 func unansweredToolContent(err error) string {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) {
 		return cancelledToolResult
 	}
 	return "[not run: " + err.Error() + "]"

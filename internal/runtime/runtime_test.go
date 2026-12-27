@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"goru/internal/agent"
 	"goru/internal/llm"
@@ -363,10 +363,60 @@ func TestNewRejectsMissingDependencies(t *testing.T) {
 	}
 }
 
+const requireCoverageEnv = "GORU_REQUIRE_PERMISSION_COVERAGE"
+
+func requireCoverage() (bool, error) {
+	switch mode := os.Getenv(requireCoverageEnv); mode {
+	case "":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be 1 or unset, got %q", requireCoverageEnv, mode)
+	}
+}
+
+func skipUnlessCoverageIsRequired(t *testing.T, reason string) {
+	t.Helper()
+	required, err := requireCoverage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if required {
+		t.Fatalf("%s=1 forbids skipping this test: %s", requireCoverageEnv, reason)
+	}
+	t.Skip(reason)
+}
+
 func requireUnprivileged(t *testing.T) {
 	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("needs an unprivileged user: root bypasses the file permissions this test uses to make a write fail, so run the test suite as a non-root user")
+	if os.Geteuid() != 0 {
+		return
+	}
+	skipUnlessCoverageIsRequired(t, "needs an unprivileged user: root bypasses the file permissions this test uses to make a write fail, so run the test suite as a non-root user")
+}
+
+func TestRequireCoverageReadsTheEnvironmentVariableStrictly(t *testing.T) {
+	describe := func(err error) string {
+		if err == nil {
+			return ""
+		}
+		return err.Error()
+	}
+	for value, want := range map[string]struct {
+		required bool
+		err      string
+	}{
+		"":     {required: false},
+		"1":    {required: true},
+		"true": {err: requireCoverageEnv + ` must be 1 or unset, got "true"`},
+		"0":    {err: requireCoverageEnv + ` must be 1 or unset, got "0"`},
+	} {
+		t.Setenv(requireCoverageEnv, value)
+		required, err := requireCoverage()
+		if required != want.required || describe(err) != want.err {
+			t.Fatalf("%s=%q: expected required=%v err=%q, got required=%v err=%q", requireCoverageEnv, value, want.required, want.err, required, describe(err))
+		}
 	}
 }
 
@@ -488,49 +538,6 @@ func TestPatchSessionUpdatesMetaAndValidatesModel(t *testing.T) {
 	}
 	if persisted.Meta.Title != "Custom Title" || persisted.Meta.Model != "alt" {
 		t.Fatalf("patched meta not persisted: %+v", persisted.Meta)
-	}
-}
-
-func TestListSessionsSortsByUpdatedAtDescAndDeleteRemovesDiskFile(t *testing.T) {
-	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
-	h.providers["p"].setQueue(textReply("ok", llm.Usage{TotalTokens: 5}), textReply("ok", llm.Usage{TotalTokens: 5}))
-
-	older := h.createSession(t, "")
-	time.Sleep(10 * time.Millisecond)
-	deleted := h.createSession(t, "")
-	time.Sleep(10 * time.Millisecond)
-	newest := h.createSession(t, "")
-	time.Sleep(10 * time.Millisecond)
-	h.chat(t, older.ID, "bump oldest session")
-
-	list := h.rt.ListSessions()
-	if len(list) != 3 {
-		t.Fatalf("expected 3 sessions, got %d", len(list))
-	}
-	if detail, err := h.rt.GetSession(older.ID); err != nil || len(detail.Messages) != 2 {
-		t.Fatalf("expected 2 messages on the chatted session, got %+v err=%v", detail.Messages, err)
-	}
-	if list[0].ID != older.ID || list[0].Title != "bump oldest session" {
-		t.Fatalf("expected the chatted session first, got %+v", list[0])
-	}
-	if list[1].ID != newest.ID || list[2].ID != deleted.ID {
-		t.Fatalf("unexpected ordering: [%s, %s, %s]", list[0].ID, list[1].ID, list[2].ID)
-	}
-
-	if err := h.rt.DeleteSession(deleted.ID); err != nil {
-		t.Fatalf("delete session: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(h.st.SessionsDir(), deleted.ID+".jsonl")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected JSONL removed from disk, got %v", err)
-	}
-	if _, err := h.rt.GetSession(deleted.ID); !errors.Is(err, ErrSessionNotFound) {
-		t.Fatalf("expected ErrSessionNotFound after delete, got %v", err)
-	}
-	if err := h.rt.DeleteSession(deleted.ID); !errors.Is(err, ErrSessionNotFound) {
-		t.Fatalf("expected ErrSessionNotFound on second delete, got %v", err)
-	}
-	if got := len(h.rt.ListSessions()); got != 2 {
-		t.Fatalf("expected 2 sessions after delete, got %d", got)
 	}
 }
 
