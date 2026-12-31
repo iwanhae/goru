@@ -16,6 +16,7 @@ import { readSidebarWidth, writeSidebarWidth } from './state/storage';
 import { deriveContextWindow } from './state/timeline';
 import {
   isMobileViewport,
+  mergeSessionSummary,
   reportedWorkspaceAlert,
   sessionListRefreshFailed,
   toggleGlobalExpand,
@@ -38,6 +39,7 @@ export default function App() {
   });
   const [resetScrollKey, setResetScrollKey] = useState(0);
   const [workspaceAlert, setWorkspaceAlert] = useState<WorkspaceAlert | null>(null);
+  const [activeDetail, setActiveDetail] = useState<SessionDetail | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composerFocusRef = useRef(true);
@@ -67,10 +69,12 @@ export default function App() {
 
   const workspace = useWorkspace({
     onSessionLoaded: (detail: SessionDetail) => {
+      setActiveDetail(detail);
       chat.loadSession(detail);
       resetConversationView();
     },
     onSessionReset: () => {
+      setActiveDetail(null);
       chat.reset();
       resetConversationView();
     },
@@ -107,7 +111,9 @@ export default function App() {
   } = workspace;
 
   const locked = streaming || busy;
-  const activeSummary = sessions.find((session) => session.id === sessionId);
+  const listedSummary = sessions.find((session) => session.id === sessionId);
+  const loadedDetail = activeDetail && activeDetail.id === sessionId ? activeDetail : null;
+  const activeSummary = mergeSessionSummary(listedSummary, loadedDetail);
   const subagentNotice = activeSummary?.parent_id
     ? 'Subagent session; resume via send from the parent.'
     : undefined;
@@ -118,6 +124,7 @@ export default function App() {
     streaming,
     refreshSessions,
     onActiveDetail: (detail) => {
+      setActiveDetail(detail);
       chat.syncSession(detail);
       applyContextWindow(deriveContextWindow(detail));
     },

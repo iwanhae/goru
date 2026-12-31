@@ -17,6 +17,7 @@ import {
   runActivation,
   sessionListRefreshFailed,
   activeSessionDeleted,
+  sessionInTree,
   settleDeletion,
   settleFailedPick,
   settlePersistedPick,
@@ -347,7 +348,16 @@ test('activeSessionDeleted detects a cascaded child delete that removed the acti
   assert.equal(activeSessionDeleted({ ok: true, sessions: [summary('parent'), summary('child')] }, 'child', 'parent'), false);
   assert.equal(activeSessionDeleted({ ok: true, sessions: [summary('parent')] }, null, 'parent'), false);
   assert.equal(activeSessionDeleted({ ok: false, reason: 'HTTP 500: list failed' }, 'child', 'parent'), false);
+  assert.equal(activeSessionDeleted({ ok: false, reason: 'HTTP 500: list failed' }, 'child', 'parent', true), true);
   assert.equal(activeSessionDeleted({ ok: false, reason: 'HTTP 500: list failed' }, 'parent', 'parent'), true);
+  const cascaded = [
+    { ...summary('parent'), parent_id: undefined },
+    { ...summary('child'), parent_id: 'parent' },
+    { ...summary('grandchild'), parent_id: 'child' },
+  ];
+  assert.equal(sessionInTree(cascaded, 'grandchild', 'parent'), true);
+  assert.equal(sessionInTree(cascaded, 'other', 'parent'), false);
+  assert.equal(sessionInTree(cascaded, null, 'parent'), false);
 });
 
 test('a failed session list refresh names the completed action and what a reload shows', () => {

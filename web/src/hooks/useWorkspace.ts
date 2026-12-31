@@ -27,8 +27,8 @@ import {
   pickInitialSession,
   replacementLoadFailed,
   runActivation,
+  deletionRemovedActive,
   sessionListRefreshFailed,
-  activeSessionDeleted,
   settleDeletion,
 } from '../state/workspace';
 import type {
@@ -255,7 +255,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
       try {
         await deleteSessionApi(id);
         await runActivation(activations, ticket, refreshSessions, (refresh) =>
-          settleDeletion(refresh, activeSessionDeleted(refresh, sessionIdRef.current, id), {
+          settleDeletion(refresh, deletionRemovedActive(sessions, refresh, sessionIdRef.current, id), {
             clearActiveSession,
             report: (message) => callbacksRef.current.onWorkspaceError(message),
             replaceActiveSession,
@@ -267,14 +267,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
         endWork();
       }
     },
-    [
-      activations,
-      beginWork,
-      clearActiveSession,
-      endWork,
-      refreshSessions,
-      replaceActiveSession,
-    ],
+    [activations, beginWork, clearActiveSession, endWork, refreshSessions, replaceActiveSession, sessions],
   );
 
   const refreshModels = useCallback(async () => {

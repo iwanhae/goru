@@ -2,6 +2,7 @@ import type {
   Config,
   ConfigLoad,
   GlobalExpandState,
+  SessionDetail,
   SessionListRefresh,
   SessionSummary,
   ShellOption,
@@ -157,13 +158,60 @@ interface DeletionEffects {
   replaceActiveSession: (sessions: SessionSummary[]) => Promise<void>;
 }
 
+export function sessionInTree(
+  sessions: SessionSummary[],
+  candidateId: string | null,
+  rootId: string,
+): boolean {
+  if (!candidateId) return false;
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  const seen = new Set<string>();
+  let current: string | undefined = candidateId;
+  while (current && !seen.has(current)) {
+    if (current === rootId) return true;
+    seen.add(current);
+    current = byId.get(current)?.parent_id;
+  }
+  return false;
+}
+
 export function activeSessionDeleted(
   refresh: SessionListRefresh,
   activeId: string | null,
   deletedId: string,
+  activeInDeletedTree = false,
 ): boolean {
-  if (!refresh.ok) return activeId === deletedId;
+  if (!refresh.ok) return activeId === deletedId || activeInDeletedTree;
   return activeId !== null && !refresh.sessions.some((session) => session.id === activeId);
+}
+
+export function deletionRemovedActive(
+  sessionsBefore: SessionSummary[],
+  refresh: SessionListRefresh,
+  activeId: string | null,
+  deletedId: string,
+): boolean {
+  return activeSessionDeleted(
+    refresh,
+    activeId,
+    deletedId,
+    sessionInTree(sessionsBefore, activeId, deletedId),
+  );
+}
+
+export function mergeSessionSummary(
+  listed: SessionSummary | undefined,
+  detail: SessionDetail | null,
+): SessionSummary | undefined {
+  if (!detail) return listed;
+  if (!listed) return detail;
+  return {
+    ...listed,
+    title: detail.title || listed.title,
+    parent_id: detail.parent_id ?? listed.parent_id,
+    agent: detail.agent ?? listed.agent,
+    status: detail.status ?? listed.status,
+  };
 }
 
 export async function settleDeletion(
