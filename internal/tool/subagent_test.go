@@ -23,8 +23,12 @@ func (stubSubagentService) ListSubagents(context.Context, string) ([]SubagentSum
 	return nil, nil
 }
 
-func (stubSubagentService) InspectSubagent(context.Context, string, string) (SubagentInspection, error) {
+func (stubSubagentService) InspectSubagent(context.Context, string, string, InspectSubagentOptions) (SubagentInspection, error) {
 	return SubagentInspection{}, nil
+}
+
+func (stubSubagentService) WaitSubagents(context.Context, string, WaitSubagentsRequest) (WaitSubagentsResult, error) {
+	return WaitSubagentsResult{}, nil
 }
 
 func TestSubagentContextHelpers(t *testing.T) {

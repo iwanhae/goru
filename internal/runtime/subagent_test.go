@@ -578,7 +578,7 @@ func TestSubagentServiceValidationAndOwnership(t *testing.T) {
 	if _, err := h.rt.ListSubagents(context.Background(), "missing-caller"); !errors.Is(err, tool.ErrSubagentNotFound) {
 		t.Fatalf("missing caller list: expected ErrSubagentNotFound, got %v", err)
 	}
-	if _, err := h.rt.InspectSubagent(context.Background(), "missing-caller", childHold); !errors.Is(err, tool.ErrSubagentNotFound) {
+	if _, err := h.rt.InspectSubagent(context.Background(), "missing-caller", childHold, tool.InspectSubagentOptions{}); !errors.Is(err, tool.ErrSubagentNotFound) {
 		t.Fatalf("missing caller inspect: expected ErrSubagentNotFound, got %v", err)
 	}
 	if err := h.rt.SendSubagentMessage(context.Background(), "missing-caller", childHold, "hi"); !errors.Is(err, tool.ErrSubagentNotFound) {
@@ -608,10 +608,10 @@ func TestSubagentServiceValidationAndOwnership(t *testing.T) {
 	if _, err := h.rt.StopSubagent(context.Background(), parentB.ID, childHold); !errors.Is(err, tool.ErrSubagentNotFound) {
 		t.Fatalf("non-child stop: expected ErrSubagentNotFound, got %v", err)
 	}
-	if _, err := h.rt.InspectSubagent(context.Background(), parentB.ID, childHold); !errors.Is(err, tool.ErrSubagentNotFound) {
+	if _, err := h.rt.InspectSubagent(context.Background(), parentB.ID, childHold, tool.InspectSubagentOptions{}); !errors.Is(err, tool.ErrSubagentNotFound) {
 		t.Fatalf("non-child inspect: expected ErrSubagentNotFound, got %v", err)
 	}
-	if _, err := h.rt.InspectSubagent(context.Background(), parentA.ID, parentB.ID); !errors.Is(err, tool.ErrSubagentNotFound) {
+	if _, err := h.rt.InspectSubagent(context.Background(), parentA.ID, parentB.ID, tool.InspectSubagentOptions{}); !errors.Is(err, tool.ErrSubagentNotFound) {
 		t.Fatalf("sibling session inspect: expected ErrSubagentNotFound, got %v", err)
 	}
 	if _, err := h.rt.StopSubagent(context.Background(), parentA.ID, "missing-child"); !errors.Is(err, tool.ErrSubagentNotFound) {
@@ -620,7 +620,7 @@ func TestSubagentServiceValidationAndOwnership(t *testing.T) {
 	if err := h.rt.SendSubagentMessage(context.Background(), parentA.ID, "missing-child", "hi"); !errors.Is(err, tool.ErrSubagentNotFound) {
 		t.Fatalf("missing child send: expected ErrSubagentNotFound, got %v", err)
 	}
-	if _, err := h.rt.InspectSubagent(context.Background(), parentA.ID, "missing-child"); !errors.Is(err, tool.ErrSubagentNotFound) {
+	if _, err := h.rt.InspectSubagent(context.Background(), parentA.ID, "missing-child", tool.InspectSubagentOptions{}); !errors.Is(err, tool.ErrSubagentNotFound) {
 		t.Fatalf("missing child inspect: expected ErrSubagentNotFound, got %v", err)
 	}
 	listB, err := h.rt.ListSubagents(context.Background(), parentB.ID)
@@ -723,7 +723,10 @@ func TestCloseCancelsSubagentJobsAndDisablesService(t *testing.T) {
 	if _, err := h.rt.ListSubagents(context.Background(), parent.ID); !errors.Is(err, tool.ErrSubagentsUnavailable) {
 		t.Fatalf("list after Close: expected ErrSubagentsUnavailable, got %v", err)
 	}
-	if _, err := h.rt.InspectSubagent(context.Background(), parent.ID, "child"); !errors.Is(err, tool.ErrSubagentsUnavailable) {
+	if _, err := h.rt.InspectSubagent(context.Background(), parent.ID, "child", tool.InspectSubagentOptions{}); !errors.Is(err, tool.ErrSubagentsUnavailable) {
 		t.Fatalf("inspect after Close: expected ErrSubagentsUnavailable, got %v", err)
+	}
+	if _, err := h.rt.WaitSubagents(context.Background(), parent.ID, tool.WaitSubagentsRequest{TaskIDs: []string{"child"}}); !errors.Is(err, tool.ErrSubagentsUnavailable) {
+		t.Fatalf("wait after Close: expected ErrSubagentsUnavailable, got %v", err)
 	}
 }

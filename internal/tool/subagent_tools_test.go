@@ -30,6 +30,12 @@ type subagentStopCall struct {
 type subagentInspectCall struct {
 	caller string
 	taskID string
+	opts   InspectSubagentOptions
+}
+
+type subagentWaitCall struct {
+	caller string
+	req    WaitSubagentsRequest
 }
 
 type fakeSubagentService struct {
@@ -51,6 +57,10 @@ type fakeSubagentService struct {
 	inspectCalls  []subagentInspectCall
 	inspectResult SubagentInspection
 	inspectErr    error
+
+	waitCalls  []subagentWaitCall
+	waitResult WaitSubagentsResult
+	waitErr    error
 }
 
 func (f *fakeSubagentService) ScheduleSubagent(_ context.Context, caller string, req ScheduleSubagentRequest) (string, error) {
@@ -73,13 +83,18 @@ func (f *fakeSubagentService) ListSubagents(_ context.Context, caller string) ([
 	return f.listResult, f.listErr
 }
 
-func (f *fakeSubagentService) InspectSubagent(_ context.Context, caller, taskID string) (SubagentInspection, error) {
-	f.inspectCalls = append(f.inspectCalls, subagentInspectCall{caller: caller, taskID: taskID})
+func (f *fakeSubagentService) InspectSubagent(_ context.Context, caller, taskID string, opts InspectSubagentOptions) (SubagentInspection, error) {
+	f.inspectCalls = append(f.inspectCalls, subagentInspectCall{caller: caller, taskID: taskID, opts: opts})
 	return f.inspectResult, f.inspectErr
 }
 
+func (f *fakeSubagentService) WaitSubagents(_ context.Context, caller string, req WaitSubagentsRequest) (WaitSubagentsResult, error) {
+	f.waitCalls = append(f.waitCalls, subagentWaitCall{caller: caller, req: req})
+	return f.waitResult, f.waitErr
+}
+
 func (f *fakeSubagentService) callCount() int {
-	return len(f.scheduleCalls) + len(f.sendCalls) + len(f.stopCalls) + len(f.listCalls) + len(f.inspectCalls)
+	return len(f.scheduleCalls) + len(f.sendCalls) + len(f.stopCalls) + len(f.listCalls) + len(f.inspectCalls) + len(f.waitCalls)
 }
 
 func withSubagentTestContext(svc SubagentService, caller string) context.Context {
@@ -122,10 +137,10 @@ func TestTaskToolSpecListsAgentsDynamically(t *testing.T) {
 	}
 
 	spec := task.Spec()
-	if spec.Name != "task" {
-		t.Fatalf("name = %q, want task", spec.Name)
+	if spec.Name != "task_create" {
+		t.Fatalf("name = %q, want task_create", spec.Name)
 	}
-	for _, phrase := range []string{"background", "task_id", "notification", "fresh context", "no parent conversation history", "prompt", "child session title"} {
+	for _, phrase := range []string{"background", "task_id", "task_wait", "task_inspect", "fresh context", "no parent conversation history", "prompt", "child session title"} {
 		if !strings.Contains(spec.Description, phrase) {
 			t.Fatalf("description %q does not contain %q", spec.Description, phrase)
 		}
@@ -287,7 +302,7 @@ func TestSendToolValidatesAndSends(t *testing.T) {
 
 	svc.sendErr = ErrSubagentNotFound
 	res = send.Execute(ctx, json.RawMessage(`{"task_id":"missing-task","message":"hi"}`))
-	if !res.IsError || res.Output != `unknown subagent "missing-task"; call list to see your subagents` {
+	if !res.IsError || res.Output != `unknown subagent "missing-task"; call task_list to see your subagents` {
 		t.Fatalf("not found result = %+v", res)
 	}
 
@@ -324,7 +339,7 @@ func TestStopToolReportsStoppedOrIdle(t *testing.T) {
 
 	svc.stopErr = ErrSubagentNotFound
 	res = stop.Execute(ctx, json.RawMessage(`{"task_id":"missing-task"}`))
-	if !res.IsError || res.Output != `unknown subagent "missing-task"; call list to see your subagents` {
+	if !res.IsError || res.Output != `unknown subagent "missing-task"; call task_list to see your subagents` {
 		t.Fatalf("not found result = %+v", res)
 	}
 }
@@ -493,7 +508,7 @@ func TestInspectToolRejectsInvalidStateAndMapsErrors(t *testing.T) {
 
 	svc.inspectErr = ErrSubagentNotFound
 	res = inspect.Execute(ctx, json.RawMessage(`{"task_id":"missing-task"}`))
-	if !res.IsError || res.Output != `unknown subagent "missing-task"; call list to see your subagents` {
+	if !res.IsError || res.Output != `unknown subagent "missing-task"; call task_list to see your subagents` {
 		t.Fatalf("not found result = %+v", res)
 	}
 }
@@ -515,11 +530,12 @@ func TestSubagentToolsRequireServiceAndCaller(t *testing.T) {
 		tool Tool
 		raw  string
 	}{
-		{"task", task, `{"description":"work","prompt":"do it"}`},
-		{"send", NewSendTool(), `{"task_id":"task-1","message":"hi"}`},
-		{"stop", NewStopTool(), `{"task_id":"task-1"}`},
-		{"list", NewListTool(), `{}`},
-		{"inspect", NewInspectTool(), `{"task_id":"task-1"}`},
+		{"task_create", task, `{"description":"work","prompt":"do it"}`},
+		{"task_send", NewSendTool(), `{"task_id":"task-1","message":"hi"}`},
+		{"task_stop", NewStopTool(), `{"task_id":"task-1"}`},
+		{"task_list", NewListTool(), `{}`},
+		{"task_inspect", NewInspectTool(), `{"task_id":"task-1"}`},
+		{"task_wait", NewWaitTool(), `{"task_ids":["task-1"]}`},
 	}
 	contexts := []struct {
 		name string
@@ -542,5 +558,151 @@ func TestSubagentToolsRequireServiceAndCaller(t *testing.T) {
 	}
 	if svc.callCount() != 0 {
 		t.Fatalf("unavailable context called service %d times", svc.callCount())
+	}
+}
+
+func TestInspectToolFormatsTraceAndPaginatedOutput(t *testing.T) {
+	inspect := NewInspectTool()
+	svc := &fakeSubagentService{
+		inspectResult: SubagentInspection{
+			ID:     "task-1",
+			Agent:  "coder",
+			Title:  "Run suite",
+			Status: SubagentRunning,
+			Running: &SubagentRunningState{
+				Step:     2,
+				MaxSteps: 10,
+				InFlight: &SubagentToolInFlight{
+					Tool:      "shell",
+					Arguments: `{"command":"sleep 20"}`,
+					StartedAt: time.Now().Add(-3 * time.Second),
+				},
+				Trace: []SubagentTraceEntry{
+					{Step: 1, Tool: "read", Arguments: `{"path":"a.go"}`, Outcome: "ok", DurationMs: 12, Snippet: "package main"},
+				},
+			},
+			Output: &SubagentOutputSlice{
+				Content:    "hello world",
+				TotalBytes: 25,
+				Offset:     0,
+				Returned:   11,
+				HasMore:    true,
+			},
+		},
+	}
+	ctx := withSubagentTestContext(svc, "parent-1")
+
+	res := inspect.Execute(ctx, json.RawMessage(`{"task_id":"task-1","output_offset":0,"output_limit":11}`))
+	if res.IsError {
+		t.Fatalf("unexpected error: %+v", res)
+	}
+	if len(svc.inspectCalls) != 1 || !svc.inspectCalls[0].opts.IncludeOutput || svc.inspectCalls[0].opts.OutputLimit != 11 {
+		t.Fatalf("inspect call opts = %+v", svc.inspectCalls)
+	}
+	for _, want := range []string{
+		`in_flight: shell {"command":"sleep 20"} (elapsed 3s)`,
+		`recent_trace:`,
+		`  - step 1: read {"path":"a.go"} -> ok (12ms): package main`,
+		"output_bytes: 25",
+		"output_offset: 0",
+		"output_returned: 11",
+		"output_more: true",
+		"hello world",
+		`[Output truncated; showing bytes 0..11 of 25. Call task_inspect with task_id="task-1", include_output=true, output_offset=11 to read more.]`,
+	} {
+		if !strings.Contains(res.Output, want) {
+			t.Fatalf("expected %q in inspect output:\n%s", want, res.Output)
+		}
+	}
+
+	prevCalls := len(svc.inspectCalls)
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{`{"task_id":"task-1","output_offset":-1}`, "output_offset must be >= 0"},
+		{`{"task_id":"task-1","output_limit":0}`, "output_limit must be > 0"},
+		{`{"task_id":"task-1","output_limit":999999}`, "output_limit must be <= 65536"},
+	} {
+		r := inspect.Execute(ctx, json.RawMessage(tc.raw))
+		if !r.IsError || r.Output != tc.want {
+			t.Fatalf("raw %s => %+v, want error %q", tc.raw, r, tc.want)
+		}
+	}
+	if len(svc.inspectCalls) != prevCalls {
+		t.Fatalf("validation errors called service %d times", len(svc.inspectCalls)-prevCalls)
+	}
+}
+
+func TestWaitToolValidatesAndFormatsResults(t *testing.T) {
+	wait := NewWaitTool()
+	svc := &fakeSubagentService{}
+	ctx := withSubagentTestContext(svc, "parent-1")
+
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{`{}`, "task_ids is required"},
+		{`{"task_ids":[]}`, "task_ids is required"},
+		{`{"task_ids":["task-1","  "]}`, "task_ids must not contain empty values"},
+		{`{"task_ids":["task-1"],"mode":"first"}`, `invalid mode "first"; allowed: any, all`},
+		{`{"task_ids":["task-1"],"timeout_seconds":0}`, "timeout_seconds must be between 1 and 600"},
+		{`{"task_ids":["task-1"],"timeout_seconds":601}`, "timeout_seconds must be between 1 and 600"},
+		{`{"task_ids":["task-1"],"extra":true}`, `invalid arguments: unknown field "extra" (allowed: task_ids, mode, timeout_seconds)`},
+	} {
+		res := wait.Execute(ctx, json.RawMessage(tc.raw))
+		if !res.IsError || res.Output != tc.want {
+			t.Fatalf("raw %s => %+v, want error %q", tc.raw, res, tc.want)
+		}
+	}
+	if len(svc.waitCalls) != 0 {
+		t.Fatalf("validation errors called service %d times", len(svc.waitCalls))
+	}
+
+	svc.waitResult = WaitSubagentsResult{
+		Mode:     WaitModeAll,
+		TimedOut: false,
+		Items: []SubagentWaitItem{{
+			Inspection: SubagentInspection{ID: "task-1", Agent: "general", Title: "Work", Status: SubagentIdle, Idle: &SubagentIdleState{}},
+			Settled:    true,
+			Status:     "completed",
+			Output:     &SubagentOutputSlice{Content: "done!", TotalBytes: 5, Offset: 0, Returned: 5, HasMore: false},
+		}},
+	}
+	res := wait.Execute(ctx, json.RawMessage(`{"task_ids":[" task-1 ","task-1"],"mode":"all","timeout_seconds":15}`))
+	if res.IsError {
+		t.Fatalf("unexpected error: %+v", res)
+	}
+	if len(svc.waitCalls) != 1 || len(svc.waitCalls[0].req.TaskIDs) != 1 || svc.waitCalls[0].req.TaskIDs[0] != "task-1" || svc.waitCalls[0].req.Mode != WaitModeAll || svc.waitCalls[0].req.Timeout != 15*time.Second {
+		t.Fatalf("wait call = %+v", svc.waitCalls)
+	}
+	if !strings.Contains(res.Output, "timed_out: false") || !strings.Contains(res.Output, "result_status: completed") || !strings.Contains(res.Output, "done!") {
+		t.Fatalf("unexpected wait output:\n%s", res.Output)
+	}
+
+	svc.waitResult = WaitSubagentsResult{
+		Mode:     WaitModeAny,
+		TimedOut: true,
+		Items: []SubagentWaitItem{{
+			Inspection: SubagentInspection{
+				ID:      "task-1",
+				Agent:   "general",
+				Title:   "Slow",
+				Status:  SubagentRunning,
+				Running: &SubagentRunningState{Step: 1, MaxSteps: 5, InFlight: &SubagentToolInFlight{Tool: "shell", Arguments: `{"command":"sleep 20"}`}},
+			},
+			Settled: false,
+		}},
+	}
+	res = wait.Execute(ctx, json.RawMessage(`{"task_ids":["task-1"],"timeout_seconds":5}`))
+	if res.IsError || !strings.Contains(res.Output, "timed_out: true") || !strings.Contains(res.Output, "[Wait timed out after 5s]") || !strings.Contains(res.Output, "in_flight: shell") {
+		t.Fatalf("unexpected timeout output: %+v", res)
+	}
+
+	svc.waitErr = context.Canceled
+	res = wait.Execute(ctx, json.RawMessage(`{"task_ids":["task-1"]}`))
+	if !res.IsError || res.Output != "[Wait cancelled]" {
+		t.Fatalf("cancel result = %+v", res)
 	}
 }

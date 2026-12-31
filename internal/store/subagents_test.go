@@ -129,8 +129,8 @@ func TestSubagentsConfigValidation(t *testing.T) {
 		},
 		{
 			name:   "management tool",
-			agents: withAgent("reviewer", func(ac *SubagentConfig) { ac.Tools = []string{"read", "task"} }),
-			wantIn: []string{"agent.subagents.agents.reviewer.tools", "management tool", "allowed base tools", "task"},
+			agents: withAgent("reviewer", func(ac *SubagentConfig) { ac.Tools = []string{"read", "task_create"} }),
+			wantIn: []string{"agent.subagents.agents.reviewer.tools", "management tool", "allowed base tools", "task_create"},
 		},
 		{
 			name:   "unknown tool",

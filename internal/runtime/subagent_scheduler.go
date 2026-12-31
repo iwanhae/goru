@@ -10,6 +10,7 @@ import (
 
 	"goru/internal/agent"
 	"goru/internal/store"
+	"goru/internal/tool"
 )
 
 const subagentDispatchPollInterval = 50 * time.Millisecond
@@ -48,6 +49,8 @@ type subagentJob struct {
 	maxSteps       int
 	activity       string
 	latest         string
+	inFlight       *tool.SubagentToolInFlight
+	trace          []tool.SubagentTraceEntry
 	claimed        []pendingNotification
 	suppressResume bool
 }
@@ -63,6 +66,8 @@ type childState struct {
 	lastStatus   store.SubagentResultStatus
 	last         string
 	lastError    string
+	outputBytes  int
+	trace        []tool.SubagentTraceEntry
 	lastActivity time.Time
 }
 
@@ -73,17 +78,18 @@ func newRunID() string {
 }
 
 type subagentScheduler struct {
-	mu         sync.Mutex
-	wg         sync.WaitGroup
-	wake       chan struct{}
-	done       chan struct{}
-	started    bool
-	closed     bool
-	queue      []*subagentJob
-	active     int
-	children   map[string]*childState
-	inbox      map[string][]pendingNotification
-	resumeJobs map[string]*subagentJob
+	mu           sync.Mutex
+	wg           sync.WaitGroup
+	wake         chan struct{}
+	done         chan struct{}
+	stateChanged chan struct{}
+	started      bool
+	closed       bool
+	queue        []*subagentJob
+	active       int
+	children     map[string]*childState
+	inbox        map[string][]pendingNotification
+	resumeJobs   map[string]*subagentJob
 }
 
 type scheduledStart struct {
@@ -94,11 +100,12 @@ type scheduledStart struct {
 
 func newSubagentScheduler() *subagentScheduler {
 	return &subagentScheduler{
-		wake:       make(chan struct{}, 1),
-		done:       make(chan struct{}),
-		children:   make(map[string]*childState),
-		inbox:      make(map[string][]pendingNotification),
-		resumeJobs: make(map[string]*subagentJob),
+		wake:         make(chan struct{}, 1),
+		done:         make(chan struct{}),
+		stateChanged: make(chan struct{}),
+		children:     make(map[string]*childState),
+		inbox:        make(map[string][]pendingNotification),
+		resumeJobs:   make(map[string]*subagentJob),
 	}
 }
 
@@ -107,6 +114,11 @@ func (s *subagentScheduler) signalLocked() {
 	case s.wake <- struct{}{}:
 	default:
 	}
+}
+
+func (s *subagentScheduler) notifyStateChangedLocked() {
+	close(s.stateChanged)
+	s.stateChanged = make(chan struct{})
 }
 
 func (s *subagentScheduler) ensureStarted(r *Runtime) {
@@ -217,6 +229,7 @@ func (r *Runtime) dispatchLocked(concurrency int) []scheduledStart {
 		if !exists {
 			job.canceled = true
 			s.dropMissingTargetLocked(job)
+			s.notifyStateChangedLocked()
 			continue
 		}
 		if busy {
@@ -236,11 +249,14 @@ func (r *Runtime) dispatchLocked(concurrency int) []scheduledStart {
 		job.maxSteps = 0
 		job.activity = ""
 		job.latest = ""
+		job.inFlight = nil
+		job.trace = nil
 		ctx, cancel := context.WithCancel(r.bgCtx)
 		job.cancel = cancel
 		s.active++
 		s.wg.Add(1)
 		starts = append(starts, scheduledStart{job: job, ctx: ctx, cancel: cancel})
+		s.notifyStateChangedLocked()
 	}
 	return starts
 }
@@ -330,12 +346,14 @@ func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
 		state.job = nil
 		state.mailbox = nil
 		state.pending = nil
+		s.notifyStateChangedLocked()
 		s.signalLocked()
 		s.mu.Unlock()
 		return
 	}
 	now := time.Now().UTC()
 	state.lastActivity = now
+	state.trace = cloneTrace(job.trace)
 
 	var ev store.SubagentEvent
 	var notif pendingNotification
@@ -349,6 +367,7 @@ func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
 		boundedErr := boundLastError(errText)
 		state.lastStatus = store.SubagentStatusFailed
 		state.lastError = boundedErr
+		state.outputBytes = 0
 		ev = store.SubagentEvent{
 			Type:        store.SubagentEventFinished,
 			RunID:       job.runID,
@@ -378,6 +397,7 @@ func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
 		state.lastStatus = store.SubagentStatusCompleted
 		state.last = trimTailUTF8(outcome.content, idleLastMaxBytes)
 		state.lastError = ""
+		state.outputBytes = len(outcome.content)
 		ev = store.SubagentEvent{
 			Type:        store.SubagentEventFinished,
 			RunID:       job.runID,
@@ -433,6 +453,7 @@ func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
 		}
 		s.flushPendingLocked(r, state)
 	}
+	s.notifyStateChangedLocked()
 	s.signalLocked()
 	s.mu.Unlock()
 }
@@ -451,13 +472,37 @@ func (r *Runtime) applyChildEvent(job *subagentJob, ev agent.Event) {
 		job.maxSteps = ev.MaxSteps
 		job.activity = ""
 		job.latest = ""
+		job.inFlight = nil
 	case agent.EventToolCall:
 		job.activity = formatToolActivity(ev.ToolName, ev.Arguments)
+		job.inFlight = &tool.SubagentToolInFlight{
+			Tool:      ev.ToolName,
+			Arguments: compactTraceText(ev.Arguments, liveArgumentMaxBytes),
+			StartedAt: r.now().UTC(),
+		}
 	case agent.EventToolResult:
 		job.activity = formatToolFinished(ev.ToolName)
+		args := ""
+		if job.inFlight != nil && job.inFlight.Tool == ev.ToolName {
+			args = job.inFlight.Arguments
+		}
+		job.inFlight = nil
+		outcome := "ok"
+		if ev.IsError {
+			outcome = "error"
+		}
+		job.trace = appendTraceEntry(job.trace, tool.SubagentTraceEntry{
+			Step:       job.step,
+			Tool:       ev.ToolName,
+			Arguments:  args,
+			Outcome:    outcome,
+			DurationMs: ev.DurationMs,
+			Snippet:    compactTraceText(ev.Output, traceSnippetMaxBytes),
+		})
 	case agent.EventReasoningDelta, agent.EventAssistantDelta:
 		job.latest = trimTailUTF8(job.latest+ev.Text, liveLatestMaxBytes)
 	case agent.EventError:
+		job.inFlight = nil
 		job.activity = trimTailUTF8("error: "+ev.Error, liveActivityMaxBytes)
 	}
 }
@@ -523,6 +568,7 @@ func (s *subagentScheduler) close() {
 	}
 	s.resumeJobs = make(map[string]*subagentJob)
 	s.inbox = make(map[string][]pendingNotification)
+	s.notifyStateChangedLocked()
 	s.signalLocked()
 	started, done := s.started, s.done
 	s.mu.Unlock()

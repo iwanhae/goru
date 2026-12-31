@@ -79,7 +79,7 @@ lint: _gofmt-check _lint-gorulint _lint-mod _lint-golangci _lint-web-typecheck _
 	@:
 
 e2e: _web-build
-	GOFLAGS="-ldflags=-X=goru/internal/version.Version=$(VERSION)" go test -tags=e2e ./e2e/...
+	MAKELEVEL= GOFLAGS="-ldflags=-X=goru/internal/version.Version=$(VERSION)" go test -tags=e2e ./e2e/...
 
 clean:
 	rm -rf goru gorulint $(DIST_DIR) $(WEB_DIR)/node_modules $(WEB_DIR)/*.tsbuildinfo

@@ -15,7 +15,7 @@ const (
 
 var (
 	subagentBaseTools       = []string{"read", "write", "edit", "shell", "rg"}
-	subagentManagementTools = []string{"task", "send", "stop", "list", "inspect"}
+	subagentManagementTools = []string{"task_create", "task_send", "task_stop", "task_list", "task_inspect", "task_wait"}
 )
 
 func SubagentBaseToolNames() []string {

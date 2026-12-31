@@ -324,6 +324,7 @@ func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID stri
 	} else {
 		s.removeQueuedLocked(job)
 	}
+	s.notifyStateChangedLocked()
 	s.signalLocked()
 	s.mu.Unlock()
 	if len(events) > 0 {
@@ -392,7 +393,57 @@ func (r *Runtime) ListSubagents(ctx context.Context, callerSessionID string) ([]
 	return summaries, nil
 }
 
-func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID string) (tool.SubagentInspection, error) {
+func (s *subagentScheduler) snapshotChildLocked(meta store.SessionMeta, state *childState, concurrency int) (tool.SubagentInspection, bool) {
+	inspection := tool.SubagentInspection{ID: meta.ID, Agent: meta.Agent, Title: meta.Title}
+	if state.job != nil {
+		job := state.job
+		if job.running {
+			inspection.Status = tool.SubagentRunning
+			inspection.Running = &tool.SubagentRunningState{
+				Step:            job.step,
+				MaxSteps:        job.maxSteps,
+				StartedAt:       job.startedAt,
+				Activity:        job.activity,
+				Latest:          job.latest,
+				InFlight:        cloneInFlight(job.inFlight),
+				Trace:           cloneTrace(job.trace),
+				PendingMessages: len(state.mailbox),
+			}
+			return inspection, false
+		}
+		ahead := 0
+		for _, queued := range s.queue {
+			if queued == job {
+				break
+			}
+			if !queued.canceled {
+				ahead++
+			}
+		}
+		inspection.Status = tool.SubagentQueued
+		inspection.Queued = &tool.SubagentQueuedState{
+			Position:    ahead + 1,
+			Ahead:       ahead,
+			Running:     s.active,
+			Concurrency: concurrency,
+			Since:       job.queuedAt,
+		}
+		return inspection, false
+	}
+	inspection.Status = tool.SubagentIdle
+	inspection.Idle = &tool.SubagentIdleState{
+		LastActivity: state.lastActivity,
+		LastStatus:   string(state.lastStatus),
+		Last:         state.last,
+		LastError:    state.lastError,
+		OutputBytes:  state.outputBytes,
+		Trace:        cloneTrace(state.trace),
+	}
+	needLoad := (state.last == "" && state.lastStatus == "") || len(state.trace) == 0 || (state.outputBytes == 0 && state.lastStatus != store.SubagentStatusFailed && state.lastStatus != store.SubagentStatusInterrupted)
+	return inspection, needLoad
+}
+
+func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID string, opts tool.InspectSubagentOptions) (tool.SubagentInspection, error) {
 	if r.subagentsClosed() {
 		return tool.SubagentInspection{}, subagentsUnavailableError()
 	}
@@ -406,50 +457,6 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 	cfg, _ := r.config.CurrentWithGeneration()
 	concurrency := cfg.Agent.Subagents.Concurrency
 	s := r.scheduler
-	snapshot := func(state *childState) (tool.SubagentInspection, bool) {
-		inspection := tool.SubagentInspection{ID: meta.ID, Agent: meta.Agent, Title: meta.Title}
-		if state.job != nil {
-			job := state.job
-			if job.running {
-				inspection.Status = tool.SubagentRunning
-				inspection.Running = &tool.SubagentRunningState{
-					Step:            job.step,
-					MaxSteps:        job.maxSteps,
-					StartedAt:       job.startedAt,
-					Activity:        job.activity,
-					Latest:          job.latest,
-					PendingMessages: len(state.mailbox),
-				}
-				return inspection, false
-			}
-			ahead := 0
-			for _, queued := range s.queue {
-				if queued == job {
-					break
-				}
-				if !queued.canceled {
-					ahead++
-				}
-			}
-			inspection.Status = tool.SubagentQueued
-			inspection.Queued = &tool.SubagentQueuedState{
-				Position:    ahead + 1,
-				Ahead:       ahead,
-				Running:     s.active,
-				Concurrency: concurrency,
-				Since:       job.queuedAt,
-			}
-			return inspection, false
-		}
-		inspection.Status = tool.SubagentIdle
-		inspection.Idle = &tool.SubagentIdleState{
-			LastActivity: state.lastActivity,
-			LastStatus:   string(state.lastStatus),
-			Last:         state.last,
-			LastError:    state.lastError,
-		}
-		return inspection, state.last == "" && state.lastStatus == ""
-	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -460,27 +467,40 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 		return tool.SubagentInspection{}, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
 	}
 	state := s.ensureChildLocked(meta)
-	inspection, needLoad := snapshot(state)
+	inspection, needLoad := s.snapshotChildLocked(meta, state, concurrency)
 	s.mu.Unlock()
 
 	metaUpdatedAt := meta.UpdatedAt
-	if needLoad {
+	var rawOutput string
+	loadedEntries := false
+	if needLoad || opts.IncludeOutput {
 		if err := r.load(target); err == nil {
 			target.mu.Lock()
 			entries := slices.Clone(target.entries)
 			metaUpdatedAt = target.meta.UpdatedAt
 			target.mu.Unlock()
+			loadedEntries = true
+			rawOutput = rawLastAssistantContent(entries)
 			loadedLast := lastAssistantContent(entries)
 			if loadedLast != "" {
 				loadedLast = trimTailUTF8(loadedLast, idleLastMaxBytes)
 			}
+			loadedTrace := reconstructTraceFromEntries(entries)
 			s.mu.Lock()
 			current := s.children[taskID]
-			if current != nil && current.job == nil && current.last == "" {
-				current.last = loadedLast
+			if current != nil && current.job == nil {
+				if current.last == "" && loadedLast != "" {
+					current.last = loadedLast
+				}
+				if len(current.trace) == 0 && len(loadedTrace) > 0 {
+					current.trace = loadedTrace
+				}
+				if current.outputBytes == 0 && len(rawOutput) > 0 {
+					current.outputBytes = len(rawOutput)
+				}
 			}
 			if current != nil {
-				inspection, _ = snapshot(current)
+				inspection, _ = s.snapshotChildLocked(meta, current, concurrency)
 			}
 			s.mu.Unlock()
 		}
@@ -488,7 +508,24 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 	if inspection.Status == tool.SubagentIdle && inspection.Idle != nil && inspection.Idle.LastActivity.IsZero() {
 		inspection.Idle.LastActivity = metaUpdatedAt
 	}
+	if opts.IncludeOutput {
+		if !loadedEntries {
+			rawOutput = ""
+		}
+		inspection.Output = sliceOutputUTF8(rawOutput, opts.OutputOffset, opts.OutputLimit)
+	}
 	return inspection, nil
+}
+
+func rawLastAssistantContent(entries []store.MessageEntry) string {
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		if entry.Role != llm.RoleAssistant {
+			continue
+		}
+		return entry.Content
+	}
+	return ""
 }
 
 func lastAssistantContent(entries []store.MessageEntry) string {

@@ -142,7 +142,7 @@ func TestSubagentChildFreshContextFilteredToolsPromptAndUsage(t *testing.T) {
 	parentNames := requestToolNames(parentChatRequest)
 	parentHasTask := false
 	for _, name := range parentNames {
-		if name == "task" {
+		if name == "task_create" {
 			parentHasTask = true
 		}
 	}
@@ -222,8 +222,8 @@ func TestSubagentNotificationTruncationAndSanitization(t *testing.T) {
 	if !utf8.ValidString(res.Content) {
 		t.Fatal("notification content must remain valid UTF-8")
 	}
-	if len(res.Content) > notificationMaxBytes || !strings.Contains(res.Content, "HEAD-MARKER-") || !strings.Contains(res.Content, "-TAIL-MARKER") || !strings.Contains(res.Content, "full transcript in session "+childID) {
-		t.Fatalf("truncated body must keep head, tail, and session note within bound: len=%d %s", len(res.Content), res.Content)
+	if len(res.Content) > notificationMaxBytes || !strings.Contains(res.Content, "HEAD-MARKER-") || !strings.Contains(res.Content, "-TAIL-MARKER") || !strings.Contains(res.Content, "Call task_inspect with task_id=") || !strings.Contains(res.Content, childID) {
+		t.Fatalf("truncated body must keep head, tail, and task_inspect note within bound: len=%d %s", len(res.Content), res.Content)
 	}
 	p.mu.Lock()
 	requests := append([]llm.ChatRequest(nil), p.requests...)
@@ -283,7 +283,7 @@ func TestSubagentFailureNotificationAndIdleError(t *testing.T) {
 	if entry.SubagentResult == nil || !entry.SubagentResult.IsError || entry.SubagentResult.Status != store.SubagentStatusFailed || !utf8.ValidString(entry.SubagentResult.Content) {
 		t.Fatalf("failure notification must be marked error and stay valid UTF-8: %+v", entry)
 	}
-	if !entry.SubagentResult.Truncated || !strings.Contains(entry.SubagentResult.Content, "full transcript in session "+childID) || !strings.Contains(entry.SubagentResult.Content, "boom") {
+	if !entry.SubagentResult.Truncated || !strings.Contains(entry.SubagentResult.Content, "Call task_inspect with task_id=") || !strings.Contains(entry.SubagentResult.Content, childID) || !strings.Contains(entry.SubagentResult.Content, "boom") {
 		t.Fatalf("unexpected failure notification content: %+v", entry.SubagentResult)
 	}
 }
@@ -784,7 +784,7 @@ func TestSubagentServiceRejectsBlockedSessions(t *testing.T) {
 	if _, err := h.rt.StopSubagent(context.Background(), parent.ID, childID); !errors.Is(err, tool.ErrSubagentNotFound) {
 		t.Fatalf("stop on blocked child must be rejected, got %v", err)
 	}
-	if _, err := h.rt.InspectSubagent(context.Background(), parent.ID, childID); !errors.Is(err, tool.ErrSubagentNotFound) {
+	if _, err := h.rt.InspectSubagent(context.Background(), parent.ID, childID, tool.InspectSubagentOptions{}); !errors.Is(err, tool.ErrSubagentNotFound) {
 		t.Fatalf("inspect on blocked child must be rejected, got %v", err)
 	}
 }
@@ -854,7 +854,7 @@ func TestSubagentRestartLeavesChildrenIdleAndInspectLoadsLast(t *testing.T) {
 	if err != nil || len(children) != 1 || children[0].ID != childID || children[0].Status != tool.SubagentIdle || children[0].Agent != store.GeneralSubagentName || children[0].Title != "restart task" {
 		t.Fatalf("unexpected persisted child listing: %+v err=%v", children, err)
 	}
-	inspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, childID)
+	inspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, childID, tool.InspectSubagentOptions{})
 	if err != nil {
 		t.Fatalf("inspect persisted child: %v", err)
 	}
@@ -922,7 +922,7 @@ func TestSubagentRestartRecovery(t *testing.T) {
 		if notif.SubagentResult == nil || notif.SubagentResult.Status != store.SubagentStatusInterrupted || !notif.SubagentResult.IsError || notif.SubagentResult.TaskID != childID {
 			t.Fatalf("expected interrupted structured notification, got %+v", notif)
 		}
-		inspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, childID)
+		inspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, childID, tool.InspectSubagentOptions{})
 		if err != nil {
 			t.Fatalf("inspect interrupted child: %v", err)
 		}
@@ -1080,7 +1080,7 @@ func TestSubagentRestartRecovery(t *testing.T) {
 		if got := p.requestCount(); got != 0 {
 			t.Fatalf("canceled runs must not resurrect after restart, provider calls=%d", got)
 		}
-		inspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, childID)
+		inspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, childID, tool.InspectSubagentOptions{})
 		if err != nil {
 			t.Fatalf("inspect canceled child: %v", err)
 		}

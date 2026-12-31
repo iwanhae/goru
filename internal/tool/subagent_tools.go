@@ -19,7 +19,7 @@ func subagentToolService(ctx context.Context) (SubagentService, string, *Result)
 func subagentToolError(taskID string, err error) Result {
 	if errors.Is(err, ErrSubagentNotFound) {
 		return Result{
-			Output:  fmt.Sprintf("unknown subagent %q; call list to see your subagents", taskID),
+			Output:  fmt.Sprintf("unknown subagent %q; call task_list to see your subagents", taskID),
 			IsError: true,
 		}
 	}

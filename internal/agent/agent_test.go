@@ -154,8 +154,12 @@ func (stubSubagentService) ListSubagents(context.Context, string) ([]tool.Subage
 	return nil, nil
 }
 
-func (stubSubagentService) InspectSubagent(context.Context, string, string) (tool.SubagentInspection, error) {
+func (stubSubagentService) InspectSubagent(context.Context, string, string, tool.InspectSubagentOptions) (tool.SubagentInspection, error) {
 	return tool.SubagentInspection{}, nil
+}
+
+func (stubSubagentService) WaitSubagents(context.Context, string, tool.WaitSubagentsRequest) (tool.WaitSubagentsResult, error) {
+	return tool.WaitSubagentsResult{}, nil
 }
 
 func TestAgentSingleTurn(t *testing.T) {

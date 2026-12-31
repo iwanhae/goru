@@ -17,14 +17,14 @@ func NewStopTool() Tool {
 
 func (t *stopTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
-		Name:        "stop",
+		Name:        "task_stop",
 		Description: "Stop a queued or running subagent by task_id. Stopping an idle subagent has no effect.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"task_id": map[string]any{
 					"type":        "string",
-					"description": "Task ID returned by task or shown by list.",
+					"description": "Task ID returned by task_create or shown by task_list.",
 				},
 			},
 			"required": []string{"task_id"},

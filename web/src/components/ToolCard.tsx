@@ -3,6 +3,7 @@ import { diffLines } from 'diff';
 import {
   Bot,
   ChevronRight,
+  Clock,
   Code2,
   Eye,
   FileDiff,
@@ -35,16 +36,18 @@ function getToolIcon(toolName: string) {
       return Terminal;
     case 'rg':
       return Search;
-    case 'task':
+    case 'task_create':
       return Bot;
-    case 'send':
+    case 'task_send':
       return Send;
-    case 'stop':
+    case 'task_stop':
       return Square;
-    case 'list':
+    case 'task_list':
       return List;
-    case 'inspect':
+    case 'task_inspect':
       return Eye;
+    case 'task_wait':
+      return Clock;
     default:
       return Wrench;
   }
@@ -109,27 +112,34 @@ function formatSummary(toolName: string, args: Record<string, unknown> | null): 
       const p = typeof args.path === 'string' && args.path.trim() ? ` in ${args.path}` : '';
       return pattern ? `rg "${truncate(pattern, 48)}"${p}` : `rg${p}`;
     }
-    case 'task': {
+    case 'task_create': {
       const description = typeof args.description === 'string' ? args.description.trim() : '';
       const agent = typeof args.subagent_type === 'string' ? args.subagent_type.trim() : '';
       const kind = agent ? `${agent}: ` : '';
-      return description ? `task: ${kind}${truncate(description, 56)}` : `task: ${kind || 'subagent'}`;
+      return description ? `task_create: ${kind}${truncate(description, 56)}` : `task_create: ${kind || 'subagent'}`;
     }
-    case 'send': {
+    case 'task_send': {
       const taskId = typeof args.task_id === 'string' ? args.task_id : '';
       const message = typeof args.message === 'string' ? args.message.trim().split(/\r?\n/)[0] || '' : '';
       const detail = message ? `: ${truncate(message, 48)}` : '';
-      return taskId ? `send ${taskId}${detail}` : 'send';
+      return taskId ? `task_send ${taskId}${detail}` : 'task_send';
     }
-    case 'stop': {
+    case 'task_stop': {
       const taskId = typeof args.task_id === 'string' ? args.task_id : '';
-      return taskId ? `stop ${taskId}` : 'stop';
+      return taskId ? `task_stop ${taskId}` : 'task_stop';
     }
-    case 'list':
-      return 'list subagents';
-    case 'inspect': {
+    case 'task_list':
+      return 'task_list';
+    case 'task_inspect': {
       const taskId = typeof args.task_id === 'string' ? args.task_id : '';
-      return taskId ? `inspect ${taskId}` : 'inspect';
+      return taskId ? `task_inspect ${taskId}` : 'task_inspect';
+    }
+    case 'task_wait': {
+      const ids = Array.isArray(args.task_ids)
+        ? args.task_ids.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+        : [];
+      const mode = typeof args.mode === 'string' && args.mode ? ` (${args.mode})` : '';
+      return ids.length > 0 ? `task_wait ${truncate(ids.join(', '), 48)}${mode}` : `task_wait${mode}`;
     }
     default:
       return toolName;

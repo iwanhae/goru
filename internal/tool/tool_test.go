@@ -190,6 +190,7 @@ func TestBuiltInToolSpecs(t *testing.T) {
 		NewStopTool(),
 		NewListTool(),
 		NewInspectTool(),
+		NewWaitTool(),
 	}
 	names := make(map[string]bool, len(tools))
 	for _, tool := range tools {
@@ -209,7 +210,7 @@ func TestBuiltInToolSpecs(t *testing.T) {
 			t.Errorf("%s: properties must be a map", spec.Name)
 			continue
 		}
-		if spec.Name == "list" {
+		if spec.Name == "task_list" {
 			if len(props) != 0 {
 				t.Errorf("%s: properties must be empty", spec.Name)
 			}
