@@ -408,6 +408,43 @@ func TestConfigRoutesDelegateToService(t *testing.T) {
 	}
 }
 
+func TestSessionRoutesExposeSubagentMetadata(t *testing.T) {
+	now := time.Now().UTC()
+	svc := &fakeService{
+		list: []runtime.SessionSummary{{
+			ID: "child1", Title: "Inspect code", Shell: "auto", ParentID: "parent1", Agent: "general", Status: "running",
+			CreatedAt: now, UpdatedAt: now,
+		}},
+		get: runtime.SessionDetail{
+			ID: "child1", Title: "Inspect code", Shell: "auto", ParentID: "parent1", Agent: "general", Status: "idle",
+			CreatedAt: now, UpdatedAt: now,
+			Messages:    []runtime.Message{decodeMessage(t, `{"role":"user","content":"<subagent-result task_id=\"child1\">done</subagent-result>","kind":"subagent_result","is_error":true}`)},
+			Compactions: []runtime.Compaction{},
+		},
+	}
+	ts := newTestServer(t, svc)
+
+	resp := doRequest(t, ts, http.MethodGet, "/api/sessions", "")
+	if resp.Status != http.StatusOK {
+		t.Fatalf("list sessions status=%d body=%s", resp.Status, resp.Body)
+	}
+	for _, field := range []string{`"parent_id":"parent1"`, `"agent":"general"`, `"status":"running"`} {
+		if !strings.Contains(resp.Body, field) {
+			t.Fatalf("session list dropped %s: %s", field, resp.Body)
+		}
+	}
+
+	resp = doRequest(t, ts, http.MethodGet, "/api/sessions/child1", "")
+	if resp.Status != http.StatusOK {
+		t.Fatalf("get child session status=%d body=%s", resp.Status, resp.Body)
+	}
+	for _, field := range []string{`"parent_id":"parent1"`, `"agent":"general"`, `"status":"idle"`, `"kind":"subagent_result"`, `"is_error":true`} {
+		if !strings.Contains(resp.Body, field) {
+			t.Fatalf("session detail dropped %s: %s", field, resp.Body)
+		}
+	}
+}
+
 func TestSessionRoutesDelegateToService(t *testing.T) {
 	now := time.Now().UTC()
 	svc := &fakeService{

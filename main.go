@@ -90,6 +90,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer rt.Close()
 
 	handler, err := server.New(rt, cfg.Server.Addr)
 	if err != nil {
@@ -180,5 +181,21 @@ func buildRegistry(workdir string, st *store.Store, cfgMgr *store.ConfigManager)
 	if rgPath, err := exec.LookPath("rg"); err == nil {
 		registry.Register(tool.NewRGTool(workdir, rgPath))
 	}
+	taskTool, err := tool.NewTaskTool(func() []tool.SubagentAgent {
+		effective := store.EffectiveSubagents(cfgMgr.Current())
+		agents := make([]tool.SubagentAgent, len(effective))
+		for i, agent := range effective {
+			agents[i] = tool.SubagentAgent{Name: agent.Name, Description: agent.Description}
+		}
+		return agents
+	})
+	if err != nil {
+		return nil, err
+	}
+	registry.Register(taskTool)
+	registry.Register(tool.NewSendTool())
+	registry.Register(tool.NewStopTool())
+	registry.Register(tool.NewListTool())
+	registry.Register(tool.NewInspectTool())
 	return registry, nil
 }
