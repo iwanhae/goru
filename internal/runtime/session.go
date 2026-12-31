@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"goru/internal/runner"
 	"goru/internal/store"
 )
 
@@ -32,12 +33,22 @@ type session struct {
 	cancel      context.CancelFunc
 }
 
+func normalizeSessionShell(shell string) string {
+	trimmed := strings.TrimSpace(shell)
+	if trimmed == "" {
+		return runner.AutoChoice
+	}
+	return trimmed
+}
+
 func (r *Runtime) ListSessions() []SessionSummary {
 	r.mu.RLock()
 	list := make([]SessionSummary, 0, len(r.sessions))
 	for _, sess := range r.sessions {
 		sess.mu.Lock()
-		list = append(list, sess.meta)
+		summary := sess.meta
+		summary.Shell = normalizeSessionShell(summary.Shell)
+		list = append(list, summary)
 		sess.mu.Unlock()
 	}
 	r.mu.RUnlock()
@@ -66,6 +77,7 @@ func (r *Runtime) CreateSession(ctx context.Context, model string) (SessionDetai
 			ID:        newSessionID(),
 			Workdir:   r.workdir,
 			Model:     modelKey,
+			Shell:     runner.AutoChoice,
 			CreatedAt: now,
 			UpdatedAt: now,
 		},
@@ -120,6 +132,14 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 		}
 		patch.Model = &modelKey
 	}
+	var shellChoice *string
+	if patch.Shell != nil {
+		canonical, err := r.shells.ValidateChoice(*patch.Shell)
+		if err != nil {
+			return SessionSummary{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		}
+		shellChoice = &canonical
+	}
 
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
@@ -130,6 +150,10 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 	if patch.Model != nil {
 		meta.Model = *patch.Model
 	}
+	if shellChoice != nil {
+		meta.Shell = *shellChoice
+	}
+	meta.Shell = normalizeSessionShell(meta.Shell)
 	meta.UpdatedAt = time.Now().UTC()
 	if err := r.store.UpdateSessionMeta(id, meta); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -202,6 +226,7 @@ func (r *Runtime) load(sess *session) error {
 		}
 		return fmt.Errorf("load session %q: %w", sess.meta.ID, err)
 	}
+	loaded.Meta.Shell = normalizeSessionShell(loaded.Meta.Shell)
 	sess.meta = loaded.Meta
 	sess.entries = loaded.Messages
 	sess.compactions = loaded.Compactions
@@ -220,6 +245,7 @@ func (r *Runtime) sessionDetail(s *session, cfg store.Config) SessionDetail {
 		Title:                s.meta.Title,
 		Workdir:              s.meta.Workdir,
 		Model:                s.meta.Model,
+		Shell:                normalizeSessionShell(s.meta.Shell),
 		ContextWindow:        ctxWindow,
 		ContextWindowDefault: isDefault,
 		CreatedAt:            s.meta.CreatedAt,

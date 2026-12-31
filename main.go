@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"goru/internal/agent"
+	"goru/internal/runner"
 	"goru/internal/runtime"
 	"goru/internal/server"
 	"goru/internal/store"
@@ -60,10 +61,11 @@ func run() error {
 		return err
 	}
 
-	if err := tool.PruneBashSpills(st.BashSpillDir(), time.Duration(cfg.Tools.Bash.SpillRetentionDays)*24*time.Hour); err != nil {
-		log.Printf("warning: failed to prune bash spill logs: %v", err)
+	if err := tool.PruneShellSpills(st.ShellSpillDir(), time.Duration(cfg.Tools.Shell.SpillRetentionDays)*24*time.Hour); err != nil {
+		log.Printf("warning: failed to prune shell spill logs: %v", err)
 	}
 
+	shells := runner.Detect()
 	registry, err := buildRegistry(absWorkdir, st, cfgMgr)
 	if err != nil {
 		return err
@@ -82,6 +84,7 @@ func run() error {
 		ConfigManager:   cfgMgr,
 		Agent:           ag,
 		Registry:        registry,
+		Shells:          shells,
 		Workdir:         absWorkdir,
 		ProviderFactory: runtime.DefaultProviderFactory,
 	})
@@ -101,6 +104,10 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	shellNames := strings.Join(shells.Names(), ", ")
+	if shellNames == "" {
+		shellNames = "none"
+	}
 	serveErr := make(chan error, 1)
 	go func() {
 		log.Printf("goru listening on %s", cfg.Server.Addr)
@@ -112,6 +119,7 @@ func run() error {
 		}
 		log.Printf("  workdir:  %s", absWorkdir)
 		log.Printf("  tools:    %s", strings.Join(registry.Names(), ", "))
+		log.Printf("  shells:   %s", shellNames)
 		serveErr <- httpServer.ListenAndServe()
 	}()
 
@@ -155,11 +163,11 @@ func newHTTPServer(addr string, handler http.Handler, connCtx context.Context) *
 }
 
 func buildRegistry(workdir string, st *store.Store, cfgMgr *store.ConfigManager) (*tool.Registry, error) {
-	bash, err := tool.NewBashToolWithOptions(tool.BashOptions{
+	shell, err := tool.NewShellToolWithOptions(tool.ShellOptions{
 		Workdir:           workdir,
-		SpillDir:          st.BashSpillDir(),
-		DefaultTimeoutSec: func() int { return cfgMgr.Current().Tools.Bash.DefaultTimeoutSec },
-		MaxTimeoutSec:     func() int { return cfgMgr.Current().Tools.Bash.MaxTimeoutSec },
+		SpillDir:          st.ShellSpillDir(),
+		DefaultTimeoutSec: func() int { return cfgMgr.Current().Tools.Shell.DefaultTimeoutSec },
+		MaxTimeoutSec:     func() int { return cfgMgr.Current().Tools.Shell.MaxTimeoutSec },
 	})
 	if err != nil {
 		return nil, err
@@ -168,7 +176,7 @@ func buildRegistry(workdir string, st *store.Store, cfgMgr *store.ConfigManager)
 		tool.NewReadTool(workdir),
 		tool.NewWriteTool(workdir),
 		tool.NewEditTool(workdir),
-		bash,
+		shell,
 	)
 	if rgPath, err := exec.LookPath("rg"); err == nil {
 		registry.Register(tool.NewRGTool(workdir, rgPath))

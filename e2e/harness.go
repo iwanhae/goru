@@ -14,9 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -99,7 +99,7 @@ func ensureGoruBinary(t *testing.T) string {
 			return
 		}
 		trackTempDir(tmpDir)
-		outPath := filepath.Join(tmpDir, "goru")
+		outPath := filepath.Join(tmpDir, serverBinaryName())
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "go", "build", "-o", outPath, ".")
@@ -115,6 +115,13 @@ func ensureGoruBinary(t *testing.T) string {
 		t.Fatalf("%v", goruBinErr)
 	}
 	return goruBinPath
+}
+
+func serverBinaryName() string {
+	if runtime.GOOS == "windows" {
+		return "goru.exe"
+	}
+	return "goru"
 }
 
 func allocateFreeAddr(t *testing.T) string {
@@ -288,6 +295,7 @@ func launchServer(t *testing.T, opts ServerOptions) *TestServer {
 	cmd := exec.CommandContext(context.Background(), binPath)
 	cmd.Dir = workdir
 	cmd.Env = buildServerEnv(goruHome, opts.OverridePATH)
+	configureServerCommand(cmd)
 	logs := &lockedBuffer{}
 	cmd.Stdout = logs
 	cmd.Stderr = logs
@@ -387,7 +395,7 @@ func (ts *TestServer) stopInternal() {
 		default:
 		}
 		if ts.cmd.Process != nil {
-			_ = ts.cmd.Process.Signal(syscall.SIGTERM)
+			_ = requestGracefulStop(ts.cmd.Process)
 		}
 		select {
 		case <-ts.stopped:

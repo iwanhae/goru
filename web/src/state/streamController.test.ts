@@ -144,6 +144,7 @@ const COMPACTION: CompactionEntry = {
 const detail = (id: string): SessionDetail => ({
   id,
   title: '',
+  shell: 'auto',
   created_at: '',
   updated_at: '',
   context_window: 128000,

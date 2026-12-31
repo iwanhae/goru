@@ -20,11 +20,12 @@ type importBinding struct {
 
 var allowedLayerImports = map[string]map[string]bool{
 	"server":  {"runtime": true},
-	"runtime": {"agent": true, "store": true, "llm": true, "tool": true, "version": true},
-	"agent":   {"llm": true, "tool": true},
+	"runtime": {"agent": true, "store": true, "llm": true, "tool": true, "runner": true, "version": true},
+	"agent":   {"llm": true, "tool": true, "runner": true},
 	"store":   {"llm": true},
-	"tool":    {"llm": true},
+	"tool":    {"llm": true, "runner": true},
 	"llm":     {},
+	"runner":  {},
 	"version": {},
 }
 
@@ -188,7 +189,7 @@ func checkLayerImports(ctx fileContext) []Violation {
 		}
 		return append(violations, ctx.violation(ctx.file.Pos(), rule,
 			fmt.Sprintf("internal/%s is not a registered layer of the dependency DAG", ctx.layer),
-			"Register the package in allowedLayerImports of tools/gorulint/rules_arch.go together with the layers it may import, or move the code into an existing layer (server -> runtime -> {agent,store,llm,tool,version} -> llm)"))
+			"Register the package in allowedLayerImports of tools/gorulint/rules_arch.go together with the layers it may import, or move the code into an existing layer (server -> runtime -> {agent,store,llm,tool,runner,version} -> llm)"))
 	}
 
 	internalPrefix := ctx.modulePath + "/internal/"
@@ -213,10 +214,10 @@ func layerViolationText(srcLayer, impPath, dstLayer string) (string, string) {
 			"Move business logic into internal/runtime and expose it via server.Service; keep wiring in main.go"
 	case "runtime":
 		return fmt.Sprintf("internal/runtime cannot import %q (layer %q)", impPath, dstLayer),
-			"Keep HTTP transport concerns in internal/server and depend only on internal/{agent,store,llm,tool,version}"
+			"Keep HTTP transport concerns in internal/server and depend only on internal/{agent,store,llm,tool,runner,version}"
 	case "agent":
 		return fmt.Sprintf("internal/agent cannot import %q (layer %q)", impPath, dstLayer),
-			"Agent may only import internal/{llm,tool}; pass persistence or orchestration callbacks from internal/runtime"
+			"Agent may only import internal/{llm,tool,runner}; pass persistence or orchestration callbacks from internal/runtime"
 	case "store":
 		return fmt.Sprintf("internal/store cannot import %q (layer %q)", impPath, dstLayer),
 			"Store may only import internal/llm; move agent, tool, or orchestration logic to internal/agent or internal/runtime"
@@ -228,7 +229,7 @@ func layerViolationText(srcLayer, impPath, dstLayer string) (string, string) {
 			"Keep internal/llm self-contained using only the Go standard library"
 	default:
 		return fmt.Sprintf("internal/%s cannot import %q (layer %q)", srcLayer, impPath, dstLayer),
-			"Follow the unidirectional DAG: server -> runtime -> {agent,store,llm,tool,version} -> llm"
+			"Follow the unidirectional DAG: server -> runtime -> {agent,store,llm,tool,runner,version} -> llm"
 	}
 }
 

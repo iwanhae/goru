@@ -2,12 +2,13 @@ import { useState, type FormEvent, type KeyboardEvent, type RefObject } from 're
 import { ArrowUp, ChevronsDownUp, ChevronsUpDown, Square } from 'lucide-react';
 import { ContextMeterPopover, type ContextMeterProps } from './ContextMeterPopover';
 import { ModelPickerPopover, type ModelPickerProps } from './ModelPickerPopover';
+import { ShellPickerPopover, type ShellPickerProps } from './ShellPickerPopover';
 import { StatusBar } from './StatusBar';
 import type { RunStatus } from '../state/types';
 
 const TEXTAREA_MAX_HEIGHT_PX = 240;
 
-type PopoverName = 'model' | 'context';
+type PopoverName = 'model' | 'shell' | 'context';
 
 function sizeTextarea(el: HTMLTextAreaElement): void {
   el.style.height = 'auto';
@@ -32,6 +33,7 @@ interface ComposerProps {
   variant: 'centered' | 'docked';
   draft: ComposerDraftProps;
   model: ModelPickerProps;
+  shell: ShellPickerProps;
   context: ContextMeterProps;
   tools: ComposerToolsProps;
   streaming: boolean;
@@ -43,6 +45,7 @@ export function Composer({
   variant,
   draft,
   model,
+  shell,
   context,
   tools,
   streaming,
@@ -104,6 +107,14 @@ export function Composer({
               placement={popoverPlacement}
               disabled={locked}
               model={model}
+            />
+
+            <ShellPickerPopover
+              open={openPopover === 'shell'}
+              onOpenChange={setPopoverOpen('shell')}
+              placement={popoverPlacement}
+              disabled={locked}
+              shell={shell}
             />
 
             <ContextMeterPopover

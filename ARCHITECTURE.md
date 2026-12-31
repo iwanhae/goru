@@ -6,16 +6,19 @@ goru is a single Go standard-library binary: `main.go` wires store/config, tools
 
 Dependencies point downward. Backend:
 
-`main.go → internal/server → internal/runtime → {internal/agent, internal/store, internal/llm, internal/tool, internal/version} → internal/llm`
+`main.go → internal/server → internal/runtime → {internal/agent, internal/store, internal/llm, internal/tool, internal/runner, internal/version}`
+
+`internal/agent → {internal/llm, internal/tool, internal/runner}`, `internal/tool → {internal/llm, internal/runner}`, `internal/store → internal/llm`, `internal/runner → stdlib`
 
 - `main.go` — composition root.
 - `internal/server` — HTTP/SSE transport and embedded web assets.
-- `internal/runtime` — orchestration, session registry, and model catalog.
+- `internal/runtime` — orchestration, session registry, session shell selection, and model catalog.
 - `internal/agent` — ReAct loop, system prompt assembly, and context compaction.
 - `internal/store` — config and per-session JSONL persistence.
 - `internal/llm` — provider interface and OpenAI-compatible client, the only provider HTTP client.
 - `internal/tool` — built-in tools.
 - `internal/version` — product version and User-Agent (overridden via ldflags).
+- `internal/runner` — shell detection and command execution runners (leaf).
 
 The backend layer graph is registered in `allowedLayerImports` (`tools/gorulint/rules_arch.go`) and enforced by `arch/layer-imports`.
 
@@ -36,8 +39,8 @@ The frontend layer graph is registered in `LAYERS`/`ALLOWED_LAYER_IMPORTS` (`web
 ### Chat turn
 
 1. The HTTP request reaches the server, which validates it and calls `runtime.Service.Chat`.
-2. Runtime reserves the session, persists the user turn through the store, and opens the SSE stream.
-3. The agent loops over provider streams (`internal/llm`) and tool execution (`internal/tool`), reporting events through callbacks.
+2. Runtime resolves the session's shell runner, reserves the session, persists the user turn through the store, and opens the SSE stream.
+3. The agent loops over provider streams (`internal/llm`) and tool execution (`internal/tool`), reporting events through callbacks. The agent puts the run's shell runner in the prompt and injects it into tool context; the shell tool executes commands through it.
 4. Runtime persists step and compaction results through the store before updating in-memory state.
 5. Events flow back through the server as SSE and end with one terminal event.
 6. Cancellation propagates through the request context to the agent and tools.

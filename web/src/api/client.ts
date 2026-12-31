@@ -25,6 +25,7 @@ interface ModelContextWindow {
 interface SessionPatch {
   title?: string;
   model?: string;
+  shell?: string;
 }
 
 async function request(

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"goru/internal/agent"
+	"goru/internal/runner"
 	"goru/internal/store"
 	"goru/internal/tool"
 )
@@ -17,6 +18,7 @@ type Config struct {
 	ConfigManager   *store.ConfigManager
 	Agent           *agent.Agent
 	Registry        *tool.Registry
+	Shells          *runner.Catalog
 	Workdir         string
 	ProviderFactory ProviderFactory
 }
@@ -28,6 +30,7 @@ type Runtime struct {
 	catalog  *modelCatalog
 	quotas   *quotaManager
 	registry *tool.Registry
+	shells   *runner.Catalog
 	homeDir  string
 	workdir  string
 
@@ -45,6 +48,8 @@ func New(cfg Config) (*Runtime, error) {
 		return nil, fmt.Errorf("runtime: agent is required")
 	case cfg.Registry == nil:
 		return nil, fmt.Errorf("runtime: tool registry is required")
+	case cfg.Shells == nil:
+		return nil, fmt.Errorf("runtime: shell catalog is required")
 	case strings.TrimSpace(cfg.Workdir) == "":
 		return nil, fmt.Errorf("runtime: workdir is required")
 	case cfg.ProviderFactory == nil:
@@ -62,11 +67,13 @@ func New(cfg Config) (*Runtime, error) {
 		catalog:  newModelCatalog(cfg.ProviderFactory),
 		quotas:   newQuotaManager(),
 		registry: cfg.Registry,
+		shells:   cfg.Shells,
 		homeDir:  cfg.Store.HomeDir(),
 		workdir:  cfg.Workdir,
 		sessions: make(map[string]*session, len(metas)),
 	}
 	for _, meta := range metas {
+		meta.Shell = normalizeSessionShell(meta.Shell)
 		rt.sessions[meta.ID] = &session{meta: meta}
 	}
 	return rt, nil
@@ -78,11 +85,17 @@ func (r *Runtime) Config(ctx context.Context, forceRefresh bool) (ConfigSnapshot
 	if err != nil {
 		return ConfigSnapshot{}, err
 	}
+	defaultShell := ""
+	if def, ok := r.shells.Default(); ok {
+		defaultShell = def.Info().ID
+	}
 	return ConfigSnapshot{
 		DefaultModel:    defaultModelKey(cfg, models),
 		Workdir:         r.workdir,
 		HomeDir:         r.homeDir,
 		Tools:           r.registry.Names(),
+		Shells:          r.shells.Names(),
+		DefaultShell:    defaultShell,
 		MaxSteps:        cfg.Agent.MaxSteps,
 		Models:          models,
 		DiscoveryErrors: discoveryErrors,

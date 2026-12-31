@@ -9,11 +9,11 @@ import (
 )
 
 const (
-	defaultHomeEnv  = "GORU_HOME"
-	defaultDirName  = ".goru"
-	configFileName  = "config.json"
-	sessionsDirName = "sessions"
-	bashSpillRelDir = "tmp/bash"
+	defaultHomeEnv   = "GORU_HOME"
+	defaultDirName   = ".goru"
+	configFileName   = "config.json"
+	sessionsDirName  = "sessions"
+	shellSpillRelDir = "tmp/shell"
 )
 
 func DefaultHomeDir() (string, error) {
@@ -47,7 +47,7 @@ func Open(homeDir string) (*Store, error) {
 		sessionLocks: make(map[string]*sync.Mutex),
 	}
 
-	for _, dir := range []string{s.homeDir, s.SessionsDir(), s.BashSpillDir()} {
+	for _, dir := range []string{s.homeDir, s.SessionsDir(), s.ShellSpillDir()} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("create store dir %s: %w", dir, err)
 		}
@@ -68,8 +68,8 @@ func (s *Store) SessionsDir() string {
 	return filepath.Join(s.homeDir, sessionsDirName)
 }
 
-func (s *Store) BashSpillDir() string {
-	return filepath.Join(s.homeDir, filepath.FromSlash(bashSpillRelDir))
+func (s *Store) ShellSpillDir() string {
+	return filepath.Join(s.homeDir, filepath.FromSlash(shellSpillRelDir))
 }
 
 func (s *Store) sessionLock(id string) *sync.Mutex {

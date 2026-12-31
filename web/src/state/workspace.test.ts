@@ -19,6 +19,8 @@ import {
   settleDeletion,
   settleFailedPick,
   settlePersistedPick,
+  shellDisplayLabel,
+  shellOptions,
   toggleGlobalExpand,
   type ModelPick,
   type ModelSettlement,
@@ -301,6 +303,7 @@ test('settleDeletion replaces the deleted active session, or clears it and repor
   const summary = (id: string): SessionSummary => ({
     id,
     title: id,
+    shell: 'auto',
     created_at: '',
     updated_at: '',
   });
@@ -343,6 +346,7 @@ test('pickInitialSession prefers the hash session, then the stored one, then the
   const summary = (id: string): SessionSummary => ({
     id,
     title: id,
+    shell: 'auto',
     created_at: '',
     updated_at: '',
   });
@@ -369,6 +373,8 @@ test('initErrorMessage shows a failed config load over a session error and other
       default_model: 'fast',
       workdir: '',
       tools: [],
+      shells: [],
+      default_shell: '',
       max_steps: 0,
     },
   };
@@ -402,6 +408,24 @@ test('effectiveSessionModel falls back to the default model for a legacy empty s
   assert.equal(effectiveSessionModel('', 'default-model'), 'default-model');
   assert.equal(effectiveSessionModel('', undefined), '');
   assert.equal(effectiveSessionModel('', null), '');
+});
+
+test('shell options label auto with the default shell and keep an unknown current shell selectable', () => {
+  assert.equal(shellDisplayLabel('auto', 'bash'), 'Auto (bash)');
+  assert.equal(shellDisplayLabel('auto', ''), 'Auto');
+  assert.equal(shellDisplayLabel('powershell', 'bash'), 'powershell');
+  assert.deepEqual(shellOptions(['bash', 'sh'], 'auto', 'bash'), [
+    { value: 'auto', label: 'Auto (bash)' },
+    { value: 'bash', label: 'bash' },
+    { value: 'sh', label: 'sh' },
+  ]);
+  assert.deepEqual(shellOptions(['bash', 'sh'], 'cmd', ''), [
+    { value: 'auto', label: 'Auto' },
+    { value: 'bash', label: 'bash' },
+    { value: 'sh', label: 'sh' },
+    { value: 'cmd', label: 'cmd' },
+  ]);
+  assert.deepEqual(shellOptions([], 'auto', ''), [{ value: 'auto', label: 'Auto' }]);
 });
 
 test('isMobileViewport treats the CSS responsive breakpoint itself and everything narrower as mobile', () => {
@@ -685,6 +709,7 @@ test('settlePersistedPick refreshes the persisted model only for the active sess
 const sessionRow = (id: string, title = ''): SessionSummary => ({
   id,
   title,
+  shell: 'auto',
   created_at: '',
   updated_at: '',
 });

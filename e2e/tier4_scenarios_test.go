@@ -29,7 +29,7 @@ func TestTier4_Scenario_FullCodingAgentWorkflowWithRestart(t *testing.T) {
 		case 6:
 			return mockTextResp("Created helper and updated app.txt", &UsageDTO{PromptTokens: 100, CompletionTokens: 12, TotalTokens: 112})
 		case 7:
-			return mockToolResp("sc_bash", "bash", `{"command":"echo VERIFY_START; cat app.txt; sleep 0.2; cat lib/helper.txt; echo VERIFY_OK","timeout":10}`, &UsageDTO{PromptTokens: 115, CompletionTokens: 12, TotalTokens: 127})
+			return mockToolResp("sc_shell", "shell", `{"command":"echo VERIFY_START; cat app.txt; sleep 0.2; cat lib/helper.txt; echo VERIFY_OK","timeout":10}`, &UsageDTO{PromptTokens: 115, CompletionTokens: 12, TotalTokens: 127})
 		case 8:
 			return mockTextResp("Verification passed", &UsageDTO{PromptTokens: 135, CompletionTokens: 10, TotalTokens: 145})
 		default:
@@ -50,13 +50,14 @@ func TestTier4_Scenario_FullCodingAgentWorkflowWithRestart(t *testing.T) {
 
 	ts := startServer(t, ServerOptions{Workdir: workdir, Config: defaultMockConfig(mock.BaseURL())})
 	sess, _ := ts.CreateSession(t, "")
+	ts.requirePOSIXSessionShell(t, sess.ID)
 
 	ChatStreamMustSucceed(t, ts, sess.ID, "Find TODO_CALC and inspect app.txt")
 	ChatStreamMustSucceed(t, ts, sess.ID, "Add lib/helper.txt and update app.txt")
 	ev3 := ChatStreamMustSucceed(t, ts, sess.ID, "Run verification script")
 
 	if len(findEventsByType(ev3, "tool_output_delta")) == 0 {
-		t.Fatalf("expected live tool_output_delta during verification bash")
+		t.Fatalf("expected live tool_output_delta during verification shell command")
 	}
 
 	appBytes, err := os.ReadFile(filepath.Join(workdir, "app.txt"))

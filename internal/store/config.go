@@ -16,8 +16,8 @@ import (
 
 const (
 	defaultServerAddr                 = "127.0.0.1:8080"
-	defaultBashTimeoutSec             = 120
-	defaultBashMaxTimeoutSec          = 600
+	defaultShellTimeoutSec            = 120
+	defaultShellMaxTimeoutSec         = 600
 	defaultSpillRetentionDays         = 7
 	defaultOllamaBaseURL              = "http://localhost:11434/v1"
 	DefaultContextWindow              = 128000
@@ -103,10 +103,10 @@ type ModelConfig struct {
 }
 
 type ToolsConfig struct {
-	Bash BashToolConfig `json:"bash"`
+	Shell ShellToolConfig `json:"shell"`
 }
 
-type BashToolConfig struct {
+type ShellToolConfig struct {
 	DefaultTimeoutSec  int `json:"default_timeout_sec"`
 	MaxTimeoutSec      int `json:"max_timeout_sec"`
 	SpillRetentionDays int `json:"spill_retention_days"`
@@ -147,23 +147,23 @@ func normalizeAndValidate(cfg *Config) error {
 	if cfg.Agent.Compaction.KeepRecentTokens == 0 {
 		cfg.Agent.Compaction.KeepRecentTokens = defaultCompactionKeepRecentTokens
 	}
-	if cfg.Tools.Bash.DefaultTimeoutSec < 0 {
-		return fmt.Errorf("tools.bash.default_timeout_sec must be >= 0")
+	if cfg.Tools.Shell.DefaultTimeoutSec < 0 {
+		return fmt.Errorf("tools.shell.default_timeout_sec must be >= 0")
 	}
-	if cfg.Tools.Bash.DefaultTimeoutSec == 0 {
-		cfg.Tools.Bash.DefaultTimeoutSec = defaultBashTimeoutSec
+	if cfg.Tools.Shell.DefaultTimeoutSec == 0 {
+		cfg.Tools.Shell.DefaultTimeoutSec = defaultShellTimeoutSec
 	}
-	if cfg.Tools.Bash.MaxTimeoutSec < 0 {
-		return fmt.Errorf("tools.bash.max_timeout_sec must be >= 0")
+	if cfg.Tools.Shell.MaxTimeoutSec < 0 {
+		return fmt.Errorf("tools.shell.max_timeout_sec must be >= 0")
 	}
-	if cfg.Tools.Bash.MaxTimeoutSec == 0 {
-		cfg.Tools.Bash.MaxTimeoutSec = defaultBashMaxTimeoutSec
+	if cfg.Tools.Shell.MaxTimeoutSec == 0 {
+		cfg.Tools.Shell.MaxTimeoutSec = defaultShellMaxTimeoutSec
 	}
-	if cfg.Tools.Bash.SpillRetentionDays < 0 {
-		return fmt.Errorf("tools.bash.spill_retention_days must be >= 0")
+	if cfg.Tools.Shell.SpillRetentionDays < 0 {
+		return fmt.Errorf("tools.shell.spill_retention_days must be >= 0")
 	}
-	if cfg.Tools.Bash.SpillRetentionDays == 0 {
-		cfg.Tools.Bash.SpillRetentionDays = defaultSpillRetentionDays
+	if cfg.Tools.Shell.SpillRetentionDays == 0 {
+		cfg.Tools.Shell.SpillRetentionDays = defaultSpillRetentionDays
 	}
 
 	if len(cfg.Providers) == 0 {

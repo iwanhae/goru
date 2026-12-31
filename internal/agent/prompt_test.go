@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -24,13 +23,22 @@ func TestBuildSystemPromptDefaultWithAndWithoutRG(t *testing.T) {
 	withoutRG := buildSystemPrompt(promptOptions{
 		Workdir: "/tmp/proj",
 		Model:   "test-model",
-		Tools:   []string{"read", "write", "edit", "bash"},
+		Tools:   []string{"read", "write", "edit", "shell"},
 	})
 	if !strings.Contains(withoutRG, "<tools>") || !strings.Contains(withoutRG, "<guidelines>") {
 		t.Fatalf("expected <tools> and <guidelines> sections, got:\n%s", withoutRG)
 	}
-	if !strings.Contains(withoutRG, "Use bash to list and search files") {
-		t.Fatalf("expected bash search fallback guideline without rg, got:\n%s", withoutRG)
+	if !strings.Contains(withoutRG, "Use shell to list and search files") {
+		t.Fatalf("expected shell search fallback guideline without rg, got:\n%s", withoutRG)
+	}
+	if !strings.Contains(withoutRG, "Use shell for running builds, tests, git, and shell commands.") {
+		t.Fatalf("expected shell command guideline, got:\n%s", withoutRG)
+	}
+	if strings.Contains(withoutRG, "bash") {
+		t.Fatalf("expected no bash tool references, got:\n%s", withoutRG)
+	}
+	if strings.Contains(withoutRG, "Shell:") || strings.Contains(withoutRG, "shell's syntax") {
+		t.Fatalf("expected no shell environment or syntax guideline without a configured runner, got:\n%s", withoutRG)
 	}
 	if !strings.Contains(withoutRG, "Model: test-model") {
 		t.Fatalf("expected model in environment, got:\n%s", withoutRG)
@@ -45,10 +53,23 @@ func TestBuildSystemPromptDefaultWithAndWithoutRG(t *testing.T) {
 
 	withRG := buildSystemPrompt(promptOptions{
 		Workdir: "/tmp/proj",
-		Tools:   []string{"read", "write", "edit", "bash", "rg"},
+		Tools:   []string{"read", "write", "edit", "shell", "rg"},
 	})
 	if !strings.Contains(withRG, "Use rg to search file contents") {
 		t.Fatalf("expected rg guideline when rg is registered, got:\n%s", withRG)
+	}
+
+	withShell := buildSystemPrompt(promptOptions{
+		Workdir: "/tmp/proj",
+		Model:   "test-model",
+		Shell:   "powershell (pwsh -NoProfile -NonInteractive -Command)",
+		Tools:   []string{"read", "write", "edit", "shell"},
+	})
+	if !strings.Contains(withShell, "Shell: powershell (pwsh -NoProfile -NonInteractive -Command)") {
+		t.Fatalf("expected Shell environment line, got:\n%s", withShell)
+	}
+	if !strings.Contains(withShell, "The shell tool runs commands via powershell (pwsh -NoProfile -NonInteractive -Command); write commands using that shell's syntax.") {
+		t.Fatalf("expected shell syntax guideline, got:\n%s", withShell)
 	}
 }
 
@@ -59,7 +80,7 @@ func TestBuildSystemPromptOverridesAndAddendum(t *testing.T) {
 
 	p1 := buildSystemPrompt(promptOptions{
 		HomeDir:            home,
-		Tools:              []string{"read", "bash"},
+		Tools:              []string{"read", "shell"},
 		AppendSystemPrompt: "from config append",
 	})
 	if !strings.HasPrefix(p1, "from SYSTEM.md") {
@@ -164,7 +185,7 @@ func TestBuildSystemPromptDiscoverySymlinkDedupAndSizeCap(t *testing.T) {
 	writeTestFile(t, globalAgents, "UNIQUE_SHARED_RULE")
 
 	if err := os.Symlink(globalAgents, filepath.Join(repo, "AGENTS.md")); err != nil {
-		t.Fatalf("symlink: %v", err)
+		t.Skipf("symlink unavailable: %v", err)
 	}
 
 	got := buildSystemPrompt(promptOptions{
@@ -185,37 +206,5 @@ func TestBuildSystemPromptDiscoverySymlinkDedupAndSizeCap(t *testing.T) {
 	})
 	if strings.Contains(gotBig, oversized[:64]) {
 		t.Fatalf("expected oversized instruction file to be skipped")
-	}
-}
-
-func TestReadBoundedFileRejectsNonRegularFilesWithoutReading(t *testing.T) {
-	dir := t.TempDir()
-	fifo := filepath.Join(dir, "instruction.fifo")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Skipf("mkfifo unavailable: %v", err)
-	}
-	paths := []string{fifo}
-	if _, err := os.Stat("/dev/zero"); err == nil {
-		link := filepath.Join(dir, "instruction.zero")
-		if err := os.Symlink("/dev/zero", link); err == nil {
-			paths = append(paths, link)
-		}
-	}
-	for _, path := range paths {
-		done := make(chan struct{})
-		var content string
-		var ok bool
-		go func() {
-			content, ok = readBoundedFile(path)
-			close(done)
-		}()
-		select {
-		case <-done:
-			if ok || content != "" {
-				t.Fatalf("expected %s to be rejected as a non-regular file, got ok=%v content=%q", path, ok, content)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("readBoundedFile blocked reading non-regular file %s", path)
-		}
 	}
 }

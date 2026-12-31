@@ -303,6 +303,8 @@ func TestConfigRoutesDelegateToService(t *testing.T) {
 			Workdir:      "/work",
 			HomeDir:      "/home",
 			Tools:        []string{"read"},
+			Shells:       []string{"bash", "sh"},
+			DefaultShell: "bash",
 			MaxSteps:     7,
 			Models: []runtime.ModelOption{
 				{ID: "fast", Name: "Fast", Provider: "p", Model: "m1", ContextWindow: 128000, ContextWindowDefault: true},
@@ -411,12 +413,12 @@ func TestSessionRoutesDelegateToService(t *testing.T) {
 	svc := &fakeService{
 		list: []runtime.SessionSummary{},
 		create: runtime.SessionDetail{
-			ID: "0123456789abcdef", Title: "", Model: "primary", Workdir: "/work",
+			ID: "0123456789abcdef", Title: "", Model: "primary", Workdir: "/work", Shell: "auto",
 			ContextWindow: 128000, ContextWindowDefault: true,
 			CreatedAt: now, UpdatedAt: now, Messages: []runtime.Message{}, Compactions: []runtime.Compaction{},
 		},
-		get:       runtime.SessionDetail{ID: "sess1", Title: "Detail", Messages: []runtime.Message{decodeMessage(t, `{"role":"user","content":"hi"}`)}, Compactions: []runtime.Compaction{}},
-		patch:     runtime.SessionSummary{ID: "sess1", Title: "Renamed", Model: "alt", CreatedAt: now, UpdatedAt: now},
+		get:       runtime.SessionDetail{ID: "sess1", Title: "Detail", Shell: "auto", Messages: []runtime.Message{decodeMessage(t, `{"role":"user","content":"hi"}`)}, Compactions: []runtime.Compaction{}},
+		patch:     runtime.SessionSummary{ID: "sess1", Title: "Renamed", Model: "alt", Shell: "sh", CreatedAt: now, UpdatedAt: now},
 		cancelled: true,
 		compact:   runtime.Compaction{ID: "cmp1", Trigger: "manual", Summary: "summary", Timestamp: now},
 	}
@@ -473,6 +475,15 @@ func TestSessionRoutesDelegateToService(t *testing.T) {
 	last := svc.lastCall()
 	if last.path != "patch" || last.id != "sess1" || last.patch.Title == nil || *last.patch.Title != "  Renamed " || last.patch.Model == nil || *last.patch.Model != "alt" {
 		t.Fatalf("unexpected patch call: %+v", last)
+	}
+
+	resp = doRequest(t, ts, http.MethodPatch, "/api/sessions/sess1", `{"shell":" sh "}`)
+	if resp.Status != http.StatusOK || !strings.Contains(resp.Body, `"shell":"sh"`) {
+		t.Fatalf("PATCH shell session status=%d body=%s", resp.Status, resp.Body)
+	}
+	last = svc.lastCall()
+	if last.path != "patch" || last.id != "sess1" || last.patch.Shell == nil || *last.patch.Shell != " sh " {
+		t.Fatalf("unexpected shell patch call: %+v", last)
 	}
 
 	resp = doRequest(t, ts, http.MethodPatch, "/api/sessions/sess1", ``)

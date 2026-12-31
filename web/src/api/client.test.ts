@@ -26,6 +26,8 @@ const CONFIG: Config = {
   default_model: 'fast',
   workdir: '/tmp',
   tools: ['read'],
+  shells: ['bash', 'sh'],
+  default_shell: 'bash',
   max_steps: 12,
 };
 
@@ -161,6 +163,7 @@ test('requests with a body send JSON while bodyless requests send no content typ
       await createSession('fast');
       await createSession();
       await patchSession('a b', { model: 'fast' });
+      await patchSession('a b', { shell: 'powershell' });
       await cancelSession('a b');
       await compactSession('abc', 'focus on tests');
       await compactSession('abc');
@@ -182,6 +185,12 @@ test('requests with a body send JSON while bodyless requests send no content typ
             'PATCH',
             { 'Content-Type': 'application/json' },
             '{"model":"fast"}',
+          ],
+          [
+            '/api/sessions/a%20b',
+            'PATCH',
+            { 'Content-Type': 'application/json' },
+            '{"shell":"powershell"}',
           ],
           ['/api/sessions/a%20b/cancel', 'POST', undefined, undefined],
           [

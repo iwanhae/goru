@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"goru/internal/llm"
+	"goru/internal/runner"
 )
 
 const (
@@ -35,6 +36,20 @@ func emitOutput(ctx context.Context, chunk string) {
 	if cb, ok := ctx.Value(outputCallbackKey{}).(OutputCallback); ok && cb != nil {
 		cb(chunk)
 	}
+}
+
+type runnerKey struct{}
+
+func WithRunner(ctx context.Context, r runner.Runner) context.Context {
+	if r == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, runnerKey{}, r)
+}
+
+func runnerFromContext(ctx context.Context) runner.Runner {
+	r, _ := ctx.Value(runnerKey{}).(runner.Runner)
+	return r
 }
 
 type Result struct {

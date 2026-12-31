@@ -67,10 +67,10 @@ func toolStepEntries() []MessageEntry {
 	return []MessageEntry{
 		{Message: llm.Message{Role: llm.RoleAssistant, Reasoning: "plan step", ToolCalls: []llm.ToolCall{
 			{ID: "c1", Name: "read", Arguments: `{"path":"a.txt"}`},
-			{ID: "c2", Name: "bash", Arguments: `{"command":"echo hi"}`},
+			{ID: "c2", Name: "shell", Arguments: `{"command":"echo hi"}`},
 		}}, Usage: &llm.Usage{TotalTokens: 42}, Timestamp: now},
 		{Message: llm.Message{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "read", Content: strings.Repeat("a", 3000)}, Timestamp: now.Add(time.Second)},
-		{Message: llm.Message{Role: llm.RoleTool, ToolCallID: "c2", ToolName: "bash", Content: strings.Repeat("b", 3000)}, IsError: true, DurationMs: 7, Timestamp: now.Add(2 * time.Second)},
+		{Message: llm.Message{Role: llm.RoleTool, ToolCallID: "c2", ToolName: "shell", Content: strings.Repeat("b", 3000)}, IsError: true, DurationMs: 7, Timestamp: now.Add(2 * time.Second)},
 	}
 }
 
@@ -141,6 +141,43 @@ func TestAppendMessagesPersistsAStepAsOneRecord(t *testing.T) {
 	}
 	if loaded.Meta.Title != "titled" || loaded.Messages[len(loaded.Messages)-1].Content != "titled turn" {
 		t.Fatalf("the combined turn record must load both meta and message: %+v", loaded)
+	}
+}
+
+func TestSessionMetaShellRoundTripsWithoutStoreValidation(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(SessionMeta{ID: "abab1212", Title: "shell", Shell: "custom-shell"}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := st.LoadSession("abab1212")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.Shell != "custom-shell" {
+		t.Fatalf("created shell did not round-trip: %+v", loaded.Meta)
+	}
+	if err := st.UpdateSessionMeta("abab1212", SessionMeta{ID: "abab1212", Title: "shell", Shell: "sh"}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = st.LoadSession("abab1212")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.Shell != "sh" {
+		t.Fatalf("updated shell did not round-trip: %+v", loaded.Meta)
+	}
+	if err := st.UpdateSessionMeta("abab1212", SessionMeta{ID: "abab1212", Title: "shell"}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = st.LoadSession("abab1212")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.Shell != "" {
+		t.Fatalf("omitted shell must load empty, got %q", loaded.Meta.Shell)
 	}
 }
 

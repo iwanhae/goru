@@ -501,7 +501,7 @@ test('ESLint caps component props across supported shapes and rejects uncountabl
   ]);
   await passes([
     ['inline_props_type_literal', 'src/components/Card.tsx', "export const Card = ({ label }: { label: string }) => <div>{label}</div>;\n"],
-    ['component_reference_returned_by_factory', 'src/components/Card.tsx', "export function Tool() {\n  const Icon = getToolIcon('bash');\n  return <Icon />;\n}\n"],
+    ['component_reference_returned_by_factory', 'src/components/Card.tsx', "export function Tool() {\n  const Icon = getToolIcon('shell');\n  return <Icon />;\n}\n"],
     ['component_reference_chosen_by_condition', 'src/components/Card.tsx', "export function Sidebar({ mode }: { mode: string }) {\n  const ThemeIcon = mode === 'light' ? Sun : Moon;\n  return <ThemeIcon />;\n}\n"],
     ['constant_bound_to_call_result', 'src/components/Card.tsx', "const DEFAULT_LABEL = formatTokensCompact(128000);\nexport const Card = ({ label }: { label: string }) => <div>{DEFAULT_LABEL}{label}</div>;\n"],
     ['lowercase_helper_next_to_component', 'src/components/Card.tsx', propsInterface('HelperProps', 13) + propsInterface('CardProps', 12) + 'const renderLabel = (props: HelperProps) => <span>{props.p1}</span>;\nexport function Card(props: CardProps) {\n  return <div>{renderLabel(props)}</div>;\n}\n'],

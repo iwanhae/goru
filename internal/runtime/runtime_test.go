@@ -5,18 +5,56 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"goru/internal/agent"
 	"goru/internal/llm"
+	"goru/internal/runner"
 	"goru/internal/store"
 	"goru/internal/tool"
 )
+
+type fakeShellRunner struct {
+	mu       sync.Mutex
+	info     runner.Info
+	runs     int
+	commands []string
+}
+
+func newFakeShellRunner(id, hint string) *fakeShellRunner {
+	return &fakeShellRunner{info: runner.Info{ID: id, CommandHint: hint}}
+}
+
+func (f *fakeShellRunner) Info() runner.Info {
+	return f.info
+}
+
+func (f *fakeShellRunner) Run(_ context.Context, req runner.Request) runner.Outcome {
+	f.mu.Lock()
+	f.runs++
+	f.commands = append(f.commands, req.Command)
+	f.mu.Unlock()
+	if req.Stdout != nil {
+		if _, err := io.WriteString(req.Stdout, f.info.ID+" output\n"); err != nil {
+			return runner.Outcome{WaitErr: err}
+		}
+	}
+	return runner.Outcome{}
+}
+
+func (f *fakeShellRunner) snapshot() (int, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.runs, slices.Clone(f.commands)
+}
 
 type reply struct {
 	text    string
@@ -186,6 +224,7 @@ type dependencies struct {
 	manager  *store.ConfigManager
 	agent    *agent.Agent
 	registry *tool.Registry
+	shells   *runner.Catalog
 	factory  ProviderFactory
 	workdir  string
 }
@@ -214,7 +253,11 @@ func buildDependencies(t *testing.T, home, workdir string, providers map[string]
 		}
 		return p, nil
 	}
-	return dependencies{store: st, agent: ag, registry: reg, workdir: workdir, factory: factory}
+	shells := runner.NewCatalog(
+		newFakeShellRunner("bash", "bash -c"),
+		newFakeShellRunner("sh", "sh -c"),
+	)
+	return dependencies{store: st, agent: ag, registry: reg, shells: shells, workdir: workdir, factory: factory}
 }
 
 func (d *dependencies) writeConfig(t *testing.T, cfg store.Config) {
@@ -248,6 +291,7 @@ func (d dependencies) runtimeConfig() Config {
 		ConfigManager:   d.manager,
 		Agent:           d.agent,
 		Registry:        d.registry,
+		Shells:          d.shells,
 		Workdir:         d.workdir,
 		ProviderFactory: d.factory,
 	}
@@ -362,6 +406,7 @@ func TestNewRejectsMissingDependencies(t *testing.T) {
 		{name: "config manager", mutate: func(cfg *Config) { cfg.ConfigManager = nil }},
 		{name: "agent", mutate: func(cfg *Config) { cfg.Agent = nil }},
 		{name: "registry", mutate: func(cfg *Config) { cfg.Registry = nil }},
+		{name: "shells", mutate: func(cfg *Config) { cfg.Shells = nil }},
 		{name: "workdir", mutate: func(cfg *Config) { cfg.Workdir = " " }},
 		{name: "provider factory", mutate: func(cfg *Config) { cfg.ProviderFactory = nil }},
 	} {
@@ -410,13 +455,9 @@ func requireUnprivileged(t *testing.T) {
 }
 
 func TestNewFailsFastWhenPersistedSessionsAreUnreadable(t *testing.T) {
-	requireUnprivileged(t)
 	deps := buildDependencies(t, "", "", nil)
 	deps.writeConfig(t, testConfig())
-	if err := os.Chmod(deps.store.SessionsDir(), 0o000); err != nil {
-		t.Fatalf("chmod sessions dir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(deps.store.SessionsDir(), 0o700) })
+	makeSessionsDirUnreadable(t, deps.store.SessionsDir())
 	if _, err := New(deps.runtimeConfig()); err == nil {
 		t.Fatal("expected error when persisted sessions cannot be listed")
 	}
@@ -453,6 +494,9 @@ func TestCreateSessionResolvesDefaultAndExplicitModel(t *testing.T) {
 	if implicit.Model != "local" || explicit.Model != "alt" {
 		t.Fatalf("unexpected models: implicit=%q explicit=%q", implicit.Model, explicit.Model)
 	}
+	if implicit.Shell != runner.AutoChoice || explicit.Shell != runner.AutoChoice {
+		t.Fatalf("new sessions must expose auto shell, got implicit=%q explicit=%q", implicit.Shell, explicit.Shell)
+	}
 	for _, detail := range []SessionDetail{implicit, explicit} {
 		if detail.Workdir != h.workdir || detail.ContextWindow != store.DefaultContextWindow || !detail.ContextWindowDefault {
 			t.Fatalf("unexpected session detail: %+v", detail)
@@ -464,7 +508,7 @@ func TestCreateSessionResolvesDefaultAndExplicitModel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected JSONL on disk: %v", err)
 		}
-		if info.Mode().Perm() != 0o600 {
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Fatalf("expected JSONL mode 0600, got %o", info.Mode().Perm())
 		}
 	}
@@ -472,8 +516,22 @@ func TestCreateSessionResolvesDefaultAndExplicitModel(t *testing.T) {
 	if _, err := h.rt.CreateSession(context.Background(), "ghost"); !errors.Is(err, ErrInvalidModel) {
 		t.Fatalf("expected ErrInvalidModel for unknown model, got %v", err)
 	}
-	if got := len(h.rt.ListSessions()); got != 2 {
+	list := h.rt.ListSessions()
+	if got := len(list); got != 2 {
 		t.Fatalf("expected 2 sessions after failed create, got %d", got)
+	}
+	for _, summary := range list {
+		if summary.Shell != runner.AutoChoice {
+			t.Fatalf("listed sessions must expose auto shell, got %+v", summary)
+		}
+	}
+	got, err := h.rt.GetSession(implicit.ID)
+	if err != nil || got.Shell != runner.AutoChoice {
+		t.Fatalf("loaded session must expose auto shell, got %+v err=%v", got, err)
+	}
+	persisted, err := h.st.LoadSession(implicit.ID)
+	if err != nil || persisted.Meta.Shell != runner.AutoChoice {
+		t.Fatalf("persisted session must store auto shell, got %+v err=%v", persisted, err)
 	}
 }
 
@@ -552,4 +610,234 @@ func TestCancelIdleSessionReportsFalse(t *testing.T) {
 	if err != nil || cancelled {
 		t.Fatalf("expected cancelled=false for idle session, got %v err=%v", cancelled, err)
 	}
+}
+
+func newShellHarness(t *testing.T, shells ...runner.Runner) (*harness, *scriptedProvider) {
+	t.Helper()
+	p := &scriptedProvider{}
+	deps := buildDependencies(t, "", "", map[string]*scriptedProvider{"p": p})
+	deps.writeConfig(t, testConfig())
+	deps.shells = runner.NewCatalog(shells...)
+	shellTool, err := tool.NewShellToolWithOptions(tool.ShellOptions{
+		Workdir:           deps.workdir,
+		SpillDir:          deps.store.ShellSpillDir(),
+		DefaultTimeoutSec: func() int { return 120 },
+		MaxTimeoutSec:     func() int { return 600 },
+	})
+	if err != nil {
+		t.Fatalf("new shell tool: %v", err)
+	}
+	deps.registry.Register(shellTool)
+	return startHarness(t, deps, map[string]*scriptedProvider{"p": p}), p
+}
+
+func TestLegacySessionsNormalizeEmptyShell(t *testing.T) {
+	providers := map[string]*scriptedProvider{"p": {}}
+	deps := buildDependencies(t, "", "", providers)
+	deps.writeConfig(t, testConfig())
+	seeded := map[string]string{"aaaa0001": "", "bbbb0002": " \t "}
+	for id, shell := range seeded {
+		if err := deps.store.CreateSession(store.SessionMeta{ID: id, Shell: shell}); err != nil {
+			t.Fatalf("seed session %s: %v", id, err)
+		}
+	}
+	h := startHarness(t, deps, providers)
+	list := h.rt.ListSessions()
+	if len(list) != len(seeded) {
+		t.Fatalf("expected %d sessions, got %+v", len(seeded), list)
+	}
+	for _, summary := range list {
+		if summary.Shell != runner.AutoChoice {
+			t.Fatalf("listed legacy session %s must expose auto shell, got %q", summary.ID, summary.Shell)
+		}
+		detail, err := h.rt.GetSession(summary.ID)
+		if err != nil {
+			t.Fatalf("get session %s: %v", summary.ID, err)
+		}
+		if detail.Shell != runner.AutoChoice {
+			t.Fatalf("loaded legacy session %s must expose auto shell, got %q", summary.ID, detail.Shell)
+		}
+	}
+}
+
+func TestPatchSessionShellSelectionPersistsAndAppliesToNextRun(t *testing.T) {
+	bash := newFakeShellRunner("bash", "bash -c")
+	sh := newFakeShellRunner("sh", "sh -c")
+	h, p := newShellHarness(t, bash, sh)
+	detail := h.createSession(t, "")
+	if detail.Shell != runner.AutoChoice {
+		t.Fatalf("expected new session shell auto, got %q", detail.Shell)
+	}
+
+	p.setQueue(
+		toolReply("tc1", "shell", `{"command":"auto-command"}`, llm.Usage{}),
+		textReply("auto done", llm.Usage{}),
+	)
+	h.chat(t, detail.ID, "run auto")
+	if got := chatRequestSystemPrompt(p.requests[0]); !strings.Contains(got, "Shell: bash (bash -c)") {
+		t.Fatalf("auto shell run must advertise the default shell, got:\n%s", got)
+	}
+	if runs, commands := bash.snapshot(); runs != 1 || len(commands) != 1 || commands[0] != "auto-command" {
+		t.Fatalf("expected auto run through default bash runner, got runs=%d commands=%v", runs, commands)
+	}
+	if runs, _ := sh.snapshot(); runs != 0 {
+		t.Fatalf("expected sh runner untouched by auto run, got %d runs", runs)
+	}
+
+	choice := " SH "
+	summary, err := h.rt.PatchSession(context.Background(), detail.ID, PatchSessionInput{Shell: &choice})
+	if err != nil {
+		t.Fatalf("patch shell: %v", err)
+	}
+	if summary.Shell != "sh" {
+		t.Fatalf("expected canonical shell sh in summary, got %q", summary.Shell)
+	}
+	persisted, err := h.st.LoadSession(detail.ID)
+	if err != nil || persisted.Meta.Shell != "sh" {
+		t.Fatalf("expected persisted shell sh, got %+v err=%v", persisted, err)
+	}
+	loaded, err := h.rt.GetSession(detail.ID)
+	if err != nil || loaded.Shell != "sh" {
+		t.Fatalf("expected loaded session shell sh, got %+v err=%v", loaded, err)
+	}
+
+	p.clearRequests()
+	p.setQueue(
+		toolReply("tc2", "shell", `{"command":"sh-command"}`, llm.Usage{}),
+		textReply("sh done", llm.Usage{}),
+	)
+	h.chat(t, detail.ID, "run sh")
+	if got := chatRequestSystemPrompt(p.requests[0]); !strings.Contains(got, "Shell: sh (sh -c)") || !strings.Contains(got, "The shell tool runs commands via sh (sh -c); write commands using that shell's syntax.") {
+		t.Fatalf("patched shell run must advertise sh with its syntax guideline, got:\n%s", got)
+	}
+	if runs, commands := sh.snapshot(); runs != 1 || len(commands) != 1 || commands[0] != "sh-command" {
+		t.Fatalf("expected patched run through sh runner, got runs=%d commands=%v", runs, commands)
+	}
+	if runs, _ := bash.snapshot(); runs != 1 {
+		t.Fatalf("expected bash runner not reused after shell patch, got %d runs", runs)
+	}
+}
+
+func TestPatchSessionRejectsUnknownOrUnavailableShell(t *testing.T) {
+	h, _ := newShellHarness(t, newFakeShellRunner("bash", "bash -c"), newFakeShellRunner("sh", "sh -c"))
+	detail := h.createSession(t, "")
+	for _, tc := range []struct {
+		name   string
+		choice string
+		want   string
+	}{
+		{name: "unknown", choice: "zsh", want: "unknown shell"},
+		{name: "unavailable", choice: "cmd", want: "not available"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			choice := tc.choice
+			_, err := h.rt.PatchSession(context.Background(), detail.ID, PatchSessionInput{Shell: &choice})
+			if !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected ErrInvalidInput mentioning %q, got %v", tc.want, err)
+			}
+		})
+	}
+	got, err := h.rt.GetSession(detail.ID)
+	if err != nil || got.Shell != runner.AutoChoice {
+		t.Fatalf("rejected patch must leave shell auto, got %+v err=%v", got, err)
+	}
+}
+
+func TestShellChangeDoesNotAlterInFlightRun(t *testing.T) {
+	bash := newFakeShellRunner("bash", "bash -c")
+	sh := newFakeShellRunner("sh", "sh -c")
+	h, p := newShellHarness(t, bash, sh)
+	detail := h.createSession(t, "")
+	started := make(chan struct{})
+	release := newReleaseGate(t)
+	var once sync.Once
+	p.setHandler(func(ctx context.Context, call int, _ llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if call == 1 {
+			once.Do(func() { close(started) })
+			release.wait()
+			return respond(ctx, toolReply("tc1", "shell", `{"command":"in-flight"}`, llm.Usage{}), onDelta)
+		}
+		return respond(ctx, textReply("done", llm.Usage{}), onDelta)
+	})
+	held := startChat(h, detail.ID, "hold")
+	awaitSignal(t, started)
+	choice := "sh"
+	if _, err := h.rt.PatchSession(context.Background(), detail.ID, PatchSessionInput{Shell: &choice}); err != nil {
+		t.Fatalf("patch shell while running: %v", err)
+	}
+	release.release()
+	first := await(t, "the in-flight chat to finish", held)
+	if first.err != nil || !hasEventType(first.events, agent.EventDone) {
+		t.Fatalf("in-flight chat failed after shell patch: err=%v events=%v", first.err, eventTypes(first.events))
+	}
+	if got := chatRequestSystemPrompt(p.lastRequest()); !strings.Contains(got, "Shell: bash (bash -c)") {
+		t.Fatalf("in-flight run must keep its starting shell prompt, got:\n%s", got)
+	}
+	if runs, commands := bash.snapshot(); runs != 1 || len(commands) != 1 || commands[0] != "in-flight" {
+		t.Fatalf("in-flight run must execute through its starting bash runner, got runs=%d commands=%v", runs, commands)
+	}
+	if runs, _ := sh.snapshot(); runs != 0 {
+		t.Fatalf("in-flight run must not switch to the patched sh runner, got %d runs", runs)
+	}
+
+	p.setQueue(
+		toolReply("tc2", "shell", `{"command":"after-patch"}`, llm.Usage{}),
+		textReply("done", llm.Usage{}),
+	)
+	h.chat(t, detail.ID, "after")
+	if runs, commands := sh.snapshot(); runs != 1 || len(commands) != 1 || commands[0] != "after-patch" {
+		t.Fatalf("next run must use the patched sh runner, got runs=%d commands=%v", runs, commands)
+	}
+	if runs, _ := bash.snapshot(); runs != 1 {
+		t.Fatalf("patched run must not reuse bash, got %d runs", runs)
+	}
+}
+
+func TestChatFailsClearlyWhenShellCannotBeResolved(t *testing.T) {
+	t.Run("no shells available", func(t *testing.T) {
+		h, p := newShellHarness(t)
+		detail := h.createSession(t, "")
+		snapshot := h.mustConfig(t, false)
+		if len(snapshot.Shells) != 0 || snapshot.DefaultShell != "" {
+			t.Fatalf("expected empty shell catalog in snapshot, got %+v", snapshot)
+		}
+		started := false
+		err := h.rt.Chat(context.Background(), detail.ID, "hello", func() { started = true }, nil)
+		if !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "no shell available") {
+			t.Fatalf("expected clear ErrInvalidInput for missing shells, got %v", err)
+		}
+		if started || p.requestCount() != 0 {
+			t.Fatalf("chat with no shell must fail before starting, started=%v requests=%d", started, p.requestCount())
+		}
+		if got, err := h.rt.GetSession(detail.ID); err != nil || got.Shell != runner.AutoChoice {
+			t.Fatalf("failed chat must keep session shell auto, got %+v err=%v", got, err)
+		}
+	})
+
+	t.Run("stored explicit shell unavailable", func(t *testing.T) {
+		p := &scriptedProvider{}
+		deps := buildDependencies(t, "", "", map[string]*scriptedProvider{"p": p})
+		deps.writeConfig(t, testConfig())
+		deps.shells = runner.NewCatalog(newFakeShellRunner("bash", "bash -c"))
+		const id = "0123456789abcdef"
+		if err := deps.store.CreateSession(store.SessionMeta{ID: id, Shell: "sh"}); err != nil {
+			t.Fatalf("seed session: %v", err)
+		}
+		h := startHarness(t, deps, map[string]*scriptedProvider{"p": p})
+		if list := h.rt.ListSessions(); len(list) != 1 || list[0].Shell != "sh" {
+			t.Fatalf("expected explicit shell exposed in listing, got %+v", list)
+		}
+		detail, err := h.rt.GetSession(id)
+		if err != nil || detail.Shell != "sh" {
+			t.Fatalf("expected explicit shell exposed in detail, got %+v err=%v", detail, err)
+		}
+		started := false
+		err = h.rt.Chat(context.Background(), id, "hello", func() { started = true }, nil)
+		if !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), `"sh"`) || !strings.Contains(err.Error(), "not available") {
+			t.Fatalf("expected clear ErrInvalidInput for unavailable stored shell, got %v", err)
+		}
+		if started || p.requestCount() != 0 {
+			t.Fatalf("chat with unavailable shell must fail before starting, started=%v requests=%d", started, p.requestCount())
+		}
+	})
 }

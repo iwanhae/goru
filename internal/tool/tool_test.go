@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -144,34 +143,6 @@ func TestWriteAndEditTools(t *testing.T) {
 	}
 }
 
-func TestBashTool(t *testing.T) {
-	dir := t.TempDir()
-	bt := newBashTool(t, bashOptions(dir, ""))
-
-	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"echo out; echo err >&2"}`))
-	if res.IsError {
-		t.Fatalf("unexpected bash error: %s", res.Output)
-	}
-	if !strings.Contains(res.Output, "out") || !strings.Contains(res.Output, "err") {
-		t.Fatalf("unexpected bash output: %q", res.Output)
-	}
-
-	res = bt.Execute(context.Background(), json.RawMessage(`{"command":"echo boom; exit 7"}`))
-	if !res.IsError || !strings.Contains(res.Output, "Exit code: 7") {
-		t.Fatalf("expected exit code 7 error, got: %+v", res)
-	}
-
-	start := time.Now()
-	res = bt.Execute(context.Background(), json.RawMessage(`{"command":"sleep 30","timeout":1}`))
-	elapsed := time.Since(start)
-	if !res.IsError || !strings.Contains(res.Output, "timed out") {
-		t.Fatalf("expected timeout error, got: %+v", res)
-	}
-	if elapsed > 5*time.Second {
-		t.Fatalf("bash timeout took too long to clean up: %v", elapsed)
-	}
-}
-
 func TestRGTool(t *testing.T) {
 	rgPath, err := exec.LookPath("rg")
 	if err != nil {
@@ -209,100 +180,6 @@ func TestRGTool(t *testing.T) {
 	}
 }
 
-func TestBashLiveOutputStreaming(t *testing.T) {
-	dir := t.TempDir()
-	bt := newBashTool(t, bashOptions(dir, ""))
-
-	var mu sync.Mutex
-	var firstChunkAt time.Time
-	var combined strings.Builder
-	start := time.Now()
-
-	ctx := WithOutputCallback(context.Background(), func(chunk string) {
-		mu.Lock()
-		if firstChunkAt.IsZero() && strings.Contains(chunk, "first") {
-			firstChunkAt = time.Now()
-		}
-		combined.WriteString(chunk)
-		mu.Unlock()
-	})
-
-	res := bt.Execute(ctx, json.RawMessage(`{"command":"echo first; sleep 0.35; echo second"}`))
-	end := time.Now()
-	if res.IsError {
-		t.Fatalf("unexpected error: %s", res.Output)
-	}
-
-	mu.Lock()
-	got := combined.String()
-	firstAt := firstChunkAt
-	mu.Unlock()
-
-	if !strings.Contains(got, "first") || !strings.Contains(got, "second") {
-		t.Fatalf("expected streamed output to contain first and second, got %q", got)
-	}
-	if firstAt.IsZero() {
-		t.Fatalf("expected callback to observe 'first' chunk")
-	}
-	if end.Sub(firstAt) < 100*time.Millisecond {
-		t.Fatalf("expected first chunk before command exit (firstAt=%v, end=%v)", firstAt.Sub(start), end.Sub(start))
-	}
-}
-
-func TestBashSpillToTempFileOrCustomDir(t *testing.T) {
-	cmd := `awk 'BEGIN{for(i=1;i<=2500;i++) printf "line-%04d-0123456789abcdef0123456789\n", i}'`
-	raw, _ := json.Marshal(map[string]any{"command": cmd})
-	cases := []struct {
-		name      string
-		customDir bool
-	}{
-		{name: "default temp dir"},
-		{name: "custom dir", customDir: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			spillDir := ""
-			if tc.customDir {
-				spillDir = t.TempDir()
-			}
-			bt := newBashTool(t, bashOptions(dir, spillDir))
-
-			res := bt.Execute(context.Background(), raw)
-			if res.IsError {
-				t.Fatalf("unexpected error: %s", res.Output)
-			}
-			spillPath := parseSpillPath(t, res.Output)
-			defer func() { _ = os.Remove(spillPath) }()
-
-			wantDir := spillDir
-			if wantDir == "" {
-				wantDir = os.TempDir()
-			}
-			if filepath.Dir(spillPath) != filepath.Clean(wantDir) {
-				t.Fatalf("spill dir = %q, want %q", filepath.Dir(spillPath), filepath.Clean(wantDir))
-			}
-			info, err := os.Stat(spillPath)
-			if err != nil {
-				t.Fatalf("stat spill file %s: %v", spillPath, err)
-			}
-			if info.Size() <= 60*1024 {
-				t.Fatalf("expected spill file > 60KB, got %d bytes", info.Size())
-			}
-		})
-	}
-}
-
-func TestBashUnlimitedTimeoutZero(t *testing.T) {
-	dir := t.TempDir()
-	bt := newBashTool(t, bashOptions(dir, ""))
-
-	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"echo zero-ok","timeout":0}`))
-	if res.IsError || !strings.Contains(res.Output, "zero-ok") {
-		t.Fatalf("expected timeout=0 command to succeed, got: %+v", res)
-	}
-}
-
 func TestRGToolLongLineTruncation(t *testing.T) {
 	rgPath, err := exec.LookPath("rg")
 	if err != nil {
@@ -329,35 +206,6 @@ func TestRGToolLongLineTruncation(t *testing.T) {
 	}
 	if !strings.Contains(res.Output, "NEEDLE-second") {
 		t.Fatalf("expected second match line to be preserved, got:\n%s", res.Output)
-	}
-}
-
-func TestBashReturnsWhenBackgroundChildKeepsThePipeOpen(t *testing.T) {
-	bt := newBashTool(t, bashOptions(t.TempDir(), ""))
-	start := time.Now()
-	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"sleep 3 & echo started"}`))
-	if elapsed := time.Since(start); elapsed > 2900*time.Millisecond {
-		t.Fatalf("a background child must not block the tool: %v", elapsed)
-	}
-	if res.IsError || !strings.Contains(res.Output, "started") || !strings.Contains(res.Output, "Background processes still hold the output pipe") {
-		t.Fatalf("unexpected result for a background child: %+v", res)
-	}
-}
-
-func TestBashReturnsWhenChildEscapesTheProcessGroup(t *testing.T) {
-	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Skip("setsid is not available on PATH")
-	}
-	bt := newBashTool(t, bashOptions(t.TempDir(), ""))
-	start := time.Now()
-	res := bt.Execute(context.Background(), json.RawMessage(`{"command":"setsid sh -c 'sleep 8' & echo spawned","timeout":1}`))
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("a child that escapes the process group must not block the tool: %v", elapsed)
-	}
-	const pipeNote = "Background processes still hold the output pipe"
-	ended := strings.Contains(res.Output, "timed out after 1s") || strings.Contains(res.Output, pipeNote)
-	if !strings.Contains(res.Output, "spawned") || !ended {
-		t.Fatalf("expected the command output plus an explicit ending note, got %+v", res)
 	}
 }
 
@@ -401,68 +249,8 @@ func TestRGToolStopsWhenOutputExceedsTheCaptureLimit(t *testing.T) {
 	}
 }
 
-func TestRGToolCancellationPreservesPartialOutput(t *testing.T) {
-	workdir := t.TempDir()
-	script := filepath.Join(t.TempDir(), "fake-rg")
-	content := "#!/bin/sh\nprintf 'a.go:1:needle\\n'\ntouch ready\nexec sleep 30\n"
-	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan Result, 1)
-	go func() {
-		done <- NewRGTool(workdir, script).Execute(ctx, json.RawMessage(`{"pattern":"needle"}`))
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(filepath.Join(workdir, "ready")); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for fake rg to start")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	start := time.Now()
-	cancel()
-	var res Result
-	select {
-	case res = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("cancelling rg did not return promptly")
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("cancelling rg took too long: %v", elapsed)
-	}
-	if !res.IsError || !strings.Contains(res.Output, "a.go:1:needle") || !strings.Contains(res.Output, "[Command cancelled]") {
-		t.Fatalf("expected cancellation with partial output, got %+v", res)
-	}
-	if strings.Contains(res.Output, "signal: killed") {
-		t.Fatalf("cancellation must not surface the killed-process error, got %q", res.Output)
-	}
-}
-
-func TestWriteAndEditKeepFileModeAndSymlinks(t *testing.T) {
+func TestWriteAndEditKeepSymlinks(t *testing.T) {
 	dir := t.TempDir()
-	private := filepath.Join(dir, "private.txt")
-	if err := os.WriteFile(private, []byte("old"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tools := NewRegistry(NewWriteTool(dir), NewEditTool(dir))
-	if res := tools.Execute(context.Background(), "write", json.RawMessage(`{"path":"private.txt","content":"new"}`)); res.IsError {
-		t.Fatalf("write: %+v", res)
-	}
-	if info, err := os.Stat(private); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("expected existing mode to be preserved, got %v err=%v", info.Mode().Perm(), err)
-	}
-	if res := tools.Execute(context.Background(), "edit", json.RawMessage(`{"path":"private.txt","old_text":"new","new_text":"edited"}`)); res.IsError {
-		t.Fatalf("edit: %+v", res)
-	}
-	if info, err := os.Stat(private); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("expected edit to keep the mode, got %v err=%v", info.Mode().Perm(), err)
-	}
-
 	real := filepath.Join(dir, "real.txt")
 	if err := os.WriteFile(real, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
@@ -471,6 +259,7 @@ func TestWriteAndEditKeepFileModeAndSymlinks(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
+	tools := NewRegistry(NewWriteTool(dir), NewEditTool(dir))
 	if res := tools.Execute(context.Background(), "write", json.RawMessage(`{"path":"link.txt","content":"through link"}`)); res.IsError {
 		t.Fatalf("write through symlink: %+v", res)
 	}

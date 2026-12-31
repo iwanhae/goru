@@ -1,8 +1,10 @@
 import type {
+  Config,
   ConfigLoad,
   GlobalExpandState,
   SessionListRefresh,
   SessionSummary,
+  ShellOption,
   WorkspaceAlert,
 } from './types.ts';
 
@@ -48,6 +50,10 @@ export function sessionListRefreshFailed(
   reason: string,
 ): string {
   return `The session was ${action}, but the session list could not be refreshed (${reason}). Reload the page to see ${visibleAfterReload}.`;
+}
+
+export function replacementLoadFailed(reason: string): string {
+  return `The session was deleted, but the next session could not be opened (${reason}). Send a message to start a fresh session.`;
 }
 
 type ActivationResult<T> =
@@ -178,6 +184,36 @@ export function effectiveSessionModel(
   defaultModel: string | null | undefined,
 ): string {
   return shownModel || defaultModel || '';
+}
+
+export function activeModelTargetFor(
+  sessionId: string | null,
+  shownModel: string,
+  config: Config | null,
+): SessionModelTarget {
+  return { sessionId, model: shownModel || config?.default_model || '' };
+}
+
+export function shellDisplayLabel(
+  shell: string,
+  defaultShell: string | null | undefined,
+): string {
+  if (shell && shell !== 'auto') return shell;
+  return defaultShell ? `Auto (${defaultShell})` : 'Auto';
+}
+
+export function shellOptions(
+  available: string[],
+  current: string,
+  defaultShell: string | null | undefined,
+): ShellOption[] {
+  const selected = current || 'auto';
+  const ids = available.filter((id) => id !== 'auto');
+  if (selected !== 'auto' && !ids.includes(selected)) ids.push(selected);
+  return [
+    { value: 'auto', label: shellDisplayLabel('auto', defaultShell) },
+    ...ids.map((id) => ({ value: id, label: id })),
+  ];
 }
 
 function shouldFollowPersistedModel(shown: SessionModelTarget, pick: SessionModelTarget): boolean {
