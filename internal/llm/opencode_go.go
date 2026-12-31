@@ -17,6 +17,7 @@ const openCodeGoSessionHeader = "x-opencode-session"
 type OpenCodeGoConfig struct {
 	BaseURL          string
 	APIKey           string
+	OrgID            string
 	UserAgent        string
 	HTTPClient       *http.Client
 	HeaderTimeout    time.Duration
@@ -26,6 +27,7 @@ type OpenCodeGoConfig struct {
 type OpenCodeGoProvider struct {
 	modelsURL string
 	usageURL  string
+	orgID     string
 	chat      *OpenAIProvider
 }
 
@@ -46,6 +48,11 @@ func NewOpenCodeGoProvider(cfg OpenCodeGoConfig) (*OpenCodeGoProvider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opencode-go provider: usage URL: %w", err)
 	}
+	orgID := strings.TrimSpace(cfg.OrgID)
+	extraHeaders := map[string]string{}
+	if orgID != "" {
+		extraHeaders["x-opencode-org-id"] = orgID
+	}
 	chat := NewOpenAIProvider(OpenAIConfig{
 		BaseURL:          chatBase,
 		APIKey:           cfg.APIKey,
@@ -54,10 +61,12 @@ func NewOpenCodeGoProvider(cfg OpenCodeGoConfig) (*OpenCodeGoProvider, error) {
 		ChunkIdleTimeout: cfg.ChunkIdleTimeout,
 		UserAgent:        cfg.UserAgent,
 		SessionHeader:    openCodeGoSessionHeader,
+		ExtraHeaders:     extraHeaders,
 	})
 	return &OpenCodeGoProvider{
 		modelsURL: modelsURL,
 		usageURL:  usageURL,
+		orgID:     orgID,
 		chat:      chat,
 	}, nil
 }
@@ -255,6 +264,9 @@ func (p *OpenCodeGoProvider) newRequest(ctx context.Context, endpoint string) (*
 	}
 	if p.chat.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+p.chat.apiKey)
+	}
+	if p.orgID != "" {
+		req.Header.Set("x-opencode-org-id", p.orgID)
 	}
 	return req, nil
 }

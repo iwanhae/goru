@@ -7,10 +7,13 @@ import {
   providerDraftFromProvider,
   providerTestBody,
   providerUpdateBody,
+  routeProviderTestFailure,
+  withProviderAuthMethod,
+  withProviderType,
 } from '../state/settings';
 import type { FieldErrors, ProviderDraft, SettingsActions } from '../state/settingsDrafts';
 import type {
-  DiscoveredModel,
+  ProviderAuthMethod,
   ProviderSettings,
   ProviderType,
   SettingsMutationFailure,
@@ -19,14 +22,9 @@ import type {
 } from '../state/types';
 import { ApiKeyField } from './ApiKeyField';
 import { ConfirmDialog } from './ConfirmDialog';
-import {
-  Field,
-  Notice,
-  NumberInput,
-  Select,
-  TextInput,
-  Toggle,
-} from './SettingsForm';
+import { ProviderOAuthField } from './ProviderOAuthField';
+import { ProviderTestResult, type ProviderTestState } from './ProviderTestResult';
+import { Field, Notice, NumberInput, Select, TextInput, Toggle } from './SettingsForm';
 import { FormFooter, focusFirstInvalidField, type FormStatus } from './SettingsFooter';
 import { useDirtyReporter } from './useDirtyReporter';
 
@@ -38,17 +36,12 @@ interface SettingsProviderFormProps {
   saving: boolean;
   stale: boolean;
   canMutate: boolean;
-  onSaved: (info: { name: string; autoDiscover: boolean }) => void;
+  onSaved: (info: {
+    name: string; autoDiscover: boolean; authMethod: ProviderAuthMethod; needsOAuthSignIn: boolean;
+  }) => void;
   onCancel: () => void;
   onDirtyChange: (dirty: boolean) => void;
 }
-
-type TestState =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'success'; models: DiscoveredModel[] }
-  | { status: 'empty' }
-  | { status: 'failure'; error: string };
 
 function baseUrlHelp(type: ProviderType): string {
   if (type === 'opencode-go') {
@@ -79,10 +72,13 @@ export function SettingsProviderForm({
   );
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [serverError, setServerError] = useState<SettingsMutationFailure | null>(null);
-  const [testState, setTestState] = useState<TestState>({ status: 'idle' });
+  const [testState, setTestState] = useState<ProviderTestState>({ status: 'idle' });
   const [leaveConfirm, setLeaveConfirm] = useState(false);
   const testSeqRef = useRef(0);
   const dirty = isProviderDraftDirty(draft, provider);
+  const oauthTestBlocked =
+    draft.auth_method === 'oauth' &&
+    !(provider?.auth_method === 'oauth' && provider.oauth?.signed_in);
   useDirtyReporter(dirty, onDirtyChange);
 
   const errorFor = (field: string) =>
@@ -91,15 +87,13 @@ export function SettingsProviderForm({
   const fieldIds = () => ({
     name: 'provider-form-name',
     type: 'provider-form-type',
+    auth_method: 'provider-form-auth-method',
     base_url: 'provider-form-base-url',
     header_timeout_sec: 'provider-form-header-timeout',
     chunk_idle_timeout_sec: 'provider-form-chunk-timeout',
-    api_key:
-      !isEdit || draft.api_key.edit === 'replace'
-        ? draft.api_key.mode === 'value'
-          ? 'provider-api-key-value'
-          : 'provider-api-key-env'
-        : 'provider-api-key-action',
+    api_key: !isEdit || draft.api_key.edit === 'replace'
+      ? draft.api_key.mode === 'value' ? 'provider-api-key-value' : 'provider-api-key-env'
+      : 'provider-api-key-action',
   });
 
   const updateDraft = (next: ProviderDraft) => {
@@ -141,15 +135,16 @@ export function SettingsProviderForm({
     const outcome = await actions.testProvider(validation.body);
     if (seq !== testSeqRef.current) return;
     if (!outcome.ok) {
-      if (outcome.failure.field) {
-        const errors = { [outcome.failure.field]: outcome.failure.message };
+      const route = routeProviderTestFailure(outcome.failure, fieldIds());
+      if (route.kind === 'field') {
+        const errors = { [route.field]: route.message };
         setFieldErrors(errors);
         setServerError(null);
         setTestState({ status: 'idle' });
         focusFirstInvalidField(errors, fieldIds());
         return;
       }
-      setTestState({ status: 'failure', error: outcome.failure.message });
+      setTestState({ status: 'failure', error: route.message });
       return;
     }
     const result = outcome.result;
@@ -162,14 +157,13 @@ export function SettingsProviderForm({
     }
   };
 
-  const handleResult = (
-    outcome: SettingsMutationResult,
-    name: string,
-    autoDiscover: boolean,
-  ) => {
+  const handleResult = (outcome: SettingsMutationResult, name: string, autoDiscover: boolean) => {
     if (outcome.ok) {
       onDirtyChange(false);
-      onSaved({ name, autoDiscover });
+      const needsOAuthSignIn =
+        draft.auth_method === 'oauth' &&
+        !(provider?.auth_method === 'oauth' && provider.oauth?.signed_in);
+      onSaved({ name, autoDiscover, authMethod: draft.auth_method, needsOAuthSignIn });
       return;
     }
     setServerError(outcome.failure);
@@ -250,9 +244,27 @@ export function SettingsProviderForm({
                   { value: 'opencode-go', label: 'opencode-go' },
                 ]}
                 invalid={Boolean(errorFor('type'))}
-                onChange={(type) => updateDraft({ ...draft, type: type as ProviderType })}
+                onChange={(type) => updateDraft(withProviderType(draft, type as ProviderType))}
               />
             </Field>
+            {draft.type === 'opencode-go' && (
+              <div className="settings-oauth-auth">
+                <Field label="Authentication" htmlFor="provider-form-auth-method" help="Use an OpenCode account for the default opencode-go endpoint, or enter an API key." error={errorFor('auth_method')}>
+                  <Select
+                    id="provider-form-auth-method"
+                    value={draft.auth_method}
+                    options={[
+                      { value: 'api_key', label: 'API key' },
+                      { value: 'oauth', label: 'OpenCode account' },
+                    ]}
+                    invalid={Boolean(errorFor('auth_method'))}
+                    onChange={(value) =>
+                      updateDraft(withProviderAuthMethod(draft, value === 'oauth' ? 'oauth' : 'api_key'))
+                    }
+                  />
+                </Field>
+              </div>
+            )}
             <Field
               label="Base URL"
               htmlFor="provider-form-base-url"
@@ -305,22 +317,40 @@ export function SettingsProviderForm({
                 }
               />
             </Field>
-            <ApiKeyField
-              apiKey={draft.api_key}
-              current={provider ? provider.api_key : null}
-              isEdit={isEdit}
-              error={errorFor('api_key')}
-              onChange={(api_key) => updateDraft({ ...draft, api_key })}
-            />
-            <div className="settings-test-row">
+            {draft.auth_method === 'api_key' ? (
+              <ApiKeyField
+                apiKey={draft.api_key}
+                current={provider ? provider.api_key : null}
+                isEdit={isEdit}
+                error={errorFor('api_key')}
+                onChange={(api_key) => updateDraft({ ...draft, api_key })}
+              />
+            ) : (
+              <ProviderOAuthField
+                provider={provider}
+                actions={actions}
+                revision={snapshot.revision}
+                pending={pending}
+                stale={stale}
+                canMutate={canMutate}
+                dirty={dirty}
+                onError={setServerError}
+              />
+            )}
+            <div className="settings-test-row settings-oauth-test">
               <button
                 type="button"
                 className="settings-btn settings-btn-secondary"
-                disabled={testState.status === 'loading'}
+                disabled={testState.status === 'loading' || oauthTestBlocked}
                 onClick={() => void runTest()}
               >
                 Test connection
               </button>
+              {oauthTestBlocked && (
+                <span className="settings-help">
+                  Save and sign in with your OpenCode account to test this provider.
+                </span>
+              )}
             </div>
             {testState.status === 'loading' && (
               <div className="settings-test-loading" role="status">
@@ -328,33 +358,7 @@ export function SettingsProviderForm({
                 <span>Testing connection…</span>
               </div>
             )}
-            {testState.status === 'success' && (
-              <Notice tone="success">
-                <div>
-                  Connected. {testState.models.length}{' '}
-                  {testState.models.length === 1 ? 'model' : 'models'} available.
-                </div>
-                <div className="settings-test-models">
-                  {testState.models.slice(0, 6).map((model) => (
-                    <span key={model.id} className="settings-mono">
-                      {model.id}
-                    </span>
-                  ))}
-                  {testState.models.length > 6 && (
-                    <span>+{testState.models.length - 6} more</span>
-                  )}
-                </div>
-              </Notice>
-            )}
-            {testState.status === 'empty' && (
-              <Notice tone="warning">
-                Connected, but no models were returned. You can still save and enter a model ID
-                manually.
-              </Notice>
-            )}
-            {testState.status === 'failure' && (
-              <Notice tone="danger">Connection failed: {testState.error}</Notice>
-            )}
+            <ProviderTestResult state={testState} />
             </div>
           </div>
         </fieldset>

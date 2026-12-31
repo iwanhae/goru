@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -25,7 +26,7 @@ func decodeSettingsJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		writeError(w, err)
 		return false
 	}
-	if _, isTestRequest := dst.(*runtime.ProviderTestRequest); !isTestRequest {
+	if hasBaseRevisionField(dst) {
 		if rawRevision, ok := lastJSONField(raw, "base_revision"); ok && !validRevisionJSON(rawRevision) {
 			writeSettingsValidationError(w, "base_revision", "base_revision must be a non-negative integer")
 			return false
@@ -39,6 +40,26 @@ func decodeSettingsJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		return false
 	}
 	return true
+}
+
+func hasBaseRevisionField(dst any) bool {
+	typ := reflect.TypeOf(dst)
+	if typ == nil {
+		return false
+	}
+	if typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if typ.Kind() != reflect.Struct {
+		return false
+	}
+	for i := 0; i < typ.NumField(); i++ {
+		jsonName := strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]
+		if jsonName == "base_revision" {
+			return true
+		}
+	}
+	return false
 }
 
 func lastJSONField(raw json.RawMessage, name string) (json.RawMessage, bool) {
@@ -112,6 +133,8 @@ func settingsErrorStatus(code string) (int, bool) {
 		return http.StatusUnprocessableEntity, true
 	case runtime.SettingsCodeNotFound:
 		return http.StatusNotFound, true
+	case runtime.SettingsCodeAuthFailed:
+		return http.StatusBadGateway, true
 	default:
 		return 0, false
 	}
@@ -196,6 +219,54 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDiscoverProvider(w http.ResponseWriter, r *http.Request) {
 	result, err := s.svc.DiscoverProvider(r.Context(), r.PathValue("name"))
 	writeProviderTestResult(w, result, err)
+}
+
+func (s *Server) handleStartProviderOAuth(w http.ResponseWriter, r *http.Request) {
+	result, err := s.svc.StartProviderOAuth(r.Context(), r.PathValue("name"))
+	if err != nil {
+		writeSettingsServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handlePollProviderOAuth(w http.ResponseWriter, r *http.Request) {
+	result, err := s.svc.PollProviderOAuth(r.Context(), r.PathValue("name"), r.PathValue("login_id"))
+	if err != nil {
+		writeSettingsServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+type providerOAuthOrgRequest struct {
+	OrgID string `json:"org_id"`
+}
+
+func (s *Server) handleSelectProviderOAuthOrg(w http.ResponseWriter, r *http.Request) {
+	var req providerOAuthOrgRequest
+	if !decodeSettingsJSON(w, r, &req) {
+		return
+	}
+	snapshot, err := s.svc.SelectProviderOAuthOrg(r.Context(), r.PathValue("name"), r.PathValue("login_id"), req.OrgID)
+	writeSettingsSnapshot(w, snapshot, err)
+}
+
+func (s *Server) handleCancelProviderOAuth(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.CancelProviderOAuth(r.Context(), r.PathValue("name"), r.PathValue("login_id")); err != nil {
+		writeSettingsServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleSignOutProviderOAuth(w http.ResponseWriter, r *http.Request) {
+	revision, ok := parseBaseRevision(w, r)
+	if !ok {
+		return
+	}
+	snapshot, err := s.svc.SignOutProviderOAuth(r.Context(), r.PathValue("name"), revision)
+	writeSettingsSnapshot(w, snapshot, err)
 }
 
 func (s *Server) handleCreateModelAlias(w http.ResponseWriter, r *http.Request) {

@@ -49,12 +49,31 @@ func ValidateProvider(name string, p ProviderConfig) (ProviderConfig, error) {
 			Message: fmt.Sprintf("provider %q has unsupported type %q (supported types: %q, %q)", name, p.Type, ProviderTypeOpenAI, ProviderTypeOpenCodeGo),
 		}
 	}
+	p.AuthMethod = strings.TrimSpace(p.AuthMethod)
+	if p.AuthMethod == "" {
+		p.AuthMethod = ProviderAuthMethodAPIKey
+	}
+	if p.AuthMethod != ProviderAuthMethodAPIKey && p.AuthMethod != ProviderAuthMethodOAuth {
+		return ProviderConfig{}, &FieldError{Field: "auth_method", Message: fmt.Sprintf("provider %q auth_method must be %q or %q", name, ProviderAuthMethodAPIKey, ProviderAuthMethodOAuth)}
+	}
+	if p.AuthMethod == ProviderAuthMethodOAuth && p.Type != ProviderTypeOpenCodeGo {
+		return ProviderConfig{}, &FieldError{Field: "auth_method", Message: fmt.Sprintf("provider %q auth_method %q is only supported for %q providers", name, ProviderAuthMethodOAuth, ProviderTypeOpenCodeGo)}
+	}
 	p.BaseURL = strings.TrimSpace(p.BaseURL)
 	if p.BaseURL == "" && p.Type == ProviderTypeOpenCodeGo {
 		p.BaseURL = DefaultOpenCodeGoBaseURL
 	}
 	if p.BaseURL == "" {
 		return ProviderConfig{}, &FieldError{Field: "base_url", Message: fmt.Sprintf("provider %q is missing base_url", name)}
+	}
+	if p.AuthMethod == ProviderAuthMethodOAuth {
+		if strings.TrimRight(p.BaseURL, "/") != DefaultOpenCodeGoBaseURL {
+			return ProviderConfig{}, &FieldError{
+				Field:   "base_url",
+				Message: fmt.Sprintf("provider %q with auth_method %q must use base_url %s", name, ProviderAuthMethodOAuth, DefaultOpenCodeGoBaseURL),
+			}
+		}
+		p.BaseURL = DefaultOpenCodeGoBaseURL
 	}
 	if p.Type == ProviderTypeOpenCodeGo && strings.HasSuffix(strings.TrimRight(p.BaseURL, "/"), "/openai/v1") {
 		return ProviderConfig{}, &FieldError{
@@ -77,7 +96,60 @@ func ValidateProvider(name string, p ProviderConfig) (ProviderConfig, error) {
 	if int64(p.ChunkIdleTimeoutSec) > maxTimeoutSec {
 		return ProviderConfig{}, &FieldError{Field: "chunk_idle_timeout_sec", Message: fmt.Sprintf("provider %q chunk_idle_timeout_sec must be <= %d", name, maxTimeoutSec)}
 	}
+	if p.AuthMethod == ProviderAuthMethodOAuth {
+		if p.APIKey != "" {
+			return ProviderConfig{}, &FieldError{Field: "api_key", Message: fmt.Sprintf("provider %q api_key must be empty when auth_method is %q", name, ProviderAuthMethodOAuth)}
+		}
+		p.APIKey = ""
+		if p.OAuth == nil {
+			return p, nil
+		}
+		cred := *p.OAuth
+		for _, field := range []struct {
+			label string
+			value string
+		}{
+			{label: "access_token", value: cred.AccessToken},
+			{label: "refresh_token", value: cred.RefreshToken},
+			{label: "org_id", value: cred.OrgID},
+			{label: "org_name", value: cred.OrgName},
+		} {
+			if containsControlChar(field.value) {
+				return ProviderConfig{}, &FieldError{Field: "oauth", Message: fmt.Sprintf("provider %q oauth %s must not contain control characters", name, field.label)}
+			}
+		}
+		cred.AccessToken = strings.TrimSpace(cred.AccessToken)
+		cred.RefreshToken = strings.TrimSpace(cred.RefreshToken)
+		cred.OrgID = strings.TrimSpace(cred.OrgID)
+		cred.OrgName = strings.TrimSpace(cred.OrgName)
+		if cred.AccessToken == "" {
+			return ProviderConfig{}, &FieldError{Field: "oauth", Message: fmt.Sprintf("provider %q oauth access_token is required", name)}
+		}
+		if cred.RefreshToken == "" {
+			return ProviderConfig{}, &FieldError{Field: "oauth", Message: fmt.Sprintf("provider %q oauth refresh_token is required", name)}
+		}
+		if cred.OrgID == "" {
+			return ProviderConfig{}, &FieldError{Field: "oauth", Message: fmt.Sprintf("provider %q oauth org_id is required", name)}
+		}
+		if cred.ExpiresAt.IsZero() {
+			return ProviderConfig{}, &FieldError{Field: "oauth", Message: fmt.Sprintf("provider %q oauth expires_at is required", name)}
+		}
+		p.OAuth = &cred
+		return p, nil
+	}
+	if p.OAuth != nil {
+		return ProviderConfig{}, &FieldError{Field: "oauth", Message: fmt.Sprintf("provider %q oauth credentials require auth_method %q", name, ProviderAuthMethodOAuth)}
+	}
 	return p, nil
+}
+
+func containsControlChar(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func ValidateModelAlias(alias string, m ModelConfig, providers map[string]ProviderConfig) (ModelConfig, error) {

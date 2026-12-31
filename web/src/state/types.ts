@@ -301,16 +301,35 @@ export interface ReduceEventResult {
 
 export type SettingsSection = 'providers' | 'models' | 'agent' | 'tools' | 'server';
 export type ProviderType = 'openai' | 'opencode-go';
-export type SettingsErrorCode = 'revision_conflict' | 'in_use' | 'validation_failed' | 'not_found';
+export type ProviderAuthMethod = 'api_key' | 'oauth';
+export type SettingsErrorCode =
+  | 'revision_conflict' | 'in_use' | 'validation_failed' | 'not_found' | 'auth_failed';
 export type SettingsChangeKind = 'provider' | 'model' | 'agent' | 'tools' | 'server';
 export type ApiKeyView =
   | { configured: false }
   | { configured: true; source: 'inline' }
   | { configured: true; source: 'env'; env_var: string; env_present: boolean };
+export interface OAuthOrg { id: string; name: string; }
+export interface OAuthView { signed_in: boolean; org_id?: string; org_name?: string; }
+export interface OAuthLoginStart {
+  login_id: string; user_code: string; verification_uri: string;
+  verification_uri_complete: string; expires_in: number; interval: number;
+}
+export type OAuthLoginStatus =
+  | { status: 'pending'; interval: number }
+  | { status: 'choose_org'; orgs: OAuthOrg[] }
+  | { status: 'complete'; snapshot: SettingsSnapshot };
+export type OAuthStartOutcome =
+  | { ok: true; login: OAuthLoginStart }
+  | { ok: false; failure: SettingsMutationFailure };
+export type OAuthPollOutcome =
+  | { ok: true; status: OAuthLoginStatus }
+  | { ok: false; failure: SettingsMutationFailure };
 
 export interface ProviderSettings {
-  name: string; type: ProviderType; base_url: string; auto_discover: boolean;
-  header_timeout_sec: number; chunk_idle_timeout_sec: number; api_key: ApiKeyView;
+  name: string; type: ProviderType; auth_method: ProviderAuthMethod; base_url: string;
+  auto_discover: boolean; header_timeout_sec: number; chunk_idle_timeout_sec: number;
+  api_key: ApiKeyView; oauth?: OAuthView;
   model_aliases: string[]; referenced_by: string[]; session_count: number;
 }
 
@@ -343,16 +362,19 @@ export type SettingsMutationResult =
   | { ok: false; failure: SettingsMutationFailure };
 
 export interface ProviderCreateBody {
-  base_revision: number; name: string; type: ProviderType; base_url: string; auto_discover: boolean;
-  header_timeout_sec: number; chunk_idle_timeout_sec: number; api_key: SecretWrite;
+  base_revision: number; name: string; type: ProviderType; auth_method: ProviderAuthMethod;
+  base_url: string; auto_discover: boolean;
+  header_timeout_sec: number; chunk_idle_timeout_sec: number; api_key: SecretWrite | null;
 }
 export interface ProviderUpdateBody {
-  base_revision: number; type: ProviderType; base_url: string; auto_discover: boolean;
-  header_timeout_sec: number; chunk_idle_timeout_sec: number; api_key: SecretWrite;
+  base_revision: number; type: ProviderType; auth_method: ProviderAuthMethod;
+  base_url: string; auto_discover: boolean;
+  header_timeout_sec: number; chunk_idle_timeout_sec: number; api_key: SecretWrite | null;
 }
 export interface ProviderTestBody {
-  name?: string; type: ProviderType; base_url: string; auto_discover: boolean;
-  header_timeout_sec: number; chunk_idle_timeout_sec: number; api_key: SecretWrite;
+  name?: string; type: ProviderType; auth_method: ProviderAuthMethod;
+  base_url: string; auto_discover: boolean;
+  header_timeout_sec: number; chunk_idle_timeout_sec: number; api_key: SecretWrite | null;
 }
 export interface ModelCreateBody {
   base_revision: number; alias: string; provider: string; model: string; name: string; context_window: number;

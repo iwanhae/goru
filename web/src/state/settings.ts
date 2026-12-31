@@ -2,7 +2,10 @@ export { apiKeySummary, modelDeleteBlocker, modelDeleteSessionWarning, providerD
 export { CUSTOM_MODEL_REF, agentDraftFromSettings, agentUpdateBody, isAgentDraftDirty, modelRefValue } from './settingsAgent.ts';
 export { modelContextUpdate } from './settingsContext.ts';
 export { emptyModelAliasDraft, isModelAliasDraftDirty, modelAliasCreateBody, modelAliasDraftFromAlias, modelAliasUpdateBody } from './settingsModels.ts';
-export { emptyProviderDraft, isProviderDraftDirty, providerCreateBody, providerDraftFromProvider, providerTestBody, providerUpdateBody } from './settingsProviders.ts';
+export { emptyProviderDraft, isProviderDraftDirty, providerCreateBody, providerDraftFromProvider, providerTestBody, providerUpdateBody, withProviderAuthMethod, withProviderType } from './settingsProviders.ts';
+export { OAuthFlowController, isOAuthExpired, nextOAuthPollStep, oauthAccountSummary, oauthLoginDeadline, oauthPollDelayMs, oauthWaitingFlow, safeOAuthLink, type OAuthChoosingFlow, type OAuthFlow, type OAuthFlowActions, type OAuthFlowContext, type OAuthFlowControllerOptions, type OAuthPollStep, type OAuthWaitingFlow } from './settingsOAuth.ts';
+export { SnapshotGate, acceptSnapshotRevision, type SnapshotApplyEffects } from './settingsSnapshot.ts';
+export { routeProviderTestFailure, type ProviderTestFailureRoute } from './settingsTest.ts';
 export { isNonLoopbackAddr, isLoopbackHost, isServerDraftDirty, serverAddrError, serverDraftFromSettings, serverUpdateBody } from './settingsServer.ts';
 export { secretWriteForDraft, validateSettingsName, type SecretWriteResult } from './settingsSecrets.ts';
 export { isToolsDraftDirty, toolsDraftFromSettings, toolsUpdateBody } from './settingsTools.ts';

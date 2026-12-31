@@ -30,6 +30,7 @@ type OpenAIConfig struct {
 	ChunkIdleTimeout time.Duration
 	UserAgent        string
 	SessionHeader    string
+	ExtraHeaders     map[string]string
 }
 
 type OpenAIProvider struct {
@@ -39,6 +40,7 @@ type OpenAIProvider struct {
 	chunkIdleTimeout time.Duration
 	userAgent        string
 	sessionHeader    string
+	extraHeaders     map[string]string
 }
 
 const minRedactableKeyLength = 8
@@ -82,6 +84,15 @@ func NewOpenAIProvider(cfg OpenAIConfig) *OpenAIProvider {
 		}
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	extraHeaders := make(map[string]string, len(cfg.ExtraHeaders))
+	for key, value := range cfg.ExtraHeaders {
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "" || value == "" || strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "Content-Type") {
+			continue
+		}
+		extraHeaders[key] = value
+	}
 	return &OpenAIProvider{
 		baseURL:          baseURL,
 		apiKey:           cfg.APIKey,
@@ -89,6 +100,13 @@ func NewOpenAIProvider(cfg OpenAIConfig) *OpenAIProvider {
 		chunkIdleTimeout: chunkIdleTimeout,
 		userAgent:        strings.TrimSpace(cfg.UserAgent),
 		sessionHeader:    strings.TrimSpace(cfg.SessionHeader),
+		extraHeaders:     extraHeaders,
+	}
+}
+
+func (p *OpenAIProvider) applyExtraHeaders(req *http.Request) {
+	for key, value := range p.extraHeaders {
+		req.Header.Set(key, value)
 	}
 }
 
@@ -220,6 +238,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("openai provider: create request: %w", err)
 	}
+	p.applyExtraHeaders(httpReq)
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 	if p.userAgent != "" {
@@ -338,6 +357,7 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("openai provider: create models request: %w", err)
 	}
+	p.applyExtraHeaders(httpReq)
 	httpReq.Header.Set("Accept", "application/json")
 	if p.userAgent != "" {
 		httpReq.Header.Set("User-Agent", p.userAgent)

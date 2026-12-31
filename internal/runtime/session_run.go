@@ -56,7 +56,7 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 
 	rm, err := r.catalog.resolve(runCtx, cfg, gen, sessionModel)
 	if err != nil {
-		return r.runStartError(runCtx, id, sess, redactRunError(cfg, sessionModel, err))
+		return r.runStartError(runCtx, id, sess, r.redactRunError(cfg, sessionModel, err))
 	}
 	req, err := r.newRunRequest(runCtx, cfg, gen, rm, runRequestOptions{
 		sessionID: id,
@@ -66,7 +66,7 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 		service:   r,
 	})
 	if err != nil {
-		return r.runStartError(runCtx, id, sess, redactRunError(cfg, rm.Key, err))
+		return r.runStartError(runCtx, id, sess, r.redactRunError(cfg, rm.Key, err))
 	}
 	req.OnStepMessages = func(records []agent.MessageRecord) error {
 		return r.appendStepMessages(sess, records)
@@ -97,16 +97,16 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 	if onEvent != nil {
 		eventSink = func(ev Event) {
 			if ev.Error != "" {
-				ev.Error = redactRunText(cfg, rm.Key, ev.Error)
+				ev.Error = r.redactRunText(cfg, rm.Key, ev.Error)
 			}
 			if ev.IsError && ev.Output != "" {
-				ev.Output = redactRunText(cfg, rm.Key, ev.Output)
+				ev.Output = r.redactRunText(cfg, rm.Key, ev.Output)
 			}
 			onEvent(ev)
 		}
 	}
 	if _, err := r.agent.Run(runCtx, req, eventSink); err != nil {
-		return fmt.Errorf("run agent: %w", redactRunError(cfg, rm.Key, err))
+		return fmt.Errorf("run agent: %w", r.redactRunError(cfg, rm.Key, err))
 	}
 	return nil
 }
@@ -182,11 +182,11 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 	cfg, gen := r.config.CurrentWithGeneration()
 	rm, err := r.catalog.resolve(runCtx, cfg, gen, sessionModel)
 	if err != nil {
-		return Compaction{}, r.runStartError(runCtx, id, sess, redactRunError(cfg, sessionModel, err))
+		return Compaction{}, r.runStartError(runCtx, id, sess, r.redactRunError(cfg, sessionModel, err))
 	}
 	compactionModel, err := r.resolveCompactionModel(runCtx, cfg, gen, rm)
 	if err != nil {
-		return Compaction{}, r.runStartError(runCtx, id, sess, redactRunError(cfg, rm.Key, err))
+		return Compaction{}, r.runStartError(runCtx, id, sess, r.redactRunError(cfg, rm.Key, err))
 	}
 
 	res, err := agent.Compact(runCtx, agent.CompactRequest{
@@ -205,7 +205,7 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 		if errors.Is(err, ErrNothingToCompact) {
 			return Compaction{}, err
 		}
-		return Compaction{}, r.runStartError(runCtx, id, sess, redactRunError(cfg, rm.Key, fmt.Errorf("compaction failed: %w", err)))
+		return Compaction{}, r.runStartError(runCtx, id, sess, r.redactRunError(cfg, rm.Key, fmt.Errorf("compaction failed: %w", err)))
 	}
 
 	if err := r.appendCompaction(sess, res); err != nil {

@@ -31,6 +31,8 @@ type recordedCall struct {
 	forceRefresh bool
 	baseRevision uint64
 	settingsReq  any
+	loginID      string
+	orgID        string
 }
 
 type fakeService struct {
@@ -59,6 +61,13 @@ type fakeService struct {
 	compactErr      error
 	chatErr         error
 	chatFn          func(ctx context.Context, onStart func(), onEvent func(runtime.Event)) error
+	oauthStart      runtime.OAuthLoginStart
+	oauthStartErr   error
+	oauthStatus     runtime.OAuthLoginStatus
+	oauthPollErr    error
+	oauthSelectErr  error
+	oauthCancelErr  error
+	oauthSignOutErr error
 }
 
 func (f *fakeService) record(c recordedCall) {
@@ -126,6 +135,31 @@ func (f *fakeService) TestProvider(_ context.Context, req runtime.ProviderTestRe
 func (f *fakeService) DiscoverProvider(_ context.Context, name string) (runtime.ProviderTestResult, error) {
 	f.record(recordedCall{path: "discoverProvider", name: name})
 	return f.providerTest, f.providerTestErr
+}
+
+func (f *fakeService) StartProviderOAuth(_ context.Context, name string) (runtime.OAuthLoginStart, error) {
+	f.record(recordedCall{path: "startProviderOAuth", name: name})
+	return f.oauthStart, f.oauthStartErr
+}
+
+func (f *fakeService) PollProviderOAuth(_ context.Context, name, loginID string) (runtime.OAuthLoginStatus, error) {
+	f.record(recordedCall{path: "pollProviderOAuth", name: name, loginID: loginID})
+	return f.oauthStatus, f.oauthPollErr
+}
+
+func (f *fakeService) SelectProviderOAuthOrg(_ context.Context, name, loginID, orgID string) (runtime.SettingsSnapshot, error) {
+	f.record(recordedCall{path: "selectProviderOAuthOrg", name: name, loginID: loginID, orgID: orgID})
+	return f.settings, f.oauthSelectErr
+}
+
+func (f *fakeService) CancelProviderOAuth(_ context.Context, name, loginID string) error {
+	f.record(recordedCall{path: "cancelProviderOAuth", name: name, loginID: loginID})
+	return f.oauthCancelErr
+}
+
+func (f *fakeService) SignOutProviderOAuth(_ context.Context, name string, baseRevision uint64) (runtime.SettingsSnapshot, error) {
+	f.record(recordedCall{path: "signOutProviderOAuth", name: name, baseRevision: baseRevision})
+	return f.settings, f.oauthSignOutErr
 }
 
 func (f *fakeService) CreateModelAlias(_ context.Context, req runtime.ModelCreateRequest) (runtime.SettingsSnapshot, error) {

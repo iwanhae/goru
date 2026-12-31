@@ -34,7 +34,23 @@ type provider interface {
 type ProviderFactory func(name string, cfg store.ProviderConfig) (provider, error)
 
 func DefaultProviderFactory(name string, cfg store.ProviderConfig) (provider, error) {
-	apiKey := store.ResolveAPIKey(cfg.APIKey)
+	authMethod := effectiveAuthMethod(cfg.AuthMethod)
+	var apiKey, orgID string
+	if authMethod == store.ProviderAuthMethodOAuth {
+		if cfg.Type != store.ProviderTypeOpenCodeGo {
+			if cfg.Type != store.ProviderTypeOpenAI {
+				return nil, fmt.Errorf("provider %q has unsupported type %q", name, cfg.Type)
+			}
+			return nil, fmt.Errorf("provider %q: oauth authentication is only supported for %q providers", name, store.ProviderTypeOpenCodeGo)
+		}
+		if cfg.OAuth == nil || strings.TrimSpace(cfg.OAuth.AccessToken) == "" {
+			return nil, fmt.Errorf("provider %q: OpenCode account is not signed in", name)
+		}
+		apiKey = cfg.OAuth.AccessToken
+		orgID = cfg.OAuth.OrgID
+	} else {
+		apiKey = store.ResolveAPIKey(cfg.APIKey)
+	}
 	warnInsecureProvider(name, cfg.BaseURL, apiKey)
 	headerTimeout := time.Duration(cfg.HeaderTimeoutSec) * time.Second
 	chunkIdleTimeout := time.Duration(cfg.ChunkIdleTimeoutSec) * time.Second
@@ -50,6 +66,7 @@ func DefaultProviderFactory(name string, cfg store.ProviderConfig) (provider, er
 		p, err := llm.NewOpenCodeGoProvider(llm.OpenCodeGoConfig{
 			BaseURL:          cfg.BaseURL,
 			APIKey:           apiKey,
+			OrgID:            orgID,
 			UserAgent:        version.UserAgent(),
 			HeaderTimeout:    headerTimeout,
 			ChunkIdleTimeout: chunkIdleTimeout,
@@ -110,10 +127,24 @@ type knownModelsEntry struct {
 }
 
 func providerConfigFingerprint(cfg store.ProviderConfig) string {
+	accessToken, refreshToken, orgID, orgName, expiresAt := "", "", "", "", ""
+	if cfg.OAuth != nil {
+		accessToken = cfg.OAuth.AccessToken
+		refreshToken = cfg.OAuth.RefreshToken
+		orgID = cfg.OAuth.OrgID
+		orgName = cfg.OAuth.OrgName
+		expiresAt = cfg.OAuth.ExpiresAt.UTC().Format(time.RFC3339Nano)
+	}
 	raw := strings.Join([]string{
 		cfg.Type,
 		cfg.BaseURL,
+		effectiveAuthMethod(cfg.AuthMethod),
 		cfg.APIKey,
+		accessToken,
+		refreshToken,
+		orgID,
+		orgName,
+		expiresAt,
 		strconv.FormatBool(cfg.AutoDiscover),
 		strconv.Itoa(cfg.HeaderTimeoutSec),
 		strconv.Itoa(cfg.ChunkIdleTimeoutSec),
@@ -123,7 +154,16 @@ func providerConfigFingerprint(cfg store.ProviderConfig) string {
 }
 
 func providerMetadataFingerprint(cfg store.ProviderConfig) string {
-	raw := strings.TrimSpace(cfg.Type) + "\x00" + strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	orgID := ""
+	if cfg.OAuth != nil {
+		orgID = strings.TrimSpace(cfg.OAuth.OrgID)
+	}
+	raw := strings.Join([]string{
+		strings.TrimSpace(cfg.Type),
+		strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+		effectiveAuthMethod(cfg.AuthMethod),
+		orgID,
+	}, "\x00")
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
@@ -210,7 +250,7 @@ func (c *modelCatalog) discover(ctx context.Context, cfg store.Config, gen uint6
 	cancel()
 	if err != nil {
 		message := sanitizeProviderError(err, pcfg.BaseURL)
-		message = redactKey(message, store.ResolveAPIKey(pcfg.APIKey))
+		message = redactSecretsText(message, providerSecrets(pcfg)...)
 		log.Printf("warning: model auto-discovery failed for provider %q (%s): %s", provName, publicBaseURL(pcfg.BaseURL), message)
 		return nil, &DiscoveryError{Provider: provName, Error: message}
 	}
@@ -232,7 +272,7 @@ func (e *redactedProviderError) Unwrap() error {
 }
 
 func redactRunKeys(cfg store.Config, modelKey string) []string {
-	keys := make([]string, 0, 2)
+	keys := make([]string, 0, 6)
 	addKey := func(ref string) {
 		ref = strings.TrimSpace(ref)
 		if ref == "" {
@@ -246,13 +286,12 @@ func redactRunKeys(cfg store.Config, modelKey string) []string {
 		if !ok {
 			return
 		}
-		if key := store.ResolveAPIKey(pcfg.APIKey); key != "" {
-			keys = append(keys, key)
-		}
+		keys = append(keys, providerSecrets(pcfg)...)
 	}
 	addKey(modelKey)
 	addKey(cfg.Agent.Compaction.Model)
-	return keys
+	slices.Sort(keys)
+	return slices.Compact(keys)
 }
 
 func redactRunText(cfg store.Config, modelKey, text string) string {
@@ -263,6 +302,37 @@ func redactRunText(cfg store.Config, modelKey, text string) string {
 		text = strings.ReplaceAll(text, key, "***")
 	}
 	return text
+}
+
+func (r *Runtime) runRedactionKeys(cfg store.Config, modelKey string) []string {
+	keys := redactRunKeys(cfg, modelKey)
+	if r != nil && r.config != nil {
+		latest, _ := r.config.CurrentWithGeneration()
+		keys = append(keys, redactRunKeys(latest, modelKey)...)
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+func (r *Runtime) redactRunText(cfg store.Config, modelKey, text string) string {
+	if text == "" {
+		return text
+	}
+	for _, key := range r.runRedactionKeys(cfg, modelKey) {
+		text = strings.ReplaceAll(text, key, "***")
+	}
+	return text
+}
+
+func (r *Runtime) redactRunError(cfg store.Config, modelKey string, err error) error {
+	if err == nil {
+		return nil
+	}
+	text := r.redactRunText(cfg, modelKey, err.Error())
+	if text == err.Error() {
+		return err
+	}
+	return &redactedProviderError{msg: text, err: err}
 }
 
 func redactRunError(cfg store.Config, modelKey string, err error) error {

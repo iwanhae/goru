@@ -129,17 +129,37 @@ func (m *ConfigManager) Update(baseRevision uint64, mutate func(*Config) error) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	info, err := os.Stat(m.path)
-	if err != nil {
-		return Config{}, 0, fmt.Errorf("stat config %s: %w", m.path, err)
-	}
-	if err := m.syncLocked(info); err != nil {
-		return Config{}, 0, &ConfigReloadError{Path: m.path, Err: err}
+	if err := m.prepareUpdateLocked(); err != nil {
+		return Config{}, 0, err
 	}
 	if baseRevision != m.gen {
 		return Config{}, 0, ErrRevisionConflict
 	}
+	return m.applyUpdateLocked(mutate)
+}
 
+func (m *ConfigManager) UpdateLatest(mutate func(*Config) error) (Config, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.prepareUpdateLocked(); err != nil {
+		return Config{}, 0, err
+	}
+	return m.applyUpdateLocked(mutate)
+}
+
+func (m *ConfigManager) prepareUpdateLocked() error {
+	info, err := os.Stat(m.path)
+	if err != nil {
+		return fmt.Errorf("stat config %s: %w", m.path, err)
+	}
+	if err := m.syncLocked(info); err != nil {
+		return &ConfigReloadError{Path: m.path, Err: err}
+	}
+	return nil
+}
+
+func (m *ConfigManager) applyUpdateLocked(mutate func(*Config) error) (Config, uint64, error) {
 	clone := cloneConfig(m.cfg)
 	if err := mutate(&clone); err != nil {
 		return Config{}, 0, err
@@ -167,6 +187,13 @@ func cloneConfig(in Config) Config {
 		out.Agent.Compaction.Enabled = &v
 	}
 	out.Providers = maps.Clone(in.Providers)
+	for name, provider := range in.Providers {
+		if provider.OAuth != nil {
+			cred := *provider.OAuth
+			provider.OAuth = &cred
+			out.Providers[name] = provider
+		}
+	}
 	out.Models = maps.Clone(in.Models)
 	out.Agent.Subagents = cloneSubagents(in.Agent.Subagents)
 	return out

@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"goru/internal/agent"
+	"goru/internal/llm"
 	"goru/internal/runner"
 	"goru/internal/store"
 	"goru/internal/tool"
@@ -20,18 +22,27 @@ type Config struct {
 	Shells          *runner.Catalog
 	Workdir         string
 	ProviderFactory ProviderFactory
+	OpenCodeAuth    *llm.OpenCodeAuthClient
 }
 
 type Runtime struct {
-	agent    *agent.Agent
-	store    *store.Store
-	config   *store.ConfigManager
-	catalog  *modelCatalog
-	quotas   *quotaManager
-	registry *tool.Registry
-	shells   *runner.Catalog
-	homeDir  string
-	workdir  string
+	agent       *agent.Agent
+	store       *store.Store
+	config      *store.ConfigManager
+	catalog     *modelCatalog
+	quotas      *quotaManager
+	registry    *tool.Registry
+	shells      *runner.Catalog
+	homeDir     string
+	workdir     string
+	auth        *llm.OpenCodeAuthClient
+	baseFactory ProviderFactory
+
+	refreshMu  sync.Mutex
+	oauthMu    sync.Mutex
+	logins     map[string]*oauthLogin
+	oauthEpoch map[string]uint64
+	now        func() time.Time
 
 	mu       sync.RWMutex
 	sessions map[string]*session
@@ -66,22 +77,31 @@ func New(cfg Config) (*Runtime, error) {
 		return nil, fmt.Errorf("runtime: list persisted sessions: %w", err)
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
-	rt := &Runtime{
-		agent:     cfg.Agent,
-		store:     cfg.Store,
-		config:    cfg.ConfigManager,
-		catalog:   newModelCatalog(cfg.ProviderFactory),
-		quotas:    newQuotaManager(),
-		registry:  cfg.Registry,
-		shells:    cfg.Shells,
-		homeDir:   cfg.Store.HomeDir(),
-		workdir:   cfg.Workdir,
-		sessions:  make(map[string]*session, len(metas)),
-		blocked:   make(map[string]bool),
-		bgCtx:     bgCtx,
-		bgCancel:  bgCancel,
-		scheduler: newSubagentScheduler(),
+	auth := cfg.OpenCodeAuth
+	if auth == nil {
+		auth = llm.NewOpenCodeAuthClient()
 	}
+	rt := &Runtime{
+		agent:       cfg.Agent,
+		store:       cfg.Store,
+		config:      cfg.ConfigManager,
+		quotas:      newQuotaManager(),
+		registry:    cfg.Registry,
+		shells:      cfg.Shells,
+		homeDir:     cfg.Store.HomeDir(),
+		workdir:     cfg.Workdir,
+		auth:        auth,
+		baseFactory: cfg.ProviderFactory,
+		logins:      make(map[string]*oauthLogin),
+		oauthEpoch:  make(map[string]uint64),
+		now:         time.Now,
+		sessions:    make(map[string]*session, len(metas)),
+		blocked:     make(map[string]bool),
+		bgCtx:       bgCtx,
+		bgCancel:    bgCancel,
+		scheduler:   newSubagentScheduler(),
+	}
+	rt.catalog = newModelCatalog(rt.wrapProviderFactory(cfg.ProviderFactory))
 	for _, meta := range metas {
 		meta.Shell = normalizeSessionShell(meta.Shell)
 		rt.sessions[meta.ID] = &session{meta: meta}

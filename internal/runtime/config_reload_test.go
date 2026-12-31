@@ -868,6 +868,7 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 
 	snapshot := settingsOf(t, h)
 	updated, err := h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
+		AuthMethod:          store.ProviderAuthMethodAPIKey,
 		BaseRevision:        u64Ptr(snapshot.Revision),
 		Type:                "openai",
 		BaseURL:             " http://p2/v1 ",
@@ -892,6 +893,7 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 	}
 
 	updated, err = h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
+		AuthMethod:   store.ProviderAuthMethodAPIKey,
 		BaseRevision: u64Ptr(updated.Revision),
 		Type:         "openai",
 		BaseURL:      "http://p2/v1",
@@ -905,6 +907,7 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 	}
 
 	updated, err = h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
+		AuthMethod:   store.ProviderAuthMethodAPIKey,
 		BaseRevision: u64Ptr(updated.Revision),
 		Type:         "openai",
 		BaseURL:      "http://p2/v1",
@@ -920,6 +923,7 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 
 	staleRevision := updated.Revision
 	_, err = h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
+		AuthMethod:   store.ProviderAuthMethodAPIKey,
 		BaseRevision: u64Ptr(staleRevision),
 		Type:         "openai",
 		BaseURL:      "http://p3/v1",
@@ -933,6 +937,7 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
+		AuthMethod:   store.ProviderAuthMethodAPIKey,
 		BaseRevision: u64Ptr(staleRevision),
 		Type:         "openai",
 		BaseURL:      "http://stale/v1",
@@ -948,6 +953,7 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 	}
 
 	_, err = h.rt.UpdateProvider(ctx, "ghost", ProviderUpdateRequest{
+		AuthMethod:   store.ProviderAuthMethodAPIKey,
 		BaseRevision: u64Ptr(settingsOf(t, h).Revision),
 		Type:         "openai",
 		BaseURL:      "http://ghost/v1",
@@ -956,6 +962,7 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 	_ = requireSettingsError(t, err, SettingsCodeNotFound, "")
 
 	_, err = h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
+		AuthMethod:   store.ProviderAuthMethodAPIKey,
 		BaseRevision: u64Ptr(settingsOf(t, h).Revision),
 		Type:         "openai",
 		BaseURL:      "http://bad/v1?x=1",
@@ -1295,6 +1302,7 @@ func TestSettingsRunningGuardAllowsTestAndDiscover(t *testing.T) {
 			name: "update provider",
 			run: func() error {
 				_, err := h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
+					AuthMethod:   store.ProviderAuthMethodAPIKey,
 					BaseRevision: u64Ptr(revision), Type: "openai", BaseURL: "http://p/v1", APIKey: secretWrite("keep", ""),
 				})
 				return err
@@ -1752,7 +1760,7 @@ func TestSecretWriteRequestDecoding(t *testing.T) {
 
 	snapshot = settingsOf(t, h)
 	var updateKeep ProviderUpdateRequest
-	updateKeepRaw := fmt.Sprintf(`{"base_revision":%d,"type":"openai","base_url":"http://p2/v1","api_key":{"action":"keep"}}`, snapshot.Revision)
+	updateKeepRaw := fmt.Sprintf(`{"base_revision":%d,"type":"openai","base_url":"http://p2/v1","auth_method":"api_key","api_key":{"action":"keep"}}`, snapshot.Revision)
 	if err := json.Unmarshal([]byte(updateKeepRaw), &updateKeep); err != nil {
 		t.Fatalf("unmarshal update keep request: %v", err)
 	}
@@ -1772,7 +1780,7 @@ func TestSecretWriteRequestDecoding(t *testing.T) {
 	}
 
 	var updateClear ProviderUpdateRequest
-	updateClearRaw := fmt.Sprintf(`{"base_revision":%d,"type":"openai","base_url":"http://p2/v1","api_key":{"action":"clear"}}`, updated.Revision)
+	updateClearRaw := fmt.Sprintf(`{"base_revision":%d,"type":"openai","base_url":"http://p2/v1","auth_method":"api_key","api_key":{"action":"clear"}}`, updated.Revision)
 	if err := json.Unmarshal([]byte(updateClearRaw), &updateClear); err != nil {
 		t.Fatalf("unmarshal update clear request: %v", err)
 	}
@@ -1950,7 +1958,7 @@ func TestSettingsJSONWireShape(t *testing.T) {
 		t.Fatalf("providers shape: len=%d err=%v", len(providers), err)
 	}
 	provider := checkKeys("provider", providers[0],
-		"name", "type", "base_url", "auto_discover", "header_timeout_sec", "chunk_idle_timeout_sec",
+		"name", "type", "base_url", "auth_method", "auto_discover", "header_timeout_sec", "chunk_idle_timeout_sec",
 		"api_key", "model_aliases", "referenced_by", "session_count",
 	)
 	checkKeys("api_key", provider["api_key"], "configured", "source")

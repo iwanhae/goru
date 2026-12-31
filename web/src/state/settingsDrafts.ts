@@ -2,6 +2,9 @@ import type {
   AgentUpdateBody,
   ModelCreateBody,
   ModelUpdateBody,
+  OAuthPollOutcome,
+  OAuthStartOutcome,
+  ProviderAuthMethod,
   ProviderCreateBody,
   ProviderTestBody,
   ProviderTestResult,
@@ -30,6 +33,7 @@ export interface ApiKeyDraft {
 export interface ProviderDraft {
   name: string;
   type: ProviderType;
+  auth_method: ProviderAuthMethod;
   base_url: string;
   auto_discover: boolean;
   header_timeout_sec: string;
@@ -89,6 +93,11 @@ export interface SettingsActions {
   createProvider: (body: ProviderCreateBody) => Promise<SettingsMutationResult>;
   updateProvider: (name: string, body: ProviderUpdateBody) => Promise<SettingsMutationResult>;
   deleteProvider: (name: string, baseRevision: number) => Promise<SettingsMutationResult>;
+  startProviderOAuth: (name: string) => Promise<OAuthStartOutcome>;
+  pollProviderOAuth: (name: string, loginId: string) => Promise<OAuthPollOutcome>;
+  selectProviderOAuthOrg: (name: string, loginId: string, orgId: string) => Promise<SettingsMutationResult>;
+  cancelProviderOAuth: (name: string, loginId: string) => Promise<SettingsMutationFailure | null>;
+  signOutProviderOAuth: (name: string, baseRevision: number) => Promise<SettingsMutationResult>;
   createModel: (body: ModelCreateBody) => Promise<SettingsMutationResult>;
   updateModel: (alias: string, body: ModelUpdateBody) => Promise<SettingsMutationResult>;
   deleteModel: (alias: string, baseRevision: number) => Promise<SettingsMutationResult>;

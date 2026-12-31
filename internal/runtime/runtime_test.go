@@ -226,6 +226,7 @@ type dependencies struct {
 	registry *tool.Registry
 	shells   *runner.Catalog
 	factory  ProviderFactory
+	auth     *llm.OpenCodeAuthClient
 	workdir  string
 }
 
@@ -294,6 +295,7 @@ func (d dependencies) runtimeConfig() Config {
 		Shells:          d.shells,
 		Workdir:         d.workdir,
 		ProviderFactory: d.factory,
+		OpenCodeAuth:    d.auth,
 	}
 }
 

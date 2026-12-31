@@ -33,10 +33,22 @@ func (r *Runtime) settingsSnapshot(cfg store.Config, revision uint64) SettingsSn
 		if aliases == nil {
 			aliases = []string{}
 		}
+		authMethod := effectiveAuthMethod(p.AuthMethod)
+		var oauth *OAuthSettings
+		if authMethod == store.ProviderAuthMethodOAuth {
+			oauth = &OAuthSettings{}
+			if p.OAuth != nil && strings.TrimSpace(p.OAuth.AccessToken) != "" {
+				oauth.SignedIn = true
+				oauth.OrgID = p.OAuth.OrgID
+				oauth.OrgName = p.OAuth.OrgName
+			}
+		}
 		providers = append(providers, ProviderSettings{
 			Name:                name,
 			Type:                p.Type,
 			BaseURL:             p.BaseURL,
+			AuthMethod:          authMethod,
+			OAuth:               oauth,
 			AutoDiscover:        p.AutoDiscover,
 			HeaderTimeoutSec:    p.HeaderTimeoutSec,
 			ChunkIdleTimeoutSec: p.ChunkIdleTimeoutSec,

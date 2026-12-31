@@ -1,4 +1,5 @@
 import type {
+  ProviderAuthMethod,
   ProviderCreateBody,
   ProviderSettings,
   ProviderTestBody,
@@ -10,6 +11,8 @@ import type { DraftResult, FieldErrors, ProviderDraft } from './settingsDrafts.t
 import { secretWriteForDraft, validateSettingsName } from './settingsSecrets.ts';
 
 const BASE_URL_ERROR = 'Enter an http:// or https:// URL without a username, query, or fragment.';
+const OAUTH_BASE_URL = 'https://opencode.ai/inference/go';
+const OAUTH_BASE_URL_ERROR = 'OpenCode account sign-in requires https://opencode.ai/inference/go.';
 
 function timeoutInput(value: number): string {
   return value === 0 ? '' : String(value);
@@ -19,6 +22,7 @@ export function emptyProviderDraft(): ProviderDraft {
   return {
     name: '',
     type: 'openai',
+    auth_method: 'api_key',
     base_url: '',
     auto_discover: true,
     header_timeout_sec: '',
@@ -31,11 +35,30 @@ export function providerDraftFromProvider(provider: ProviderSettings): ProviderD
   return {
     name: provider.name,
     type: provider.type,
+    auth_method: provider.auth_method,
     base_url: provider.base_url,
     auto_discover: provider.auto_discover,
     header_timeout_sec: timeoutInput(provider.header_timeout_sec),
     chunk_idle_timeout_sec: timeoutInput(provider.chunk_idle_timeout_sec),
     api_key: { edit: 'keep', mode: 'value', value: '', env_var: '' },
+  };
+}
+
+export function withProviderType(draft: ProviderDraft, type: ProviderType): ProviderDraft {
+  const next = type === 'openai' ? withProviderAuthMethod(draft, 'api_key') : draft;
+  return { ...next, type };
+}
+
+export function withProviderAuthMethod(
+  draft: ProviderDraft,
+  authMethod: ProviderAuthMethod,
+): ProviderDraft {
+  if (authMethod === draft.auth_method) return draft;
+  if (authMethod === 'oauth') return { ...draft, auth_method: 'oauth' };
+  return {
+    ...draft,
+    auth_method: 'api_key',
+    api_key: { edit: 'replace', mode: 'value', value: '', env_var: '' },
   };
 }
 
@@ -71,11 +94,12 @@ function baseUrlError(type: ProviderType, raw: string): string | null {
 interface ProviderFields {
   name?: string;
   type: ProviderType;
+  auth_method: ProviderAuthMethod;
   base_url: string;
   auto_discover: boolean;
   header_timeout_sec: number;
   chunk_idle_timeout_sec: number;
-  api_key: SecretWrite;
+  api_key: SecretWrite | null;
 }
 
 function providerFieldsFromDraft(
@@ -103,15 +127,32 @@ function providerFieldsFromDraft(
   if (draft.type !== 'openai' && draft.type !== 'opencode-go') {
     errors.type = 'Choose a provider type.';
   }
-  const urlError = baseUrlError(draft.type, draft.base_url);
-  if (urlError) errors.base_url = urlError;
+  if (draft.auth_method !== 'api_key' && draft.auth_method !== 'oauth') {
+    errors.auth_method = 'Choose an authentication method.';
+  } else if (draft.type === 'openai' && draft.auth_method !== 'api_key') {
+    errors.auth_method = 'OpenAI-compatible providers require API key authentication.';
+  } else if (draft.auth_method === 'oauth' && draft.type !== 'opencode-go') {
+    errors.auth_method = 'OpenCode account sign-in is only available for opencode-go providers.';
+  }
+  if (draft.auth_method === 'oauth') {
+    const base = draft.base_url.trim().replace(/\/+$/, '');
+    if (base && base !== OAUTH_BASE_URL) errors.base_url = OAUTH_BASE_URL_ERROR;
+  } else {
+    const urlError = baseUrlError(draft.type, draft.base_url);
+    if (urlError) errors.base_url = urlError;
+  }
   const header = parseOptionalNonNegativeInt(draft.header_timeout_sec);
   if (header === null) errors.header_timeout_sec = 'Enter a whole number of seconds, 0 or greater.';
   const idle = parseOptionalNonNegativeInt(draft.chunk_idle_timeout_sec);
   if (idle === null) errors.chunk_idle_timeout_sec = 'Enter a whole number of seconds, 0 or greater.';
-  const secret = secretWriteForDraft(draft.api_key, isEdit);
-  if (!secret.ok) errors.api_key = secret.error ?? 'Enter a valid API key.';
-  if (Object.keys(errors).length > 0 || header === null || idle === null || !secret.ok || !secret.value) {
+  let apiKey: SecretWrite | null = null;
+  if (draft.auth_method === 'api_key') {
+    const secret = secretWriteForDraft(draft.api_key, isEdit);
+    if (!secret.ok) errors.api_key = secret.error ?? 'Enter a valid API key.';
+    else if (secret.value) apiKey = secret.value;
+  }
+  const apiKeyMissing = draft.auth_method === 'api_key' && apiKey === null;
+  if (Object.keys(errors).length > 0 || header === null || idle === null || apiKeyMissing) {
     return { errors, fields: null };
   }
   return {
@@ -119,11 +160,12 @@ function providerFieldsFromDraft(
     fields: {
       ...(name ? { name } : {}),
       type: draft.type,
+      auth_method: draft.auth_method,
       base_url: draft.base_url.trim(),
       auto_discover: draft.auto_discover,
       header_timeout_sec: header,
       chunk_idle_timeout_sec: idle,
-      api_key: secret.value,
+      api_key: apiKey,
     },
   };
 }
@@ -148,6 +190,7 @@ export function providerUpdateBody(
     body: {
       base_revision: baseRevision,
       type: fields.type,
+      auth_method: fields.auth_method,
       base_url: fields.base_url,
       auto_discover: fields.auto_discover,
       header_timeout_sec: fields.header_timeout_sec,
@@ -165,17 +208,18 @@ export function providerTestBody(draft: ProviderDraft, isEdit: boolean): DraftRe
 }
 
 function normalizedProviderDraft(draft: ProviderDraft): Record<string, unknown> {
-  const keeping = draft.api_key.edit === 'keep';
+  const ignoringKey = draft.auth_method === 'oauth' || draft.api_key.edit === 'keep';
   return {
     name: draft.name.trim(),
     type: draft.type,
+    auth_method: draft.auth_method,
     base_url: draft.base_url.trim(),
     auto_discover: draft.auto_discover,
     header_timeout_sec: draft.header_timeout_sec.trim(),
     chunk_idle_timeout_sec: draft.chunk_idle_timeout_sec.trim(),
-    api_key_mode: keeping ? '' : draft.api_key.mode,
-    api_key_value: keeping ? '' : draft.api_key.value.trim(),
-    api_key_env: keeping ? '' : draft.api_key.env_var.trim(),
+    api_key_mode: ignoringKey ? '' : draft.api_key.mode,
+    api_key_value: ignoringKey ? '' : draft.api_key.value.trim(),
+    api_key_env: ignoringKey ? '' : draft.api_key.env_var.trim(),
   };
 }
 
@@ -188,5 +232,5 @@ export function isProviderDraftDirty(draft: ProviderDraft, provider: ProviderSet
   const initial = normalizedProviderDraft(providerDraftFromProvider(provider));
   const current = normalizedProviderDraft(draft);
   if (Object.keys(initial).some((key) => initial[key] !== current[key])) return true;
-  return draft.api_key.edit !== 'keep';
+  return draft.auth_method !== 'oauth' && draft.api_key.edit !== 'keep';
 }

@@ -25,6 +25,10 @@ const MODE_OPTIONS = [
 
 export function ApiKeyField({ apiKey, current, isEdit, error, onChange }: ApiKeyFieldProps) {
   const summary = apiKeySummary(current);
+  const editOptions =
+    current?.configured || apiKey.edit === 'keep'
+      ? EDIT_OPTIONS
+      : EDIT_OPTIONS.filter((option) => option.value !== 'keep');
 
   const changeAction = (edit: string) => {
     if (edit === 'keep' || edit === 'clear') {
@@ -95,7 +99,7 @@ export function ApiKeyField({ apiKey, current, isEdit, error, onChange }: ApiKey
           <Segmented
             label="API key action"
             value={apiKey.edit}
-            options={EDIT_OPTIONS}
+            options={editOptions}
             onChange={changeAction}
           />
         )}

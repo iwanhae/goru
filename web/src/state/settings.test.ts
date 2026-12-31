@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CUSTOM_MODEL_REF,
+  OAuthFlowController,
+  SnapshotGate,
+  acceptSnapshotRevision,
   agentDraftFromSettings,
   agentUpdateBody,
   apiKeySummary,
@@ -11,21 +14,29 @@ import {
   isLoopbackHost,
   isModelAliasDraftDirty,
   isNonLoopbackAddr,
+  isOAuthExpired,
   isProviderDraftDirty,
   isServerDraftDirty,
   isToolsDraftDirty,
+  nextOAuthPollStep,
+  oauthAccountSummary,
+  oauthLoginDeadline,
   modelAliasCreateBody,
   modelAliasDraftFromAlias,
   modelAliasUpdateBody,
   modelContextUpdate,
   modelDeleteBlocker,
   modelDeleteSessionWarning,
+  oauthPollDelayMs,
+  oauthWaitingFlow,
   providerCreateBody,
   providerDeleteBlocker,
   providerDeleteSessionWarning,
   providerDraftFromProvider,
   providerTestBody,
   providerUpdateBody,
+  routeProviderTestFailure,
+  safeOAuthLink,
   secretWriteForDraft,
   serverAddrError,
   serverDraftFromSettings,
@@ -33,21 +44,74 @@ import {
   toolsDraftFromSettings,
   toolsUpdateBody,
   validateSettingsName,
+  withProviderAuthMethod,
+  withProviderType,
+  type OAuthFlow,
 } from './settings.ts';
 import type { AgentDraft, ProviderDraft } from './settingsDrafts.ts';
 import type {
   AgentSettings,
   ModelAliasSettings,
+  OAuthLoginStart,
+  OAuthPollOutcome,
+  OAuthStartOutcome,
   ProviderSettings,
   ServerSettings,
+  SettingsChangeKind,
+  SettingsMutationFailure,
+  SettingsMutationResult,
   SettingsSnapshot,
   ToolsSettings,
 } from './types.ts';
+
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+function timerHarness() {
+  let nextId = 1;
+  const timers = new Map<number, () => void>();
+  return {
+    timers,
+    setTimer: (callback: () => void) => {
+      const id = nextId++;
+      timers.set(id, callback);
+      return id;
+    },
+    clearTimer: (handle: unknown) => {
+      timers.delete(handle as number);
+    },
+    fire: () => {
+      const callbacks = [...timers.values()];
+      timers.clear();
+      callbacks.forEach((callback) => callback());
+    },
+  };
+}
+
+const oauthLogin: OAuthLoginStart = {
+  login_id: 'l1',
+  user_code: 'ABCD',
+  verification_uri: 'https://verify.test',
+  verification_uri_complete: 'https://verify.test?code=ABCD',
+  expires_in: 60,
+  interval: 5,
+};
+
+function snapshotWithRevision(revision: number): SettingsSnapshot {
+  return {
+    revision,
+    server: server(),
+    providers: [provider()],
+    models: [],
+    agent: agent(),
+    tools: tools(),
+  };
+}
 
 function provider(overrides: Partial<ProviderSettings> = {}): ProviderSettings {
   return {
     name: 'one',
     type: 'openai',
+    auth_method: 'api_key',
     base_url: 'http://localhost:11434/v1',
     auto_discover: true,
     header_timeout_sec: 0,
@@ -148,6 +212,7 @@ test('provider drafts map blank timeouts and validate URLs before building reque
       base_revision: 7,
       name: 'two',
       type: 'openai',
+      auth_method: 'api_key',
       base_url: 'https://example.com/v1',
       auto_discover: true,
       header_timeout_sec: 0,
@@ -195,6 +260,133 @@ test('provider drafts map blank timeouts and validate URLs before building reque
     assert.equal(editTestBody.body.name, 'one');
     assert.deepEqual(editTestBody.body.api_key, { action: 'keep' });
   }
+
+  const oauthSaved = provider({
+    name: 'go',
+    type: 'opencode-go',
+    auth_method: 'oauth',
+    base_url: 'https://opencode.ai/inference/go',
+    oauth: { signed_in: false },
+  });
+  const oauthDraft = providerDraftFromProvider(oauthSaved);
+  assert.equal(oauthDraft.auth_method, 'oauth');
+  assert.equal(isProviderDraftDirty(oauthDraft, oauthSaved), false);
+  assert.equal(isProviderDraftDirty({ ...oauthDraft, auth_method: 'api_key' }, oauthSaved), true);
+  assert.equal(withProviderType(oauthDraft, 'openai').auth_method, 'api_key');
+  assert.equal(withProviderType(oauthDraft, 'opencode-go').auth_method, 'oauth');
+  const freshOauthDraft: ProviderDraft = {
+    ...emptyProviderDraft(),
+    name: 'go',
+    type: 'opencode-go',
+    auth_method: 'oauth',
+    base_url: '',
+  };
+  assert.equal(isProviderDraftDirty(freshOauthDraft, null), true);
+  assert.equal(isProviderDraftDirty(emptyProviderDraft(), null), false);
+});
+
+test('oauth provider bodies emit null api_key and require the default endpoint', () => {
+  const base: ProviderDraft = {
+    ...emptyProviderDraft(),
+    name: 'go',
+    type: 'opencode-go',
+    auth_method: 'oauth',
+    base_url: '',
+  };
+  const created = providerCreateBody(base, 3);
+  assert.equal(created.ok, true);
+  if (created.ok) {
+    assert.deepEqual(created.body, {
+      base_revision: 3,
+      name: 'go',
+      type: 'opencode-go',
+      auth_method: 'oauth',
+      base_url: '',
+      auto_discover: true,
+      header_timeout_sec: 0,
+      chunk_idle_timeout_sec: 0,
+      api_key: null,
+    });
+  }
+  assert.equal(
+    providerCreateBody({ ...base, base_url: ' https://opencode.ai/inference/go/ ' }, 1).ok,
+    true,
+  );
+  const wrongUrl = providerCreateBody({ ...base, base_url: 'https://x.test/v1' }, 1);
+  assert.equal(wrongUrl.ok, false);
+  if (!wrongUrl.ok) {
+    assert.equal(
+      wrongUrl.errors.base_url,
+      'OpenCode account sign-in requires https://opencode.ai/inference/go.',
+    );
+  }
+  const openaiOauth = providerCreateBody({ ...base, type: 'openai' }, 1);
+  assert.equal(openaiOauth.ok, false);
+  if (!openaiOauth.ok) assert.match(openaiOauth.errors.auth_method ?? '', /API key/);
+  const update = providerUpdateBody({ ...base, base_url: 'https://opencode.ai/inference/go' }, 5);
+  assert.equal(update.ok, true);
+  if (update.ok) {
+    assert.equal(update.body.auth_method, 'oauth');
+    assert.equal(update.body.api_key, null);
+  }
+  const testBody = providerTestBody(base, true);
+  assert.equal(testBody.ok, true);
+  if (testBody.ok) {
+    assert.equal(testBody.body.auth_method, 'oauth');
+    assert.equal(testBody.body.api_key, null);
+  }
+  const badKeyDraft: ProviderDraft = {
+    ...base,
+    api_key: { edit: 'replace', mode: 'value', value: '$BAD', env_var: '' },
+  };
+  const skippedKey = providerTestBody(badKeyDraft, false);
+  assert.equal(skippedKey.ok, true);
+});
+
+test('oauth login helpers clamp poll intervals, track deadlines, and choose orgs', () => {
+  assert.equal(oauthPollDelayMs(5), 5000);
+  assert.equal(oauthPollDelayMs(0), 1000);
+  assert.equal(oauthPollDelayMs(0.5), 1000);
+  const login = {
+    login_id: 'l1',
+    user_code: 'ABCD',
+    verification_uri: 'https://verify.test',
+    verification_uri_complete: 'https://verify.test?code=ABCD',
+    expires_in: 60,
+    interval: 5,
+  };
+  assert.equal(oauthLoginDeadline(login, 1000), 61000);
+  const flow = oauthWaitingFlow(login, 1000);
+  if (flow.phase !== 'waiting') return;
+  assert.equal(flow.deadline, 61000);
+  assert.equal(isOAuthExpired(flow.deadline, 60999), false);
+  assert.equal(isOAuthExpired(flow.deadline, 61000), true);
+  const pending = nextOAuthPollStep(flow, { status: 'pending', interval: 2 }, 2000);
+  assert.deepEqual(pending, { kind: 'wait', flow, delayMs: 2000 });
+  const orgs = [
+    { id: 'o2', name: 'Org Two' },
+    { id: 'o1', name: 'Org One' },
+  ];
+  const choose = nextOAuthPollStep(flow, { status: 'choose_org', orgs }, 2000);
+  assert.equal(choose.kind, 'choose');
+  if (choose.kind === 'choose' && choose.flow.phase === 'choosing') {
+    assert.deepEqual(choose.flow.orgs, orgs);
+    assert.deepEqual(choose.flow.orgs.map((org) => org.id), ['o2', 'o1']);
+  }
+  const expired = nextOAuthPollStep(flow, { status: 'pending', interval: 1 }, 61000);
+  assert.deepEqual(expired, { kind: 'expired', flow: { phase: 'expired' } });
+  const expiredChoose = nextOAuthPollStep(flow, { status: 'choose_org', orgs }, 61000);
+  assert.deepEqual(expiredChoose, { kind: 'expired', flow: { phase: 'expired' } });
+  const snapshot: SettingsSnapshot = {
+    revision: 2,
+    server: server(),
+    providers: [provider()],
+    models: [],
+    agent: agent(),
+    tools: tools(),
+  };
+  const complete = nextOAuthPollStep(flow, { status: 'complete', snapshot }, 61000);
+  assert.deepEqual(complete, { kind: 'complete' });
 });
 
 test('model alias drafts default blank context window to zero and validate fields', () => {
@@ -545,4 +737,613 @@ test('model aliases preserve raw legacy provider keys with surrounding spaces', 
   );
   assert.equal(created.ok, true);
   if (created.ok) assert.equal(created.body.provider, ' legacy ');
+});
+
+test('auth method switches reset hidden api key drafts and ignore oauth key fields', () => {
+  const savedOAuth = provider({
+    name: 'go',
+    type: 'opencode-go',
+    auth_method: 'oauth',
+    base_url: 'https://opencode.ai/inference/go',
+    oauth: { signed_in: false },
+  });
+  const oauthDraft = providerDraftFromProvider(savedOAuth);
+  const switched = withProviderAuthMethod(oauthDraft, 'api_key');
+  assert.equal(switched.auth_method, 'api_key');
+  assert.deepEqual(switched.api_key, {
+    edit: 'replace',
+    mode: 'value',
+    value: '',
+    env_var: '',
+  });
+  assert.equal(isProviderDraftDirty(switched, savedOAuth), true);
+  const backToOAuth = withProviderAuthMethod(switched, 'oauth');
+  assert.equal(backToOAuth.auth_method, 'oauth');
+  assert.equal(isProviderDraftDirty(backToOAuth, savedOAuth), false);
+  const hiddenKey = { edit: 'replace' as const, mode: 'env' as const, value: '', env_var: 'KEY' };
+  const hiddenEdit = { ...oauthDraft, api_key: hiddenKey };
+  assert.equal(isProviderDraftDirty(hiddenEdit, savedOAuth), false);
+  const update = providerUpdateBody(hiddenEdit, 2);
+  assert.equal(update.ok, true);
+  if (update.ok) {
+    assert.equal(update.body.auth_method, 'oauth');
+    assert.equal(update.body.api_key, null);
+  }
+  const created = providerCreateBody(
+    {
+      ...emptyProviderDraft(),
+      name: 'go',
+      type: 'opencode-go',
+      auth_method: 'oauth',
+      base_url: '',
+      api_key: hiddenKey,
+    },
+    1,
+  );
+  assert.equal(created.ok, true);
+  if (created.ok) assert.equal(created.body.api_key, null);
+});
+
+test('auth method and type changes enforce oauth endpoint and dirty transitions', () => {
+  const goApiKey = provider({
+    name: 'go',
+    type: 'opencode-go',
+    auth_method: 'api_key',
+    base_url: 'https://example.com/v1',
+  });
+  const draft = providerDraftFromProvider(goApiKey);
+  assert.equal(isProviderDraftDirty(draft, goApiKey), false);
+  const oauthDraft = withProviderAuthMethod(draft, 'oauth');
+  assert.equal(isProviderDraftDirty(oauthDraft, goApiKey), true);
+  const blocked = providerCreateBody(oauthDraft, 1);
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) {
+    assert.equal(
+      blocked.errors.base_url,
+      'OpenCode account sign-in requires https://opencode.ai/inference/go.',
+    );
+  }
+  assert.equal(providerUpdateBody(oauthDraft, 2).ok, false);
+  assert.equal(providerTestBody(oauthDraft, true).ok, false);
+  const emptyBase = { ...oauthDraft, base_url: '' };
+  assert.equal(providerCreateBody(emptyBase, 1).ok, true);
+  const update = providerUpdateBody(emptyBase, 2);
+  assert.equal(update.ok, true);
+  if (update.ok) {
+    assert.equal(update.body.auth_method, 'oauth');
+    assert.equal(update.body.api_key, null);
+  }
+  const testBody = providerTestBody(emptyBase, true);
+  assert.equal(testBody.ok, true);
+  if (testBody.ok) {
+    assert.equal(testBody.body.auth_method, 'oauth');
+    assert.equal(testBody.body.api_key, null);
+  }
+  assert.equal(
+    providerCreateBody({ ...oauthDraft, base_url: 'https://opencode.ai/inference/go/' }, 1).ok,
+    true,
+  );
+  const openaiDraft = { ...emptyProviderDraft(), name: 'x', base_url: 'https://x.test/v1' };
+  const goDraft = withProviderType(openaiDraft, 'opencode-go');
+  assert.equal(goDraft.type, 'opencode-go');
+  assert.equal(goDraft.auth_method, 'api_key');
+  const oauthGo = {
+    ...emptyProviderDraft(),
+    name: 'go',
+    type: 'opencode-go' as const,
+    auth_method: 'oauth' as const,
+    base_url: '',
+  };
+  const oauthToOpenai = withProviderType(
+    { ...oauthGo, api_key: { edit: 'keep', mode: 'env', value: '', env_var: 'KEY' } },
+    'openai',
+  );
+  assert.equal(oauthToOpenai.auth_method, 'api_key');
+  assert.equal(oauthToOpenai.type, 'openai');
+  assert.deepEqual(oauthToOpenai.api_key, {
+    edit: 'replace',
+    mode: 'value',
+    value: '',
+    env_var: '',
+  });
+  const editedKey = {
+    edit: 'replace' as const,
+    mode: 'env' as const,
+    value: '',
+    env_var: 'OPENAI_KEY',
+  };
+  const apiKeyOpenai = withProviderType(
+    { ...providerDraftFromProvider(goApiKey), api_key: editedKey },
+    'openai',
+  );
+  assert.equal(apiKeyOpenai.auth_method, 'api_key');
+  assert.equal(apiKeyOpenai.type, 'openai');
+  assert.deepEqual(apiKeyOpenai.api_key, editedKey);
+  assert.equal(isProviderDraftDirty(apiKeyOpenai, goApiKey), true);
+  const savedOauth = provider({
+    name: 'go',
+    type: 'opencode-go',
+    auth_method: 'oauth',
+    base_url: 'https://opencode.ai/inference/go',
+    oauth: { signed_in: false },
+  });
+  const savedOauthOpenai = withProviderType(providerDraftFromProvider(savedOauth), 'openai');
+  assert.equal(savedOauthOpenai.auth_method, 'api_key');
+  assert.equal(savedOauthOpenai.api_key.edit, 'replace');
+  assert.equal(isProviderDraftDirty(savedOauthOpenai, savedOauth), true);
+});
+
+test('legacy provider names survive oauth draft round-trips and bodies', () => {
+  const legacy = provider({
+    name: ' legacy go ',
+    type: 'opencode-go',
+    auth_method: 'oauth',
+    base_url: 'https://opencode.ai/inference/go',
+    oauth: { signed_in: true, org_name: 'Org' },
+  });
+  const draft = providerDraftFromProvider(legacy);
+  assert.equal(draft.name, ' legacy go ');
+  assert.equal(draft.auth_method, 'oauth');
+  assert.equal(isProviderDraftDirty(draft, legacy), false);
+  const update = providerUpdateBody(draft, 6);
+  assert.equal(update.ok, true);
+  if (update.ok) {
+    assert.equal('name' in update.body, false);
+    assert.equal(update.body.auth_method, 'oauth');
+    assert.equal(update.body.api_key, null);
+  }
+  const testBody = providerTestBody(draft, true);
+  assert.equal(testBody.ok, true);
+  if (testBody.ok) {
+    assert.equal(testBody.body.name, ' legacy go ');
+    assert.equal(testBody.body.auth_method, 'oauth');
+    assert.equal(testBody.body.api_key, null);
+  }
+});
+
+test('oauth link, account summary, test failure routing, and snapshot guards enforce contracts', () => {
+  const base = { verification_uri_complete: '', verification_uri: 'https://verify.test/code' };
+  assert.equal(safeOAuthLink(base), 'https://verify.test/code');
+  assert.equal(
+    safeOAuthLink({ ...base, verification_uri_complete: 'http://localhost:3000/device' }),
+    'http://localhost:3000/device',
+  );
+  assert.equal(
+    safeOAuthLink({ ...base, verification_uri_complete: 'javascript:alert(1)' }),
+    null,
+  );
+  assert.equal(
+    safeOAuthLink({
+      verification_uri_complete: 'data:text/html,hi',
+      verification_uri: 'data:text/html,hi',
+    }),
+    null,
+  );
+  assert.equal(safeOAuthLink({ verification_uri_complete: 'not a url', verification_uri: '' }), null);
+  assert.equal(safeOAuthLink({ verification_uri_complete: '', verification_uri: '' }), null);
+  assert.equal(oauthAccountSummary(undefined), 'Account: not signed in');
+  assert.equal(oauthAccountSummary({ signed_in: false }), 'Account: not signed in');
+  assert.equal(oauthAccountSummary({ signed_in: true }), 'Account: signed in');
+  assert.equal(
+    oauthAccountSummary({ signed_in: true, org_name: 'Org', org_id: 'org-1' }),
+    'Account: signed in - Org (org-1)',
+  );
+  const fields = { name: 'provider-form-name', api_key: 'provider-api-key-value' };
+  assert.deepEqual(routeProviderTestFailure({ message: 'bad key', field: 'api_key' }, fields), {
+    kind: 'field',
+    field: 'api_key',
+    message: 'bad key',
+  });
+  assert.deepEqual(routeProviderTestFailure({ message: 'oauth failed', field: 'oauth' }, fields), {
+    kind: 'message',
+    message: 'oauth failed',
+  });
+  assert.deepEqual(routeProviderTestFailure({ message: 'network' }, fields), {
+    kind: 'message',
+    message: 'network',
+  });
+  assert.equal(acceptSnapshotRevision(null, 1), true);
+  assert.equal(acceptSnapshotRevision(2, 2), true);
+  assert.equal(acceptSnapshotRevision(2, 3), true);
+  assert.equal(acceptSnapshotRevision(3, 2), false);
+});
+
+test('snapshot gate clears stale and notifies only on accepted snapshots, including equal reloads', () => {
+  const gate = new SnapshotGate();
+  const snap = (revision: number): SettingsSnapshot => ({
+    revision,
+    server: server(),
+    providers: [provider()],
+    models: [],
+    agent: agent(),
+    tools: tools(),
+  });
+  const events: string[] = [];
+  const effects = {
+    setSnapshot: (snapshot: SettingsSnapshot) => events.push(`set:${snapshot.revision}`),
+    clearStale: () => events.push('clear'),
+    onChanged: (kind: SettingsChangeKind) => events.push(`changed:${kind}`),
+  };
+  assert.equal(gate.accept(snap(2), 'provider', effects), true);
+  assert.deepEqual(events, ['set:2', 'clear', 'changed:provider']);
+  events.length = 0;
+  assert.equal(gate.accept(snap(1), 'provider', effects), false);
+  assert.deepEqual(events, []);
+  assert.equal(gate.accept(snap(2), undefined, effects), true);
+  assert.deepEqual(events, ['set:2', 'clear']);
+  events.length = 0;
+  assert.equal(gate.accept(snap(3), undefined, effects), true);
+  assert.deepEqual(events, ['set:3', 'clear']);
+});
+
+test('oauth flow controller cancels on context change and ignores stale poll responses', async () => {
+  const cancelCalls: Array<[string, string]> = [];
+  const pollCalls: Array<[string, string]> = [];
+  const flows: OAuthFlow[] = [];
+  const timers = timerHarness();
+  let pollResolve!: (outcome: OAuthPollOutcome) => void;
+  const controller = new OAuthFlowController({
+    actions: {
+      startProviderOAuth: () => Promise.resolve<OAuthStartOutcome>({ ok: true, login: oauthLogin }),
+      pollProviderOAuth: (name, loginId) => {
+        pollCalls.push([name, loginId]);
+        return new Promise<OAuthPollOutcome>((resolve) => {
+          pollResolve = resolve;
+        });
+      },
+      cancelProviderOAuth: (name, loginId) => {
+        cancelCalls.push([name, loginId]);
+        return Promise.resolve(null);
+      },
+      selectProviderOAuthOrg: () =>
+        Promise.resolve<SettingsMutationResult>({ ok: false, failure: { message: 'unused' } }),
+    },
+    onChange: (flow) => flows.push(flow),
+    onError: () => undefined,
+    now: () => 1000,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+  });
+  controller.activate();
+  controller.setContext({ name: 'go', type: 'opencode-go', authMethod: 'oauth' });
+  controller.start();
+  await flush();
+  timers.fire();
+  assert.deepEqual(pollCalls, [['go', 'l1']]);
+  controller.setContext({ name: 'other', type: 'opencode-go', authMethod: 'oauth' });
+  assert.deepEqual(cancelCalls, [['go', 'l1']]);
+  const flowCount = flows.length;
+  pollResolve({ ok: true, status: { status: 'pending', interval: 1 } });
+  await flush();
+  assert.equal(flows.length, flowCount);
+  assert.equal(timers.timers.size, 0);
+  assert.equal(flows[flows.length - 1].phase, 'idle');
+});
+
+test('oauth flow controller cancels in-flight starts after disposal', async () => {
+  let startResolve!: (outcome: OAuthStartOutcome) => void;
+  const cancelCalls: Array<[string, string]> = [];
+  const flows: OAuthFlow[] = [];
+  const timers = timerHarness();
+  const controller = new OAuthFlowController({
+    actions: {
+      startProviderOAuth: () =>
+        new Promise<OAuthStartOutcome>((resolve) => {
+          startResolve = resolve;
+        }),
+      pollProviderOAuth: () =>
+        Promise.resolve<OAuthPollOutcome>({ ok: true, status: { status: 'pending', interval: 5 } }),
+      cancelProviderOAuth: (name, loginId) => {
+        cancelCalls.push([name, loginId]);
+        return Promise.resolve(null);
+      },
+      selectProviderOAuthOrg: () =>
+        Promise.resolve<SettingsMutationResult>({ ok: false, failure: { message: 'unused' } }),
+    },
+    onChange: (flow) => flows.push(flow),
+    onError: () => undefined,
+    now: () => 1000,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+  });
+  controller.activate();
+  controller.setContext({ name: 'go', type: 'opencode-go', authMethod: 'oauth' });
+  controller.start();
+  assert.equal(flows[flows.length - 1].phase, 'starting');
+  controller.dispose();
+  startResolve({ ok: true, login: oauthLogin });
+  await flush();
+  assert.deepEqual(cancelCalls, [['go', 'l1']]);
+  assert.equal(flows.some((flow) => flow.phase === 'waiting'), false);
+  assert.equal(timers.timers.size, 0);
+});
+
+test('oauth flow controller waits for cancel, keeps flow on failure, and expires login', async () => {
+  let cancelResolve!: (failure: SettingsMutationFailure | null) => void;
+  const cancelCalls: Array<[string, string]> = [];
+  const errors: Array<SettingsMutationFailure | null> = [];
+  const flows: OAuthFlow[] = [];
+  const timers = timerHarness();
+  let now = 1000;
+  const controller = new OAuthFlowController({
+    actions: {
+      startProviderOAuth: () => Promise.resolve<OAuthStartOutcome>({ ok: true, login: oauthLogin }),
+      pollProviderOAuth: () => Promise.resolve<OAuthPollOutcome>({ ok: true, status: { status: 'pending', interval: 5 } }),
+      cancelProviderOAuth: (name, loginId) => {
+        cancelCalls.push([name, loginId]);
+        return new Promise<SettingsMutationFailure | null>((resolve) => {
+          cancelResolve = resolve;
+        });
+      },
+      selectProviderOAuthOrg: () =>
+        Promise.resolve<SettingsMutationResult>({ ok: false, failure: { message: 'unused' } }),
+    },
+    onChange: (flow) => flows.push(flow),
+    onError: (failure) => errors.push(failure),
+    now: () => now,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+  });
+  controller.activate();
+  controller.setContext({ name: 'go', type: 'opencode-go', authMethod: 'oauth' });
+  controller.start();
+  await flush();
+  const firstCancel = controller.cancel();
+  cancelResolve({ code: 'in_use', message: 'provider is busy' });
+  await firstCancel;
+  assert.deepEqual(errors[errors.length - 1], { code: 'in_use', message: 'provider is busy' });
+  assert.equal(flows[flows.length - 1].phase, 'waiting');
+  assert.equal(timers.timers.size, 1);
+  const secondCancel = controller.cancel();
+  cancelResolve(null);
+  await secondCancel;
+  assert.equal(flows[flows.length - 1].phase, 'idle');
+  assert.equal(cancelCalls.length, 2);
+  controller.dispose();
+  await flush();
+  assert.equal(cancelCalls.length, 2);
+  const disposable = new OAuthFlowController({
+    actions: {
+      startProviderOAuth: () => Promise.resolve<OAuthStartOutcome>({ ok: true, login: oauthLogin }),
+      pollProviderOAuth: () =>
+        Promise.resolve<OAuthPollOutcome>({ ok: true, status: { status: 'pending', interval: 5 } }),
+      cancelProviderOAuth: (name, loginId) => {
+        cancelCalls.push([name, loginId]);
+        return Promise.resolve(null);
+      },
+      selectProviderOAuthOrg: () =>
+        Promise.resolve<SettingsMutationResult>({ ok: false, failure: { message: 'unused' } }),
+    },
+    onChange: () => undefined,
+    onError: () => undefined,
+    now: () => now,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+  });
+  disposable.activate();
+  disposable.setContext({ name: 'go', type: 'opencode-go', authMethod: 'oauth' });
+  disposable.start();
+  await flush();
+  now = 61000;
+  timers.fire();
+  assert.equal(cancelCalls[cancelCalls.length - 1][1], 'l1');
+  disposable.dispose();
+});
+
+test('oauth flow controller finishes choosing on org success without cleanup cancel', async () => {
+  const selectCalls: Array<[string, string, string]> = [];
+  const cancelCalls: Array<[string, string]> = [];
+  const errors: Array<SettingsMutationFailure | null> = [];
+  const flows: OAuthFlow[] = [];
+  const timers = timerHarness();
+  const controller = new OAuthFlowController({
+    actions: {
+      startProviderOAuth: () => Promise.resolve<OAuthStartOutcome>({ ok: true, login: oauthLogin }),
+      pollProviderOAuth: () =>
+        Promise.resolve<OAuthPollOutcome>({
+          ok: true,
+          status: { status: 'choose_org', orgs: [{ id: 'org-1', name: 'Org One' }] },
+        }),
+      cancelProviderOAuth: (name, loginId) => {
+        cancelCalls.push([name, loginId]);
+        return Promise.resolve(null);
+      },
+      selectProviderOAuthOrg: (name, loginId, orgId) => {
+        selectCalls.push([name, loginId, orgId]);
+        return Promise.resolve<SettingsMutationResult>({
+          ok: true,
+          snapshot: snapshotWithRevision(4),
+        });
+      },
+    },
+    onChange: (flow) => flows.push(flow),
+    onError: (failure) => errors.push(failure),
+    now: () => 1000,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+  });
+  controller.activate();
+  controller.setContext({ name: 'go', type: 'opencode-go', authMethod: 'oauth' });
+  controller.start();
+  await flush();
+  timers.fire();
+  await flush();
+  assert.equal(flows[flows.length - 1].phase, 'choosing');
+  await controller.selectOrg('org-1');
+  assert.deepEqual(selectCalls, [['go', 'l1', 'org-1']]);
+  assert.equal(flows[flows.length - 1].phase, 'idle');
+  assert.equal(errors[errors.length - 1], null);
+  assert.equal(timers.timers.size, 0);
+  controller.dispose();
+  assert.deepEqual(cancelCalls, []);
+});
+
+test('oauth flow controller retains choosing on org failure and allows retry', async () => {
+  let attempts = 0;
+  const selectCalls: Array<[string, string, string]> = [];
+  const cancelCalls: Array<[string, string]> = [];
+  const errors: Array<SettingsMutationFailure | null> = [];
+  const flows: OAuthFlow[] = [];
+  const timers = timerHarness();
+  const controller = new OAuthFlowController({
+    actions: {
+      startProviderOAuth: () => Promise.resolve<OAuthStartOutcome>({ ok: true, login: oauthLogin }),
+      pollProviderOAuth: () =>
+        Promise.resolve<OAuthPollOutcome>({
+          ok: true,
+          status: {
+            status: 'choose_org',
+            orgs: [
+              { id: 'org-1', name: 'Org One' },
+              { id: 'org-2', name: 'Org Two' },
+            ],
+          },
+        }),
+      cancelProviderOAuth: (name, loginId) => {
+        cancelCalls.push([name, loginId]);
+        return Promise.resolve(null);
+      },
+      selectProviderOAuthOrg: (name, loginId, orgId) => {
+        selectCalls.push([name, loginId, orgId]);
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.resolve<SettingsMutationResult>({
+            ok: false,
+            failure: { message: 'org rejected' },
+          });
+        }
+        return Promise.resolve<SettingsMutationResult>({
+          ok: true,
+          snapshot: snapshotWithRevision(5),
+        });
+      },
+    },
+    onChange: (flow) => flows.push(flow),
+    onError: (failure) => errors.push(failure),
+    now: () => 1000,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+  });
+  controller.activate();
+  controller.setContext({ name: 'go', type: 'opencode-go', authMethod: 'oauth' });
+  controller.start();
+  await flush();
+  timers.fire();
+  await flush();
+  await controller.selectOrg('org-1');
+  assert.deepEqual(errors[errors.length - 1], { message: 'org rejected' });
+  assert.equal(flows[flows.length - 1].phase, 'choosing');
+  assert.equal(timers.timers.size, 1);
+  await controller.selectOrg('org-1');
+  assert.deepEqual(selectCalls, [
+    ['go', 'l1', 'org-1'],
+    ['go', 'l1', 'org-1'],
+  ]);
+  assert.equal(flows[flows.length - 1].phase, 'idle');
+  assert.equal(errors[errors.length - 1], null);
+  assert.equal(timers.timers.size, 0);
+  controller.dispose();
+  assert.deepEqual(cancelCalls, []);
+});
+
+test('oauth flow controller expires during in-flight org selection and discards stale result', async () => {
+  let selectResolve!: (outcome: SettingsMutationResult) => void;
+  const cancelCalls: Array<[string, string]> = [];
+  const flows: OAuthFlow[] = [];
+  const timers = timerHarness();
+  const controller = new OAuthFlowController({
+    actions: {
+      startProviderOAuth: () => Promise.resolve<OAuthStartOutcome>({ ok: true, login: oauthLogin }),
+      pollProviderOAuth: () =>
+        Promise.resolve<OAuthPollOutcome>({
+          ok: true,
+          status: { status: 'choose_org', orgs: [{ id: 'org-1', name: 'Org One' }] },
+        }),
+      cancelProviderOAuth: (name, loginId) => {
+        cancelCalls.push([name, loginId]);
+        return Promise.resolve(null);
+      },
+      selectProviderOAuthOrg: () =>
+        new Promise<SettingsMutationResult>((resolve) => {
+          selectResolve = resolve;
+        }),
+    },
+    onChange: (flow) => flows.push(flow),
+    onError: () => undefined,
+    now: () => 1000,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+  });
+  controller.activate();
+  controller.setContext({ name: 'go', type: 'opencode-go', authMethod: 'oauth' });
+  controller.start();
+  await flush();
+  timers.fire();
+  await flush();
+  const selection = controller.selectOrg('org-1');
+  assert.equal(flows[flows.length - 1].phase, 'choosing');
+  timers.fire();
+  assert.equal(flows[flows.length - 1].phase, 'expired');
+  assert.deepEqual(cancelCalls, [['go', 'l1']]);
+  const flowCount = flows.length;
+  selectResolve({ ok: true, snapshot: snapshotWithRevision(6) });
+  await selection;
+  assert.equal(flows.length, flowCount);
+  assert.equal(flows[flows.length - 1].phase, 'expired');
+  assert.equal(timers.timers.size, 0);
+  controller.dispose();
+  assert.deepEqual(cancelCalls, [['go', 'l1']]);
+});
+
+test('oauth flow controller reschedules choosing expiry after cancel failure', async () => {
+  let cancelResolve!: (failure: SettingsMutationFailure | null) => void;
+  const cancelCalls: Array<[string, string]> = [];
+  const errors: Array<SettingsMutationFailure | null> = [];
+  const flows: OAuthFlow[] = [];
+  const timers = timerHarness();
+  let now = 1000;
+  const controller = new OAuthFlowController({
+    actions: {
+      startProviderOAuth: () => Promise.resolve<OAuthStartOutcome>({ ok: true, login: oauthLogin }),
+      pollProviderOAuth: () =>
+        Promise.resolve<OAuthPollOutcome>({
+          ok: true,
+          status: { status: 'choose_org', orgs: [{ id: 'org-1', name: 'Org One' }] },
+        }),
+      cancelProviderOAuth: (name, loginId) => {
+        cancelCalls.push([name, loginId]);
+        return new Promise<SettingsMutationFailure | null>((resolve) => {
+          cancelResolve = resolve;
+        });
+      },
+      selectProviderOAuthOrg: () =>
+        Promise.resolve<SettingsMutationResult>({ ok: false, failure: { message: 'unused' } }),
+    },
+    onChange: (flow) => flows.push(flow),
+    onError: (failure) => errors.push(failure),
+    now: () => now,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+  });
+  controller.activate();
+  controller.setContext({ name: 'go', type: 'opencode-go', authMethod: 'oauth' });
+  controller.start();
+  await flush();
+  timers.fire();
+  await flush();
+  assert.equal(flows[flows.length - 1].phase, 'choosing');
+  assert.equal(timers.timers.size, 1);
+  const canceling = controller.cancel();
+  assert.equal(timers.timers.size, 0);
+  cancelResolve({ code: 'in_use', message: 'provider is busy' });
+  await canceling;
+  assert.deepEqual(errors[errors.length - 1], { code: 'in_use', message: 'provider is busy' });
+  assert.equal(flows[flows.length - 1].phase, 'choosing');
+  assert.equal(timers.timers.size, 1);
+  now = 61000;
+  timers.fire();
+  assert.equal(flows[flows.length - 1].phase, 'expired');
+  assert.equal(cancelCalls.length, 2);
+  controller.dispose();
+  assert.equal(cancelCalls.length, 2);
 });

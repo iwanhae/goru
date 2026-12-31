@@ -3,16 +3,23 @@ package runtime
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"goru/internal/llm"
 	"goru/internal/store"
 )
 
 func (r *Runtime) TestProvider(ctx context.Context, req ProviderTestRequest) (ProviderTestResult, error) {
+	authMethod, err := requestAuthMethod(req.AuthMethod)
+	if err != nil {
+		return ProviderTestResult{}, err
+	}
+	if authMethod == store.ProviderAuthMethodOAuth {
+		return r.testOAuthProvider(ctx, req)
+	}
 	pcfg := store.ProviderConfig{
 		Type:                req.Type,
 		BaseURL:             req.BaseURL,
+		AuthMethod:          authMethod,
 		AutoDiscover:        req.AutoDiscover,
 		HeaderTimeoutSec:    req.HeaderTimeoutSec,
 		ChunkIdleTimeoutSec: req.ChunkIdleTimeoutSec,
@@ -64,7 +71,8 @@ func (r *Runtime) TestProvider(ctx context.Context, req ProviderTestRequest) (Pr
 
 	resolvedKey := store.ResolveAPIKey(rawKey)
 	normalized.APIKey = resolvedKey
-	p, err := r.catalog.factory(req.Name, normalized)
+	normalized.OAuth = nil
+	p, err := r.baseFactory(req.Name, normalized)
 	if err != nil {
 		return ProviderTestResult{OK: false, Error: sanitizeProviderErrorWithKey(err, normalized.BaseURL, resolvedKey)}, nil
 	}
@@ -106,12 +114,9 @@ func discoveredModels(models []llm.ModelInfo) []DiscoveredModel {
 }
 
 func sanitizeProviderErrorWithKey(err error, baseURL, key string) string {
-	return redactKey(sanitizeProviderError(err, baseURL), key)
+	return sanitizeProviderErrorWithSecrets(err, baseURL, key)
 }
 
-func redactKey(message, key string) string {
-	if key == "" {
-		return message
-	}
-	return strings.ReplaceAll(message, key, "***")
+func sanitizeProviderErrorWithSecrets(err error, baseURL string, secrets ...string) string {
+	return redactSecretsText(sanitizeProviderError(err, baseURL), secrets...)
 }

@@ -7,6 +7,7 @@ const (
 	SettingsCodeInUse            = "in_use"
 	SettingsCodeValidationFailed = "validation_failed"
 	SettingsCodeNotFound         = "not_found"
+	SettingsCodeAuthFailed       = "auth_failed"
 )
 
 type SettingsError struct {
@@ -34,17 +35,25 @@ type ApiKeyView struct {
 	EnvPresent *bool  `json:"env_present,omitempty"`
 }
 
+type OAuthSettings struct {
+	SignedIn bool   `json:"signed_in"`
+	OrgID    string `json:"org_id,omitempty"`
+	OrgName  string `json:"org_name,omitempty"`
+}
+
 type ProviderSettings struct {
-	Name                string     `json:"name"`
-	Type                string     `json:"type"`
-	BaseURL             string     `json:"base_url"`
-	AutoDiscover        bool       `json:"auto_discover"`
-	HeaderTimeoutSec    int        `json:"header_timeout_sec"`
-	ChunkIdleTimeoutSec int        `json:"chunk_idle_timeout_sec"`
-	APIKey              ApiKeyView `json:"api_key"`
-	ModelAliases        []string   `json:"model_aliases"`
-	ReferencedBy        []string   `json:"referenced_by"`
-	SessionCount        int        `json:"session_count"`
+	Name                string         `json:"name"`
+	Type                string         `json:"type"`
+	BaseURL             string         `json:"base_url"`
+	AuthMethod          string         `json:"auth_method"`
+	OAuth               *OAuthSettings `json:"oauth,omitempty"`
+	AutoDiscover        bool           `json:"auto_discover"`
+	HeaderTimeoutSec    int            `json:"header_timeout_sec"`
+	ChunkIdleTimeoutSec int            `json:"chunk_idle_timeout_sec"`
+	APIKey              ApiKeyView     `json:"api_key"`
+	ModelAliases        []string       `json:"model_aliases"`
+	ReferencedBy        []string       `json:"referenced_by"`
+	SessionCount        int            `json:"session_count"`
 }
 
 type ModelAliasSettings struct {
@@ -154,6 +163,7 @@ type ProviderCreateRequest struct {
 	Name                string       `json:"name"`
 	Type                string       `json:"type"`
 	BaseURL             string       `json:"base_url"`
+	AuthMethod          string       `json:"auth_method"`
 	AutoDiscover        bool         `json:"auto_discover"`
 	HeaderTimeoutSec    int          `json:"header_timeout_sec"`
 	ChunkIdleTimeoutSec int          `json:"chunk_idle_timeout_sec"`
@@ -164,6 +174,7 @@ type ProviderUpdateRequest struct {
 	BaseRevision        *uint64      `json:"base_revision"`
 	Type                string       `json:"type"`
 	BaseURL             string       `json:"base_url"`
+	AuthMethod          string       `json:"auth_method"`
 	AutoDiscover        bool         `json:"auto_discover"`
 	HeaderTimeoutSec    int          `json:"header_timeout_sec"`
 	ChunkIdleTimeoutSec int          `json:"chunk_idle_timeout_sec"`
@@ -174,6 +185,7 @@ type ProviderTestRequest struct {
 	Name                string       `json:"name"`
 	Type                string       `json:"type"`
 	BaseURL             string       `json:"base_url"`
+	AuthMethod          string       `json:"auth_method"`
 	AutoDiscover        bool         `json:"auto_discover"`
 	HeaderTimeoutSec    int          `json:"header_timeout_sec"`
 	ChunkIdleTimeoutSec int          `json:"chunk_idle_timeout_sec"`
@@ -233,4 +245,25 @@ type ToolsUpdateRequest struct {
 type ServerUpdateRequest struct {
 	BaseRevision *uint64 `json:"base_revision"`
 	Addr         string  `json:"addr"`
+}
+
+type OAuthLoginStart struct {
+	LoginID                 string `json:"login_id"`
+	UserCode                string `json:"user_code"`
+	VerificationURI         string `json:"verification_uri"`
+	VerificationURIComplete string `json:"verification_uri_complete"`
+	ExpiresIn               int    `json:"expires_in"`
+	Interval                int    `json:"interval"`
+}
+
+type OAuthOrg struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type OAuthLoginStatus struct {
+	Status   string            `json:"status"`
+	Interval int               `json:"interval"`
+	Orgs     []OAuthOrg        `json:"orgs,omitempty"`
+	Snapshot *SettingsSnapshot `json:"snapshot,omitempty"`
 }

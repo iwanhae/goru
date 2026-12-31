@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SettingsApiError,
+  cancelProviderOAuth,
   cancelSession,
   compactSession,
   createModelAlias,
@@ -17,6 +18,10 @@ import {
   getSession,
   listSessions,
   patchSession,
+  pollProviderOAuth,
+  selectProviderOAuthOrg,
+  signOutProviderOAuth,
+  startProviderOAuth,
   streamChat,
   testProvider,
   updateAgentSettings,
@@ -357,6 +362,7 @@ test('settings JSON errors map to SettingsApiError while non-JSON errors keep th
         base_revision: 1,
         name: 'p',
         type: 'openai',
+        auth_method: 'api_key',
         base_url: 'https://x.test/v1',
         auto_discover: true,
         header_timeout_sec: 0,
@@ -378,6 +384,98 @@ test('settings JSON errors map to SettingsApiError while non-JSON errors keep th
   );
 });
 
+test('provider oauth endpoints encode names and login ids, and cancel accepts 204', async () => {
+  const login = {
+    login_id: 'login-1',
+    user_code: 'ABCD',
+    verification_uri: 'https://verify.test',
+    verification_uri_complete: 'https://verify.test?code=ABCD',
+    expires_in: 600,
+    interval: 5,
+  };
+  await withFetch(
+    () => jsonResponse(200, login),
+    async (calls) => {
+      assert.deepEqual(await startProviderOAuth('my provider'), login);
+      assert.equal(calls[0].url, '/api/settings/providers/my%20provider/oauth/device');
+      assert.equal(calls[0].init?.method, 'POST');
+      assert.equal(calls[0].init?.body, undefined);
+    },
+  );
+  await withFetch(
+    () => jsonResponse(200, { status: 'pending', interval: 5 }),
+    async (calls) => {
+      assert.deepEqual(await pollProviderOAuth('p/q', 'login 1'), { status: 'pending', interval: 5 });
+      assert.equal(calls[0].url, '/api/settings/providers/p%2Fq/oauth/device/login%201');
+      assert.equal(calls[0].init?.method, 'GET');
+      assert.equal(calls[0].init?.cache, 'no-store');
+    },
+  );
+  await withFetch(
+    () => jsonResponse(200, { revision: 3 }),
+    async (calls) => {
+      assert.deepEqual(await selectProviderOAuthOrg('p q', 'l/1', 'org-1'), { revision: 3 });
+      assert.equal(calls[0].url, '/api/settings/providers/p%20q/oauth/device/l%2F1/org');
+      assert.equal(calls[0].init?.method, 'POST');
+      assert.deepEqual(calls[0].init?.headers, { 'Content-Type': 'application/json' });
+      assert.equal(calls[0].init?.body, '{"org_id":"org-1"}');
+    },
+  );
+  await withFetch(
+    () => new Response(null, { status: 204 }),
+    async (calls) => {
+      assert.equal(await cancelProviderOAuth('a b', 'l 1'), undefined);
+      assert.equal(calls[0].url, '/api/settings/providers/a%20b/oauth/device/l%201');
+      assert.equal(calls[0].init?.method, 'DELETE');
+      assert.equal(calls[0].init?.body, undefined);
+    },
+  );
+  await withFetch(
+    () => jsonResponse(200, { revision: 4 }),
+    async (calls) => {
+      assert.deepEqual(await signOutProviderOAuth('a b', 7), { revision: 4 });
+      assert.equal(calls[0].url, '/api/settings/providers/a%20b/oauth?base_revision=7');
+      assert.equal(calls[0].init?.method, 'DELETE');
+      assert.equal(calls[0].init?.cache, undefined);
+    },
+  );
+});
+
+test('signOutProviderOAuth surfaces revision conflicts as SettingsApiError', async () => {
+  await withFetch(
+    () =>
+      new Response(
+        JSON.stringify({ code: 'revision_conflict', message: 'settings changed' }),
+        { status: 409 },
+      ),
+    async () => {
+      const failure = await signOutProviderOAuth('go', 5).catch((err: unknown) => err);
+      assert.ok(failure instanceof SettingsApiError);
+      assert.equal(failure.code, 'revision_conflict');
+      assert.equal(failure.message, 'settings changed');
+    },
+  );
+});
+
+test('settings auth_failed errors map to SettingsApiError and cancel propagates errors', async () => {
+  const authFailed = () =>
+    new Response(JSON.stringify({ code: 'auth_failed', message: 'OpenCode sign-in failed' }), {
+      status: 502,
+    });
+  await withFetch(authFailed, async () => {
+    const failure = await startProviderOAuth('go').catch((err: unknown) => err);
+    assert.ok(failure instanceof SettingsApiError);
+    assert.equal(failure.code, 'auth_failed');
+    assert.equal(failure.message, 'OpenCode sign-in failed');
+    const pollFailure = await pollProviderOAuth('go', 'l1').catch((err: unknown) => err);
+    assert.ok(pollFailure instanceof SettingsApiError);
+    assert.equal(pollFailure.code, 'auth_failed');
+    const cancelFailure = await cancelProviderOAuth('go', 'l1').catch((err: unknown) => err);
+    assert.ok(cancelFailure instanceof SettingsApiError);
+    assert.equal(cancelFailure.code, 'auth_failed');
+  });
+});
+
 test('every settings endpoint uses the expected method, encoded URL, headers, and body', async () => {
   const json = { 'Content-Type': 'application/json' };
   await withFetch(
@@ -388,6 +486,7 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
         base_revision: 1,
         name: 'p',
         type: 'openai',
+        auth_method: 'api_key',
         base_url: 'https://x.test/v1',
         auto_discover: true,
         header_timeout_sec: 0,
@@ -397,6 +496,7 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
       await updateProvider('a b', {
         base_revision: 2,
         type: 'openai',
+        auth_method: 'api_key',
         base_url: 'https://x.test/v1',
         auto_discover: false,
         header_timeout_sec: 0,
@@ -407,6 +507,7 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
       await testProvider({
         name: 'p',
         type: 'openai',
+        auth_method: 'api_key',
         base_url: 'https://x.test/v1',
         auto_discover: true,
         header_timeout_sec: 0,
@@ -464,14 +565,14 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
             '/api/settings/providers',
             'POST',
             json,
-            '{"base_revision":1,"name":"p","type":"openai","base_url":"https://x.test/v1","auto_discover":true,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"clear"}}',
+            '{"base_revision":1,"name":"p","type":"openai","auth_method":"api_key","base_url":"https://x.test/v1","auto_discover":true,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"clear"}}',
             undefined,
           ],
           [
             '/api/settings/providers/a%20b',
             'PATCH',
             json,
-            '{"base_revision":2,"type":"openai","base_url":"https://x.test/v1","auto_discover":false,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"keep"}}',
+            '{"base_revision":2,"type":"openai","auth_method":"api_key","base_url":"https://x.test/v1","auto_discover":false,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"keep"}}',
             undefined,
           ],
           ['/api/settings/providers/a%20b?base_revision=3', 'DELETE', undefined, undefined, undefined],
@@ -479,7 +580,7 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
             '/api/settings/providers/test',
             'POST',
             json,
-            '{"name":"p","type":"openai","base_url":"https://x.test/v1","auto_discover":true,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"set","value":"k"}}',
+            '{"name":"p","type":"openai","auth_method":"api_key","base_url":"https://x.test/v1","auto_discover":true,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"set","value":"k"}}',
             undefined,
           ],
           ['/api/settings/providers/a%20b/discover', 'POST', undefined, undefined, undefined],

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"goru/internal/llm"
-	"goru/internal/store"
 )
 
 const (
@@ -141,7 +140,7 @@ func (r *Runtime) ProviderQuotas(ctx context.Context, forceRefresh bool) ([]Prov
 	type quotaTarget struct {
 		name           string
 		baseURL        string
-		resolvedKey    string
+		secrets        []string
 		cfgFingerprint string
 		reporter       llm.QuotaReporter
 	}
@@ -155,7 +154,7 @@ func (r *Runtime) ProviderQuotas(ctx context.Context, forceRefresh bool) ([]Prov
 		targets = append(targets, quotaTarget{
 			name:           name,
 			baseURL:        pcfg.BaseURL,
-			resolvedKey:    store.ResolveAPIKey(pcfg.APIKey),
+			secrets:        providerSecrets(pcfg),
 			cfgFingerprint: providerConfigFingerprint(pcfg),
 			reporter:       reporter,
 		})
@@ -177,7 +176,13 @@ func (r *Runtime) ProviderQuotas(ctx context.Context, forceRefresh bool) ([]Prov
 			})
 			result := ProviderQuota{Provider: target.name}
 			if err != nil {
-				result.Error = quotaDTOError(err, target.baseURL, target.resolvedKey)
+				secrets := target.secrets
+				if latest, _ := r.config.CurrentWithGeneration(); latest.Providers != nil {
+					if pcfg, ok := latest.Providers[target.name]; ok {
+						secrets = append(append([]string{}, secrets...), providerSecrets(pcfg)...)
+					}
+				}
+				result.Error = quotaDTOError(err, target.baseURL, secrets...)
 			} else {
 				result.Windows = quotaWindowsDTO(windows)
 			}
@@ -207,16 +212,16 @@ func quotaWindowsDTO(windows []llm.QuotaWindow) []QuotaWindow {
 	return out
 }
 
-func quotaDTOError(err error, baseURL, resolvedKey string) *ProviderQuotaError {
+func quotaDTOError(err error, baseURL string, secrets ...string) *ProviderQuotaError {
 	var quotaErr *llm.QuotaError
 	if errors.As(err, &quotaErr) {
 		return &ProviderQuotaError{
 			Code:    quotaErr.Code,
-			Message: redactKey(sanitizeProviderError(quotaErr, baseURL), resolvedKey),
+			Message: redactSecretsText(sanitizeProviderError(quotaErr, baseURL), secrets...),
 		}
 	}
 	return &ProviderQuotaError{
 		Code:    llm.QuotaErrorUnavailable,
-		Message: redactKey(sanitizeProviderError(err, baseURL), resolvedKey),
+		Message: redactSecretsText(sanitizeProviderError(err, baseURL), secrets...),
 	}
 }

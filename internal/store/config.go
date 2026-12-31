@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const (
@@ -18,6 +19,8 @@ const (
 	configVersion                     = 1
 	ProviderTypeOpenAI                = "openai"
 	ProviderTypeOpenCodeGo            = "opencode-go"
+	ProviderAuthMethodAPIKey          = "api_key"
+	ProviderAuthMethodOAuth           = "oauth"
 	DefaultOpenCodeGoBaseURL          = "https://opencode.ai/inference/go"
 )
 
@@ -93,12 +96,22 @@ type SubagentConfig struct {
 }
 
 type ProviderConfig struct {
-	Type                string `json:"type"`
-	BaseURL             string `json:"base_url"`
-	APIKey              string `json:"api_key"`
-	AutoDiscover        bool   `json:"auto_discover,omitempty"`
-	HeaderTimeoutSec    int    `json:"header_timeout_sec,omitempty"`
-	ChunkIdleTimeoutSec int    `json:"chunk_idle_timeout_sec,omitempty"`
+	Type                string           `json:"type"`
+	BaseURL             string           `json:"base_url"`
+	AuthMethod          string           `json:"auth_method,omitempty"`
+	APIKey              string           `json:"api_key"`
+	OAuth               *OAuthCredential `json:"oauth,omitempty"`
+	AutoDiscover        bool             `json:"auto_discover,omitempty"`
+	HeaderTimeoutSec    int              `json:"header_timeout_sec,omitempty"`
+	ChunkIdleTimeoutSec int              `json:"chunk_idle_timeout_sec,omitempty"`
+}
+
+type OAuthCredential struct {
+	AccessToken  string    `json:"access_token"`
+	RefreshToken string    `json:"refresh_token"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	OrgID        string    `json:"org_id"`
+	OrgName      string    `json:"org_name,omitempty"`
 }
 
 type ModelConfig struct {

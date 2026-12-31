@@ -5,6 +5,8 @@ import type {
   Config,
   ModelCreateBody,
   ModelUpdateBody,
+  OAuthLoginStart,
+  OAuthLoginStatus,
   ProviderCreateBody,
   ProviderQuota,
   ProviderTestBody,
@@ -132,6 +134,7 @@ const SETTINGS_ERROR_CODES: SettingsErrorCode[] = [
   'in_use',
   'validation_failed',
   'not_found',
+  'auth_failed',
 ];
 
 export class SettingsApiError extends Error {
@@ -161,6 +164,22 @@ function isSettingsErrorBody(value: unknown): value is SettingsErrorBody {
   return validCode && validField && validUsedBy && typeof body.message === 'string';
 }
 
+async function settingsError(res: Response, failure: string): Promise<never> {
+  const text = (await res.text()).trim();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = null;
+  }
+  if (isSettingsErrorBody(parsed)) throw new SettingsApiError(parsed);
+  throw new Error(`HTTP ${res.status}: ${text || failure}`);
+}
+
+function providerSettingsUrl(name: string): string {
+  return `/api/settings/providers/${encodeURIComponent(name)}`;
+}
+
 async function settingsRequest<T>(
   url: string,
   failure: string,
@@ -173,16 +192,17 @@ async function settingsRequest<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: method === 'GET' ? 'no-store' : undefined,
   });
-  if (res.ok) return res.json() as Promise<T>;
-  const text = (await res.text()).trim();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    parsed = null;
-  }
-  if (isSettingsErrorBody(parsed)) throw new SettingsApiError(parsed);
-  throw new Error(`HTTP ${res.status}: ${text || failure}`);
+  if (!res.ok) return settingsError(res, failure);
+  return res.json() as Promise<T>;
+}
+
+async function settingsRequestNoContent(
+  url: string,
+  failure: string,
+  method: HttpMethod,
+): Promise<void> {
+  const res = await fetch(url, { method });
+  if (!res.ok) return settingsError(res, failure);
 }
 
 export function fetchSettings(): Promise<SettingsSnapshot> {
@@ -194,17 +214,12 @@ export function createProvider(body: ProviderCreateBody): Promise<SettingsSnapsh
 }
 
 export function updateProvider(name: string, body: ProviderUpdateBody): Promise<SettingsSnapshot> {
-  return settingsRequest(
-    `/api/settings/providers/${encodeURIComponent(name)}`,
-    'failed to update provider',
-    'PATCH',
-    body,
-  );
+  return settingsRequest(providerSettingsUrl(name), 'failed to update provider', 'PATCH', body);
 }
 
 export function deleteProvider(name: string, baseRevision: number): Promise<SettingsSnapshot> {
   return settingsRequest(
-    `/api/settings/providers/${encodeURIComponent(name)}?base_revision=${baseRevision}`,
+    `${providerSettingsUrl(name)}?base_revision=${baseRevision}`,
     'failed to delete provider',
     'DELETE',
   );
@@ -215,10 +230,50 @@ export function testProvider(body: ProviderTestBody): Promise<ProviderTestResult
 }
 
 export function discoverProvider(name: string): Promise<ProviderTestResult> {
+  return settingsRequest(`${providerSettingsUrl(name)}/discover`, 'failed to discover models', 'POST');
+}
+
+export function startProviderOAuth(name: string): Promise<OAuthLoginStart> {
   return settingsRequest(
-    `/api/settings/providers/${encodeURIComponent(name)}/discover`,
-    'failed to discover models',
+    `${providerSettingsUrl(name)}/oauth/device`,
+    'failed to start OpenCode sign-in',
     'POST',
+  );
+}
+
+export function pollProviderOAuth(name: string, loginId: string): Promise<OAuthLoginStatus> {
+  return settingsRequest(
+    `${providerSettingsUrl(name)}/oauth/device/${encodeURIComponent(loginId)}`,
+    'failed to check OpenCode sign-in',
+  );
+}
+
+export function selectProviderOAuthOrg(
+  name: string,
+  loginId: string,
+  orgId: string,
+): Promise<SettingsSnapshot> {
+  return settingsRequest(
+    `${providerSettingsUrl(name)}/oauth/device/${encodeURIComponent(loginId)}/org`,
+    'failed to select OpenCode organization',
+    'POST',
+    { org_id: orgId },
+  );
+}
+
+export function cancelProviderOAuth(name: string, loginId: string): Promise<void> {
+  return settingsRequestNoContent(
+    `${providerSettingsUrl(name)}/oauth/device/${encodeURIComponent(loginId)}`,
+    'failed to cancel OpenCode sign-in',
+    'DELETE',
+  );
+}
+
+export function signOutProviderOAuth(name: string, baseRevision: number): Promise<SettingsSnapshot> {
+  return settingsRequest(
+    `${providerSettingsUrl(name)}/oauth?base_revision=${baseRevision}`,
+    'failed to sign out of OpenCode',
+    'DELETE',
   );
 }
 

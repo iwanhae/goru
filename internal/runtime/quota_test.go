@@ -194,6 +194,7 @@ func TestProviderQuotasCachesWithinTTLAndForceBypasses(t *testing.T) {
 	}
 	snapshot := settingsOf(t, h)
 	if _, err := h.rt.UpdateProvider(context.Background(), "alpha", ProviderUpdateRequest{
+		AuthMethod:       store.ProviderAuthMethodAPIKey,
 		BaseRevision:     u64Ptr(snapshot.Revision),
 		Type:             store.ProviderTypeOpenAI,
 		BaseURL:          "https://alpha.example/v1",

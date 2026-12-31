@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import {
   apiKeySummary,
+  oauthAccountSummary,
   providerDeleteBlocker,
   providerDeleteSessionWarning,
 } from '../state/settings';
@@ -81,13 +82,19 @@ export function SettingsProviders({
         canMutate={canMutate}
         onCancel={() => setView({ kind: 'list' })}
         onDirtyChange={onDirtyChange}
-        onSaved={({ name, autoDiscover }) => {
-          setBanner({
-            message: `Provider "${name}" saved. Refreshing models…`,
-            hint: autoDiscover
-              ? undefined
-              : 'Auto-discover is off. Add model aliases in Models to use this provider.',
-          });
+        onSaved={({ name, autoDiscover, authMethod, needsOAuthSignIn }) => {
+          if (authMethod === 'oauth' && needsOAuthSignIn) {
+            setBanner({
+              message: `Provider "${name}" saved. Edit it and sign in with your OpenCode account before model discovery works.`,
+            });
+          } else {
+            setBanner({
+              message: `Provider "${name}" saved. Refreshing models…`,
+              hint: autoDiscover
+                ? undefined
+                : 'Auto-discover is off. Add model aliases in Models to use this provider.',
+            });
+          }
           setView({ kind: 'list' });
         }}
       />
@@ -221,6 +228,8 @@ export function SettingsProviders({
         ) : (
           snapshot.providers.map((provider) => {
             const key = apiKeySummary(provider.api_key);
+            const isOAuth = provider.auth_method === 'oauth';
+            const summary = isOAuth ? oauthAccountSummary(provider.oauth) : key.text;
             const errors = discoveryErrors
               .filter((item) => item.provider === provider.name)
               .map((item) => item.error);
@@ -238,13 +247,13 @@ export function SettingsProviders({
                     {provider.base_url && (
                       <span className="settings-mono">{provider.base_url}</span>
                     )}
-                    <span>{key.text}</span>
+                    <span>{summary}</span>
                     <span>
                       {provider.model_aliases.length} model{' '}
                       {provider.model_aliases.length === 1 ? 'alias' : 'aliases'}
                     </span>
                   </div>
-                  {key.warning && (
+                  {!isOAuth && key.warning && (
                     <div className="settings-row-warning">
                       <AlertTriangle size={12} />
                       <span>{key.warning}</span>
