@@ -61,12 +61,17 @@ export interface CompactionDraft {
   model: ModelRefDraft;
 }
 
+export interface SubagentsDraft {
+  max_depth: string;
+}
+
 export interface AgentDraft {
   default_model: ModelRefDraft;
   max_steps: string;
   system_prompt: string;
   append_system_prompt: string;
   compaction: CompactionDraft;
+  subagents: SubagentsDraft;
 }
 
 export interface ToolsDraft {

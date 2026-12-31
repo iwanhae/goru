@@ -1062,6 +1062,7 @@ func TestSettingsModelAliasCRUDAndBlockers(t *testing.T) {
 			KeepRecentTokens: snapshot.Agent.Compaction.KeepRecentTokens,
 			Model:            snapshot.Agent.Compaction.Model,
 		},
+		Subagents: snapshot.Agent.Subagents,
 	}
 	snapshot, err = h.rt.UpdateAgentSettings(ctx, agentReq)
 	if err != nil {
@@ -1116,7 +1117,12 @@ func TestSettingsModelAliasCRUDAndBlockers(t *testing.T) {
 }
 
 func TestSettingsAgentToolsServerUpdates(t *testing.T) {
-	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	cfg := testConfig()
+	cfg.Agent.Subagents.Concurrency = 3
+	cfg.Agent.Subagents.Agents = map[string]store.SubagentConfig{
+		"reviewer": {Description: "Reviews code", Prompt: "Review carefully.", Tools: []string{"read"}},
+	}
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
 	ctx := context.Background()
 
 	snapshot := settingsOf(t, h)
@@ -1132,6 +1138,7 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 			KeepRecentTokens: 456,
 			Model:            " local ",
 		},
+		Subagents: SubagentsSettings{MaxDepth: 2},
 	})
 	if err != nil {
 		t.Fatalf("update agent: %v", err)
@@ -1145,12 +1152,21 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 	if updated.Agent.Compaction != (CompactionSettings{Enabled: false, ReserveTokens: 123, KeepRecentTokens: 456, Model: "local"}) {
 		t.Fatalf("unexpected compaction settings: %+v", updated.Agent.Compaction)
 	}
+	if updated.Agent.Subagents.MaxDepth != 2 {
+		t.Fatalf("unexpected subagent settings: %+v", updated.Agent.Subagents)
+	}
 	persisted, err := h.st.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if persisted.Agent.DefaultModel != "alt" || persisted.Agent.Compaction.Model != "local" || *persisted.Agent.Compaction.Enabled {
+	if persisted.Agent.DefaultModel != "alt" || persisted.Agent.Compaction.Model != "local" || *persisted.Agent.Compaction.Enabled || persisted.Agent.Subagents.MaxDepth != 2 {
 		t.Fatalf("agent settings not persisted: %+v", persisted.Agent)
+	}
+	if persisted.Agent.Subagents.Concurrency != 3 || len(persisted.Agent.Subagents.Agents) != 1 {
+		t.Fatalf("agent settings update must preserve other subagent config: %+v", persisted.Agent.Subagents)
+	}
+	if _, ok := persisted.Agent.Subagents.Agents["reviewer"]; !ok {
+		t.Fatalf("configured subagent agents were dropped: %+v", persisted.Agent.Subagents.Agents)
 	}
 
 	revision := updated.Revision
@@ -1167,6 +1183,7 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 			ReserveTokens:    100,
 			KeepRecentTokens: 200,
 		},
+		Subagents: SubagentsSettings{MaxDepth: 1},
 	}
 	agentCases := []struct {
 		name  string
@@ -1175,6 +1192,7 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 	}{
 		{name: "missing enabled", edit: func(r *AgentUpdateRequest) { r.Compaction.Enabled = nil }, field: "agent.compaction.enabled"},
 		{name: "negative max steps", edit: func(r *AgentUpdateRequest) { r.MaxSteps = -1 }, field: "agent.max_steps"},
+		{name: "zero max depth", edit: func(r *AgentUpdateRequest) { r.Subagents.MaxDepth = 0 }, field: "agent.subagents.max_depth"},
 		{name: "zero reserve", edit: func(r *AgentUpdateRequest) { r.Compaction.ReserveTokens = 0 }, field: "agent.compaction.reserve_tokens"},
 		{name: "zero keep", edit: func(r *AgentUpdateRequest) { r.Compaction.KeepRecentTokens = 0 }, field: "agent.compaction.keep_recent_tokens"},
 		{name: "unknown default model", edit: func(r *AgentUpdateRequest) { r.DefaultModel = "ghost" }, field: "agent.default_model"},
@@ -1362,6 +1380,7 @@ func TestSettingsRunningGuardAllowsTestAndDiscover(t *testing.T) {
 						KeepRecentTokens: snapshot.Agent.Compaction.KeepRecentTokens,
 						Model:            snapshot.Agent.Compaction.Model,
 					},
+					Subagents: snapshot.Agent.Subagents,
 				})
 				return err
 			},
@@ -1973,8 +1992,9 @@ func TestSettingsJSONWireShape(t *testing.T) {
 		)
 	}
 
-	agent := checkKeys("agent", top["agent"], "default_model", "max_steps", "system_prompt", "append_system_prompt", "compaction")
+	agent := checkKeys("agent", top["agent"], "default_model", "max_steps", "system_prompt", "append_system_prompt", "compaction", "subagents")
 	checkKeys("compaction", agent["compaction"], "enabled", "reserve_tokens", "keep_recent_tokens", "model")
+	checkKeys("subagents", agent["subagents"], "max_depth")
 	tools := checkKeys("tools", top["tools"], "shell")
 	checkKeys("shell", tools["shell"], "default_timeout_sec", "max_timeout_sec", "spill_retention_days")
 

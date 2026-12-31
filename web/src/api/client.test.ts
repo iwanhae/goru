@@ -544,6 +544,7 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
           keep_recent_tokens: 2,
           model: '',
         },
+        subagents: { max_depth: 2 },
       });
       await updateToolsSettings({
         base_revision: 9,
@@ -610,7 +611,7 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
             '/api/settings/agent',
             'PATCH',
             json,
-            '{"base_revision":8,"default_model":"","max_steps":12,"system_prompt":"s","append_system_prompt":"a","compaction":{"enabled":true,"reserve_tokens":1,"keep_recent_tokens":2,"model":""}}',
+            '{"base_revision":8,"default_model":"","max_steps":12,"system_prompt":"s","append_system_prompt":"a","compaction":{"enabled":true,"reserve_tokens":1,"keep_recent_tokens":2,"model":""},"subagents":{"max_depth":2}}',
             undefined,
           ],
           [

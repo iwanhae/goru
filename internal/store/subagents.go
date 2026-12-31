@@ -9,6 +9,7 @@ import (
 const (
 	GeneralSubagentName        = "general"
 	defaultSubagentConcurrency = 5
+	defaultSubagentMaxDepth    = 1
 	generalSubagentDescription = "General-purpose agent for delegated coding tasks."
 	generalSubagentPrompt      = "You are a general-purpose subagent. Complete the assigned task autonomously using the available tools, then report the outcome concisely to the parent agent."
 )
@@ -90,6 +91,12 @@ func normalizeSubagents(cfg *Config) error {
 	}
 	if sub.Concurrency == 0 {
 		sub.Concurrency = defaultSubagentConcurrency
+	}
+	if sub.MaxDepth < 0 {
+		return fmt.Errorf("agent.subagents.max_depth must be >= 1")
+	}
+	if sub.MaxDepth == 0 {
+		sub.MaxDepth = defaultSubagentMaxDepth
 	}
 	if sub.Agents == nil {
 		sub.Agents = map[string]SubagentConfig{}

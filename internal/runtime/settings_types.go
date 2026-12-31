@@ -88,6 +88,11 @@ type AgentSettings struct {
 	SystemPrompt       string             `json:"system_prompt"`
 	AppendSystemPrompt string             `json:"append_system_prompt"`
 	Compaction         CompactionSettings `json:"compaction"`
+	Subagents          SubagentsSettings  `json:"subagents"`
+}
+
+type SubagentsSettings struct {
+	MaxDepth int `json:"max_depth"`
 }
 
 type CompactionSettings struct {
@@ -223,12 +228,13 @@ type CompactionUpdate struct {
 }
 
 type AgentUpdateRequest struct {
-	BaseRevision       *uint64          `json:"base_revision"`
-	DefaultModel       string           `json:"default_model"`
-	MaxSteps           int              `json:"max_steps"`
-	SystemPrompt       string           `json:"system_prompt"`
-	AppendSystemPrompt string           `json:"append_system_prompt"`
-	Compaction         CompactionUpdate `json:"compaction"`
+	BaseRevision       *uint64           `json:"base_revision"`
+	DefaultModel       string            `json:"default_model"`
+	MaxSteps           int               `json:"max_steps"`
+	SystemPrompt       string            `json:"system_prompt"`
+	AppendSystemPrompt string            `json:"append_system_prompt"`
+	Compaction         CompactionUpdate  `json:"compaction"`
+	Subagents          SubagentsSettings `json:"subagents"`
 }
 
 type ShellUpdate struct {

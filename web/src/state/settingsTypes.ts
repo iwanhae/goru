@@ -40,9 +40,10 @@ export interface ModelAliasSettings {
 
 export interface ServerSettings { addr: string; active_addr: string; restart_required: boolean; }
 export interface CompactionSettings { enabled: boolean; reserve_tokens: number; keep_recent_tokens: number; model: string; }
+export interface SubagentsSettings { max_depth: number; }
 export interface AgentSettings {
   default_model: string; max_steps: number; system_prompt: string;
-  append_system_prompt: string; compaction: CompactionSettings;
+  append_system_prompt: string; compaction: CompactionSettings; subagents: SubagentsSettings;
 }
 export interface ShellSettings { default_timeout_sec: number; max_timeout_sec: number; spill_retention_days: number; }
 export interface ToolsSettings { shell: ShellSettings; }
@@ -84,6 +85,7 @@ export interface ModelUpdateBody {
 export interface AgentUpdateBody {
   base_revision: number; default_model: string; max_steps: number;
   system_prompt: string; append_system_prompt: string; compaction: CompactionSettings;
+  subagents: SubagentsSettings;
 }
 export interface ToolsUpdateBody { base_revision: number; shell: ShellSettings; }
 export interface ServerUpdateBody { base_revision: number; addr: string; }

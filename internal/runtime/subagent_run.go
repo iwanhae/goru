@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -151,20 +152,18 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 	if err != nil {
 		return agent.RunRequest{}, "", err
 	}
+	maxDepth := cfg.Agent.Subagents.MaxDepth
+	canManage := meta.Depth < maxDepth
+	if canManage {
+		toolNames = appendManagementTools(toolNames, r.registry)
+	}
 	registry, err := childToolRegistry(r.registry, toolNames)
 	if err != nil {
 		return agent.RunRequest{}, "", fmt.Errorf("subagent %q: %w", meta.Agent, err)
 	}
-	modelKey := strings.TrimSpace(eff.Model)
+	modelKey := strings.TrimSpace(meta.Model)
 	if modelKey == "" {
-		if parent, err := r.lookup(meta.ParentID); err == nil {
-			parent.mu.Lock()
-			modelKey = strings.TrimSpace(parent.meta.Model)
-			parent.mu.Unlock()
-		}
-	}
-	if modelKey == "" {
-		modelKey = strings.TrimSpace(meta.Model)
+		return agent.RunRequest{}, "", fmt.Errorf("subagent %q has no frozen model", meta.ID)
 	}
 	rm, err := r.catalog.resolve(ctx, cfg, gen, modelKey)
 	if err != nil {
@@ -174,8 +173,15 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 	if eff.MaxSteps != nil {
 		maxSteps = *eff.MaxSteps
 	}
+	var service tool.SubagentService
+	if canManage {
+		service = r
+	}
 	req, err := r.newRunRequest(ctx, cfg, gen, rm, runRequestOptions{
 		sessionID: meta.ID,
+		workdir:   r.effectiveWorkdir(meta.Workdir),
+		depth:     meta.Depth,
+		maxDepth:  maxDepth,
 		shell:     shellRunner,
 		registry:  registry,
 		maxSteps:  maxSteps,
@@ -183,9 +189,25 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 			Name:         meta.Agent,
 			Instructions: eff.Prompt,
 		},
-		service: nil,
+		service: service,
 	})
 	return req, modelKey, err
+}
+
+func appendManagementTools(toolNames []string, registry *tool.Registry) []string {
+	if registry == nil {
+		return toolNames
+	}
+	available := make(map[string]bool, len(registry.Names()))
+	for _, name := range registry.Names() {
+		available[name] = true
+	}
+	for _, name := range tool.SubagentManagementToolNames() {
+		if available[name] && !slices.Contains(toolNames, name) {
+			toolNames = append(toolNames, name)
+		}
+	}
+	return toolNames
 }
 
 func (r *Runtime) subagentToolNames(eff store.EffectiveSubagent) ([]string, error) {
@@ -212,14 +234,7 @@ func childToolRegistry(registry *tool.Registry, names []string) (*tool.Registry,
 	if registry == nil {
 		return nil, errors.New("tool registry is required")
 	}
-	filtered := make([]string, 0, len(names))
-	for _, name := range names {
-		if tool.IsSubagentManagementTool(name) {
-			return nil, fmt.Errorf("management tool %q cannot be assigned to a subagent", name)
-		}
-		filtered = append(filtered, name)
-	}
-	return registry.Subset(filtered)
+	return registry.Subset(names)
 }
 
 func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelFunc, job *subagentJob) {
@@ -296,6 +311,9 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 			if err == nil {
 				req, err = r.newRunRequest(ctx, cfg, gen, rm, runRequestOptions{
 					sessionID: parentID,
+					workdir:   r.effectiveWorkdir(meta.Workdir),
+					depth:     meta.Depth,
+					maxDepth:  cfg.Agent.Subagents.MaxDepth,
 					shell:     shellRunner,
 					registry:  r.registry,
 					maxSteps:  cfg.Agent.MaxSteps,

@@ -145,6 +145,7 @@ function agent(overrides: Partial<AgentSettings> = {}): AgentSettings {
     system_prompt: '',
     append_system_prompt: '',
     compaction: { enabled: true, reserve_tokens: 16384, keep_recent_tokens: 20000, model: '' },
+    subagents: { max_depth: 1 },
     ...overrides,
   };
 }
@@ -481,6 +482,26 @@ test('agent conversion keeps custom text isolated and validates numeric fields',
     false,
   );
   assert.equal(agentUpdateBody({ ...draft, max_steps: '-1' }, 1).ok, false);
+  const maxDepth = agentUpdateBody(
+    { ...draft, subagents: { ...draft.subagents, max_depth: ' 3 ' } },
+    1,
+  );
+  assert.equal(maxDepth.ok, true);
+  if (maxDepth.ok) assert.equal(maxDepth.body.subagents.max_depth, 3);
+  for (const invalid of ['0', '-1', '', '1.5']) {
+    const result = agentUpdateBody(
+      { ...draft, subagents: { ...draft.subagents, max_depth: invalid } },
+      1,
+    );
+    assert.equal(result.ok, false, `max_depth ${JSON.stringify(invalid)} must be rejected`);
+    if (!result.ok) {
+      assert.notEqual(result.errors['agent.subagents.max_depth'], undefined);
+    }
+  }
+  assert.equal(
+    isAgentDraftDirty({ ...draft, subagents: { max_depth: '2' } }, base),
+    true,
+  );
   const disabled = agentUpdateBody(
     { ...draft, compaction: { ...draft.compaction, enabled: false } },
     1,

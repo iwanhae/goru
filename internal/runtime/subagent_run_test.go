@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -59,7 +60,7 @@ func TestSubagentChildFreshContextFilteredToolsPromptAndUsage(t *testing.T) {
 	}
 	h.chat(t, parent.ID, "parent secret")
 
-	childID, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{
+	scheduled, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{
 		Description:  "worker task",
 		Prompt:       "child task prompt",
 		SubagentType: "worker",
@@ -67,6 +68,7 @@ func TestSubagentChildFreshContextFilteredToolsPromptAndUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schedule worker: %v", err)
 	}
+	childID := scheduled.ID
 	awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
 	waitForCondition(t, "parent resume acknowledgement", func() bool {
 		detail, err := h.rt.GetSession(parent.ID)
@@ -652,6 +654,7 @@ func TestSubagentCancelSessionAndDeleteCascade(t *testing.T) {
 
 	t.Run("delete session cascades descendants", func(t *testing.T) {
 		cfg := subagentTestConfig(2)
+		cfg.Agent.Subagents.MaxDepth = 2
 		h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
 		p := h.providers["p"]
 		started := make(chan string, 4)
@@ -674,10 +677,11 @@ func TestSubagentCancelSessionAndDeleteCascade(t *testing.T) {
 		case <-time.After(awaitTimeout):
 			t.Fatal("timed out waiting for child-run")
 		}
-		grandID, err := h.rt.ScheduleSubagent(context.Background(), childID, tool.ScheduleSubagentRequest{Description: "grandchild", Prompt: "grand-run"})
+		grand, err := h.rt.ScheduleSubagent(context.Background(), childID, tool.ScheduleSubagentRequest{Description: "grandchild", Prompt: "grand-run"})
 		if err != nil {
 			t.Fatalf("schedule grandchild: %v", err)
 		}
+		grandID := grand.ID
 		select {
 		case got := <-started:
 			if got != "grand-run" {
@@ -751,11 +755,11 @@ func TestSubagentGeneralUsesAvailableTools(t *testing.T) {
 	h := startHarness(t, deps, providers)
 	t.Cleanup(func() { h.rt.Close() })
 	parent := h.createSession(t, "local")
-	childID, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{
+	child, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{
 		Description: "general without rg", Prompt: "work",
 	})
-	if err != nil || childID == "" {
-		t.Fatalf("general subagent must use the available subset of base tools, got %q err=%v", childID, err)
+	if err != nil || child.ID == "" {
+		t.Fatalf("general subagent must use the available subset of base tools, got %+v err=%v", child, err)
 	}
 	if _, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{
 		Description: "reviewer needs rg", Prompt: "review", SubagentType: "reviewer",
@@ -851,7 +855,7 @@ func TestSubagentRestartLeavesChildrenIdleAndInspectLoadsLast(t *testing.T) {
 		t.Fatalf("child detail lost metadata after restart: %+v err=%v", childDetail, err)
 	}
 	children, err := restarted.rt.ListSubagents(context.Background(), parent.ID)
-	if err != nil || len(children) != 1 || children[0].ID != childID || children[0].Status != tool.SubagentIdle || children[0].Agent != store.GeneralSubagentName || children[0].Title != "restart task" {
+	if err != nil || len(children.Subagents) != 1 || children.Subagents[0].ID != childID || children.Subagents[0].Status != tool.SubagentIdle || children.Subagents[0].Agent != store.GeneralSubagentName || children.Subagents[0].Title != "restart task" {
 		t.Fatalf("unexpected persisted child listing: %+v err=%v", children, err)
 	}
 	inspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, childID, tool.InspectSubagentOptions{})
@@ -1088,4 +1092,361 @@ func TestSubagentRestartRecovery(t *testing.T) {
 			t.Fatalf("inspect after restart must report canceled status, got %+v", inspection)
 		}
 	})
+}
+
+func TestSubagentScheduleRejectsInvalidOverrides(t *testing.T) {
+	cfg := subagentTestConfig(2)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	parent := h.createSession(t, "local")
+	notDir := filepath.Join(h.workdir, "not-a-directory")
+	if err := os.WriteFile(notDir, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		req  tool.ScheduleSubagentRequest
+		want string
+	}{
+		{
+			name: "empty workdir",
+			req:  tool.ScheduleSubagentRequest{Description: "work", Prompt: "do it", Workdir: "   "},
+			want: "workdir must not be empty",
+		},
+		{
+			name: "missing workdir",
+			req:  tool.ScheduleSubagentRequest{Description: "work", Prompt: "do it", Workdir: "missing-dir"},
+			want: "workdir",
+		},
+		{
+			name: "file workdir",
+			req:  tool.ScheduleSubagentRequest{Description: "work", Prompt: "do it", Workdir: notDir},
+			want: "is not a directory",
+		},
+		{
+			name: "unsupported shell",
+			req:  tool.ScheduleSubagentRequest{Description: "work", Prompt: "do it", Shell: "fish"},
+			want: "available shells",
+		},
+		{
+			name: "unknown model",
+			req:  tool.ScheduleSubagentRequest{Description: "work", Prompt: "do it", Model: "ghost"},
+			want: "resolve subagent model",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tc.req)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ScheduleSubagent error = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+	list, err := h.rt.ListSubagents(context.Background(), parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Subagents) != 0 {
+		t.Fatalf("invalid overrides must not create child sessions, got %+v", list.Subagents)
+	}
+}
+
+func TestSubagentContextOverridesDriveChildExecution(t *testing.T) {
+	cfg := subagentTestConfig(2)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	childDir := filepath.Join(h.workdir, "child-dir")
+	if err := os.MkdirAll(childDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var firstChild llm.ChatRequest
+	childCalls := 0
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if len(req.Messages) > 0 && req.Messages[0].Role == llm.RoleSystem && strings.Contains(req.Messages[0].Content, `<subagent name="general">`) {
+			mu.Lock()
+			childCalls++
+			call := childCalls
+			if call == 1 {
+				firstChild = req
+			}
+			mu.Unlock()
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return llm.ChatResponse{}, ctx.Err()
+			}
+			if call == 1 {
+				return respond(ctx, toolReply("tc-write", "write", `{"path":"child.txt","content":"written in override"}`, llm.Usage{}), onDelta)
+			}
+			return respond(ctx, textReply("child done", llm.Usage{}), onDelta)
+		}
+		return respond(ctx, textReply("parent done", llm.Usage{}), onDelta)
+	})
+	parent := h.createSession(t, "local")
+	result, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{
+		Description: "override task",
+		Prompt:      "write a file",
+		Workdir:     "child-dir",
+		Shell:       "sh",
+		Model:       "alt",
+	})
+	if err != nil {
+		t.Fatalf("schedule with overrides: %v", err)
+	}
+	if result.Workdir != childDir || result.Shell != "sh" || result.Model != "alt" || result.Depth != 1 || result.MaxDepth != 1 || result.Status != tool.SubagentRunning {
+		t.Fatalf("unexpected schedule result: %+v", result)
+	}
+	close(release)
+	awaitChildStatus(t, h, parent.ID, result.ID, tool.SubagentIdle)
+	content, err := os.ReadFile(filepath.Join(childDir, "child.txt"))
+	if err != nil || string(content) != "written in override" {
+		t.Fatalf("child write did not target override workdir: content=%q err=%v", content, err)
+	}
+	if _, err := os.Stat(filepath.Join(h.workdir, "child.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("child write leaked into parent workdir: stat err=%v", err)
+	}
+	mu.Lock()
+	req := firstChild
+	mu.Unlock()
+	if req.Model != "m2" {
+		t.Fatalf("child request model = %q, want m2 from override alt", req.Model)
+	}
+	systemPrompt := chatRequestSystemPrompt(req)
+	for _, want := range []string{
+		"Working directory: " + childDir,
+		"Shell: sh (sh -c)",
+		"Subagent depth: 1/1",
+	} {
+		if !strings.Contains(systemPrompt, want) {
+			t.Fatalf("child system prompt missing %q:\n%s", want, systemPrompt)
+		}
+	}
+	child, err := h.rt.GetSession(result.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.Workdir != childDir || child.Shell != "sh" || child.Model != "alt" {
+		t.Fatalf("child metadata did not freeze overrides: %+v", child)
+	}
+	inspection, err := h.rt.InspectSubagent(context.Background(), parent.ID, result.ID, tool.InspectSubagentOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspection.Workdir != childDir || inspection.Shell != "sh" || inspection.Model != "alt" || inspection.Depth != 1 || inspection.MaxDepth != 1 {
+		t.Fatalf("inspection missing frozen context: %+v", inspection)
+	}
+}
+
+func TestSubagentQueuedChildKeepsFrozenModel(t *testing.T) {
+	cfg := subagentTestConfig(1)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	release := make(chan struct{})
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		last := lastUserContent(req)
+		if last == "child-a" {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return llm.ChatResponse{}, ctx.Err()
+			}
+			return respond(ctx, textReply("a done", llm.Usage{}), onDelta)
+		}
+		return respond(ctx, textReply("done "+last, llm.Usage{}), onDelta)
+	})
+	parent := h.createSession(t, "local")
+	if _, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{Description: "a", Prompt: "child-a"}); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{Description: "b", Prompt: "child-b", Model: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued.Status != tool.SubagentQueued || queued.Model != "local" {
+		t.Fatalf("queued child result = %+v", queued)
+	}
+	alt := "alt"
+	if _, err := h.rt.PatchSession(context.Background(), parent.ID, PatchSessionInput{Model: &alt}); err != nil {
+		t.Fatalf("patch parent model: %v", err)
+	}
+	close(release)
+	awaitChildStatus(t, h, parent.ID, queued.ID, tool.SubagentIdle)
+	p.mu.Lock()
+	var childReq llm.ChatRequest
+	for _, req := range p.requests {
+		if req.SessionID == queued.ID {
+			childReq = req
+			break
+		}
+	}
+	p.mu.Unlock()
+	if childReq.Model != "m1" {
+		t.Fatalf("queued child model = %q, want frozen local model m1 even after parent changed to alt", childReq.Model)
+	}
+}
+
+func TestSubagentScheduleReportsCapacity(t *testing.T) {
+	cfg := subagentTestConfig(1)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	release := make(chan struct{})
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		last := lastUserContent(req)
+		if strings.HasPrefix(last, "child-") {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return llm.ChatResponse{}, ctx.Err()
+			}
+		}
+		return respond(ctx, textReply("done "+last, llm.Usage{}), onDelta)
+	})
+	parent := h.createSession(t, "local")
+	first, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{Description: "first", Prompt: "child-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Status != tool.SubagentRunning || first.Active != 1 || first.Concurrency != 1 || first.Queued != 0 || first.QueuePosition != 0 {
+		t.Fatalf("first schedule result = %+v", first)
+	}
+	second, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{Description: "second", Prompt: "child-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Status != tool.SubagentQueued || second.QueuePosition != 1 || second.Ahead != 0 || second.Active != 1 || second.Concurrency != 1 || second.Queued != 1 {
+		t.Fatalf("second schedule result = %+v", second)
+	}
+	third, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{Description: "third", Prompt: "child-c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Status != tool.SubagentQueued || third.QueuePosition != 2 || third.Ahead != 1 || third.Queued != 2 {
+		t.Fatalf("third schedule result = %+v", third)
+	}
+	list, err := h.rt.ListSubagents(context.Background(), parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.Capacity != (tool.SubagentCapacity{Active: 1, Concurrency: 1, Queued: 2}) {
+		t.Fatalf("capacity = %+v", list.Capacity)
+	}
+	inspection, err := h.rt.InspectSubagent(context.Background(), parent.ID, second.ID, tool.InspectSubagentOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspection.Queued == nil || inspection.Queued.Position != 1 || inspection.Queued.Ahead != 0 || inspection.Queued.Running != 1 || inspection.Queued.Concurrency != 1 || inspection.Queued.Queued != 2 {
+		t.Fatalf("queued inspection = %+v", inspection.Queued)
+	}
+	close(release)
+	for _, id := range []string{first.ID, second.ID, third.ID} {
+		awaitChildStatus(t, h, parent.ID, id, tool.SubagentIdle)
+	}
+}
+
+func TestSubagentDepthPolicyGovernsManagementTools(t *testing.T) {
+	cfg := subagentTestConfig(2)
+	cfg.Agent.Subagents.MaxDepth = 2
+	var extra []tool.Tool
+	for _, name := range store.SubagentManagementToolNames() {
+		extra = append(extra, &testStubTool{name: name})
+	}
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}}, extra...)
+	h.providers["p"].setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		return respond(ctx, textReply("done "+lastUserContent(req), llm.Usage{}), onDelta)
+	})
+	parent := h.createSession(t, "local")
+	child := scheduleSubagent(t, h, parent.ID, "child", "child work")
+	awaitChildStatus(t, h, parent.ID, child, tool.SubagentIdle)
+	p := h.providers["p"]
+	findRequest := func(sessionID string) llm.ChatRequest {
+		t.Helper()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for _, req := range p.requests {
+			if req.SessionID == sessionID {
+				return req
+			}
+		}
+		t.Fatalf("no request recorded for session %s", sessionID)
+		return llm.ChatRequest{}
+	}
+	childReq := findRequest(child)
+	childTools := requestToolNames(childReq)
+	for _, name := range store.SubagentManagementToolNames() {
+		if !slices.Contains(childTools, name) {
+			t.Fatalf("depth 1 child missing management tool %q: %v", name, childTools)
+		}
+	}
+	childPrompt := chatRequestSystemPrompt(childReq)
+	for _, want := range []string{
+		"You may create and manage child subagents with task_create (current depth 1, maximum depth 2).",
+		"Subagent depth: 1/2",
+	} {
+		if !strings.Contains(childPrompt, want) {
+			t.Fatalf("child prompt missing %q:\n%s", want, childPrompt)
+		}
+	}
+	grand, err := h.rt.ScheduleSubagent(context.Background(), child, tool.ScheduleSubagentRequest{Description: "grand", Prompt: "grand work"})
+	if err != nil {
+		t.Fatalf("depth 1 child must be able to schedule grandchild: %v", err)
+	}
+	awaitChildStatus(t, h, child, grand.ID, tool.SubagentIdle)
+	grandReq := findRequest(grand.ID)
+	grandTools := requestToolNames(grandReq)
+	for _, name := range store.SubagentManagementToolNames() {
+		if slices.Contains(grandTools, name) {
+			t.Fatalf("depth 2 grandchild must not have management tool %q: %v", name, grandTools)
+		}
+	}
+	grandPrompt := chatRequestSystemPrompt(grandReq)
+	for _, want := range []string{
+		"You cannot create or manage subagents because this session reached the maximum depth (2/2).",
+		"Subagent depth: 2/2",
+	} {
+		if !strings.Contains(grandPrompt, want) {
+			t.Fatalf("grandchild prompt missing %q:\n%s", want, grandPrompt)
+		}
+	}
+	if _, err := h.rt.ScheduleSubagent(context.Background(), grand.ID, tool.ScheduleSubagentRequest{Description: "great", Prompt: "too deep"}); err == nil || !strings.Contains(err.Error(), "depth limit reached") || !strings.Contains(err.Error(), "max_depth 2") {
+		t.Fatalf("depth 2 schedule error = %v, want depth limit failure", err)
+	}
+	if loaded, err := h.st.LoadSession(child); err != nil || loaded.Meta.Depth != 1 {
+		t.Fatalf("child persisted depth = %+v err=%v", loaded, err)
+	}
+	if loaded, err := h.st.LoadSession(grand.ID); err != nil || loaded.Meta.Depth != 2 {
+		t.Fatalf("grandchild persisted depth = %+v err=%v", loaded, err)
+	}
+}
+
+func TestSubagentLegacyChildDepthNormalized(t *testing.T) {
+	cfg := subagentTestConfig(1)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	parent := h.createSession(t, "local")
+	legacyID := "abcd1234"
+	now := time.Now().UTC()
+	if err := h.st.CreateSession(store.SessionMeta{
+		ID:        legacyID,
+		Title:     "legacy child",
+		Workdir:   h.workdir,
+		Model:     "local",
+		Shell:     "auto",
+		ParentID:  parent.ID,
+		Agent:     store.GeneralSubagentName,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := restartSubagentHarness(t, h)
+	inspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, legacyID, tool.InspectSubagentOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspection.Depth != 1 || inspection.MaxDepth != 1 {
+		t.Fatalf("legacy child depth must normalize to 1/1, got %+v", inspection)
+	}
+	if _, err := restarted.rt.ScheduleSubagent(context.Background(), legacyID, tool.ScheduleSubagentRequest{Description: "nested", Prompt: "too deep"}); err == nil || !strings.Contains(err.Error(), "depth limit reached") {
+		t.Fatalf("legacy child must not bypass max depth, got %v", err)
+	}
 }

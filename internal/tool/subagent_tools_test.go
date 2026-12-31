@@ -39,9 +39,9 @@ type subagentWaitCall struct {
 }
 
 type fakeSubagentService struct {
-	scheduleCalls []subagentScheduleCall
-	scheduleID    string
-	scheduleErr   error
+	scheduleCalls  []subagentScheduleCall
+	scheduleResult ScheduleSubagentResult
+	scheduleErr    error
 
 	sendCalls []subagentSendCall
 	sendErr   error
@@ -51,7 +51,7 @@ type fakeSubagentService struct {
 	stopErr    error
 
 	listCalls  []string
-	listResult []SubagentSummary
+	listResult SubagentList
 	listErr    error
 
 	inspectCalls  []subagentInspectCall
@@ -63,9 +63,9 @@ type fakeSubagentService struct {
 	waitErr    error
 }
 
-func (f *fakeSubagentService) ScheduleSubagent(_ context.Context, caller string, req ScheduleSubagentRequest) (string, error) {
+func (f *fakeSubagentService) ScheduleSubagent(_ context.Context, caller string, req ScheduleSubagentRequest) (ScheduleSubagentResult, error) {
 	f.scheduleCalls = append(f.scheduleCalls, subagentScheduleCall{caller: caller, req: req})
-	return f.scheduleID, f.scheduleErr
+	return f.scheduleResult, f.scheduleErr
 }
 
 func (f *fakeSubagentService) SendSubagentMessage(_ context.Context, caller, taskID, message string) error {
@@ -78,7 +78,7 @@ func (f *fakeSubagentService) StopSubagent(_ context.Context, caller, taskID str
 	return f.stopResult, f.stopErr
 }
 
-func (f *fakeSubagentService) ListSubagents(_ context.Context, caller string) ([]SubagentSummary, error) {
+func (f *fakeSubagentService) ListSubagents(_ context.Context, caller string) (SubagentList, error) {
 	f.listCalls = append(f.listCalls, caller)
 	return f.listResult, f.listErr
 }
@@ -118,9 +118,14 @@ func subagentParamDescription(t *testing.T, spec llm.ToolSpec, name string) stri
 	return desc
 }
 
-func TestTaskToolRequiresAgentCatalog(t *testing.T) {
-	if _, err := NewTaskTool(nil); err == nil {
+func taskTestMaxDepth() int { return 1 }
+
+func TestTaskToolRequiresAgentCatalogAndMaxDepth(t *testing.T) {
+	if _, err := NewTaskTool(nil, taskTestMaxDepth); err == nil {
 		t.Fatal("expected nil agents catalog function to be rejected")
+	}
+	if _, err := NewTaskTool(func() []SubagentAgent { return nil }, nil); err == nil {
+		t.Fatal("expected nil max depth function to be rejected")
 	}
 }
 
@@ -129,9 +134,10 @@ func TestTaskToolSpecListsAgentsDynamically(t *testing.T) {
 		{Name: "general", Description: "General-purpose agent."},
 		{Name: "coder", Description: "Writes code."},
 	}
+	maxDepth := 1
 	task, err := NewTaskTool(func() []SubagentAgent {
 		return catalog
-	})
+	}, func() int { return maxDepth })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,9 +146,14 @@ func TestTaskToolSpecListsAgentsDynamically(t *testing.T) {
 	if spec.Name != "task_create" {
 		t.Fatalf("name = %q, want task_create", spec.Name)
 	}
-	for _, phrase := range []string{"background", "task_id", "task_wait", "task_inspect", "fresh context", "no parent conversation history", "prompt", "child session title"} {
+	for _, phrase := range []string{"background", "task_id", "task_wait", "task_inspect", "fresh context", "no parent conversation history", "prompt", "child session title", "max_depth (currently 1)"} {
 		if !strings.Contains(spec.Description, phrase) {
 			t.Fatalf("description %q does not contain %q", spec.Description, phrase)
+		}
+	}
+	for _, param := range []string{"workdir", "shell", "model"} {
+		if desc := subagentParamDescription(t, spec, param); !strings.Contains(desc, "Optional") {
+			t.Fatalf("%s description %q does not document the optional override", param, desc)
 		}
 	}
 	desc := subagentParamDescription(t, spec, "subagent_type")
@@ -158,20 +169,27 @@ func TestTaskToolSpecListsAgentsDynamically(t *testing.T) {
 		{Name: "general", Description: "General-purpose agent."},
 		{Name: "reviewer", Description: "Reviews code."},
 	}
+	maxDepth = 3
 	updated := subagentParamDescription(t, task.Spec(), "subagent_type")
 	if !strings.Contains(updated, "reviewer: Reviews code.") || strings.Contains(updated, "coder:") {
 		t.Fatalf("Spec did not refresh the agent catalog:\n%s", updated)
+	}
+	if !strings.Contains(task.Spec().Description, "max_depth (currently 3)") {
+		t.Fatalf("Spec did not refresh the max depth:\n%s", task.Spec().Description)
 	}
 }
 
 func TestTaskToolValidatesAndSchedules(t *testing.T) {
 	task, err := NewTaskTool(func() []SubagentAgent {
 		return []SubagentAgent{{Name: "general", Description: "General-purpose agent."}, {Name: "coder", Description: "Writes code."}}
-	})
+	}, taskTestMaxDepth)
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := &fakeSubagentService{scheduleID: "task-1"}
+	svc := &fakeSubagentService{scheduleResult: ScheduleSubagentResult{
+		ID: "task-1", Status: SubagentRunning, Active: 1, Concurrency: 5, Queued: 0,
+		Workdir: "/repo", Shell: "sh", Model: "p/m", Depth: 1, MaxDepth: 1,
+	}}
 	ctx := withSubagentTestContext(svc, "parent-1")
 
 	for _, tc := range []struct {
@@ -183,6 +201,9 @@ func TestTaskToolValidatesAndSchedules(t *testing.T) {
 		{"blank description", `{"description":"   ","prompt":"do it"}`, "description is required"},
 		{"missing prompt", `{"description":"work"}`, "prompt is required"},
 		{"blank prompt", `{"description":"work","prompt":"   "}`, "prompt is required"},
+		{"empty workdir", `{"description":"work","prompt":"do it","workdir":"  "}`, "workdir must not be empty"},
+		{"empty shell", `{"description":"work","prompt":"do it","shell":""}`, "shell must not be empty"},
+		{"empty model", `{"description":"work","prompt":"do it","model":" "}`, "model must not be empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := task.Execute(ctx, json.RawMessage(tc.raw))
@@ -195,9 +216,10 @@ func TestTaskToolValidatesAndSchedules(t *testing.T) {
 		t.Fatalf("invalid arguments called service %d times", len(svc.scheduleCalls))
 	}
 
+	wantOutput := "task_id: task-1\nstatus: running\nactive: 1/5\nqueued: 0\nworkdir: /repo\nshell: sh\nmodel: p/m\ndepth: 1/1"
 	res := task.Execute(ctx, json.RawMessage(`{"description":"  fix build  ","prompt":"  run tests and fix  "}`))
-	if res.IsError || res.Output != "scheduled subagent task-1" {
-		t.Fatalf("schedule result = %+v", res)
+	if res.IsError || res.Output != wantOutput {
+		t.Fatalf("schedule result = %+v, want %q", res, wantOutput)
 	}
 	if len(svc.scheduleCalls) != 1 {
 		t.Fatalf("schedule calls = %d, want 1", len(svc.scheduleCalls))
@@ -211,14 +233,24 @@ func TestTaskToolValidatesAndSchedules(t *testing.T) {
 		t.Fatalf("request = %+v, want %+v", call.req, wantReq)
 	}
 
-	res = task.Execute(ctx, json.RawMessage(`{"description":"review","prompt":"check it","subagent_type":"  coder  "}`))
-	if res.IsError || res.Output != "scheduled subagent task-1" {
+	res = task.Execute(ctx, json.RawMessage(`{"description":"review","prompt":"check it","subagent_type":"  coder  ","workdir":"  sub  ","shell":" bash ","model":" alt "}`))
+	if res.IsError || res.Output != wantOutput {
 		t.Fatalf("typed schedule result = %+v", res)
 	}
 	call = svc.scheduleCalls[1]
-	wantReq = ScheduleSubagentRequest{Description: "review", Prompt: "check it", SubagentType: "coder"}
+	wantReq = ScheduleSubagentRequest{Description: "review", Prompt: "check it", SubagentType: "coder", Workdir: "sub", Shell: "bash", Model: "alt"}
 	if call.req != wantReq {
 		t.Fatalf("request = %+v, want %+v", call.req, wantReq)
+	}
+
+	svc.scheduleResult = ScheduleSubagentResult{
+		ID: "task-2", Status: SubagentQueued, QueuePosition: 2, Ahead: 1, Active: 5, Concurrency: 5, Queued: 2,
+		Workdir: "/repo", Shell: "auto", Model: "p/m", Depth: 1, MaxDepth: 2,
+	}
+	res = task.Execute(ctx, json.RawMessage(`{"description":"queued","prompt":"wait"}`))
+	wantQueued := "task_id: task-2\nstatus: queued\nqueue_position: 2\nahead: 1\nactive: 5/5\nqueued: 2\nworkdir: /repo\nshell: auto\nmodel: p/m\ndepth: 1/2"
+	if res.IsError || res.Output != wantQueued {
+		t.Fatalf("queued schedule result = %+v, want %q", res, wantQueued)
 	}
 
 	svc.scheduleErr = UnknownSubagentTypeError{Type: "reviewer", Available: []string{"general", "coder"}}
@@ -237,7 +269,7 @@ func TestTaskToolValidatesAndSchedules(t *testing.T) {
 func TestTaskToolRejectsInvalidArguments(t *testing.T) {
 	task, err := NewTaskTool(func() []SubagentAgent {
 		return []SubagentAgent{{Name: "general", Description: "General-purpose agent."}}
-	})
+	}, taskTestMaxDepth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +281,7 @@ func TestTaskToolRejectsInvalidArguments(t *testing.T) {
 		{
 			name: "unknown field",
 			raw:  `{"description":"work","prompt":"do it","bogus":true}`,
-			want: `invalid arguments: unknown field "bogus" (allowed: description, prompt, subagent_type)`,
+			want: `invalid arguments: unknown field "bogus" (allowed: description, prompt, subagent_type, workdir, shell, model)`,
 		},
 		{
 			name: "wrong type",
@@ -349,20 +381,24 @@ func TestListToolFormatsSubagents(t *testing.T) {
 	svc := &fakeSubagentService{}
 	ctx := withSubagentTestContext(svc, "parent-1")
 
+	svc.listResult = SubagentList{Capacity: SubagentCapacity{Concurrency: 5}}
 	res := list.Execute(ctx, json.RawMessage(`{}`))
-	if res.IsError || res.Output != "No subagents" {
+	if res.IsError || res.Output != "active: 0/5, queued: 0\nNo subagents" {
 		t.Fatalf("empty list result = %+v", res)
 	}
 	if len(svc.listCalls) != 1 || svc.listCalls[0] != "parent-1" {
 		t.Fatalf("list calls = %v, want [parent-1]", svc.listCalls)
 	}
 
-	svc.listResult = []SubagentSummary{
-		{ID: "task-1", Agent: "general", Title: "Fix build", Status: SubagentRunning},
-		{ID: "task-2", Agent: "coder", Title: "Add tests", Status: SubagentQueued},
+	svc.listResult = SubagentList{
+		Capacity: SubagentCapacity{Active: 1, Concurrency: 5, Queued: 1},
+		Subagents: []SubagentSummary{
+			{ID: "task-1", Agent: "general", Title: "Fix build", Status: SubagentRunning},
+			{ID: "task-2", Agent: "coder", Title: "Add tests", Status: SubagentQueued},
+		},
 	}
 	res = list.Execute(ctx, json.RawMessage(`{}`))
-	want := "task-1  running  general  Fix build\ntask-2  queued  coder  Add tests"
+	want := "active: 1/5, queued: 1\ntask-1  running  general  Fix build\ntask-2  queued  coder  Add tests"
 	if res.IsError || res.Output != want {
 		t.Fatalf("list result = %+v, want %q", res, want)
 	}
@@ -393,13 +429,18 @@ func TestInspectToolFormatsStates(t *testing.T) {
 		{
 			name: "queued",
 			inspection: SubagentInspection{
-				ID:     "task-1",
-				Agent:  "coder",
-				Title:  "Fix bug",
-				Status: SubagentQueued,
-				Queued: &SubagentQueuedState{Position: 2, Ahead: 1, Running: 3, Concurrency: 5, Since: since},
+				ID:       "task-1",
+				Agent:    "coder",
+				Title:    "Fix bug",
+				Status:   SubagentQueued,
+				Workdir:  "/repo",
+				Shell:    "sh",
+				Model:    "p/m",
+				Depth:    1,
+				MaxDepth: 2,
+				Queued:   &SubagentQueuedState{Position: 2, Ahead: 1, Running: 3, Concurrency: 5, Queued: 4, Since: since},
 			},
-			want: "id: task-1\nagent: coder\ntitle: Fix bug\nstatus: queued\nqueue_position: 2\nahead: 1\nrunning: 3\nconcurrency: 5\nqueued_since: 2026-01-02T03:04:05Z",
+			want: "id: task-1\nagent: coder\ntitle: Fix bug\nstatus: queued\nworkdir: /repo\nshell: sh\nmodel: p/m\ndepth: 1/2\nqueue_position: 2\nahead: 1\nrunning: 3\nconcurrency: 5\nqueued: 4\nqueued_since: 2026-01-02T03:04:05Z",
 		},
 		{
 			name: "running with max steps",
@@ -516,14 +557,14 @@ func TestInspectToolRejectsInvalidStateAndMapsErrors(t *testing.T) {
 func TestSubagentToolsRequireServiceAndCaller(t *testing.T) {
 	task, err := NewTaskTool(func() []SubagentAgent {
 		return []SubagentAgent{{Name: "general", Description: "General-purpose agent."}}
-	})
+	}, taskTestMaxDepth)
 	if err != nil {
 		t.Fatal(err)
 	}
 	svc := &fakeSubagentService{
-		scheduleID:    "task-1",
-		stopResult:    true,
-		inspectResult: SubagentInspection{ID: "task-1", Status: SubagentIdle, Idle: &SubagentIdleState{}},
+		scheduleResult: ScheduleSubagentResult{ID: "task-1", Status: SubagentRunning, Workdir: "/repo", Shell: "auto", Model: "p/m", Depth: 1, MaxDepth: 1},
+		stopResult:     true,
+		inspectResult:  SubagentInspection{ID: "task-1", Status: SubagentIdle, Idle: &SubagentIdleState{}},
 	}
 	tools := []struct {
 		name string

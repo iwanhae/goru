@@ -18,11 +18,11 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 	}
 	id := "abcd1234"
 	parent := "11111111"
-	if err := st.CreateSession(SessionMeta{ID: id, Title: "subagent", ParentID: parent, Agent: "reviewer"}); err != nil {
+	if err := st.CreateSession(SessionMeta{ID: id, Title: "subagent", ParentID: parent, Depth: 1, Agent: "reviewer"}); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(st.SessionsDir(), id+".jsonl")
-	meta := &SessionMeta{ID: id, Title: "subagent", ParentID: parent, Agent: "reviewer"}
+	meta := &SessionMeta{ID: id, Title: "subagent", ParentID: parent, Depth: 1, Agent: "reviewer"}
 	entries := []MessageEntry{
 		{Kind: "notification", Message: llm.Message{Role: llm.RoleUser, Content: "task notice"}},
 		{Message: llm.Message{Role: llm.RoleUser, Content: "do the work"}},
@@ -37,8 +37,8 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.ParentID != parent || loaded.Meta.Agent != "reviewer" {
-		t.Fatalf("parent and agent must survive create, turn, and load: %+v", loaded.Meta)
+	if loaded.Meta.ParentID != parent || loaded.Meta.Depth != 1 || loaded.Meta.Agent != "reviewer" {
+		t.Fatalf("parent, depth, and agent must survive create, turn, and load: %+v", loaded.Meta)
 	}
 	if len(loaded.Messages) != 2 {
 		t.Fatalf("expected two persisted entries, got %+v", loaded.Messages)
@@ -78,15 +78,15 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 		t.Fatalf("a turn with no entries must not write to the transcript, got %q", got)
 	}
 
-	if err := st.UpdateSessionMeta(id, SessionMeta{ID: id, Title: "subagent", ParentID: "22222222", Agent: "coder"}); err != nil {
+	if err := st.UpdateSessionMeta(id, SessionMeta{ID: id, Title: "subagent", ParentID: "22222222", Depth: 2, Agent: "coder"}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err = st.LoadSession(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.ParentID != "22222222" || loaded.Meta.Agent != "coder" {
-		t.Fatalf("parent and agent must survive UpdateSessionMeta: %+v", loaded.Meta)
+	if loaded.Meta.ParentID != "22222222" || loaded.Meta.Depth != 2 || loaded.Meta.Agent != "coder" {
+		t.Fatalf("parent, depth, and agent must survive UpdateSessionMeta: %+v", loaded.Meta)
 	}
 }
 

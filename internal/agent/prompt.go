@@ -26,6 +26,8 @@ type promptOptions struct {
 	HomeDir            string
 	Model              string
 	Shell              string
+	Depth              int
+	MaxDepth           int
 	Tools              []llm.ToolSpec
 	CustomSystemPrompt string
 	AppendSystemPrompt string
@@ -34,9 +36,7 @@ type promptOptions struct {
 
 const subagentFraming = `You are a focused subagent working for a parent agent.
 Your final response is the only result returned to the parent agent.
-Work autonomously in the shared workspace.
-You cannot create or manage subagents.
-Finish with a concise report.`
+Work autonomously in the shared workspace.`
 
 type instructionFile struct {
 	path    string
@@ -47,7 +47,8 @@ func buildSystemPrompt(opts promptOptions) string {
 	var sections []string
 
 	if opts.Subagent != nil {
-		sections = append(sections, fmt.Sprintf("<subagent name=\"%s\">\n%s\n</subagent>", html.EscapeString(strings.TrimSpace(opts.Subagent.Name)), subagentFraming))
+		framing := subagentFraming + "\n" + subagentDelegationPolicy(opts.Depth, opts.MaxDepth) + "\nFinish with a concise report."
+		sections = append(sections, fmt.Sprintf("<subagent name=\"%s\">\n%s\n</subagent>", html.EscapeString(strings.TrimSpace(opts.Subagent.Name)), framing))
 		if instructions := strings.TrimSpace(opts.Subagent.Instructions); instructions != "" {
 			sections = append(sections, wrapSection("instructions", instructions))
 		}
@@ -121,9 +122,22 @@ func buildSystemPrompt(opts promptOptions) string {
 	if shell := strings.TrimSpace(opts.Shell); shell != "" {
 		envLines = append(envLines, fmt.Sprintf("Shell: %s", shell))
 	}
+	if opts.MaxDepth > 0 {
+		envLines = append(envLines, fmt.Sprintf("Subagent depth: %d/%d", opts.Depth, opts.MaxDepth))
+	}
 	sections = append(sections, wrapSection("environment", strings.Join(envLines, "\n")))
 
 	return strings.Join(sections, "\n\n")
+}
+
+func subagentDelegationPolicy(depth, maxDepth int) string {
+	if maxDepth <= 0 {
+		return "You cannot create or manage subagents."
+	}
+	if depth < maxDepth {
+		return fmt.Sprintf("You may create and manage child subagents with task_create (current depth %d, maximum depth %d).", depth, maxDepth)
+	}
+	return fmt.Sprintf("You cannot create or manage subagents because this session reached the maximum depth (%d/%d).", depth, maxDepth)
 }
 
 func wrapSection(tag, body string) string {

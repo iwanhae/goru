@@ -13,6 +13,11 @@ export function SubagentHeader({ session, onOpenParent, disabled = false }: Suba
   const parentId = session.parent_id;
   const agent = session.agent || 'Subagent';
   const title = session.title || 'Subagent session';
+  const context = [
+    session.workdir ? { label: 'workdir', value: session.workdir } : null,
+    session.shell ? { label: 'shell', value: session.shell } : null,
+    session.model ? { label: 'model', value: session.model } : null,
+  ].filter((item): item is { label: string; value: string } => item !== null);
   return (
     <header className="subagent-header">
       <div className="subagent-header-inner">
@@ -35,6 +40,16 @@ export function SubagentHeader({ session, onOpenParent, disabled = false }: Suba
             <ArrowLeft size={13} aria-hidden="true" />
             <span>Parent session</span>
           </button>
+        )}
+        {context.length > 0 && (
+          <div className="subagent-context">
+            {context.map((item) => (
+              <span className="subagent-context-item" key={item.label} title={`${item.label}: ${item.value}`}>
+                <span className="subagent-context-label">{item.label}</span>
+                <span className="subagent-context-value ellipsis">{item.value}</span>
+              </span>
+            ))}
+          </div>
         )}
       </div>
     </header>

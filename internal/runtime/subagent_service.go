@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -55,24 +57,52 @@ func (r *Runtime) requireChildSession(callerID, taskID string) (*session, store.
 	return target, meta, nil
 }
 
-func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, req tool.ScheduleSubagentRequest) (string, error) {
+func resolveSubagentWorkdir(base, raw string) (string, error) {
+	if !filepath.IsAbs(base) {
+		absBase, err := filepath.Abs(base)
+		if err != nil {
+			return "", fmt.Errorf("%w: resolve workdir %q: %w", ErrInvalidInput, base, err)
+		}
+		base = absBase
+	}
+	candidate := raw
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(base, candidate)
+	}
+	candidate = filepath.Clean(candidate)
+	info, err := os.Stat(candidate)
+	if err != nil {
+		return "", fmt.Errorf("%w: workdir %q: %w", ErrInvalidInput, raw, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%w: workdir %q is not a directory", ErrInvalidInput, raw)
+	}
+	return candidate, nil
+}
+
+func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, req tool.ScheduleSubagentRequest) (tool.ScheduleSubagentResult, error) {
+	var zero tool.ScheduleSubagentResult
 	if r.subagentsClosed() {
-		return "", subagentsUnavailableError()
+		return zero, subagentsUnavailableError()
 	}
 	parentMeta, err := r.requireCallerSession(callerSessionID)
 	if err != nil {
-		return "", err
+		return zero, err
 	}
 	description := strings.TrimSpace(req.Description)
 	if description == "" {
-		return "", fmt.Errorf("%w: description is required", ErrInvalidInput)
+		return zero, fmt.Errorf("%w: description is required", ErrInvalidInput)
 	}
 	description = boundSubagentTitle(description)
 	if strings.TrimSpace(req.Prompt) == "" {
-		return "", fmt.Errorf("%w: prompt is required", ErrInvalidInput)
+		return zero, fmt.Errorf("%w: prompt is required", ErrInvalidInput)
 	}
 	prompt := req.Prompt
 	cfg, gen := r.config.CurrentWithGeneration()
+	maxDepth := cfg.Agent.Subagents.MaxDepth
+	if parentMeta.Depth >= maxDepth {
+		return zero, fmt.Errorf("%w: subagent depth limit reached (depth %d, max_depth %d)", ErrInvalidInput, parentMeta.Depth, maxDepth)
+	}
 	effective := store.EffectiveSubagents(cfg)
 	agentName := strings.TrimSpace(req.SubagentType)
 	if agentName == "" {
@@ -89,25 +119,52 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 		}
 	}
 	if !found {
-		return "", tool.UnknownSubagentTypeError{Type: agentName, Available: available}
+		return zero, tool.UnknownSubagentTypeError{Type: agentName, Available: available}
+	}
+	baseWorkdir := r.effectiveWorkdir(parentMeta.Workdir)
+	workdir := baseWorkdir
+	if req.Workdir != "" {
+		rawWorkdir := strings.TrimSpace(req.Workdir)
+		if rawWorkdir == "" {
+			return zero, fmt.Errorf("%w: workdir must not be empty", ErrInvalidInput)
+		}
+		workdir, err = resolveSubagentWorkdir(baseWorkdir, rawWorkdir)
+		if err != nil {
+			return zero, err
+		}
+	}
+	shell := normalizeSessionShell(parentMeta.Shell)
+	if req.Shell != "" {
+		rawShell := strings.TrimSpace(req.Shell)
+		if rawShell == "" {
+			return zero, fmt.Errorf("%w: shell must not be empty", ErrInvalidInput)
+		}
+		canonical, err := r.shells.ValidateChoice(rawShell)
+		if err != nil {
+			return zero, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		}
+		shell = canonical
 	}
 	modelKey := strings.TrimSpace(selected.Model)
+	if req.Model != "" {
+		rawModel := strings.TrimSpace(req.Model)
+		if rawModel == "" {
+			return zero, fmt.Errorf("%w: model must not be empty", ErrInvalidInput)
+		}
+		modelKey = rawModel
+	}
 	if modelKey == "" {
 		modelKey = strings.TrimSpace(parentMeta.Model)
 	}
 	if _, err := r.catalog.resolve(ctx, cfg, gen, modelKey); err != nil {
-		return "", fmt.Errorf("resolve subagent model: %w", err)
+		return zero, fmt.Errorf("resolve subagent model: %w", err)
 	}
 	toolNames, err := r.subagentToolNames(selected)
 	if err != nil {
-		return "", err
+		return zero, err
 	}
 	if _, err := childToolRegistry(r.registry, toolNames); err != nil {
-		return "", fmt.Errorf("subagent %q: %w", selected.Name, err)
-	}
-	workdir := strings.TrimSpace(parentMeta.Workdir)
-	if workdir == "" {
-		workdir = r.workdir
+		return zero, fmt.Errorf("subagent %q: %w", selected.Name, err)
 	}
 	now := time.Now().UTC()
 	childMeta := store.SessionMeta{
@@ -115,8 +172,9 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 		Title:     description,
 		Workdir:   workdir,
 		Model:     modelKey,
-		Shell:     normalizeSessionShell(parentMeta.Shell),
+		Shell:     shell,
 		ParentID:  callerSessionID,
+		Depth:     parentMeta.Depth + 1,
 		Agent:     selected.Name,
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -128,18 +186,19 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 		loaded:      true,
 	}
 	if err := r.store.CreateSession(childMeta); err != nil {
-		return "", fmt.Errorf("persist session: %w", err)
+		return zero, fmt.Errorf("persist session: %w", err)
 	}
 	if !r.registerChildSession(callerSessionID, child) {
 		_ = r.store.DeleteSession(childMeta.ID)
-		return "", fmt.Errorf("%w: caller session %q", tool.ErrSubagentNotFound, callerSessionID)
+		return zero, fmt.Errorf("%w: caller session %q", tool.ErrSubagentNotFound, callerSessionID)
 	}
-	if err := r.startChildJob(childMeta, prompt); err != nil {
+	result, err := r.startChildJob(childMeta, prompt)
+	if err != nil {
 		r.unregisterSession(childMeta.ID, child)
 		_ = r.store.DeleteSession(childMeta.ID)
-		return "", err
+		return zero, err
 	}
-	return childMeta.ID, nil
+	return result, nil
 }
 
 func (r *Runtime) registerChildSession(callerID string, child *session) bool {
@@ -163,15 +222,20 @@ func (r *Runtime) unregisterSession(id string, sess *session) {
 	r.mu.Unlock()
 }
 
-func (r *Runtime) startChildJob(meta store.SessionMeta, message string) error {
+func (r *Runtime) startChildJob(meta store.SessionMeta, message string) (tool.ScheduleSubagentResult, error) {
+	var zero tool.ScheduleSubagentResult
+	cfg, _ := r.config.CurrentWithGeneration()
+	concurrency := cfg.Agent.Subagents.Concurrency
+	maxDepth := cfg.Agent.Subagents.MaxDepth
 	s := r.scheduler
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
-		return subagentsUnavailableError()
+		s.mu.Unlock()
+		return zero, subagentsUnavailableError()
 	}
 	if r.sessionBlocked(meta.ParentID) || r.sessionBlocked(meta.ID) || !r.sessionRegistered(meta.ID) {
-		return fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, meta.ID)
+		s.mu.Unlock()
+		return zero, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, meta.ID)
 	}
 	now := time.Now().UTC()
 	runID := newRunID()
@@ -181,7 +245,8 @@ func (r *Runtime) startChildJob(meta store.SessionMeta, message string) error {
 		Message:   message,
 		Timestamp: now,
 	}); err != nil {
-		return fmt.Errorf("persist subagent queued event: %w", err)
+		s.mu.Unlock()
+		return zero, fmt.Errorf("persist subagent queued event: %w", err)
 	}
 	state := s.ensureChildLocked(meta)
 	job := &subagentJob{
@@ -196,7 +261,11 @@ func (r *Runtime) startChildJob(meta store.SessionMeta, message string) error {
 	s.queue = append(s.queue, job)
 	s.signalLocked()
 	s.ensureStarted(r)
-	return nil
+	starts := r.dispatchLocked(concurrency)
+	result := s.scheduleResultLocked(meta, job, concurrency, maxDepth)
+	s.mu.Unlock()
+	r.startScheduledJobs(starts)
+	return result, nil
 }
 
 func (r *Runtime) SendSubagentMessage(ctx context.Context, callerSessionID, taskID, message string) error {
@@ -357,20 +426,23 @@ func (r *Runtime) childMetas(callerID string) []store.SessionMeta {
 	return out
 }
 
-func (r *Runtime) ListSubagents(ctx context.Context, callerSessionID string) ([]tool.SubagentSummary, error) {
+func (r *Runtime) ListSubagents(ctx context.Context, callerSessionID string) (tool.SubagentList, error) {
+	var empty tool.SubagentList
 	if r.subagentsClosed() {
-		return nil, subagentsUnavailableError()
+		return empty, subagentsUnavailableError()
 	}
 	if _, err := r.requireCallerSession(callerSessionID); err != nil {
-		return nil, err
+		return empty, err
 	}
+	cfg, _ := r.config.CurrentWithGeneration()
+	concurrency := cfg.Agent.Subagents.Concurrency
 	metas := r.childMetas(callerSessionID)
 	summaries := make([]tool.SubagentSummary, 0, len(metas))
 	s := r.scheduler
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return nil, subagentsUnavailableError()
+		return empty, subagentsUnavailableError()
 	}
 	for _, meta := range metas {
 		state := s.ensureChildLocked(meta)
@@ -389,58 +461,16 @@ func (r *Runtime) ListSubagents(ctx context.Context, callerSessionID string) ([]
 			Status: status,
 		})
 	}
-	s.mu.Unlock()
-	return summaries, nil
-}
-
-func (s *subagentScheduler) snapshotChildLocked(meta store.SessionMeta, state *childState, concurrency int) (tool.SubagentInspection, bool) {
-	inspection := tool.SubagentInspection{ID: meta.ID, Agent: meta.Agent, Title: meta.Title}
-	if state.job != nil {
-		job := state.job
-		if job.running {
-			inspection.Status = tool.SubagentRunning
-			inspection.Running = &tool.SubagentRunningState{
-				Step:            job.step,
-				MaxSteps:        job.maxSteps,
-				StartedAt:       job.startedAt,
-				Activity:        job.activity,
-				Latest:          job.latest,
-				InFlight:        cloneInFlight(job.inFlight),
-				Trace:           cloneTrace(job.trace),
-				PendingMessages: len(state.mailbox),
-			}
-			return inspection, false
-		}
-		ahead := 0
-		for _, queued := range s.queue {
-			if queued == job {
-				break
-			}
-			if !queued.canceled {
-				ahead++
-			}
-		}
-		inspection.Status = tool.SubagentQueued
-		inspection.Queued = &tool.SubagentQueuedState{
-			Position:    ahead + 1,
-			Ahead:       ahead,
-			Running:     s.active,
+	list := tool.SubagentList{
+		Capacity: tool.SubagentCapacity{
+			Active:      s.active,
 			Concurrency: concurrency,
-			Since:       job.queuedAt,
-		}
-		return inspection, false
+			Queued:      s.countQueuedLocked(),
+		},
+		Subagents: summaries,
 	}
-	inspection.Status = tool.SubagentIdle
-	inspection.Idle = &tool.SubagentIdleState{
-		LastActivity: state.lastActivity,
-		LastStatus:   string(state.lastStatus),
-		Last:         state.last,
-		LastError:    state.lastError,
-		OutputBytes:  state.outputBytes,
-		Trace:        cloneTrace(state.trace),
-	}
-	needLoad := (state.last == "" && state.lastStatus == "") || len(state.trace) == 0 || (state.outputBytes == 0 && state.lastStatus != store.SubagentStatusFailed && state.lastStatus != store.SubagentStatusInterrupted)
-	return inspection, needLoad
+	s.mu.Unlock()
+	return list, nil
 }
 
 func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID string, opts tool.InspectSubagentOptions) (tool.SubagentInspection, error) {
@@ -456,6 +486,7 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 	}
 	cfg, _ := r.config.CurrentWithGeneration()
 	concurrency := cfg.Agent.Subagents.Concurrency
+	maxDepth := cfg.Agent.Subagents.MaxDepth
 	s := r.scheduler
 	s.mu.Lock()
 	if s.closed {
@@ -467,7 +498,7 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 		return tool.SubagentInspection{}, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
 	}
 	state := s.ensureChildLocked(meta)
-	inspection, needLoad := s.snapshotChildLocked(meta, state, concurrency)
+	inspection, needLoad := s.snapshotChildLocked(meta, state, concurrency, maxDepth)
 	s.mu.Unlock()
 
 	metaUpdatedAt := meta.UpdatedAt
@@ -500,7 +531,7 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 				}
 			}
 			if current != nil {
-				inspection, _ = s.snapshotChildLocked(meta, current, concurrency)
+				inspection, _ = s.snapshotChildLocked(meta, current, concurrency, maxDepth)
 			}
 			s.mu.Unlock()
 		}

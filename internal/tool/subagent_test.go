@@ -7,8 +7,8 @@ import (
 
 type stubSubagentService struct{}
 
-func (stubSubagentService) ScheduleSubagent(context.Context, string, ScheduleSubagentRequest) (string, error) {
-	return "", nil
+func (stubSubagentService) ScheduleSubagent(context.Context, string, ScheduleSubagentRequest) (ScheduleSubagentResult, error) {
+	return ScheduleSubagentResult{}, nil
 }
 
 func (stubSubagentService) SendSubagentMessage(context.Context, string, string, string) error {
@@ -19,8 +19,8 @@ func (stubSubagentService) StopSubagent(context.Context, string, string) (bool, 
 	return false, nil
 }
 
-func (stubSubagentService) ListSubagents(context.Context, string) ([]SubagentSummary, error) {
-	return nil, nil
+func (stubSubagentService) ListSubagents(context.Context, string) (SubagentList, error) {
+	return SubagentList{}, nil
 }
 
 func (stubSubagentService) InspectSubagent(context.Context, string, string, InspectSubagentOptions) (SubagentInspection, error) {

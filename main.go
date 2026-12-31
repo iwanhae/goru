@@ -194,6 +194,8 @@ func buildRegistry(workdir string, st *store.Store, cfgMgr *store.ConfigManager)
 			agents[i] = tool.SubagentAgent{Name: agent.Name, Description: agent.Description}
 		}
 		return agents
+	}, func() int {
+		return cfgMgr.Current().Agent.Subagents.MaxDepth
 	})
 	if err != nil {
 		return nil, err

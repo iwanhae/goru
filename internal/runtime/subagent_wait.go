@@ -51,6 +51,7 @@ func (r *Runtime) WaitSubagents(ctx context.Context, callerSessionID string, req
 
 	cfg, _ := r.config.CurrentWithGeneration()
 	concurrency := cfg.Agent.Subagents.Concurrency
+	maxDepth := cfg.Agent.Subagents.MaxDepth
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -91,7 +92,7 @@ func (r *Runtime) WaitSubagents(ctx context.Context, callerSessionID string, req
 			items := make([]tool.SubagentWaitItem, len(targets))
 			for i, target := range targets {
 				state := s.ensureChildLocked(target.meta)
-				inspection, _ := s.snapshotChildLocked(target.meta, state, concurrency)
+				inspection, _ := s.snapshotChildLocked(target.meta, state, concurrency, maxDepth)
 				_, isSettled := settledSet[target.id]
 				items[i] = tool.SubagentWaitItem{
 					Inspection: inspection,
@@ -118,7 +119,7 @@ func (r *Runtime) WaitSubagents(ctx context.Context, callerSessionID string, req
 		case <-ch:
 			continue
 		case <-timer.C:
-			return r.buildWaitTimeoutResult(callerSessionID, mode, targets, concurrency)
+			return r.buildWaitTimeoutResult(callerSessionID, mode, targets, concurrency, maxDepth)
 		case <-ctx.Done():
 			return tool.WaitSubagentsResult{}, ctx.Err()
 		}
@@ -183,7 +184,7 @@ func (r *Runtime) populateWaitOutputs(targets []waitTarget, items []tool.Subagen
 	}
 }
 
-func (r *Runtime) buildWaitTimeoutResult(callerSessionID string, mode tool.WaitSubagentMode, targets []waitTarget, concurrency int) (tool.WaitSubagentsResult, error) {
+func (r *Runtime) buildWaitTimeoutResult(callerSessionID string, mode tool.WaitSubagentMode, targets []waitTarget, concurrency, maxDepth int) (tool.WaitSubagentsResult, error) {
 	s := r.scheduler
 	s.mu.Lock()
 	if s.closed {
@@ -201,7 +202,7 @@ func (r *Runtime) buildWaitTimeoutResult(callerSessionID string, mode tool.WaitS
 			return tool.WaitSubagentsResult{}, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, target.id)
 		}
 		state := s.ensureChildLocked(target.meta)
-		inspection, _ := s.snapshotChildLocked(target.meta, state, concurrency)
+		inspection, _ := s.snapshotChildLocked(target.meta, state, concurrency, maxDepth)
 		items[i] = tool.SubagentWaitItem{
 			Inspection: inspection,
 			Settled:    state.job == nil && len(state.mailbox) == 0,

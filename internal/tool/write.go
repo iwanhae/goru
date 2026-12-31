@@ -45,7 +45,7 @@ type writeArgs struct {
 	Content string `json:"content"`
 }
 
-func (t *writeTool) Execute(_ context.Context, raw json.RawMessage) Result {
+func (t *writeTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	var args writeArgs
 	if res := decodeArgs(raw, &args); res != nil {
 		return *res
@@ -54,7 +54,7 @@ func (t *writeTool) Execute(_ context.Context, raw json.RawMessage) Result {
 		return Result{Output: "path is required", IsError: true}
 	}
 
-	resolved := resolvePath(t.workdir, args.Path)
+	resolved := resolvePath(workdirFromContext(ctx, t.workdir), args.Path)
 	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
 		return Result{Output: fmt.Sprintf("mkdir %s: %v", filepath.Dir(resolved), err), IsError: true}
 	}

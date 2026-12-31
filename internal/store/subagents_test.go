@@ -41,6 +41,9 @@ func TestEnsureConfigNormalizesSubagentDefaults(t *testing.T) {
 	if cfg.Agent.Subagents.Concurrency != 5 {
 		t.Fatalf("omitted concurrency must default to 5, got %d", cfg.Agent.Subagents.Concurrency)
 	}
+	if cfg.Agent.Subagents.MaxDepth != 1 {
+		t.Fatalf("omitted max_depth must default to 1, got %d", cfg.Agent.Subagents.MaxDepth)
+	}
 	if cfg.Agent.Subagents.Agents == nil || len(cfg.Agent.Subagents.Agents) != 0 {
 		t.Fatalf("omitted agents must normalize to an empty map, got %+v", cfg.Agent.Subagents.Agents)
 	}
@@ -55,7 +58,7 @@ func TestEnsureConfigNormalizesSubagentDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.Agent.Subagents.Concurrency != 5 || len(reloaded.Agent.Subagents.Agents) != 0 {
+	if reloaded.Agent.Subagents.Concurrency != 5 || reloaded.Agent.Subagents.MaxDepth != 1 || len(reloaded.Agent.Subagents.Agents) != 0 {
 		t.Fatalf("reloaded default subagents mismatch: %+v", reloaded.Agent.Subagents)
 	}
 	effective := EffectiveSubagents(reloaded)
@@ -79,6 +82,21 @@ func TestSubagentsConcurrencyValidation(t *testing.T) {
 	}
 	if cfg.Agent.Subagents.Concurrency != 3 {
 		t.Fatalf("explicit positive concurrency must be kept, got %d", cfg.Agent.Subagents.Concurrency)
+	}
+
+	cfg = subagentTestConfig()
+	cfg.Agent.Subagents.MaxDepth = -1
+	err = normalizeAndValidate(&cfg)
+	if err == nil || err.Error() != "agent.subagents.max_depth must be >= 1" {
+		t.Fatalf("negative max_depth must be rejected with the documented error, got %v", err)
+	}
+	cfg = subagentTestConfig()
+	cfg.Agent.Subagents.MaxDepth = 2
+	if err := normalizeAndValidate(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Agent.Subagents.MaxDepth != 2 {
+		t.Fatalf("explicit positive max_depth must be kept, got %d", cfg.Agent.Subagents.MaxDepth)
 	}
 }
 

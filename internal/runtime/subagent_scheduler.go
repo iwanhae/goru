@@ -185,12 +185,7 @@ func (r *Runtime) subagentDispatchLoop() {
 			starts := r.dispatchLocked(concurrency)
 			stillRunnable := s.hasRunnableLocked()
 			s.mu.Unlock()
-			for _, start := range starts {
-				go func(start scheduledStart) {
-					defer s.wg.Done()
-					r.runScheduledJob(start.ctx, start.cancel, start.job)
-				}(start)
-			}
+			r.startScheduledJobs(starts)
 			if stillRunnable {
 				select {
 				case <-s.wake:
@@ -206,6 +201,16 @@ func (r *Runtime) subagentDispatchLoop() {
 		case <-r.bgCtx.Done():
 			return
 		}
+	}
+}
+
+func (r *Runtime) startScheduledJobs(starts []scheduledStart) {
+	s := r.scheduler
+	for _, start := range starts {
+		go func(start scheduledStart) {
+			defer s.wg.Done()
+			r.runScheduledJob(start.ctx, start.cancel, start.job)
+		}(start)
 	}
 }
 

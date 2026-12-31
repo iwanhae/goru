@@ -36,6 +36,24 @@ type ScheduleSubagentRequest struct {
 	Description  string
 	Prompt       string
 	SubagentType string
+	Workdir      string
+	Shell        string
+	Model        string
+}
+
+type ScheduleSubagentResult struct {
+	ID            string
+	Status        SubagentStatus
+	QueuePosition int
+	Ahead         int
+	Active        int
+	Concurrency   int
+	Queued        int
+	Workdir       string
+	Shell         string
+	Model         string
+	Depth         int
+	MaxDepth      int
 }
 
 type SubagentSummary struct {
@@ -45,11 +63,23 @@ type SubagentSummary struct {
 	Status SubagentStatus
 }
 
+type SubagentCapacity struct {
+	Active      int
+	Concurrency int
+	Queued      int
+}
+
+type SubagentList struct {
+	Capacity  SubagentCapacity
+	Subagents []SubagentSummary
+}
+
 type SubagentQueuedState struct {
 	Position    int
 	Ahead       int
 	Running     int
 	Concurrency int
+	Queued      int
 	Since       time.Time
 }
 
@@ -103,14 +133,19 @@ type SubagentOutputSlice struct {
 }
 
 type SubagentInspection struct {
-	ID      string
-	Agent   string
-	Title   string
-	Status  SubagentStatus
-	Queued  *SubagentQueuedState
-	Running *SubagentRunningState
-	Idle    *SubagentIdleState
-	Output  *SubagentOutputSlice
+	ID       string
+	Agent    string
+	Title    string
+	Status   SubagentStatus
+	Workdir  string
+	Shell    string
+	Model    string
+	Depth    int
+	MaxDepth int
+	Queued   *SubagentQueuedState
+	Running  *SubagentRunningState
+	Idle     *SubagentIdleState
+	Output   *SubagentOutputSlice
 }
 
 type WaitSubagentMode string
@@ -141,10 +176,10 @@ type WaitSubagentsResult struct {
 }
 
 type SubagentService interface {
-	ScheduleSubagent(ctx context.Context, callerSessionID string, req ScheduleSubagentRequest) (taskID string, err error)
+	ScheduleSubagent(ctx context.Context, callerSessionID string, req ScheduleSubagentRequest) (ScheduleSubagentResult, error)
 	SendSubagentMessage(ctx context.Context, callerSessionID, taskID, message string) error
 	StopSubagent(ctx context.Context, callerSessionID, taskID string) (stopped bool, err error)
-	ListSubagents(ctx context.Context, callerSessionID string) ([]SubagentSummary, error)
+	ListSubagents(ctx context.Context, callerSessionID string) (SubagentList, error)
 	InspectSubagent(ctx context.Context, callerSessionID, taskID string, opts InspectSubagentOptions) (SubagentInspection, error)
 	WaitSubagents(ctx context.Context, callerSessionID string, req WaitSubagentsRequest) (WaitSubagentsResult, error)
 }

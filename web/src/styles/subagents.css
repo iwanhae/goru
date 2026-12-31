@@ -271,6 +271,7 @@
 
 .subagent-header-inner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   max-width: var(--chat-max-width);
@@ -280,6 +281,38 @@
   border: 1px solid var(--border-l1);
   border-radius: var(--radius-lg);
   background: var(--surface-l1);
+}
+
+.subagent-context {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  min-width: 0;
+  padding-top: 6px;
+  border-top: 0.5px solid var(--border-hairline);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.subagent-context-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.subagent-context-label {
+  flex-shrink: 0;
+  color: var(--fg-tertiary);
+  font-weight: 500;
+}
+
+.subagent-context-value {
+  min-width: 0;
+  max-width: 240px;
 }
 
 .subagent-header-title {

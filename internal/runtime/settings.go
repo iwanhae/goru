@@ -96,6 +96,9 @@ func (r *Runtime) settingsSnapshot(cfg store.Config, revision uint64) SettingsSn
 				KeepRecentTokens: cfg.Agent.Compaction.KeepRecentTokens,
 				Model:            cfg.Agent.Compaction.Model,
 			},
+			Subagents: SubagentsSettings{
+				MaxDepth: cfg.Agent.Subagents.MaxDepth,
+			},
 		},
 		Tools: ToolsSettings{
 			Shell: ShellSettings{

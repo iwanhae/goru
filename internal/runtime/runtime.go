@@ -103,6 +103,7 @@ func New(cfg Config) (*Runtime, error) {
 	}
 	rt.catalog = newModelCatalog(rt.wrapProviderFactory(cfg.ProviderFactory))
 	for _, meta := range metas {
+		meta = normalizeSessionDepth(meta)
 		meta.Shell = normalizeSessionShell(meta.Shell)
 		rt.sessions[meta.ID] = &session{meta: meta}
 	}

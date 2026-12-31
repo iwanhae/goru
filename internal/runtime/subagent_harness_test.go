@@ -84,14 +84,14 @@ func restartSubagentHarness(t *testing.T, h *harness) *harness {
 
 func scheduleSubagent(t *testing.T, h *harness, callerID, description, prompt string) string {
 	t.Helper()
-	id, err := h.rt.ScheduleSubagent(context.Background(), callerID, tool.ScheduleSubagentRequest{
+	result, err := h.rt.ScheduleSubagent(context.Background(), callerID, tool.ScheduleSubagentRequest{
 		Description: description,
 		Prompt:      prompt,
 	})
 	if err != nil {
 		t.Fatalf("schedule subagent: %v", err)
 	}
-	return id
+	return result.ID
 }
 
 func lastUserContent(req llm.ChatRequest) string {

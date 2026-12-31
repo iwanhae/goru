@@ -111,6 +111,7 @@ func formatSubagentInspectionLines(inspection SubagentInspection) []string {
 		"title: " + inspection.Title,
 		"status: " + string(inspection.Status),
 	}
+	lines = formatSubagentContextLines(lines, inspection)
 	switch inspection.Status {
 	case SubagentQueued:
 		queued := inspection.Queued
@@ -119,6 +120,7 @@ func formatSubagentInspectionLines(inspection SubagentInspection) []string {
 			fmt.Sprintf("ahead: %d", queued.Ahead),
 			fmt.Sprintf("running: %d", queued.Running),
 			fmt.Sprintf("concurrency: %d", queued.Concurrency),
+			fmt.Sprintf("queued: %d", queued.Queued),
 		)
 		if !queued.Since.IsZero() {
 			lines = append(lines, "queued_since: "+queued.Since.UTC().Format(time.RFC3339))
@@ -156,6 +158,22 @@ func formatSubagentInspectionLines(inspection SubagentInspection) []string {
 			lines = append(lines, "last_error: "+idle.LastError)
 		}
 		lines = append(lines, formatTraceLines(idle.Trace)...)
+	}
+	return lines
+}
+
+func formatSubagentContextLines(lines []string, inspection SubagentInspection) []string {
+	if inspection.Workdir != "" {
+		lines = append(lines, "workdir: "+inspection.Workdir)
+	}
+	if inspection.Shell != "" {
+		lines = append(lines, "shell: "+inspection.Shell)
+	}
+	if inspection.Model != "" {
+		lines = append(lines, "model: "+inspection.Model)
+	}
+	if inspection.MaxDepth > 0 {
+		lines = append(lines, fmt.Sprintf("depth: %d/%d", inspection.Depth, inspection.MaxDepth))
 	}
 	return lines
 }

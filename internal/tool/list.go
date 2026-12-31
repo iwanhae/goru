@@ -35,15 +35,18 @@ func (t *listTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	if res != nil {
 		return *res
 	}
-	subagents, err := svc.ListSubagents(ctx, caller)
+	list, err := svc.ListSubagents(ctx, caller)
 	if err != nil {
 		return subagentToolError("", err)
 	}
-	if len(subagents) == 0 {
-		return Result{Output: "No subagents"}
+	lines := []string{
+		fmt.Sprintf("active: %d/%d, queued: %d", list.Capacity.Active, list.Capacity.Concurrency, list.Capacity.Queued),
 	}
-	lines := make([]string, 0, len(subagents))
-	for _, subagent := range subagents {
+	if len(list.Subagents) == 0 {
+		lines = append(lines, "No subagents")
+		return Result{Output: strings.Join(lines, "\n")}
+	}
+	for _, subagent := range list.Subagents {
 		lines = append(lines, fmt.Sprintf("%s  %s  %s  %s", subagent.ID, subagent.Status, subagent.Agent, subagent.Title))
 	}
 	return Result{Output: strings.Join(lines, "\n")}

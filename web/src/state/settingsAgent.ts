@@ -26,6 +26,9 @@ export function agentDraftFromSettings(agent: AgentSettings): AgentDraft {
       keep_recent_tokens: String(agent.compaction.keep_recent_tokens),
       model: { select: agent.compaction.model, custom: '' },
     },
+    subagents: {
+      max_depth: String(agent.subagents.max_depth),
+    },
   };
 }
 
@@ -53,7 +56,17 @@ export function agentUpdateBody(draft: AgentDraft, baseRevision: number): DraftR
     errors['agent.compaction.keep_recent_tokens'] = 'Enter a whole number, 1 or greater.';
   }
   const compactionModel = modelRefError(draft.compaction.model, 'agent.compaction.model', errors);
-  if (Object.keys(errors).length > 0 || maxSteps === null || reserve === null || keep === null) {
+  const maxDepth = parseInteger(draft.subagents.max_depth);
+  if (maxDepth === null || maxDepth < 1) {
+    errors['agent.subagents.max_depth'] = 'Enter a whole number, 1 or greater.';
+  }
+  if (
+    Object.keys(errors).length > 0 ||
+    maxSteps === null ||
+    reserve === null ||
+    keep === null ||
+    maxDepth === null
+  ) {
     return { ok: false, errors };
   }
   return {
@@ -70,6 +83,9 @@ export function agentUpdateBody(draft: AgentDraft, baseRevision: number): DraftR
         keep_recent_tokens: keep,
         model: compactionModel,
       },
+      subagents: {
+        max_depth: maxDepth,
+      },
     },
   };
 }
@@ -84,6 +100,7 @@ export function isAgentDraftDirty(draft: AgentDraft, agent: AgentSettings): bool
     draft.compaction.enabled !== baseline.compaction.enabled ||
     draft.compaction.reserve_tokens.trim() !== baseline.compaction.reserve_tokens ||
     draft.compaction.keep_recent_tokens.trim() !== baseline.compaction.keep_recent_tokens ||
-    modelRefValue(draft.compaction.model) !== baseline.compaction.model.select
+    modelRefValue(draft.compaction.model) !== baseline.compaction.model.select ||
+    draft.subagents.max_depth.trim() !== baseline.subagents.max_depth
   );
 }

@@ -319,3 +319,54 @@ func TestBuildSystemPromptIncludesSubagentManagementGuidelines(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildSystemPromptSubagentDepthPolicy(t *testing.T) {
+	allowed := buildSystemPrompt(promptOptions{
+		Workdir:  "/tmp/proj",
+		Depth:    1,
+		MaxDepth: 2,
+		Tools:    testToolSpecs("read", "task_create", "task_wait"),
+		Subagent: &SubagentRole{Name: "general", Instructions: "Do work."},
+	})
+	for _, want := range []string{
+		"You may create and manage child subagents with task_create (current depth 1, maximum depth 2).",
+		"Subagent depth: 1/2",
+		"Use task_create to delegate",
+	} {
+		if !strings.Contains(allowed, want) {
+			t.Fatalf("allowed subagent prompt missing %q:\n%s", want, allowed)
+		}
+	}
+	if strings.Contains(allowed, "You cannot create or manage subagents") {
+		t.Fatalf("allowed subagent prompt must not claim delegation is blocked:\n%s", allowed)
+	}
+
+	blocked := buildSystemPrompt(promptOptions{
+		Workdir:  "/tmp/proj",
+		Depth:    2,
+		MaxDepth: 2,
+		Tools:    testToolSpecs("read"),
+		Subagent: &SubagentRole{Name: "general", Instructions: "Do work."},
+	})
+	for _, want := range []string{
+		"You cannot create or manage subagents because this session reached the maximum depth (2/2).",
+		"Subagent depth: 2/2",
+	} {
+		if !strings.Contains(blocked, want) {
+			t.Fatalf("blocked subagent prompt missing %q:\n%s", want, blocked)
+		}
+	}
+	if strings.Contains(blocked, "You may create and manage child subagents") {
+		t.Fatalf("blocked subagent prompt must not allow delegation:\n%s", blocked)
+	}
+
+	root := buildSystemPrompt(promptOptions{
+		Workdir:  "/tmp/proj",
+		Depth:    0,
+		MaxDepth: 1,
+		Tools:    testToolSpecs("read"),
+	})
+	if !strings.Contains(root, "Subagent depth: 0/1") {
+		t.Fatalf("root prompt must include active depth policy:\n%s", root)
+	}
+}

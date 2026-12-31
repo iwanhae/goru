@@ -338,7 +338,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	}
 
 	buf := newSyncBuffer(ctx, t.spillDir, t.newSpillFile)
-	req := runner.Request{Command: args.Command, Dir: t.workdir, Stdout: buf, Stderr: buf}
+	req := runner.Request{Command: args.Command, Dir: workdirFromContext(ctx, t.workdir), Stdout: buf, Stderr: buf}
 
 	done := make(chan runner.Outcome, 1)
 	go func() {

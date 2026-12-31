@@ -350,6 +350,7 @@ export type {
   SettingsSection,
   SettingsSnapshot,
   ShellSettings,
+  SubagentsSettings,
   ToolsSettings,
   ToolsUpdateBody,
 } from './settingsTypes.ts';

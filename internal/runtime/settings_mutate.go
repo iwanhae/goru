@@ -338,7 +338,12 @@ func (r *Runtime) UpdateAgentSettings(_ context.Context, req AgentUpdateRequest)
 		if req.Compaction.KeepRecentTokens < 1 {
 			return errSettingsValidation("agent.compaction.keep_recent_tokens", "agent.compaction.keep_recent_tokens must be >= 1")
 		}
+		if req.Subagents.MaxDepth < 1 {
+			return errSettingsValidation("agent.subagents.max_depth", "agent.subagents.max_depth must be >= 1")
+		}
 		enabled := *req.Compaction.Enabled
+		subagents := cfg.Agent.Subagents
+		subagents.MaxDepth = req.Subagents.MaxDepth
 		cfg.Agent = store.AgentConfig{
 			DefaultModel:       req.DefaultModel,
 			MaxSteps:           req.MaxSteps,
@@ -350,6 +355,7 @@ func (r *Runtime) UpdateAgentSettings(_ context.Context, req AgentUpdateRequest)
 				KeepRecentTokens: req.Compaction.KeepRecentTokens,
 				Model:            req.Compaction.Model,
 			},
+			Subagents: subagents,
 		}
 		return nil
 	})

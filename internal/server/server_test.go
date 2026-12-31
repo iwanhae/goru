@@ -1005,6 +1005,7 @@ func TestSettingsRoutesDelegateToService(t *testing.T) {
 				DefaultModel: "fast",
 				MaxSteps:     5,
 				Compaction:   runtime.CompactionSettings{Enabled: true, ReserveTokens: 10, KeepRecentTokens: 20},
+				Subagents:    runtime.SubagentsSettings{MaxDepth: 2},
 			},
 			Tools: runtime.ToolsSettings{Shell: runtime.ShellSettings{DefaultTimeoutSec: 1, MaxTimeoutSec: 2, SpillRetentionDays: 3}},
 		},
@@ -1089,10 +1090,10 @@ func TestSettingsRoutesDelegateToService(t *testing.T) {
 		},
 		{
 			name: "update agent", method: http.MethodPatch, path: "/api/settings/agent", call: "updateAgentSettings",
-			body: `{"base_revision":7,"default_model":"fast","max_steps":5,"system_prompt":"s","append_system_prompt":"a","compaction":{"enabled":true,"reserve_tokens":10,"keep_recent_tokens":20,"model":""}}`,
+			body: `{"base_revision":7,"default_model":"fast","max_steps":5,"system_prompt":"s","append_system_prompt":"a","compaction":{"enabled":true,"reserve_tokens":10,"keep_recent_tokens":20,"model":""},"subagents":{"max_depth":2}}`,
 			verify: func(t *testing.T, call recordedCall) {
 				req, ok := call.settingsReq.(runtime.AgentUpdateRequest)
-				if !ok || req.BaseRevision == nil || *req.BaseRevision != 7 || req.DefaultModel != "fast" || req.MaxSteps != 5 || req.SystemPrompt != "s" || req.AppendSystemPrompt != "a" || req.Compaction.Enabled == nil || !*req.Compaction.Enabled || req.Compaction.ReserveTokens != 10 || req.Compaction.KeepRecentTokens != 20 {
+				if !ok || req.BaseRevision == nil || *req.BaseRevision != 7 || req.DefaultModel != "fast" || req.MaxSteps != 5 || req.SystemPrompt != "s" || req.AppendSystemPrompt != "a" || req.Compaction.Enabled == nil || !*req.Compaction.Enabled || req.Compaction.ReserveTokens != 10 || req.Compaction.KeepRecentTokens != 20 || req.Subagents.MaxDepth != 2 {
 					t.Fatalf("unexpected update agent request: %+v", call.settingsReq)
 				}
 			},

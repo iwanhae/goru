@@ -93,6 +93,9 @@ type RunRequest struct {
 	Provider             llm.Provider
 	Model                string
 	SessionID            string
+	Workdir              string
+	Depth                int
+	MaxDepth             int
 	Registry             *tool.Registry
 	Shell                runner.Runner
 	History              []HistoryEntry
@@ -137,6 +140,12 @@ func ValidateRunRequest(req RunRequest) error {
 	}
 	if req.ContextWindow < 0 {
 		return fmt.Errorf("agent: context_window must be non-negative")
+	}
+	if req.Depth < 0 {
+		return fmt.Errorf("agent: depth must be non-negative")
+	}
+	if req.MaxDepth < 0 {
+		return fmt.Errorf("agent: max_depth must be non-negative")
 	}
 	if req.BaseMessageIndex < 0 {
 		return fmt.Errorf("agent: base_message_index must be non-negative")
@@ -185,16 +194,22 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 	specs := req.Registry.Specs()
 	model := strings.TrimSpace(req.Model)
 	maxSteps := req.MaxSteps
+	workdir := strings.TrimSpace(req.Workdir)
+	if workdir == "" {
+		workdir = a.workdir
+	}
 	shell := ""
 	if req.Shell != nil {
 		info := req.Shell.Info()
 		shell = fmt.Sprintf("%s (%s)", info.ID, info.CommandHint)
 	}
 	systemPrompt := buildSystemPrompt(promptOptions{
-		Workdir:            a.workdir,
+		Workdir:            workdir,
 		HomeDir:            a.homeDir,
 		Model:              model,
 		Shell:              shell,
+		Depth:              req.Depth,
+		MaxDepth:           req.MaxDepth,
 		Tools:              specs,
 		CustomSystemPrompt: strings.TrimSpace(req.SystemPrompt),
 		AppendSystemPrompt: strings.TrimSpace(req.AppendSystemPrompt),
@@ -503,6 +518,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 					Output:     chunk,
 				})
 			}), req.Shell)
+			toolCtx = tool.WithWorkdir(toolCtx, workdir)
 			if req.SubagentService != nil {
 				toolCtx = tool.WithSubagentService(toolCtx, req.SubagentService)
 				toolCtx = tool.WithCallerSessionID(toolCtx, req.SessionID)
