@@ -67,6 +67,7 @@ func reconstructTraceFromEntries(entries []store.MessageEntry) []tool.SubagentTr
 					args: compactTraceText(string(tc.Arguments), liveArgumentMaxBytes),
 				}
 			}
+		case llm.RoleSystem, llm.RoleUser:
 		case llm.RoleTool:
 			call, ok := calls[entry.ToolCallID]
 			toolName := entry.ToolName
