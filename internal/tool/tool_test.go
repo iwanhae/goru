@@ -175,7 +175,7 @@ func TestBuiltInToolSpecs(t *testing.T) {
 	}
 	task, err := NewTaskTool(func() []SubagentAgent {
 		return []SubagentAgent{{Name: "general", Description: "General-purpose agent."}}
-	})
+	}, taskTestMaxDepth)
 	if err != nil {
 		t.Fatal(err)
 	}

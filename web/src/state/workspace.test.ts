@@ -12,6 +12,7 @@ import {
   initErrorMessage,
   isMobileViewport,
   isSameSessionModel,
+  mergeSessionSummary,
   pickInitialSession,
   renameCommit,
   reportedWorkspaceAlert,
@@ -31,7 +32,7 @@ import {
   type RenameCommit,
   type RenameTarget,
 } from './workspace.ts';
-import type { Config, ConfigLoad, SessionSummary } from './types.ts';
+import type { Config, ConfigLoad, SessionDetail, SessionSummary } from './types.ts';
 
 const ACTIVATION_SUPERSEDED =
   'The active session changed while a new one was being created. Send the message again.';
@@ -793,4 +794,39 @@ test('contextWindowFromConfig follows the effective model and ignores unknown op
   });
   assert.equal(contextWindowFromConfig(config, 'missing'), null);
   assert.equal(contextWindowFromConfig(null, 'fast'), null);
+});
+
+test('mergeSessionSummary takes child execution context from the loaded detail', () => {
+  const listed: SessionSummary = {
+    id: 'child',
+    title: 'Child',
+    workdir: '/old',
+    model: 'old',
+    shell: 'auto',
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+    parent_id: 'parent',
+    agent: 'general',
+    status: 'running',
+  };
+  const detail: SessionDetail = {
+    id: 'child',
+    title: 'Child title',
+    workdir: '/repo',
+    model: 'alt',
+    shell: 'sh',
+    context_window: 128000,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+    parent_id: 'parent',
+    agent: 'general',
+    status: 'idle',
+    messages: [],
+  };
+  const merged = mergeSessionSummary(listed, detail);
+  assert.equal(merged?.workdir, '/repo');
+  assert.equal(merged?.model, 'alt');
+  assert.equal(merged?.shell, 'sh');
+  assert.equal(merged?.status, 'idle');
+  assert.equal(mergeSessionSummary(listed, null)?.workdir, '/old');
 });

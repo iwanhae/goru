@@ -18,7 +18,7 @@ func TestSubagentTaskToolIntegration(t *testing.T) {
 	provider := &scriptedProvider{}
 	taskTool, err := tool.NewTaskTool(func() []tool.SubagentAgent {
 		return []tool.SubagentAgent{{Name: "general", Description: "General-purpose agent."}}
-	})
+	}, func() int { return 1 })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,11 @@ func TestSubagentTaskToolIntegration(t *testing.T) {
 	childID := ""
 	for _, ev := range events {
 		if ev.Type == agent.EventToolResult && ev.ToolName == "task_create" && !ev.IsError {
-			childID = strings.TrimPrefix(ev.Output, "scheduled subagent ")
+			for _, line := range strings.Split(ev.Output, "\n") {
+				if id, ok := strings.CutPrefix(line, "task_id: "); ok {
+					childID = strings.TrimSpace(id)
+				}
+			}
 		}
 	}
 	if childID == "" {

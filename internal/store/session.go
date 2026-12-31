@@ -23,6 +23,7 @@ type SessionMeta struct {
 	Model     string    `json:"model,omitempty"`
 	Shell     string    `json:"shell,omitempty"`
 	ParentID  string    `json:"parent_id,omitempty"`
+	Depth     int       `json:"depth,omitempty"`
 	Agent     string    `json:"agent,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

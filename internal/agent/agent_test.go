@@ -138,8 +138,8 @@ func (r *recordingTool) Execute(context.Context, json.RawMessage) tool.Result {
 
 type stubSubagentService struct{}
 
-func (stubSubagentService) ScheduleSubagent(context.Context, string, tool.ScheduleSubagentRequest) (string, error) {
-	return "", nil
+func (stubSubagentService) ScheduleSubagent(context.Context, string, tool.ScheduleSubagentRequest) (tool.ScheduleSubagentResult, error) {
+	return tool.ScheduleSubagentResult{}, nil
 }
 
 func (stubSubagentService) SendSubagentMessage(context.Context, string, string, string) error {
@@ -150,8 +150,8 @@ func (stubSubagentService) StopSubagent(context.Context, string, string) (bool, 
 	return false, nil
 }
 
-func (stubSubagentService) ListSubagents(context.Context, string) ([]tool.SubagentSummary, error) {
-	return nil, nil
+func (stubSubagentService) ListSubagents(context.Context, string) (tool.SubagentList, error) {
+	return tool.SubagentList{}, nil
 }
 
 func (stubSubagentService) InspectSubagent(context.Context, string, string, tool.InspectSubagentOptions) (tool.SubagentInspection, error) {

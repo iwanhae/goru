@@ -209,6 +209,9 @@ export function mergeSessionSummary(
   return {
     ...listed,
     title: detail.title || listed.title,
+    workdir: detail.workdir ?? listed.workdir,
+    model: detail.model ?? listed.model,
+    shell: detail.shell || listed.shell,
     parent_id: detail.parent_id ?? listed.parent_id,
     agent: detail.agent ?? listed.agent,
     status: detail.status ?? listed.status,

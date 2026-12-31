@@ -82,8 +82,8 @@ func TestSubagentDefaultConcurrencyAndQueuedInspection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list subagents: %v", err)
 	}
-	if len(summary) != 6 {
-		t.Fatalf("expected 6 subagent summaries, got %+v", summary)
+	if len(summary.Subagents) != 6 || summary.Capacity.Active != 5 || summary.Capacity.Concurrency != 5 || summary.Capacity.Queued != 1 {
+		t.Fatalf("expected 6 subagent summaries with one queued, got %+v", summary)
 	}
 	release.release()
 	for _, childID := range children {
@@ -624,11 +624,11 @@ func TestSubagentServiceValidationAndOwnership(t *testing.T) {
 		t.Fatalf("missing child inspect: expected ErrSubagentNotFound, got %v", err)
 	}
 	listB, err := h.rt.ListSubagents(context.Background(), parentB.ID)
-	if err != nil || len(listB) != 0 {
+	if err != nil || len(listB.Subagents) != 0 {
 		t.Fatalf("parent B must see no children: %+v err=%v", listB, err)
 	}
 	listA, err := h.rt.ListSubagents(context.Background(), parentA.ID)
-	if err != nil || len(listA) != 1 || listA[0].ID != childHold || listA[0].Status != tool.SubagentRunning || listA[0].Agent != store.GeneralSubagentName || listA[0].Title != "hold task" {
+	if err != nil || len(listA.Subagents) != 1 || listA.Subagents[0].ID != childHold || listA.Subagents[0].Status != tool.SubagentRunning || listA.Subagents[0].Agent != store.GeneralSubagentName || listA.Subagents[0].Title != "hold task" {
 		t.Fatalf("unexpected parent A children: %+v err=%v", listA, err)
 	}
 	if _, err := h.rt.CancelSession(childHold); err != nil {
@@ -669,10 +669,12 @@ func TestSubagentManagementToolsConsistency(t *testing.T) {
 	if got := subset.Names(); strings.Join(got, ",") != strings.Join(base, ",") {
 		t.Fatalf("unexpected child subset tools: %v", got)
 	}
-	for _, name := range storeManagement {
-		if _, err := childToolRegistry(registry, []string{name}); err == nil || !strings.Contains(err.Error(), name) {
-			t.Fatalf("management tool %q must be rejected in a child subset, got %v", name, err)
-		}
+	managementSubset, err := childToolRegistry(registry, storeManagement)
+	if err != nil {
+		t.Fatalf("management tools must be accepted when the depth policy allows them: %v", err)
+	}
+	if got := managementSubset.Names(); strings.Join(got, ",") != strings.Join(storeManagement, ",") {
+		t.Fatalf("unexpected management subset tools: %v", got)
 	}
 }
 

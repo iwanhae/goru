@@ -54,7 +54,7 @@ type editArgs struct {
 	ReplaceAll bool   `json:"replace_all"`
 }
 
-func (t *editTool) Execute(_ context.Context, raw json.RawMessage) Result {
+func (t *editTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	var args editArgs
 	if res := decodeArgs(raw, &args); res != nil {
 		return *res
@@ -66,7 +66,7 @@ func (t *editTool) Execute(_ context.Context, raw json.RawMessage) Result {
 		return Result{Output: "old_text is required", IsError: true}
 	}
 
-	resolved := resolvePath(t.workdir, args.Path)
+	resolved := resolvePath(workdirFromContext(ctx, t.workdir), args.Path)
 	info, err := os.Stat(resolved)
 	if err != nil {
 		return Result{Output: fmt.Sprintf("stat %s: %v", resolved, err), IsError: true}

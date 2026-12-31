@@ -56,6 +56,7 @@ export function SettingsAgent({
         ? 'agent-default-model-custom'
         : 'agent-default-model',
     'agent.max_steps': 'agent-max-steps',
+    'agent.subagents.max_depth': 'agent-subagents-max-depth',
     'agent.system_prompt': 'agent-system-prompt',
     'agent.append_system_prompt': 'agent-append-system-prompt',
     'agent.compaction.enabled': 'agent-compaction-enabled',
@@ -149,6 +150,21 @@ export function SettingsAgent({
               value={draft.max_steps}
               invalid={Boolean(errorFor('agent.max_steps'))}
               onChange={(max_steps) => updateDraft({ ...draft, max_steps })}
+            />
+          </Field>
+          <Field
+            label="Subagent max depth"
+            htmlFor="agent-subagents-max-depth"
+            help="Maximum nesting depth for subagents. 1 means children cannot create subagents."
+            error={errorFor('agent.subagents.max_depth')}
+          >
+            <NumberInput
+              id="agent-subagents-max-depth"
+              value={draft.subagents.max_depth}
+              invalid={Boolean(errorFor('agent.subagents.max_depth'))}
+              onChange={(max_depth) =>
+                updateDraft({ ...draft, subagents: { ...draft.subagents, max_depth } })
+              }
             />
           </Field>
           <Field

@@ -56,7 +56,7 @@ type readArgs struct {
 	Limit  int    `json:"limit"`
 }
 
-func (t *readTool) Execute(_ context.Context, raw json.RawMessage) Result {
+func (t *readTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	var args readArgs
 	if res := decodeArgs(raw, &args); res != nil {
 		return *res
@@ -74,7 +74,7 @@ func (t *readTool) Execute(_ context.Context, raw json.RawMessage) Result {
 		limit = defaultMaxLines
 	}
 
-	resolved := resolvePath(t.workdir, args.Path)
+	resolved := resolvePath(workdirFromContext(ctx, t.workdir), args.Path)
 	info, err := os.Stat(resolved)
 	if err != nil {
 		return Result{Output: fmt.Sprintf("stat %s: %v", resolved, err), IsError: true}

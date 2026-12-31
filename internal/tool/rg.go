@@ -126,9 +126,10 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		limit = maxRGLimit
 	}
 
+	workdir := workdirFromContext(ctx, t.workdir)
 	targetPath := "."
 	if strings.TrimSpace(args.Path) != "" {
-		targetPath = resolvePath(t.workdir, args.Path)
+		targetPath = resolvePath(workdir, args.Path)
 	}
 
 	cmdArgs := []string{"--no-heading", "--line-number", "--color=never"}
@@ -147,8 +148,8 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	defer cancel()
 
 	cmd := exec.CommandContext(cmdCtx, t.rgPath, cmdArgs...)
-	if t.workdir != "" {
-		cmd.Dir = t.workdir
+	if workdir != "" {
+		cmd.Dir = workdir
 	}
 
 	stdout := &limitedBuffer{limit: maxRGOutputBytes, onLimit: cancel}

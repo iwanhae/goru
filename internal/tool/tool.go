@@ -42,6 +42,23 @@ func emitOutput(ctx context.Context, chunk string) {
 	}
 }
 
+type workdirKey struct{}
+
+func WithWorkdir(ctx context.Context, dir string) context.Context {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, workdirKey{}, dir)
+}
+
+func workdirFromContext(ctx context.Context, fallback string) string {
+	if dir, ok := ctx.Value(workdirKey{}).(string); ok && dir != "" {
+		return dir
+	}
+	return fallback
+}
+
 type runnerKey struct{}
 
 func WithRunner(ctx context.Context, r runner.Runner) context.Context {

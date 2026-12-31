@@ -29,6 +29,8 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 	}
 	sess.mu.Lock()
 	sessionShell := sess.meta.Shell
+	sessionWorkdir := sess.meta.Workdir
+	sessionDepth := sess.meta.Depth
 	parentID, agentName := sess.meta.ParentID, sess.meta.Agent
 	sess.mu.Unlock()
 	if parentID != "" || agentName != "" {
@@ -60,6 +62,9 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 	}
 	req, err := r.newRunRequest(runCtx, cfg, gen, rm, runRequestOptions{
 		sessionID: id,
+		workdir:   r.effectiveWorkdir(sessionWorkdir),
+		depth:     sessionDepth,
+		maxDepth:  cfg.Agent.Subagents.MaxDepth,
 		shell:     shellRunner,
 		registry:  r.registry,
 		maxSteps:  cfg.Agent.MaxSteps,
@@ -217,6 +222,9 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 
 type runRequestOptions struct {
 	sessionID string
+	workdir   string
+	depth     int
+	maxDepth  int
 	shell     runner.Runner
 	registry  *tool.Registry
 	maxSteps  int
@@ -234,6 +242,9 @@ func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint6
 		Provider:             rm.Provider,
 		Model:                rm.ModelID,
 		SessionID:            opts.sessionID,
+		Workdir:              opts.workdir,
+		Depth:                opts.depth,
+		MaxDepth:             opts.maxDepth,
 		Registry:             opts.registry,
 		Shell:                opts.shell,
 		MaxSteps:             opts.maxSteps,

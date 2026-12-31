@@ -134,6 +134,7 @@ func formatWaitResult(res WaitSubagentsResult, timeoutSec int) string {
 			"title: "+item.Inspection.Title,
 			"status: "+string(item.Inspection.Status),
 		)
+		lines = formatSubagentContextLines(lines, item.Inspection)
 		if item.Status != "" {
 			lines = append(lines, "result_status: "+item.Status)
 		}

@@ -84,6 +84,7 @@ type AgentConfig struct {
 
 type SubagentsConfig struct {
 	Concurrency int                       `json:"concurrency,omitempty"`
+	MaxDepth    int                       `json:"max_depth,omitempty"`
 	Agents      map[string]SubagentConfig `json:"agents,omitempty"`
 }
 
