@@ -17,14 +17,14 @@ func NewSendTool() Tool {
 
 func (t *sendTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
-		Name:        "send",
-		Description: "Queue a message for an existing subagent by task_id. Use list to see task IDs and inspect to check activity.",
+		Name:        "task_send",
+		Description: "Queue a message for an existing subagent by task_id. Use task_list to see task IDs and task_inspect to check activity.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"task_id": map[string]any{
 					"type":        "string",
-					"description": "Task ID returned by task or shown by list.",
+					"description": "Task ID returned by task_create or shown by task_list.",
 				},
 				"message": map[string]any{
 					"type":        "string",

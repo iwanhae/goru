@@ -285,14 +285,15 @@ func TestBuildSystemPromptSubagentIgnoresRootOverride(t *testing.T) {
 func TestBuildSystemPromptIncludesSubagentManagementGuidelines(t *testing.T) {
 	got := buildSystemPrompt(promptOptions{
 		Workdir: "/tmp/proj",
-		Tools:   testToolSpecs("task", "send", "stop", "list", "inspect"),
+		Tools:   testToolSpecs("task_create", "task_wait", "task_send", "task_stop", "task_list", "task_inspect"),
 	})
 	for _, want := range []string{
-		"Use task to delegate substantial independent work to a subagent; it starts in the background and returns a task_id immediately.",
-		"Use send to deliver follow-up instructions to a subagent by task_id.",
-		"Use stop to cancel a subagent that is no longer needed.",
-		"Use list to see subagents and their status.",
-		"Use inspect to check a subagent's queue position and latest activity.",
+		"Use task_create to delegate substantial independent work to a subagent; it starts in the background and returns a task_id immediately.",
+		"Use task_wait to wait for one or more subagents to finish instead of polling task_inspect.",
+		"Use task_send to deliver follow-up instructions to a subagent by task_id.",
+		"Use task_stop to cancel a subagent that is no longer needed.",
+		"Use task_list to see subagents and their status.",
+		"Use task_inspect to check a subagent's queue position, execution trace, or paginate its full final output.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected management guideline %q, got:\n%s", want, got)
@@ -301,16 +302,17 @@ func TestBuildSystemPromptIncludesSubagentManagementGuidelines(t *testing.T) {
 
 	partial := buildSystemPrompt(promptOptions{
 		Workdir: "/tmp/proj",
-		Tools:   testToolSpecs("task"),
+		Tools:   testToolSpecs("task_create"),
 	})
-	if !strings.Contains(partial, "Use task to delegate") {
-		t.Fatalf("expected task guideline when task is registered, got:\n%s", partial)
+	if !strings.Contains(partial, "Use task_create to delegate") {
+		t.Fatalf("expected task_create guideline when task_create is registered, got:\n%s", partial)
 	}
 	for _, absent := range []string{
-		"Use send to deliver",
-		"Use stop to cancel",
-		"Use list to see",
-		"Use inspect to check",
+		"Use task_wait to wait",
+		"Use task_send to deliver",
+		"Use task_stop to cancel",
+		"Use task_list to see",
+		"Use task_inspect to check",
 	} {
 		if strings.Contains(partial, absent) {
 			t.Fatalf("guideline %q must be absent when its tool is not registered, got:\n%s", absent, partial)

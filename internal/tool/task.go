@@ -27,8 +27,8 @@ func (t *taskTool) Spec() llm.ToolSpec {
 		fmt.Fprintf(&subagentTypes, "\n%s: %s", agent.Name, agent.Description)
 	}
 	return llm.ToolSpec{
-		Name:        "task",
-		Description: "Start a direct child subagent in the background. Returns a task_id immediately; the child's final response arrives later as a notification. The child has fresh context and no parent conversation history, so include all needed context in prompt. The description is used as the child session title.",
+		Name:        "task_create",
+		Description: "Start a direct child subagent in the background. Returns a task_id immediately; use task_wait to wait for results, task_inspect for progress or full output, and task_list to list subagents. The child has fresh context and no parent conversation history, so include all needed context in prompt. The description is used as the child session title.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

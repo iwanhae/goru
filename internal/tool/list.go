@@ -17,8 +17,8 @@ func NewListTool() Tool {
 
 func (t *listTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
-		Name:        "list",
-		Description: "List your subagents with task ID, status, agent type, and title. Returns No subagents when there are none. Use inspect to see details for one task.",
+		Name:        "task_list",
+		Description: "List your subagents with task ID, status, agent type, and title. Returns No subagents when there are none. Use task_inspect to see details for one task.",
 		Parameters: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{},

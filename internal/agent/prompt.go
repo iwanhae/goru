@@ -167,20 +167,23 @@ func buildGuidelinesSection(tools []llm.ToolSpec, shell string) string {
 	if shell = strings.TrimSpace(shell); shell != "" {
 		rules = append(rules, fmt.Sprintf("The shell tool runs commands via %s; write commands using that shell's syntax.", shell))
 	}
-	if names["task"] {
-		rules = append(rules, "Use task to delegate substantial independent work to a subagent; it starts in the background and returns a task_id immediately.")
+	if names["task_create"] {
+		rules = append(rules, "Use task_create to delegate substantial independent work to a subagent; it starts in the background and returns a task_id immediately.")
 	}
-	if names["send"] {
-		rules = append(rules, "Use send to deliver follow-up instructions to a subagent by task_id.")
+	if names["task_wait"] {
+		rules = append(rules, "Use task_wait to wait for one or more subagents to finish instead of polling task_inspect.")
 	}
-	if names["stop"] {
-		rules = append(rules, "Use stop to cancel a subagent that is no longer needed.")
+	if names["task_send"] {
+		rules = append(rules, "Use task_send to deliver follow-up instructions to a subagent by task_id.")
 	}
-	if names["list"] {
-		rules = append(rules, "Use list to see subagents and their status.")
+	if names["task_stop"] {
+		rules = append(rules, "Use task_stop to cancel a subagent that is no longer needed.")
 	}
-	if names["inspect"] {
-		rules = append(rules, "Use inspect to check a subagent's queue position and latest activity.")
+	if names["task_list"] {
+		rules = append(rules, "Use task_list to see subagents and their status.")
+	}
+	if names["task_inspect"] {
+		rules = append(rules, "Use task_inspect to check a subagent's queue position, execution trace, or paginate its full final output.")
 	}
 	rules = append(rules,
 		"Be concise and accurate in your responses.",

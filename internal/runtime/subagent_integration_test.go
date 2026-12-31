@@ -23,7 +23,7 @@ func TestSubagentTaskToolIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newSubagentHarness(t, testConfig(), map[string]*scriptedProvider{"p": provider},
-		taskTool, tool.NewSendTool(), tool.NewStopTool(), tool.NewListTool(), tool.NewInspectTool(),
+		taskTool, tool.NewSendTool(), tool.NewStopTool(), tool.NewListTool(), tool.NewInspectTool(), tool.NewWaitTool(),
 	)
 	parent := h.createSession(t, "local")
 
@@ -55,7 +55,7 @@ func TestSubagentTaskToolIntegration(t *testing.T) {
 		if call == 1 {
 			return respond(context.Background(), reply{tools: []llm.ToolCall{{
 				ID:        "call_task_1",
-				Name:      "task",
+				Name:      "task_create",
 				Arguments: `{"description":"Check task","prompt":"Report the answer"}`,
 			}}}, onDelta)
 		}
@@ -65,12 +65,12 @@ func TestSubagentTaskToolIntegration(t *testing.T) {
 	events := h.chat(t, parent.ID, "delegate this")
 	childID := ""
 	for _, ev := range events {
-		if ev.Type == agent.EventToolResult && ev.ToolName == "task" && !ev.IsError {
+		if ev.Type == agent.EventToolResult && ev.ToolName == "task_create" && !ev.IsError {
 			childID = strings.TrimPrefix(ev.Output, "scheduled subagent ")
 		}
 	}
 	if childID == "" {
-		t.Fatalf("expected a successful task tool result, got events %+v", events)
+		t.Fatalf("expected a successful task_create tool result, got events %+v", events)
 	}
 
 	var childReq llm.ChatRequest
@@ -80,7 +80,7 @@ func TestSubagentTaskToolIntegration(t *testing.T) {
 		t.Fatal("child request was not sent")
 	}
 	gotTools := requestToolNames(childReq)
-	if !slices.Contains(gotTools, "read") || slices.Contains(gotTools, "task") || slices.Contains(gotTools, "send") || slices.Contains(gotTools, "stop") || slices.Contains(gotTools, "list") || slices.Contains(gotTools, "inspect") {
+	if !slices.Contains(gotTools, "read") || slices.Contains(gotTools, "task_create") || slices.Contains(gotTools, "task_send") || slices.Contains(gotTools, "task_stop") || slices.Contains(gotTools, "task_list") || slices.Contains(gotTools, "task_inspect") || slices.Contains(gotTools, "task_wait") {
 		t.Fatalf("child tool set = %v, want base tools without management tools", gotTools)
 	}
 	if len(childReq.Messages) != 2 || childReq.Messages[1].Role != llm.RoleUser || childReq.Messages[1].Content != "Report the answer" {

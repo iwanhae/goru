@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-var subagentManagementTools = []string{"task", "send", "stop", "list", "inspect"}
+var subagentManagementTools = []string{"task_create", "task_send", "task_stop", "task_list", "task_inspect", "task_wait"}
 
 func SubagentManagementToolNames() []string {
 	return slices.Clone(subagentManagementTools)
@@ -53,12 +53,29 @@ type SubagentQueuedState struct {
 	Since       time.Time
 }
 
+type SubagentToolInFlight struct {
+	Tool      string
+	Arguments string
+	StartedAt time.Time
+}
+
+type SubagentTraceEntry struct {
+	Step       int
+	Tool       string
+	Arguments  string
+	Outcome    string
+	DurationMs int64
+	Snippet    string
+}
+
 type SubagentRunningState struct {
 	Step            int
 	MaxSteps        int
 	StartedAt       time.Time
 	Activity        string
 	Latest          string
+	InFlight        *SubagentToolInFlight
+	Trace           []SubagentTraceEntry
 	PendingMessages int
 }
 
@@ -67,6 +84,22 @@ type SubagentIdleState struct {
 	LastStatus   string
 	Last         string
 	LastError    string
+	OutputBytes  int
+	Trace        []SubagentTraceEntry
+}
+
+type InspectSubagentOptions struct {
+	IncludeOutput bool
+	OutputOffset  int
+	OutputLimit   int
+}
+
+type SubagentOutputSlice struct {
+	Content    string
+	TotalBytes int
+	Offset     int
+	Returned   int
+	HasMore    bool
 }
 
 type SubagentInspection struct {
@@ -77,6 +110,34 @@ type SubagentInspection struct {
 	Queued  *SubagentQueuedState
 	Running *SubagentRunningState
 	Idle    *SubagentIdleState
+	Output  *SubagentOutputSlice
+}
+
+type WaitSubagentMode string
+
+const (
+	WaitModeAny WaitSubagentMode = "any"
+	WaitModeAll WaitSubagentMode = "all"
+)
+
+type WaitSubagentsRequest struct {
+	TaskIDs []string
+	Mode    WaitSubagentMode
+	Timeout time.Duration
+}
+
+type SubagentWaitItem struct {
+	Inspection SubagentInspection
+	Settled    bool
+	Status     string
+	Error      string
+	Output     *SubagentOutputSlice
+}
+
+type WaitSubagentsResult struct {
+	Mode     WaitSubagentMode
+	TimedOut bool
+	Items    []SubagentWaitItem
 }
 
 type SubagentService interface {
@@ -84,7 +145,8 @@ type SubagentService interface {
 	SendSubagentMessage(ctx context.Context, callerSessionID, taskID, message string) error
 	StopSubagent(ctx context.Context, callerSessionID, taskID string) (stopped bool, err error)
 	ListSubagents(ctx context.Context, callerSessionID string) ([]SubagentSummary, error)
-	InspectSubagent(ctx context.Context, callerSessionID, taskID string) (SubagentInspection, error)
+	InspectSubagent(ctx context.Context, callerSessionID, taskID string, opts InspectSubagentOptions) (SubagentInspection, error)
+	WaitSubagents(ctx context.Context, callerSessionID string, req WaitSubagentsRequest) (WaitSubagentsResult, error)
 }
 
 var (

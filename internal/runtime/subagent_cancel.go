@@ -99,6 +99,7 @@ func (r *Runtime) cancelSubagentWork(ids []string) []context.CancelFunc {
 		}
 		s.inbox[id] = nil
 	}
+	s.notifyStateChangedLocked()
 	s.signalLocked()
 	s.mu.Unlock()
 
@@ -154,6 +155,7 @@ func (r *Runtime) purgeSubagentSessions(ids []string) []context.CancelFunc {
 		}
 		delete(s.inbox, id)
 	}
+	s.notifyStateChangedLocked()
 	s.signalLocked()
 	s.mu.Unlock()
 	return cancels

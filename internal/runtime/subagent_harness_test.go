@@ -160,7 +160,7 @@ func awaitChildStatus(t *testing.T, h *harness, parentID, childID string, want t
 	var inspection tool.SubagentInspection
 	waitForCondition(t, fmt.Sprintf("child %s to become %s", childID, want), func() bool {
 		var err error
-		inspection, err = h.rt.InspectSubagent(context.Background(), parentID, childID)
+		inspection, err = h.rt.InspectSubagent(context.Background(), parentID, childID, tool.InspectSubagentOptions{})
 		return err == nil && inspection.Status == want
 	})
 	return inspection
