@@ -13,7 +13,7 @@ import {
   readHashSessionId,
   readLastSessionId,
 } from '../state/storage';
-import { DEFAULT_CONTEXT_WINDOW, deriveContextWindow } from '../state/timeline';
+import { DEFAULT_CONTEXT_WINDOW, deriveContextWindow } from '../state/contextMetrics';
 import {
   activeModelTargetFor,
   applyIfNewest,

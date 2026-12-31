@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,7 +82,7 @@ func TestAppendMessagesPersistsAStepAsOneRecord(t *testing.T) {
 	if err := st.AppendMessages("aaaa1111", entries...); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,messages"; got != want {
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit"; got != want {
 		t.Fatalf("a step must land on disk as exactly one record, got %q", got)
 	}
 
@@ -105,8 +106,8 @@ func TestAppendMessagesPersistsAStepAsOneRecord(t *testing.T) {
 	if !rec.Messages[2].IsError || rec.Messages[2].DurationMs != 7 || rec.Messages[2].ToolCallID != "c2" {
 		t.Fatalf("second tool entry mismatch: %+v", rec.Messages[2])
 	}
-	if !rec.TS.Equal(entries[0].Timestamp) {
-		t.Fatalf("expected the record timestamp to mirror the first message, got %v want %v", rec.TS, entries[0].Timestamp)
+	if rec.TS.IsZero() {
+		t.Fatal("record timestamp must be set")
 	}
 
 	loaded, err := st.LoadSession("aaaa1111")
@@ -126,13 +127,13 @@ func TestAppendMessagesPersistsAStepAsOneRecord(t *testing.T) {
 	if err := st.AppendTurn("aaaa1111", nil, MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "next turn"}}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,messages,messages"; got != want {
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit,commit"; got != want {
 		t.Fatalf("a turn without meta must use the messages record type, got %q", got)
 	}
 	if err := st.AppendTurn("aaaa1111", &SessionMeta{ID: "aaaa1111", Title: "titled", UpdatedAt: time.Now().UTC()}, MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "titled turn"}}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,messages,messages,turn"; got != want {
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit,commit,commit"; got != want {
 		t.Fatalf("a turn with meta must land as one combined record, got %q", got)
 	}
 	loaded, err = st.LoadSession("aaaa1111")
@@ -222,66 +223,21 @@ func TestTornStepRecordLoadsNothingFromTheStep(t *testing.T) {
 	if len(loaded.Messages) != 1 || loaded.Messages[0].Content != "after the torn step" {
 		t.Fatalf("only the record appended after the repair may load: %+v", loaded.Messages)
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,messages"; got != want {
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit"; got != want {
 		t.Fatalf("the repair must remove the torn record completely, got %q", got)
 	}
 }
 
-func TestLoadSessionReadsLegacySingleMessageRecords(t *testing.T) {
+func TestLoadSessionRejectsLegacySchema(t *testing.T) {
 	st, p := newSessionStore(t, "cccc3333")
-	legacy := strings.Join([]string{
-		`{"type":"meta","meta":{"id":"cccc3333","title":"legacy","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"},"ts":"2026-01-01T00:00:00Z"}`,
-		`{"type":"message","message":{"role":"user","content":"u1","ts":"2026-01-01T00:00:01Z"},"ts":"2026-01-01T00:00:01Z"}`,
-		`{"type":"message","message":{"role":"assistant","content":"a1","usage":{"total_tokens":12},"ts":"2026-01-01T00:00:02Z"},"ts":"2026-01-01T00:00:02Z"}`,
-		`{"type":"message","message":{"role":"user","content":"u2 without an entry timestamp"},"ts":"2026-01-01T00:00:03Z"}`,
-		`{"type":"messages","messages":[{"role":"assistant","tool_calls":[{"id":"c1","name":"read","arguments":"{}"}],"ts":"2026-01-01T00:00:04Z"},{"role":"tool","tool_call_id":"c1","tool_name":"read","content":"legacy tool output","is_error":true,"duration_ms":9,"ts":"2026-01-01T00:00:05Z"}],"ts":"2026-01-01T00:00:04Z"}`,
-		`{"type":"compaction","compaction":{"id":"cmp_1","trigger":"manual","first_kept_index":2,"at_message_index":4,"summary":"legacy summary"},"ts":"2026-01-01T00:00:06Z"}`,
-		`{"type":"message","message":{"role":"user","content":"after the compaction","ts":"2026-01-01T00:00:07Z"},"ts":"2026-01-01T00:00:07Z"}`,
-		"",
-	}, "\n")
+	legacy := `{"type":"meta","meta":{"id":"cccc3333","title":"legacy","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"},"ts":"2026-01-01T00:00:00Z"}` + "\n"
 	if err := os.WriteFile(p, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	loaded, err := st.LoadSession("cccc3333")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Meta.Title != "legacy" || len(loaded.Messages) != 6 {
-		t.Fatalf("legacy and current records must all load: %+v", loaded)
-	}
-	if loaded.Messages[1].Role != llm.RoleAssistant || loaded.Messages[1].Usage == nil || loaded.Messages[1].Usage.TotalTokens != 12 {
-		t.Fatalf("legacy usage must survive: %+v", loaded.Messages[1])
-	}
-	if loaded.Messages[2].Role != llm.RoleUser || loaded.Messages[2].Content != "u2 without an entry timestamp" {
-		t.Fatalf("legacy entries must keep their order: %+v", loaded.Messages[2])
-	}
-	if !loaded.Messages[2].Timestamp.Equal(time.Date(2026, 1, 1, 0, 0, 3, 0, time.UTC)) {
-		t.Fatalf("a legacy message without an entry timestamp must inherit its record timestamp, got %v", loaded.Messages[2].Timestamp)
-	}
-	if loaded.Messages[3].Role != llm.RoleAssistant || len(loaded.Messages[3].ToolCalls) != 1 || loaded.Messages[3].ToolCalls[0].ID != "c1" {
-		t.Fatalf("step record assistant mismatch: %+v", loaded.Messages[3])
-	}
-	if loaded.Messages[4].ToolCallID != "c1" || loaded.Messages[4].ToolName != "read" || !loaded.Messages[4].IsError || loaded.Messages[4].DurationMs != 9 || loaded.Messages[4].Content != "legacy tool output" {
-		t.Fatalf("step record tool entry mismatch: %+v", loaded.Messages[4])
-	}
-	if len(loaded.Compactions) != 1 || loaded.Compactions[0].ID != "cmp_1" || loaded.Compactions[0].Summary != "legacy summary" {
-		t.Fatalf("compaction records must keep loading: %+v", loaded.Compactions)
-	}
-	if !loaded.Compactions[0].Timestamp.Equal(time.Date(2026, 1, 1, 0, 0, 6, 0, time.UTC)) {
-		t.Fatalf("a legacy compaction without a timestamp must inherit its record timestamp, got %v", loaded.Compactions[0].Timestamp)
-	}
-	if !loaded.Meta.UpdatedAt.Equal(time.Date(2026, 1, 1, 0, 0, 7, 0, time.UTC)) {
-		t.Fatalf("updated_at must follow the latest message: %v", loaded.Meta.UpdatedAt)
-	}
-	if loaded.Meta.ParentID != "" || loaded.Meta.Agent != "" {
-		t.Fatalf("legacy meta without parent_id or agent must load empty fields: %+v", loaded.Meta)
-	}
-	if loaded.Messages[0].Kind != "" {
-		t.Fatalf("legacy messages without kind must load an empty kind: %+v", loaded.Messages[0])
+	if _, err := st.LoadSession("cccc3333"); err == nil || !strings.Contains(err.Error(), "schema") {
+		t.Fatalf("legacy session without schema version must be rejected, got %v", err)
 	}
 }
-
 func TestRepairDropsATornTailLongerThanTheScanWindow(t *testing.T) {
 	st, p := newSessionStore(t, "dddd4444")
 	now := time.Now().UTC()
@@ -290,7 +246,7 @@ func TestRepairDropsATornTailLongerThanTheScanWindow(t *testing.T) {
 		Type     string         `json:"type"`
 		Messages []MessageEntry `json:"messages"`
 		TS       time.Time      `json:"ts"`
-	}{recordTypeMessages, []MessageEntry{entry}, now})
+	}{recordTypeCommit, []MessageEntry{entry}, now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +271,7 @@ func TestRepairDropsATornTailLongerThanTheScanWindow(t *testing.T) {
 	if len(loaded.Messages) != 1 || loaded.Messages[0].Content != "after the long tear" {
 		t.Fatalf("records appended after the long tear must load, got %+v", loaded.Messages)
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,messages"; got != want {
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit"; got != want {
 		t.Fatalf("the long torn tail must be gone, got %q", got)
 	}
 	if size := len(readTranscript(t, p)); size > 4096 {
@@ -341,13 +297,11 @@ func TestRepairRejectsAFileHoldingOneUnterminatedRecord(t *testing.T) {
 		t.Fatalf("a rejected append must leave the file untouched, got %q", got)
 	}
 
-	loaded, err := st.LoadSession("eeee5555")
-	if err != nil || loaded.Meta.ID != "eeee5555" || len(loaded.Messages) != 0 {
-		t.Fatalf("a file holding one unterminated record must load as empty: %+v err=%v", loaded, err)
+	if _, err := st.LoadSession("eeee5555"); err == nil || !strings.Contains(err.Error(), "missing schema") {
+		t.Fatalf("a file holding no complete meta record must fail explicitly, got %v", err)
 	}
-	list, err := st.ListSessions()
-	if err != nil || len(list) != 1 || list[0] != loaded.Meta {
-		t.Fatalf("the session list must agree with the unreadable transcript: %+v err=%v", list, err)
+	if _, err := st.ListSessions(); err == nil {
+		t.Fatal("session list must surface an unreadable transcript")
 	}
 }
 
@@ -398,5 +352,47 @@ func TestLoadSessionTreatsAnUnterminatedLastRecordAsTorn(t *testing.T) {
 	}
 	if got := transcriptLines(t, p); got != 4 {
 		t.Fatalf("expected the meta record plus three terminated records, got %d lines", got)
+	}
+}
+
+func TestDeleteSessionsRollsBackWhenAStagedPathIsNotRegularFile(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID := "abcd1234"
+	childID := "abcd5678"
+	if err := st.CreateSession(SessionMeta{ID: parentID, Title: "parent"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(SessionMeta{ID: childID, Title: "child", ParentID: parentID}); err != nil {
+		t.Fatal(err)
+	}
+	childPath := filepath.Join(st.SessionsDir(), childID+".jsonl")
+	if err := os.Remove(childPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(childPath, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(childPath, "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteSessions([]string{parentID, childID}); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("expected non-regular staged path to fail delete, got %v", err)
+	}
+	loaded, err := st.LoadSession(parentID)
+	if err != nil || loaded.Meta.Title != "parent" {
+		t.Fatalf("failed delete must leave the parent transcript intact: %+v err=%v", loaded, err)
+	}
+	info, err := os.Stat(childPath)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("failed delete must restore the staged child path: %v err=%v", info, err)
+	}
+	if _, err := os.Stat(childPath + ".deleting"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged child path must be rolled back, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(st.SessionsDir(), parentID+".jsonl.deleting")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged parent path must be rolled back, stat err=%v", err)
 	}
 }

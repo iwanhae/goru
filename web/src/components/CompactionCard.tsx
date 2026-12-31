@@ -1,6 +1,6 @@
 import { ChevronRight, Minimize2 } from 'lucide-react';
 import { MarkdownView } from './MarkdownView';
-import { formatTokensCompact } from '../state/timeline';
+import { formatTokensCompact } from '../state/contextMetrics';
 import type { CompactionItem } from '../state/types';
 
 interface CompactionCardProps {

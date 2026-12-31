@@ -74,8 +74,9 @@ func runnerFromContext(ctx context.Context) runner.Runner {
 }
 
 type Result struct {
-	Output  string
-	IsError bool
+	Output   string
+	IsError  bool
+	Consumed []ResultRef
 }
 
 type Tool interface {

@@ -90,12 +90,14 @@ export function messagesToTimeline(
   messages: StoredMessage[],
   compactions: CompactionEntry[] = [],
   now: number = Date.now(),
+  running = false,
 ): TimelineItem[] {
   let restoreSeq = 1;
   const makeRestoreId = (prefix: string): string => `${prefix}-r-${restoreSeq++}`;
   const items: TimelineItem[] = [];
   let toolByCallId = new Map<string, ToolItem>();
   const unansweredTools = new Set<ToolItem>();
+  const orphanedTools = new Set<ToolItem>();
   const cmpByIndex = new Map<number, CompactionEntry[]>();
   const stamps = messages.map(timestampOf);
 
@@ -118,7 +120,11 @@ export function messagesToTimeline(
     pushCompactionsAt(i);
     const msg = messages[i];
     const stampedAt = stamps[i] ?? now;
-    if (msg.role !== 'tool') toolByCallId = new Map();
+    if (msg.role !== 'tool') {
+      for (const tool of unansweredTools) orphanedTools.add(tool);
+      unansweredTools.clear();
+      toolByCallId = new Map();
+    }
 
     if (msg.kind === 'subagent_result' && msg.subagent_result) {
       const res = msg.subagent_result;
@@ -206,9 +212,17 @@ export function messagesToTimeline(
     }
   }
 
-  for (const tool of unansweredTools) {
+  for (const tool of orphanedTools) {
     tool.status = 'error';
     tool.output = TOOL_NEVER_RAN_NOTE;
+  }
+  for (const tool of unansweredTools) {
+    if (running) {
+      tool.status = 'running';
+    } else {
+      tool.status = 'error';
+      tool.output = TOOL_NEVER_RAN_NOTE;
+    }
   }
 
   pushCompactionsAt(messages.length);

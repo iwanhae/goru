@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,7 +9,6 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -22,16 +20,6 @@ const (
 	derivedTitleMaxRunes = 60
 	userTitleMaxRunes    = 200
 )
-
-type session struct {
-	mu          sync.Mutex
-	meta        store.SessionMeta
-	entries     []store.MessageEntry
-	compactions []store.CompactionEntry
-	loaded      bool
-	running     bool
-	cancel      context.CancelFunc
-}
 
 func normalizeSessionShell(shell string) string {
 	trimmed := strings.TrimSpace(shell)
@@ -57,43 +45,31 @@ func sessionSummaryFromMeta(meta store.SessionMeta) SessionSummary {
 }
 
 func (r *Runtime) ListSessions() []SessionSummary {
-	type listedSession struct {
-		summary SessionSummary
-		running bool
-	}
-	r.mu.RLock()
-	entries := make([]listedSession, 0, len(r.sessions))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	list := make([]SessionSummary, 0, len(r.sessions))
 	for _, sess := range r.sessions {
-		sess.mu.Lock()
-		meta := sess.meta
-		running := sess.running
-		sess.mu.Unlock()
-		entries = append(entries, listedSession{
-			summary: sessionSummaryFromMeta(meta),
-			running: running,
-		})
-	}
-	r.mu.RUnlock()
-	list := make([]SessionSummary, len(entries))
-	for i, entry := range entries {
-		summary := entry.summary
-		summary.Status = r.sessionStatus(summary.ID, entry.running)
-		list[i] = summary
+		if sess.deleting {
+			continue
+		}
+		summary := sessionSummaryFromMeta(sess.meta)
+		summary.Status = r.sessionStatusLocked(sess)
+		list = append(list, summary)
 	}
 	slices.SortFunc(list, func(a, b SessionSummary) int {
-		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), b.CreatedAt.Compare(a.CreatedAt))
+		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
+			return c
+		}
+		return b.CreatedAt.Compare(a.CreatedAt)
 	})
 	return list
 }
 
 func (r *Runtime) AnyRunning() bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, sess := range r.sessions {
-		sess.mu.Lock()
-		running := sess.running
-		sess.mu.Unlock()
-		if running {
+		if sess.active != nil {
 			return true
 		}
 	}
@@ -112,62 +88,57 @@ func (r *Runtime) CreateSession(ctx context.Context, model string) (SessionDetai
 	} else if _, err := r.catalog.resolve(ctx, cfg, gen, modelKey); err != nil {
 		return SessionDetail{}, err
 	}
-
 	now := time.Now().UTC()
-	sess := &session{
-		meta: store.SessionMeta{
-			ID:        newSessionID(),
-			Workdir:   r.workdir,
-			Model:     modelKey,
-			Shell:     runner.AutoChoice,
-			CreatedAt: now,
-			UpdatedAt: now,
-		},
-		entries:     []store.MessageEntry{},
-		compactions: []store.CompactionEntry{},
-		loaded:      true,
+	meta := store.SessionMeta{
+		ID:        newSessionID(),
+		Workdir:   r.workdir,
+		Model:     modelKey,
+		Shell:     runner.AutoChoice,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
-	if err := r.store.CreateSession(sess.meta); err != nil {
+	if err := r.store.CreateSession(meta); err != nil {
 		return SessionDetail{}, fmt.Errorf("persist session: %w", err)
 	}
-
+	sess := &session{
+		meta:     meta,
+		entries:  []store.MessageEntry{},
+		turns:    []*turn{},
+		consumed: make(map[store.ResultRef]struct{}),
+		loaded:   true,
+	}
 	r.mu.Lock()
-	r.sessions[sess.meta.ID] = sess
+	r.sessions[meta.ID] = sess
+	detail := r.sessionDetailLocked(sess, cfg)
 	r.mu.Unlock()
-
-	sess.mu.Lock()
-	detail := r.sessionDetail(sess, cfg)
-	sess.mu.Unlock()
-	detail.Status = r.sessionStatus(detail.ID, false)
 	return detail, nil
 }
 
 func (r *Runtime) GetSession(id string) (SessionDetail, error) {
-	sess, err := r.lookup(id)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sess, err := r.lookupLoadedLocked(id)
 	if err != nil {
-		return SessionDetail{}, err
-	}
-	if err := r.load(sess); err != nil {
 		return SessionDetail{}, err
 	}
 	cfg, _ := r.config.CurrentWithGeneration()
-	sess.mu.Lock()
-	detail := r.sessionDetail(sess, cfg)
-	running := sess.running
-	sess.mu.Unlock()
-	detail.Status = r.sessionStatus(id, running)
-	return detail, nil
+	return r.sessionDetailLocked(sess, cfg), nil
 }
 
 func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessionInput) (SessionSummary, error) {
-	sess, err := r.lookup(id)
-	if err != nil {
-		return SessionSummary{}, err
-	}
 	if patch.Title != nil {
 		if utf8.RuneCountInString(strings.TrimSpace(*patch.Title)) > userTitleMaxRunes {
 			return SessionSummary{}, fmt.Errorf("%w: title must be at most %d runes", ErrInvalidInput, userTitleMaxRunes)
 		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sess, err := r.lookupLoadedLocked(id)
+	if err != nil {
+		return SessionSummary{}, err
+	}
+	if sess.deleting {
+		return SessionSummary{}, sessionNotFound(id)
 	}
 	if patch.Model != nil {
 		modelKey := strings.TrimSpace(*patch.Model)
@@ -187,8 +158,6 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 		}
 		shellChoice = &canonical
 	}
-
-	sess.mu.Lock()
 	meta := sess.meta
 	if patch.Title != nil {
 		meta.Title = strings.TrimSpace(*patch.Title)
@@ -201,192 +170,95 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 	}
 	meta.Shell = normalizeSessionShell(meta.Shell)
 	meta.UpdatedAt = time.Now().UTC()
-	if err := r.store.UpdateSessionMeta(id, meta); err != nil {
-		sess.mu.Unlock()
+	if err := r.appendCommitLocked(sess, store.Commit{Meta: &meta}); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return SessionSummary{}, sessionNotFound(id)
 		}
 		return SessionSummary{}, fmt.Errorf("persist session meta: %w", err)
 	}
-	sess.meta = meta
-	running := sess.running
-	sess.mu.Unlock()
-	summary := sessionSummaryFromMeta(meta)
-	summary.Status = r.sessionStatus(id, running)
+	summary := sessionSummaryFromMeta(sess.meta)
+	summary.Status = r.sessionStatusLocked(sess)
 	return summary, nil
 }
 
 func (r *Runtime) DeleteSession(id string) error {
-	sess, err := r.lookup(id)
+	r.mu.Lock()
+	sess, err := r.lookupLoadedLocked(id)
 	if err != nil {
+		r.mu.Unlock()
 		return err
 	}
-	targets, orderedIDs, ok := r.blockSessionTree(id, sess)
-	if !ok {
+	if sess.deleting {
+		r.mu.Unlock()
 		return sessionNotFound(id)
 	}
-	for _, targetID := range orderedIDs {
-		if err := r.store.DeleteSession(targetID); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			r.unblockSessions(orderedIDs)
-			return fmt.Errorf("delete session file: %w", err)
-		}
+	tree := r.sessionTreeLocked(id)
+	ids := make([]string, len(tree))
+	for i, node := range tree {
+		ids[i] = node.meta.ID
 	}
-
-	r.mu.Lock()
-	for targetID, target := range targets {
-		if r.sessions[targetID] == target {
-			delete(r.sessions, targetID)
-		}
-		delete(r.blocked, targetID)
+	if err := r.store.DeleteSessions(ids); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		r.mu.Unlock()
+		return fmt.Errorf("delete session file: %w", err)
 	}
+	var cancels []context.CancelFunc
+	for _, node := range tree {
+		if !node.loaded {
+			_ = r.loadLocked(node)
+		}
+		node.deleting = true
+		if node.active != nil {
+			node.active.cancelRequested = true
+			if node.active.cancel != nil {
+				cancels = append(cancels, node.active.cancel)
+			}
+		}
+		for sub := range r.subs[node.meta.ID] {
+			r.detachSubscriptionLocked(sub)
+		}
+		delete(r.sessions, node.meta.ID)
+	}
+	r.notifyChangedLocked()
 	r.mu.Unlock()
-
-	var cancellations []context.CancelFunc
-	for _, target := range targets {
-		target.mu.Lock()
-		cancel := target.cancel
-		target.mu.Unlock()
-		if cancel != nil {
-			cancellations = append(cancellations, cancel)
-		}
-	}
-	cancellations = append(cancellations, r.purgeSubagentSessions(orderedIDs)...)
-	for _, cancel := range cancellations {
+	for _, cancel := range cancels {
 		cancel()
 	}
 	return nil
 }
 
 func (r *Runtime) CancelSession(id string) (bool, error) {
-	sess, err := r.lookup(id)
+	r.mu.Lock()
+	sess, err := r.lookupLoadedLocked(id)
 	if err != nil {
+		r.mu.Unlock()
 		return false, err
 	}
-	ids, ok := r.blockSessionTreeIDs(id, sess)
-	if !ok {
+	if sess.deleting {
+		r.mu.Unlock()
 		return false, sessionNotFound(id)
 	}
-	defer r.unblockSessions(ids)
-	sess.mu.Lock()
-	cancel, running := sess.cancel, sess.running
-	sess.mu.Unlock()
-	jobCancels, eventErr := r.cancelSubagentWork(ids)
-	if cancel != nil {
-		cancel()
-	}
-	for _, jobCancel := range jobCancels {
-		jobCancel()
-	}
-	if eventErr != nil {
-		return false, eventErr
-	}
-	return running, nil
-}
-
-func (r *Runtime) blockSessionTree(id string, expected *session) (map[string]*session, []string, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.sessions[id] != expected {
-		return nil, nil, false
-	}
-	targets := map[string]*session{id: expected}
-	frontier := []string{id}
-	for len(frontier) > 0 {
-		parent := frontier[0]
-		frontier = frontier[1:]
-		for childID, child := range r.sessions {
-			if _, seen := targets[childID]; seen {
-				continue
-			}
-			child.mu.Lock()
-			parentID := child.meta.ParentID
-			child.mu.Unlock()
-			if parentID == parent {
-				targets[childID] = child
-				frontier = append(frontier, childID)
-			}
-		}
-	}
-	ordered := []string{id}
-	descendants := make([]string, 0, len(targets)-1)
-	for targetID := range targets {
-		if targetID != id {
-			descendants = append(descendants, targetID)
-		}
-	}
-	slices.Sort(descendants)
-	ordered = append(ordered, descendants...)
-	for _, targetID := range ordered {
-		r.blocked[targetID] = true
-	}
-	return targets, ordered, true
-}
-
-func (r *Runtime) blockSessionTreeIDs(id string, expected *session) ([]string, bool) {
-	_, ids, ok := r.blockSessionTree(id, expected)
-	return ids, ok
-}
-
-func (r *Runtime) unblockSessions(ids []string) {
-	r.mu.Lock()
-	for _, id := range ids {
-		delete(r.blocked, id)
-	}
+	cancelled, firstCancel, cancelErr := r.cancelSessionLocked(sess, true)
 	r.mu.Unlock()
+	if firstCancel != nil {
+		firstCancel()
+	}
+	if cancelErr != nil {
+		return cancelled, cancelErr
+	}
+	return cancelled, nil
 }
 
 func (r *Runtime) lookup(id string) (*session, error) {
-	r.mu.RLock()
-	sess, ok := r.sessions[id]
-	r.mu.RUnlock()
-	if !ok {
-		return nil, sessionNotFound(id)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sess, err := r.lookupLocked(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.loadLocked(sess); err != nil {
+		return nil, err
 	}
 	return sess, nil
-}
-
-func (r *Runtime) load(sess *session) error {
-	sess.mu.Lock()
-	defer sess.mu.Unlock()
-	if sess.loaded {
-		return nil
-	}
-	loaded, err := r.store.LoadSession(sess.meta.ID)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return sessionNotFound(sess.meta.ID)
-		}
-		return fmt.Errorf("load session %q: %w", sess.meta.ID, err)
-	}
-	loaded.Meta.Shell = normalizeSessionShell(loaded.Meta.Shell)
-	sess.meta = loaded.Meta
-	sess.entries = loaded.Messages
-	sess.compactions = loaded.Compactions
-	sess.loaded = true
-	return nil
-}
-
-func (r *Runtime) sessionDetail(s *session, cfg store.Config) SessionDetail {
-	key := strings.TrimSpace(s.meta.Model)
-	if key == "" {
-		key = strings.TrimSpace(cfg.Agent.DefaultModel)
-	}
-	ctxWindow, isDefault := r.catalog.contextWindow(cfg, key)
-	return SessionDetail{
-		ID:                   s.meta.ID,
-		Title:                s.meta.Title,
-		Workdir:              s.meta.Workdir,
-		Model:                s.meta.Model,
-		Shell:                normalizeSessionShell(s.meta.Shell),
-		ParentID:             s.meta.ParentID,
-		Agent:                s.meta.Agent,
-		ContextWindow:        ctxWindow,
-		ContextWindowDefault: isDefault,
-		CreatedAt:            s.meta.CreatedAt,
-		UpdatedAt:            s.meta.UpdatedAt,
-		Messages:             slices.Clone(s.entries),
-		Compactions:          slices.Clone(s.compactions),
-	}
 }
 
 func sessionNotFound(id string) error {

@@ -1,7 +1,5 @@
 import type {
-  AgentEvent,
   AgentUpdateBody,
-  CompactionEntry,
   Config,
   ModelCreateBody,
   ModelUpdateBody,
@@ -14,11 +12,13 @@ import type {
   ProviderUpdateBody,
   ServerUpdateBody,
   SessionDetail,
+  SessionEvent,
   SessionSummary,
   SettingsErrorBody,
   SettingsErrorCode,
   SettingsSnapshot,
   ToolsUpdateBody,
+  TurnView,
 } from '../state/types';
 
 type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -117,16 +117,40 @@ export async function cancelSession(sessionId: string): Promise<boolean> {
   return result.cancelled === true;
 }
 
-export function compactSession(
+export function startCompact(sessionId: string, instructions?: string): Promise<TurnView> {
+  return requestJson<TurnView>(sessionUrl(sessionId, '/compact'), 'failed to compact session', {
+    method: 'POST',
+    body: instructions ? { instructions } : {},
+  });
+}
+
+export function startChat(sessionId: string, message: string): Promise<TurnView> {
+  return requestJson<TurnView>(sessionUrl(sessionId, '/chat'), 'failed to send the message', {
+    method: 'POST',
+    body: { message },
+  });
+}
+
+export function subscribeSession(
   sessionId: string,
-  instructions?: string,
-  signal?: AbortSignal,
-): Promise<CompactionEntry> {
-  return requestJson<CompactionEntry>(
-    sessionUrl(sessionId, '/compact'),
-    'failed to compact session',
-    { method: 'POST', body: instructions ? { instructions } : {}, signal },
-  );
+  onEvent: (event: SessionEvent) => void,
+  onError?: (error: Error) => void,
+): () => void {
+  const source = new EventSource(sessionUrl(sessionId, '/events'));
+  source.onmessage = (message) => {
+    let event: SessionEvent;
+    try {
+      event = JSON.parse(message.data) as SessionEvent;
+    } catch {
+      onError?.(new Error('Malformed session event'));
+      return;
+    }
+    onEvent(event);
+  };
+  source.onerror = () => {
+    onError?.(new Error('Session stream disconnected'));
+  };
+  return () => source.close();
 }
 
 const SETTINGS_ERROR_CODES: SettingsErrorCode[] = [
@@ -320,75 +344,4 @@ export function updateToolsSettings(body: ToolsUpdateBody): Promise<SettingsSnap
 
 export function updateServerSettings(body: ServerUpdateBody): Promise<SettingsSnapshot> {
   return settingsRequest('/api/settings/server', 'failed to update server settings', 'PATCH', body);
-}
-
-export async function streamChat(
-  sessionId: string,
-  message: string,
-  onEvent: (ev: AgentEvent) => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  const res = await request(sessionUrl(sessionId, '/chat'), 'failed to send the message', {
-    method: 'POST',
-    body: { message },
-    signal,
-  });
-  if (!res.body) {
-    throw new Error('Response body is empty');
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let finished = false;
-
-  const dispatchBlock = (block: string) => {
-    const dataLines: string[] = [];
-    for (const rawLine of block.split(/\r?\n/)) {
-      if (rawLine.startsWith('data:')) {
-        const val = rawLine.slice(5);
-        dataLines.push(val.startsWith(' ') ? val.slice(1) : val);
-      }
-    }
-    if (dataLines.length === 0) return;
-    const payload = dataLines.join('\n').trim();
-    if (!payload) return;
-    let event: AgentEvent;
-    try {
-      event = JSON.parse(payload) as AgentEvent;
-    } catch {
-      throw new Error(`Malformed server event: ${payload.slice(0, 200)}`);
-    }
-    if (event.type === 'done' || event.type === 'error') finished = true;
-    onEvent(event);
-  };
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-
-      let sepIndex = buffer.search(/\r?\n\r?\n/);
-      while (sepIndex !== -1) {
-        const sepMatch = buffer.slice(sepIndex).match(/^\r?\n\r?\n/);
-        const sepLen = sepMatch ? sepMatch[0].length : 2;
-        const block = buffer.slice(0, sepIndex);
-        buffer = buffer.slice(sepIndex + sepLen);
-        dispatchBlock(block);
-        sepIndex = buffer.search(/\r?\n\r?\n/);
-      }
-    }
-
-    buffer += decoder.decode();
-    if (buffer.trim()) {
-      dispatchBlock(buffer);
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-  }
-
-  if (!finished) {
-    throw new Error('Stream closed before the run finished');
-  }
 }

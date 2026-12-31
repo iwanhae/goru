@@ -30,9 +30,9 @@ type stepRecorder struct {
 	records []MessageRecord
 }
 
-func (r *stepRecorder) onStep(records []MessageRecord) error {
-	r.batches = append(r.batches, records)
-	r.records = append(r.records, records...)
+func (r *stepRecorder) onMessage(record MessageRecord) error {
+	r.batches = append(r.batches, []MessageRecord{record})
+	r.records = append(r.records, record)
 	return nil
 }
 
@@ -184,12 +184,12 @@ func TestAgentSingleTurn(t *testing.T) {
 	var events []Event
 	steps := &stepRecorder{}
 	_, err := ag.Run(context.Background(), RunRequest{
-		Provider:       p,
-		Model:          "test",
-		Registry:       reg,
-		MaxSteps:       10,
-		History:        MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "hi"}),
-		OnStepMessages: steps.onStep,
+		Provider:  p,
+		Model:     "test",
+		Registry:  reg,
+		MaxSteps:  10,
+		History:   MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "hi"}),
+		OnMessage: steps.onMessage,
 	}, func(ev Event) {
 		events = append(events, ev)
 	})
@@ -401,12 +401,12 @@ func TestAgentMaxStepsGracefulStop(t *testing.T) {
 	var events []Event
 	steps := &stepRecorder{}
 	_, err := ag.Run(context.Background(), RunRequest{
-		Provider:       p,
-		Model:          "test",
-		Registry:       reg,
-		MaxSteps:       3,
-		History:        MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "work"}),
-		OnStepMessages: steps.onStep,
+		Provider:  p,
+		Model:     "test",
+		Registry:  reg,
+		MaxSteps:  3,
+		History:   MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "work"}),
+		OnMessage: steps.onMessage,
 	}, func(ev Event) {
 		events = append(events, ev)
 	})
@@ -446,11 +446,11 @@ func TestAgentUnlimitedStepsByDefault(t *testing.T) {
 	ag := mustNewAgent(t, Config{})
 	steps := &stepRecorder{}
 	_, err := ag.Run(context.Background(), RunRequest{
-		Provider:       p,
-		Model:          "test",
-		Registry:       reg,
-		History:        MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "go"}),
-		OnStepMessages: steps.onStep,
+		Provider:  p,
+		Model:     "test",
+		Registry:  reg,
+		History:   MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "go"}),
+		OnMessage: steps.onMessage,
 	}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error with unlimited steps: %v", err)
@@ -482,11 +482,11 @@ func TestAgentRepeatedToolCallLoopDetected(t *testing.T) {
 	var events []Event
 	steps := &stepRecorder{}
 	_, err := ag.Run(context.Background(), RunRequest{
-		Provider:       p,
-		Model:          "test",
-		Registry:       reg,
-		History:        MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "loop"}),
-		OnStepMessages: steps.onStep,
+		Provider:  p,
+		Model:     "test",
+		Registry:  reg,
+		History:   MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "loop"}),
+		OnMessage: steps.onMessage,
 	}, func(ev Event) { events = append(events, ev) })
 	if err == nil || !strings.Contains(err.Error(), "repeated identical tool call") {
 		t.Fatalf("expected repeated identical tool call error, got: %v", err)
@@ -494,8 +494,8 @@ func TestAgentRepeatedToolCallLoopDetected(t *testing.T) {
 	if p.calls != maxRepeatedToolCalls {
 		t.Fatalf("expected %d calls, got %d", maxRepeatedToolCalls, p.calls)
 	}
-	if len(steps.batches) != maxRepeatedToolCalls || len(steps.records) != 2*maxRepeatedToolCalls {
-		t.Fatalf("every stopped step must still be persisted as assistant plus one result, got %d batches %+v", len(steps.batches), steps.records)
+	if len(steps.records) != 2*maxRepeatedToolCalls {
+		t.Fatalf("every stopped step must persist assistant plus one result, got %+v", steps.records)
 	}
 	last := steps.last()
 	if want := "[not run: " + err.Error() + "]"; last.Message.Role != llm.RoleTool || !last.IsError || last.Message.ToolCallID != "loop_5" || last.Message.Content != want {
@@ -977,12 +977,8 @@ func TestRunStepCallbacksAndEventOrder(t *testing.T) {
 		Model:    "test",
 		Registry: reg,
 		History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "write a file"}),
-		OnStepMessages: func(records []MessageRecord) error {
-			roles := make([]string, len(records))
-			for i, r := range records {
-				roles[i] = string(r.Message.Role)
-			}
-			trace = append(trace, "on_step:"+strings.Join(roles, "+"))
+		OnMessage: func(record MessageRecord) error {
+			trace = append(trace, "on_step:"+string(record.Message.Role))
 			return nil
 		},
 	}, func(ev Event) {
@@ -995,9 +991,10 @@ func TestRunStepCallbacksAndEventOrder(t *testing.T) {
 	want := strings.Join([]string{
 		"event:" + EventStepStart,
 		"event:" + EventUsage,
+		"on_step:assistant",
 		"event:" + EventToolCall,
 		"event:" + EventToolResult,
-		"on_step:assistant+tool",
+		"on_step:tool",
 		"event:" + EventStepStart,
 		"on_step:assistant",
 		"event:" + EventUsage,
@@ -1080,7 +1077,7 @@ func TestRunFailsFastWhenStepPersistenceFails(t *testing.T) {
 		Model:    "test",
 		Registry: reg,
 		History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "hi"}),
-		OnStepMessages: func([]MessageRecord) error {
+		OnMessage: func(MessageRecord) error {
 			return errors.New("disk full")
 		},
 	}, func(ev Event) { events = append(events, ev) })

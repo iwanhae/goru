@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, ChevronDown, RefreshCw } from 'lucide-react';
-import { formatTokensCompact } from '../state/timeline';
+import { formatTokensCompact } from '../state/contextMetrics';
 import type { DiscoveryError, ModelOption, ProviderQuotaState } from '../state/types';
 import { ProviderQuotaList } from './ProviderQuotaList';
 import { usePopoverDismiss } from './usePopoverDismiss';

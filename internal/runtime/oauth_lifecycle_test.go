@@ -492,9 +492,9 @@ func TestOAuthRefreshedTokensRedactedInChatToolEventsAndErrors(t *testing.T) {
 	if lookupErr != nil {
 		t.Fatal(lookupErr)
 	}
-	sess.mu.Lock()
+	hCompact.rt.mu.Lock()
 	sess.entries = measuredTranscript()
-	sess.mu.Unlock()
+	hCompact.rt.mu.Unlock()
 	_, compactErr := hCompact.rt.CompactSession(context.Background(), detail.ID, "")
 	if compactErr == nil {
 		t.Fatal("compaction must fail")

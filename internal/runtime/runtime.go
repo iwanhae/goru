@@ -44,14 +44,17 @@ type Runtime struct {
 	oauthEpoch map[string]uint64
 	now        func() time.Time
 
-	mu       sync.RWMutex
-	sessions map[string]*session
-	blocked  map[string]bool
-
-	bgCtx     context.Context
-	bgCancel  context.CancelFunc
-	closeOnce sync.Once
-	scheduler *subagentScheduler
+	mu          sync.Mutex
+	sessions    map[string]*session
+	subs        map[string]map[*subscription]struct{}
+	changed     chan struct{}
+	wake        chan struct{}
+	bgCtx       context.Context
+	bgCancel    context.CancelFunc
+	closeOnce   sync.Once
+	closed      bool
+	childActive int
+	wg          sync.WaitGroup
 }
 
 func New(cfg Config) (*Runtime, error) {
@@ -96,27 +99,42 @@ func New(cfg Config) (*Runtime, error) {
 		oauthEpoch:  make(map[string]uint64),
 		now:         time.Now,
 		sessions:    make(map[string]*session, len(metas)),
-		blocked:     make(map[string]bool),
+		subs:        make(map[string]map[*subscription]struct{}),
+		changed:     make(chan struct{}),
+		wake:        make(chan struct{}, 1),
 		bgCtx:       bgCtx,
 		bgCancel:    bgCancel,
-		scheduler:   newSubagentScheduler(),
 	}
 	rt.catalog = newModelCatalog(rt.wrapProviderFactory(cfg.ProviderFactory))
 	for _, meta := range metas {
 		meta.Shell = normalizeSessionShell(meta.Shell)
 		rt.sessions[meta.ID] = &session{meta: meta}
 	}
-	if err := rt.recoverSubagents(); err != nil {
+	if err := rt.recoverTurns(); err != nil {
 		rt.Close()
-		return nil, fmt.Errorf("runtime: recover subagents: %w", err)
+		return nil, fmt.Errorf("runtime: recover turns: %w", err)
 	}
+	rt.startDispatchLoop()
 	return rt, nil
 }
 
 func (r *Runtime) Close() {
 	r.closeOnce.Do(func() {
-		r.scheduler.close()
+		r.mu.Lock()
+		r.closed = true
+		var cancels []context.CancelFunc
+		for _, sess := range r.sessions {
+			if sess.active != nil && sess.active.cancel != nil {
+				cancels = append(cancels, sess.active.cancel)
+			}
+		}
+		r.notifyChangedLocked()
+		r.mu.Unlock()
+		for _, cancel := range cancels {
+			cancel()
+		}
 		r.bgCancel()
+		r.wg.Wait()
 	})
 }
 

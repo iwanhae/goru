@@ -82,6 +82,7 @@ type MessageRecord struct {
 	DurationMs int64
 	Usage      *llm.Usage
 	Timestamp  time.Time
+	Consumed   []tool.ResultRef
 }
 
 type RunRequest struct {
@@ -105,7 +106,7 @@ type RunRequest struct {
 	Compaction           *CompactionRunConfig
 	Subagent             *SubagentRole
 	SubagentService      tool.SubagentService
-	OnStepMessages       func([]MessageRecord) error
+	OnMessage            func(MessageRecord) error
 	OnCompaction         func(CompactionResult) error
 }
 
@@ -416,12 +417,12 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 				assistantMsg.ToolCalls = nil
 			}
 			recordAssistantMessage(assistantMsg, usagePtr)
-			if req.OnStepMessages != nil {
-				if err := req.OnStepMessages([]MessageRecord{{
+			if req.OnMessage != nil {
+				if err := req.OnMessage(MessageRecord{
 					Message:   assistantMsg,
 					Usage:     usagePtr,
 					Timestamp: time.Now().UTC(),
-				}}); err != nil {
+				}); err != nil {
 					return RunResult{}, fail("persist step messages", err)
 				}
 			}
@@ -450,32 +451,35 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 		recordAssistantMessage(assistantMsg, usagePtr)
 		emitUsage(usagePtr)
 
-		stepRecords := make([]MessageRecord, 0, len(assistantMsg.ToolCalls)+1)
-		stepRecords = append(stepRecords, MessageRecord{
-			Message:   assistantMsg,
-			Usage:     usagePtr,
-			Timestamp: time.Now().UTC(),
-		})
-		persistStep := func() error {
-			if req.OnStepMessages == nil {
+		persistRecord := func(record MessageRecord) error {
+			if req.OnMessage == nil {
 				return nil
 			}
-			if err := req.OnStepMessages(stepRecords); err != nil {
+			if err := req.OnMessage(record); err != nil {
 				return fail("persist step messages", err)
 			}
 			return nil
 		}
+		if err := persistRecord(MessageRecord{
+			Message:   assistantMsg,
+			Usage:     usagePtr,
+			Timestamp: time.Now().UTC(),
+		}); err != nil {
+			return RunResult{}, err
+		}
+
+		processed := 0
 		closeStep := func(cause error) error {
 			content := unansweredToolContent(cause)
-			for _, tc := range assistantMsg.ToolCalls[len(stepRecords)-1:] {
+			for _, tc := range assistantMsg.ToolCalls[processed:] {
 				toolMsg := llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, ToolName: tc.Name, Content: content}
 				emit(Event{Type: EventToolCall, ToolCallID: tc.ID, ToolName: tc.Name, Arguments: toolCallArguments(tc)})
 				emit(Event{Type: EventToolResult, ToolCallID: tc.ID, ToolName: tc.Name, Output: content, IsError: true})
 				rawMessages = append(rawMessages, HistoryEntry{Message: toolMsg})
-				stepRecords = append(stepRecords, MessageRecord{Message: toolMsg, IsError: true, Timestamp: time.Now().UTC()})
-			}
-			if err := persistStep(); err != nil {
-				return err
+				if err := persistRecord(MessageRecord{Message: toolMsg, IsError: true, Timestamp: time.Now().UTC()}); err != nil {
+					return err
+				}
+				processed++
 			}
 			return abort(cause)
 		}
@@ -539,16 +543,16 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 				Content:    res.Output,
 			}
 			rawMessages = append(rawMessages, HistoryEntry{Message: toolMsg})
-			stepRecords = append(stepRecords, MessageRecord{
+			if err := persistRecord(MessageRecord{
 				Message:    toolMsg,
 				IsError:    res.IsError,
 				DurationMs: durationMs,
 				Timestamp:  time.Now().UTC(),
-			})
-		}
-
-		if err := persistStep(); err != nil {
-			return RunResult{}, err
+				Consumed:   res.Consumed,
+			}); err != nil {
+				return RunResult{}, err
+			}
+			processed++
 		}
 	}
 }

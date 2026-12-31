@@ -12,9 +12,7 @@ import (
 	"net"
 	"net/http"
 	"path"
-	"strconv"
 	"strings"
-	"sync"
 
 	"goru/internal/runtime"
 )
@@ -53,8 +51,9 @@ type Service interface {
 	GetSession(id string) (runtime.SessionDetail, error)
 	PatchSession(ctx context.Context, id string, patch runtime.PatchSessionInput) (runtime.SessionSummary, error)
 	DeleteSession(id string) error
-	Chat(ctx context.Context, id string, message string, onStart func(), onEvent func(runtime.Event)) error
-	CompactSession(ctx context.Context, id string, instructions string) (runtime.Compaction, error)
+	StartChat(id string, message string) (runtime.TurnView, error)
+	StartCompact(id string, instructions string) (runtime.TurnView, error)
+	SubscribeSession(id string) (*runtime.SessionSubscription, error)
 	CancelSession(id string) (bool, error)
 }
 
@@ -120,6 +119,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
 	mux.HandleFunc("POST /api/sessions/{id}/chat", s.handleChat)
 	mux.HandleFunc("POST /api/sessions/{id}/compact", s.handleCompactSession)
+	mux.HandleFunc("GET /api/sessions/{id}/events", s.handleSessionEvents)
 	mux.HandleFunc("POST /api/sessions/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("/api/", serveNotFound)
 	mux.HandleFunc("/", s.handleStatic)
@@ -256,59 +256,53 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	turn, err := s.svc.StartChat(r.PathValue("id"), req.Message)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, turn)
+}
+
+func (s *Server) handleSessionEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writePlainText(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
-
-	stream := &eventStream{w: w, flusher: flusher}
-	id := r.PathValue("id")
-	if err := s.svc.Chat(r.Context(), id, req.Message, stream.start, stream.send); err != nil {
-		if stream.started() {
-			log.Printf("chat run for session %s ended with an error already sent to the client: %s", strconv.Quote(id), strconv.Quote(err.Error()))
-			return
-		}
+	sub, err := s.svc.SubscribeSession(r.PathValue("id"))
+	if err != nil {
 		writeError(w, err)
-	}
-}
-
-type eventStream struct {
-	mu      sync.Mutex
-	w       http.ResponseWriter
-	flusher http.Flusher
-	open    bool
-}
-
-func (s *eventStream) start() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.open {
 		return
 	}
-	s.open = true
-	s.w.Header().Set("Content-Type", "text/event-stream")
-	s.w.Header().Set("Cache-Control", "no-cache")
-	s.w.Header().Set("Connection", "keep-alive")
-	s.w.WriteHeader(http.StatusOK)
-	s.flusher.Flush()
+	defer sub.Close()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	snapshot := sub.Snapshot
+	writeSSE(w, runtime.SessionEvent{Type: "snapshot", Session: &snapshot})
+	flusher.Flush()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, ok := <-sub.Events():
+			if !ok {
+				return
+			}
+			writeSSE(w, ev)
+			flusher.Flush()
+		}
+	}
 }
 
-func (s *eventStream) started() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.open
-}
-
-func (s *eventStream) send(ev runtime.Event) {
+func writeSSE(w http.ResponseWriter, ev runtime.SessionEvent) {
 	data, err := json.Marshal(ev)
 	if err != nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, _ = fmt.Fprintf(s.w, "data: %s\n\n", data)
-	s.flusher.Flush()
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
 }
 
 type compactRequest struct {
@@ -321,12 +315,12 @@ func (s *Server) handleCompactSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	entry, err := s.svc.CompactSession(r.Context(), r.PathValue("id"), req.Instructions)
+	turn, err := s.svc.StartCompact(r.PathValue("id"), req.Instructions)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, entry)
+	writeJSON(w, http.StatusAccepted, turn)
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {

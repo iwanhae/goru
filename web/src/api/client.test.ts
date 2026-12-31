@@ -4,7 +4,6 @@ import {
   SettingsApiError,
   cancelProviderOAuth,
   cancelSession,
-  compactSession,
   createModelAlias,
   createProvider,
   createSession,
@@ -21,8 +20,10 @@ import {
   pollProviderOAuth,
   selectProviderOAuthOrg,
   signOutProviderOAuth,
+  startChat,
+  startCompact,
   startProviderOAuth,
-  streamChat,
+  subscribeSession,
   testProvider,
   updateAgentSettings,
   updateModelAlias,
@@ -31,7 +32,7 @@ import {
   updateServerSettings,
   updateToolsSettings,
 } from './client.ts';
-import type { AgentEvent, Config } from '../state/types.ts';
+import type { Config } from '../state/types.ts';
 
 interface FetchCall {
   url: string;
@@ -69,25 +70,6 @@ async function withFetch(
   } finally {
     globalThis.fetch = original;
   }
-}
-
-function chunkedResponse(chunks: string[]): Response {
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const chunk of chunks) {
-        controller.enqueue(encoder.encode(chunk));
-      }
-      controller.close();
-    },
-  });
-  return new Response(stream, { status: 200 });
-}
-
-async function collectEvents(): Promise<AgentEvent[]> {
-  const events: AgentEvent[] = [];
-  await streamChat('abc', 'hello', (event) => events.push(event));
-  return events;
 }
 
 test('JSON requests parse the body, hit the expected URL, and default to GET', async () => {
@@ -147,14 +129,15 @@ test('non-2xx responses surface the trimmed server error text for every endpoint
     await assert.rejects(patchSession('abc', { title: 't' }), expected);
     await assert.rejects(deleteSession('abc'), expected);
     await assert.rejects(cancelSession('abc'), expected);
-    await assert.rejects(compactSession('abc'), expected);
+    await assert.rejects(startChat('abc', 'hello'), expected);
+    await assert.rejects(startCompact('abc'), expected);
     await assert.rejects(fetchProviderQuotas(), expected);
   });
 
   await withFetch(
     () => new Response('run already active', { status: 409 }),
     async () => {
-      await assert.rejects(collectEvents(), { message: 'HTTP 409: run already active' });
+      await assert.rejects(startChat('abc', 'hello'), { message: 'HTTP 409: run already active' });
     },
   );
 });
@@ -166,7 +149,7 @@ test('an empty error body falls back to the failure label of the request', async
       await assert.rejects(fetchConfig(), { message: 'HTTP 502: failed to load config' });
       await assert.rejects(getSession('abc'), { message: 'HTTP 502: failed to load session' });
       await assert.rejects(cancelSession('abc'), { message: 'HTTP 502: failed to cancel the run' });
-      await assert.rejects(collectEvents(), {
+      await assert.rejects(startChat('abc', 'hello'), {
         message: 'HTTP 502: failed to send the message',
       });
     },
@@ -182,8 +165,8 @@ test('requests with a body send JSON while bodyless requests send no content typ
       await patchSession('a b', { model: 'fast' });
       await patchSession('a b', { shell: 'powershell' });
       await cancelSession('a b');
-      await compactSession('abc', 'focus on tests');
-      await compactSession('abc');
+      await startCompact('abc', 'focus on tests');
+      await startCompact('abc');
       await deleteSession('a b');
 
       assert.deepEqual(
@@ -255,75 +238,62 @@ test('cancelSession reports whether the server actually cancelled an active run'
   );
 });
 
-test('compactSession forwards its abort signal so Stop can cancel a manual compaction', async () => {
-  const controller = new AbortController();
-  const entry = { id: 'c1', trigger: 'manual', first_kept_index: 1, at_message_index: 2, tokens_before: 10, summary: 's' };
+test('startChat and startCompact return the accepted turn view', async () => {
+  const turn = { id: 'turn-1', kind: 'chat', state: 'running' };
   await withFetch(
-    () => jsonResponse(200, entry),
+    () => jsonResponse(202, turn),
     async (calls) => {
-      assert.deepEqual(await compactSession('abc', 'focus', controller.signal), entry);
-      assert.equal(calls[0].init?.signal, controller.signal);
-      assert.equal(calls[0].init?.body, '{"instructions":"focus"}');
-      await compactSession('abc');
-      assert.equal(calls[1].init?.signal, undefined);
-      assert.equal(calls[1].init?.body, '{}');
+      assert.deepEqual(await startChat('a b', 'hello'), turn);
+      assert.deepEqual(await startCompact('abc', 'focus'), { ...turn });
+      assert.deepEqual(
+        calls.map((call) => [call.url, call.init?.method, call.init?.body]),
+        [
+          ['/api/sessions/a%20b/chat', 'POST', '{"message":"hello"}'],
+          ['/api/sessions/abc/compact', 'POST', '{"instructions":"focus"}'],
+        ],
+      );
     },
   );
 });
 
-test('streamChat parses SSE frames split across chunk boundaries and forwards the signal', async () => {
-  const controller = new AbortController();
-  const seen: FetchCall[] = [];
-  await withFetch(
-    (url, init) => {
-      seen.push({ url, init });
-      return chunkedResponse([
-        ': keep-alive\n\n',
-        'data: {"type":"step_',
-        'start","step":1,"max_steps":4}\n',
-        '\ndata: {"type":"tool_output_delta","tool_call_id":"c1","output":"a\\nb"}\r\n\r\n',
-        'data: {"type":"error",\ndata: "error":"boom"}\n\n',
-        'data: {"type":"done"}',
-      ]);
-    },
-    async () => {
-      const events: AgentEvent[] = [];
-      await streamChat('a b', 'hello', (event) => events.push(event), controller.signal);
-      assert.deepEqual(events, [
-        { type: 'step_start', step: 1, max_steps: 4 },
-        { type: 'tool_output_delta', tool_call_id: 'c1', output: 'a\nb' },
-        { type: 'error', error: 'boom' },
-        { type: 'done' },
-      ]);
-      assert.equal(seen[0].url, '/api/sessions/a%20b/chat');
-      assert.equal(seen[0].init?.method, 'POST');
-      assert.equal(seen[0].init?.body, '{"message":"hello"}');
-      assert.equal(seen[0].init?.signal, controller.signal);
-    },
-  );
-});
-
-test('streamChat rejects a stream that closes without a terminal event and malformed payloads', async () => {
-  await withFetch(
-    () => chunkedResponse(['data: {"type":"step_start"}\n\n', 'data: {"type":"done"}\n\n']),
-    async () => {
-      assert.deepEqual(await collectEvents(), [{ type: 'step_start' }, { type: 'done' }]);
-    },
-  );
-  await withFetch(
-    () => chunkedResponse(['data: {"type":"assistant_delta","text":"partial"}\n\n']),
-    async () => {
-      await assert.rejects(collectEvents(), {
-        message: 'Stream closed before the run finished',
-      });
-    },
-  );
-  await withFetch(
-    () => chunkedResponse(['data: {"type":"done"}\n\ndata: {nope}\n\n']),
-    async () => {
-      await assert.rejects(collectEvents(), { message: 'Malformed server event: {nope}' });
-    },
-  );
+test('subscribeSession parses session events and closes its EventSource', async () => {
+  const created: FakeEventSource[] = [];
+  class FakeEventSource {
+    url: string;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    closed = false;
+    constructor(url: string) {
+      this.url = url;
+      created.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  const original = globalThis.EventSource;
+  globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+  try {
+    const events: unknown[] = [];
+    const errors: Error[] = [];
+    const close = subscribeSession(
+      'a b',
+      (event) => events.push(event),
+      (error) => errors.push(error),
+    );
+    const source = created[0];
+    assert.equal(source.url, '/api/sessions/a%20b/events');
+    source.onmessage?.({ data: '{"type":"snapshot","session":{"id":"a b"}}' });
+    source.onmessage?.({ data: '{"type":"turn","turn":{"id":"t1","state":"running"}}' });
+    source.onmessage?.({ data: '{nope' });
+    source.onerror?.();
+    assert.equal(events.length, 2);
+    assert.equal(errors.length, 2);
+    close();
+    assert.equal(source.closed, true);
+  } finally {
+    globalThis.EventSource = original;
+  }
 });
 
 test('settings requests use no-store GET and encode delete revisions', async () => {
