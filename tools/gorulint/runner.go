@@ -364,6 +364,7 @@ func lintFile(ctx fileContext) []Violation {
 	violations = append(violations, checkNoInitFunc(ctx)...)
 	violations = append(violations, checkNoAPIKeyJSONLeak(ctx)...)
 	violations = append(violations, checkNoDirectPersistence(ctx)...)
+	violations = append(violations, checkToolDecodeArgs(ctx)...)
 	violations = append(violations, checkNoSwallowedError(ctx)...)
 	violations = append(violations, checkMaxFileLines(ctx)...)
 	violations = append(violations, checkNoComments(ctx)...)

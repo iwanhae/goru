@@ -1319,6 +1319,45 @@ func TestNoDirectPersistence(t *testing.T) {
 	})
 }
 
+func TestToolDecodeArgs(t *testing.T) {
+	t.Run("tool.go, tests, and other packages may decode JSON directly", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod":                     "module goru\n\ngo 1.26\n",
+			"internal/tool/tool.go":      "package tool\nimport (\n\t\"bytes\"\n\t\"encoding/json\"\n)\nfunc decode(raw json.RawMessage, dst any) error {\n\t_ = json.Unmarshal(raw, dst)\n\treturn json.NewDecoder(bytes.NewReader(raw)).Decode(dst)\n}\n",
+			"internal/tool/read.go":      "package tool\nimport \"encoding/json\"\nfunc readArgs(raw json.RawMessage) json.RawMessage { return raw }\n",
+			"internal/tool/read_test.go": "package tool\nimport \"encoding/json\"\nfunc raw() { var v any; _ = json.Unmarshal([]byte(\"{}\"), &v) }\n",
+			"internal/server/s.go":       "package server\nimport \"encoding/json\"\nfunc f() { var v any; _ = json.Unmarshal([]byte(\"{}\"), &v) }\n",
+		})
+		requireRules(t, vs, nil)
+	})
+
+	t.Run("direct JSON decoding in a tool file is rejected for plain, aliased, and dot imports", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod":                 "module goru\n\ngo 1.26\n",
+			"internal/tool/alias.go": "package tool\n\nimport j \"encoding/json\"\n\nfunc alias(raw j.RawMessage) error {\n\tvar v any\n\treturn j.Unmarshal(raw, &v)\n}\n",
+			"internal/tool/dot.go":   "package tool\n\nimport . \"encoding/json\"\n\nfunc bare() {\n\tvar v any\n\t_ = Unmarshal([]byte(\"{}\"), &v)\n}\n",
+			"internal/tool/raw.go":   "package tool\n\nimport (\n\t\"bytes\"\n\t\"encoding/json\"\n)\n\nfunc rawA(raw json.RawMessage) error {\n\tvar v any\n\treturn json.Unmarshal(raw, &v)\n}\n\nfunc rawB(raw json.RawMessage) error {\n\tvar v any\n\treturn json.NewDecoder(bytes.NewReader(raw)).Decode(&v)\n}\n",
+		})
+		requireRules(t, vs, repeatRule("arch/tool-decode-args", 4))
+		want := []struct {
+			file    string
+			line    int
+			message string
+			fix     string
+		}{
+			{"internal/tool/alias.go", 7, "internal/tool uses encoding/json.Unmarshal, which bypasses the strict argument decoder", toolDecodeArgsFix},
+			{"internal/tool/dot.go", 3, `internal/tool must not dot-import "encoding/json" because bare Unmarshal and NewDecoder bypass decodeArgs`, "Import encoding/json under its package name so the rule can check every decode call"},
+			{"internal/tool/raw.go", 10, "internal/tool uses encoding/json.Unmarshal, which bypasses the strict argument decoder", toolDecodeArgsFix},
+			{"internal/tool/raw.go", 15, "internal/tool uses encoding/json.NewDecoder, which bypasses the strict argument decoder", toolDecodeArgsFix},
+		}
+		for i, w := range want {
+			if !strings.HasSuffix(vs[i].File, "/"+w.file) || vs[i].Line != w.line || vs[i].Message != w.message || vs[i].Fix != w.fix {
+				t.Errorf("violation[%d] = %s, want %q at %s:%d", i, vs[i].String(), w.message, w.file, w.line)
+			}
+		}
+	})
+}
+
 func TestNoSwallowedError(t *testing.T) {
 	t.Run("returned, panicking, and loop-exiting error paths pass", func(t *testing.T) {
 		handled := strings.Join([]string{

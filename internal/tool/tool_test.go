@@ -97,6 +97,64 @@ func TestRegistryUnknownToolReturnsError(t *testing.T) {
 	}
 }
 
+func TestBuiltInToolSpecs(t *testing.T) {
+	shell, err := NewShellToolWithOptions(ShellOptions{
+		DefaultTimeoutSec: func() int { return 120 },
+		MaxTimeoutSec:     func() int { return 600 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := []Tool{
+		NewReadTool(""),
+		NewWriteTool(""),
+		NewEditTool(""),
+		NewRGTool("", ""),
+		shell,
+	}
+	names := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		spec := tool.Spec()
+		if spec.Name == "" || names[spec.Name] {
+			t.Errorf("tool name %q is empty or duplicated", spec.Name)
+		}
+		names[spec.Name] = true
+		if strings.TrimSpace(spec.Description) == "" {
+			t.Errorf("%s: empty description", spec.Name)
+		}
+		if spec.Parameters["type"] != "object" {
+			t.Errorf("%s: parameters type = %v, want object", spec.Name, spec.Parameters["type"])
+		}
+		props, ok := spec.Parameters["properties"].(map[string]any)
+		if !ok || len(props) == 0 {
+			t.Errorf("%s: properties must be a non-empty map", spec.Name)
+			continue
+		}
+		for name, rawProp := range props {
+			prop, ok := rawProp.(map[string]any)
+			if !ok {
+				t.Errorf("%s.%s: property must be a map", spec.Name, name)
+				continue
+			}
+			if typ, _ := prop["type"].(string); typ == "" {
+				t.Errorf("%s.%s: missing type", spec.Name, name)
+			}
+			if desc, _ := prop["description"].(string); strings.TrimSpace(desc) == "" {
+				t.Errorf("%s.%s: missing description", spec.Name, name)
+			}
+		}
+		required, ok := spec.Parameters["required"].([]string)
+		if !ok || len(required) == 0 {
+			t.Errorf("%s: required must be a non-empty []string", spec.Name)
+		}
+		for _, name := range required {
+			if _, exists := props[name]; !exists {
+				t.Errorf("%s: required parameter %q is not in properties", spec.Name, name)
+			}
+		}
+	}
+}
+
 func TestToolArgumentValidation(t *testing.T) {
 	rt := NewReadTool(t.TempDir())
 	cases := []struct {
