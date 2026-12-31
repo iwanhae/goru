@@ -9,6 +9,7 @@ import (
 
 	"goru/internal/agent"
 	"goru/internal/llm"
+	"goru/internal/runner"
 	"goru/internal/store"
 	"goru/internal/tool"
 )
@@ -59,52 +60,11 @@ func (r *Runtime) childTurnBody(ctx context.Context, childSess *session, job *su
 	childSess.mu.Unlock()
 
 	cfg, gen := r.config.CurrentWithGeneration()
-	var eff store.EffectiveSubagent
-	found := false
-	for _, candidate := range store.EffectiveSubagents(cfg) {
-		if candidate.Name == meta.Agent {
-			eff = candidate
-			found = true
-			break
-		}
-	}
-	if !found {
-		return childTurnOutcome{failed: true, errText: fmt.Sprintf("subagent type %q is not configured", meta.Agent)}
-	}
-	if ctx.Err() != nil {
-		return childTurnOutcome{canceled: true}
-	}
-	shellRunner, err := r.shells.Resolve(meta.Shell)
-	if err != nil {
-		return childTurnOutcome{failed: true, errText: fmt.Sprintf("resolve shell: %v", err)}
-	}
-	registry, err := childToolRegistry(r.registry, eff.Tools)
-	if err != nil {
-		return childTurnOutcome{failed: true, errText: fmt.Sprintf("subagent %q: %v", meta.Agent, err)}
-	}
-	rm, err := r.catalog.resolve(ctx, cfg, gen, meta.Model)
+	req, err := r.childRunRequest(ctx, cfg, gen, meta)
 	if err != nil {
 		if ctx.Err() != nil {
 			return childTurnOutcome{canceled: true}
 		}
-		return childTurnOutcome{failed: true, errText: fmt.Sprintf("resolve model: %v", err)}
-	}
-	maxSteps := cfg.Agent.MaxSteps
-	if eff.MaxSteps != nil {
-		maxSteps = *eff.MaxSteps
-	}
-	req, err := r.newRunRequest(ctx, cfg, gen, rm, runRequestOptions{
-		sessionID: meta.ID,
-		shell:     shellRunner,
-		registry:  registry,
-		maxSteps:  maxSteps,
-		subagent: &agent.SubagentRole{
-			Name:         meta.Agent,
-			Instructions: eff.Prompt,
-		},
-		service: nil,
-	})
-	if err != nil {
 		return childTurnOutcome{failed: true, errText: err.Error()}
 	}
 	req.OnStepMessages = func(records []agent.MessageRecord) error {
@@ -112,6 +72,9 @@ func (r *Runtime) childTurnBody(ctx context.Context, childSess *session, job *su
 	}
 	req.OnCompaction = func(res agent.CompactionResult) error {
 		return r.appendCompaction(childSess, res)
+	}
+	if ctx.Err() != nil {
+		return childTurnOutcome{canceled: true}
 	}
 	entries := []store.MessageEntry{{
 		Message:   llm.Message{Role: llm.RoleUser, Content: job.message},
@@ -140,6 +103,59 @@ func (r *Runtime) childTurnBody(ctx context.Context, childSess *session, job *su
 		content = emptySubagentResponse
 	}
 	return childTurnOutcome{content: content}
+}
+
+func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uint64, meta store.SessionMeta) (agent.RunRequest, error) {
+	var eff store.EffectiveSubagent
+	found := false
+	for _, candidate := range store.EffectiveSubagents(cfg) {
+		if candidate.Name == meta.Agent {
+			eff = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		return agent.RunRequest{}, fmt.Errorf("subagent type %q is not configured", meta.Agent)
+	}
+	shellRunner, err := r.shells.Resolve(meta.Shell)
+	if err != nil {
+		return agent.RunRequest{}, fmt.Errorf("resolve shell: %w", err)
+	}
+	registry, err := childToolRegistry(r.registry, eff.Tools)
+	if err != nil {
+		return agent.RunRequest{}, fmt.Errorf("subagent %q: %w", meta.Agent, err)
+	}
+	modelKey := strings.TrimSpace(eff.Model)
+	if modelKey == "" {
+		if parent, err := r.lookup(meta.ParentID); err == nil {
+			parent.mu.Lock()
+			modelKey = strings.TrimSpace(parent.meta.Model)
+			parent.mu.Unlock()
+		}
+	}
+	if modelKey == "" {
+		modelKey = strings.TrimSpace(meta.Model)
+	}
+	rm, err := r.catalog.resolve(ctx, cfg, gen, modelKey)
+	if err != nil {
+		return agent.RunRequest{}, fmt.Errorf("resolve model: %w", err)
+	}
+	maxSteps := cfg.Agent.MaxSteps
+	if eff.MaxSteps != nil {
+		maxSteps = *eff.MaxSteps
+	}
+	return r.newRunRequest(ctx, cfg, gen, rm, runRequestOptions{
+		sessionID: meta.ID,
+		shell:     shellRunner,
+		registry:  registry,
+		maxSteps:  maxSteps,
+		subagent: &agent.SubagentRole{
+			Name:         meta.Agent,
+			Instructions: eff.Prompt,
+		},
+		service: nil,
+	})
 }
 
 func childToolRegistry(registry *tool.Registry, names []string) (*tool.Registry, error) {
@@ -218,23 +234,26 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 	meta := parentSess.meta
 	parentSess.mu.Unlock()
 	cfg, gen := r.config.CurrentWithGeneration()
-	shellRunner, err := r.shells.Resolve(meta.Shell)
-	if err != nil {
-		r.restoreParentClaim(job, false)
-		return
+	var req agent.RunRequest
+	if meta.ParentID != "" || meta.Agent != "" {
+		req, err = r.childRunRequest(ctx, cfg, gen, meta)
+	} else {
+		var shellRunner runner.Runner
+		shellRunner, err = r.shells.Resolve(meta.Shell)
+		if err == nil {
+			var rm resolvedModel
+			rm, err = r.catalog.resolve(ctx, cfg, gen, meta.Model)
+			if err == nil {
+				req, err = r.newRunRequest(ctx, cfg, gen, rm, runRequestOptions{
+					sessionID: parentID,
+					shell:     shellRunner,
+					registry:  r.registry,
+					maxSteps:  cfg.Agent.MaxSteps,
+					service:   r,
+				})
+			}
+		}
 	}
-	rm, err := r.catalog.resolve(ctx, cfg, gen, meta.Model)
-	if err != nil {
-		r.restoreParentClaim(job, false)
-		return
-	}
-	req, err := r.newRunRequest(ctx, cfg, gen, rm, runRequestOptions{
-		sessionID: parentID,
-		shell:     shellRunner,
-		registry:  r.registry,
-		maxSteps:  cfg.Agent.MaxSteps,
-		service:   r,
-	})
 	if err != nil {
 		r.restoreParentClaim(job, false)
 		return

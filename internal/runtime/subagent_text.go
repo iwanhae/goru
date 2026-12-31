@@ -10,6 +10,7 @@ const (
 	emptySubagentResponse      = "(empty response)"
 	subagentResultKind         = "subagent_result"
 	notificationMaxBytes       = 2000
+	notificationAttrMaxBytes   = 160
 	liveLatestMaxBytes         = 400
 	liveActivityMaxBytes       = 240
 	liveArgumentMaxBytes       = 160
@@ -75,6 +76,22 @@ func sanitizeSubagentAttr(value string) string {
 	return strings.TrimSpace(subagentAttrReplacer.Replace(value))
 }
 
+func boundSubagentAttr(value string) string {
+	sanitized := sanitizeSubagentAttr(value)
+	if len(sanitized) <= notificationAttrMaxBytes {
+		return sanitized
+	}
+	return trimHeadUTF8(sanitized, notificationAttrMaxBytes)
+}
+
+func boundSubagentTitle(value string) string {
+	if utf8.RuneCountInString(value) <= userTitleMaxRunes {
+		return value
+	}
+	runes := []rune(value)
+	return string(runes[:userTitleMaxRunes-3]) + "..."
+}
+
 func formatSubagentNotification(childID, agent, title, content string, isError bool) string {
 	if isError && strings.TrimSpace(content) == "" {
 		content = "subagent failed"
@@ -86,15 +103,16 @@ func formatSubagentNotification(childID, agent, title, content string, isError b
 	}
 	return fmt.Sprintf(
 		"<subagent-result task_id=\"%s\" agent=\"%s\" title=\"%s\"%s>\n%s\n</subagent-result>",
-		sanitizeSubagentAttr(childID),
-		sanitizeSubagentAttr(agent),
-		sanitizeSubagentAttr(title),
+		boundSubagentAttr(childID),
+		boundSubagentAttr(agent),
+		boundSubagentAttr(title),
 		errorAttr,
 		content,
 	)
 }
 
 func formatToolActivity(name, arguments string) string {
+	arguments = trimHeadUTF8(arguments, liveArgumentMaxBytes*2)
 	summary := strings.Join(strings.Fields(arguments), " ")
 	if summary == "" {
 		return trimTailUTF8(fmt.Sprintf("tool %s", name), liveActivityMaxBytes)

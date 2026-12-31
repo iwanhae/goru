@@ -29,6 +29,12 @@ func (r *Runtime) requireCallerSession(callerID string) (store.SessionMeta, erro
 	if err != nil {
 		return store.SessionMeta{}, fmt.Errorf("%w: caller session %q", tool.ErrSubagentNotFound, callerID)
 	}
+	r.mu.RLock()
+	blocked := r.blocked[callerID]
+	r.mu.RUnlock()
+	if blocked {
+		return store.SessionMeta{}, fmt.Errorf("%w: caller session %q is being cancelled", tool.ErrSubagentNotFound, callerID)
+	}
 	caller.mu.Lock()
 	meta := caller.meta
 	caller.mu.Unlock()
@@ -61,6 +67,7 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 	if description == "" {
 		return "", fmt.Errorf("%w: description is required", ErrInvalidInput)
 	}
+	description = boundSubagentTitle(description)
 	if strings.TrimSpace(req.Prompt) == "" {
 		return "", fmt.Errorf("%w: prompt is required", ErrInvalidInput)
 	}
@@ -94,11 +101,15 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 	if _, err := childToolRegistry(r.registry, selected.Tools); err != nil {
 		return "", fmt.Errorf("subagent %q: %w", selected.Name, err)
 	}
+	workdir := strings.TrimSpace(parentMeta.Workdir)
+	if workdir == "" {
+		workdir = r.workdir
+	}
 	now := time.Now().UTC()
 	childMeta := store.SessionMeta{
 		ID:        newSessionID(),
 		Title:     description,
-		Workdir:   r.workdir,
+		Workdir:   workdir,
 		Model:     modelKey,
 		Shell:     normalizeSessionShell(parentMeta.Shell),
 		ParentID:  callerSessionID,
@@ -130,7 +141,10 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 func (r *Runtime) registerChildSession(callerID string, child *session) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.sessions[callerID]; !ok {
+	if _, ok := r.sessions[callerID]; !ok || r.blocked[callerID] {
+		return false
+	}
+	if r.blocked[child.meta.ID] {
 		return false
 	}
 	r.sessions[child.meta.ID] = child
@@ -231,6 +245,7 @@ func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID stri
 	job.canceled = true
 	state.job = nil
 	state.mailbox = nil
+	state.pending = nil
 	state.lastActivity = time.Now().UTC()
 	var cancel context.CancelFunc
 	if job.running {
@@ -314,33 +329,22 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 	cfg, _ := r.config.CurrentWithGeneration()
 	concurrency := cfg.Agent.Subagents.Concurrency
 	s := r.scheduler
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return tool.SubagentInspection{}, subagentsUnavailableError()
-	}
-	state := s.ensureChildLocked(meta)
-	inspection := tool.SubagentInspection{
-		ID:    meta.ID,
-		Agent: meta.Agent,
-		Title: meta.Title,
-	}
-	var idleLast, idleError string
-	var idleActivity time.Time
-	needLoad := false
-	if state.job != nil {
-		job := state.job
-		if job.running {
-			inspection.Status = tool.SubagentRunning
-			inspection.Running = &tool.SubagentRunningState{
-				Step:            job.step,
-				MaxSteps:        job.maxSteps,
-				StartedAt:       job.startedAt,
-				Activity:        job.activity,
-				Latest:          job.latest,
-				PendingMessages: len(state.mailbox),
+	snapshot := func(state *childState) (tool.SubagentInspection, bool) {
+		inspection := tool.SubagentInspection{ID: meta.ID, Agent: meta.Agent, Title: meta.Title}
+		if state.job != nil {
+			job := state.job
+			if job.running {
+				inspection.Status = tool.SubagentRunning
+				inspection.Running = &tool.SubagentRunningState{
+					Step:            job.step,
+					MaxSteps:        job.maxSteps,
+					StartedAt:       job.startedAt,
+					Activity:        job.activity,
+					Latest:          job.latest,
+					PendingMessages: len(state.mailbox),
+				}
+				return inspection, false
 			}
-		} else {
 			ahead := 0
 			for _, queued := range s.queue {
 				if queued == job {
@@ -358,21 +362,28 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 				Concurrency: concurrency,
 				Since:       job.queuedAt,
 			}
+			return inspection, false
 		}
-	} else {
 		inspection.Status = tool.SubagentIdle
-		idleLast = state.last
-		idleError = state.lastError
-		idleActivity = state.lastActivity
-		needLoad = idleLast == ""
+		inspection.Idle = &tool.SubagentIdleState{
+			LastActivity: state.lastActivity,
+			Last:         state.last,
+			LastError:    state.lastError,
+		}
+		return inspection, state.last == ""
 	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return tool.SubagentInspection{}, subagentsUnavailableError()
+	}
+	state := s.ensureChildLocked(meta)
+	inspection, needLoad := snapshot(state)
 	s.mu.Unlock()
 
 	metaUpdatedAt := meta.UpdatedAt
 	if needLoad {
-		if err := r.load(target); err != nil {
-			metaUpdatedAt = meta.UpdatedAt
-		} else {
+		if err := r.load(target); err == nil {
 			target.mu.Lock()
 			entries := slices.Clone(target.entries)
 			metaUpdatedAt = target.meta.UpdatedAt
@@ -387,22 +398,13 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 				current.last = loadedLast
 			}
 			if current != nil {
-				idleLast = current.last
-				idleError = current.lastError
-				idleActivity = current.lastActivity
+				inspection, _ = snapshot(current)
 			}
 			s.mu.Unlock()
 		}
 	}
-	if idleActivity.IsZero() {
-		idleActivity = metaUpdatedAt
-	}
-	if inspection.Status == tool.SubagentIdle {
-		inspection.Idle = &tool.SubagentIdleState{
-			LastActivity: idleActivity,
-			Last:         idleLast,
-			LastError:    idleError,
-		}
+	if inspection.Status == tool.SubagentIdle && inspection.Idle != nil && inspection.Idle.LastActivity.IsZero() {
+		inspection.Idle.LastActivity = metaUpdatedAt
 	}
 	return inspection, nil
 }
@@ -414,7 +416,7 @@ func lastAssistantContent(entries []store.MessageEntry) string {
 			continue
 		}
 		if strings.TrimSpace(entry.Content) == "" {
-			continue
+			return emptySubagentResponse
 		}
 		return entry.Content
 	}

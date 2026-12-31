@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"slices"
 	"sync"
 	"time"
 
@@ -50,6 +49,7 @@ type childState struct {
 	title        string
 	job          *subagentJob
 	mailbox      []string
+	pending      []pendingNotification
 	last         string
 	lastError    string
 	lastActivity time.Time
@@ -57,6 +57,7 @@ type childState struct {
 
 type subagentScheduler struct {
 	mu         sync.Mutex
+	wg         sync.WaitGroup
 	wake       chan struct{}
 	done       chan struct{}
 	started    bool
@@ -149,7 +150,10 @@ func (r *Runtime) subagentDispatchLoop() {
 			stillRunnable := s.hasRunnableLocked()
 			s.mu.Unlock()
 			for _, start := range starts {
-				go r.runScheduledJob(start.ctx, start.cancel, start.job)
+				go func(start scheduledStart) {
+					defer s.wg.Done()
+					r.runScheduledJob(start.ctx, start.cancel, start.job)
+				}(start)
 			}
 			if stillRunnable {
 				select {
@@ -172,6 +176,9 @@ func (r *Runtime) subagentDispatchLoop() {
 func (r *Runtime) dispatchLocked(concurrency int) []scheduledStart {
 	s := r.scheduler
 	var starts []scheduledStart
+	if s.closed {
+		return starts
+	}
 	for s.active < concurrency {
 		idx := s.firstRunnableIndexLocked()
 		if idx < 0 {
@@ -208,6 +215,7 @@ func (r *Runtime) dispatchLocked(concurrency int) []scheduledStart {
 		ctx, cancel := context.WithCancel(r.bgCtx)
 		job.cancel = cancel
 		s.active++
+		s.wg.Add(1)
 		starts = append(starts, scheduledStart{job: job, ctx: ctx, cancel: cancel})
 	}
 	return starts
@@ -298,6 +306,7 @@ func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
 	if job.canceled || outcome.canceled {
 		state.job = nil
 		state.mailbox = nil
+		state.pending = nil
 		s.signalLocked()
 		s.mu.Unlock()
 		return
@@ -306,7 +315,7 @@ func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
 	state.lastActivity = now
 	if outcome.failed {
 		state.lastError = boundLastError(outcome.errText)
-		s.addNotificationLocked(r, state, outcome.errText, true)
+		state.pending = append(state.pending, pendingNotification{formatted: outcome.errText, isError: true})
 	} else {
 		state.last = trimTailUTF8(outcome.content, idleLastMaxBytes)
 		state.lastError = ""
@@ -326,8 +335,9 @@ func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
 	} else {
 		state.job = nil
 		if !outcome.failed {
-			s.addNotificationLocked(r, state, outcome.content, false)
+			state.pending = append(state.pending, pendingNotification{formatted: outcome.content, isError: false})
 		}
+		s.flushPendingLocked(r, state)
 	}
 	s.signalLocked()
 	s.mu.Unlock()
@@ -404,6 +414,7 @@ func (s *subagentScheduler) close() {
 		}
 		state.job = nil
 		state.mailbox = nil
+		state.pending = nil
 	}
 	for _, job := range s.resumeJobs {
 		job.canceled = true
@@ -427,6 +438,7 @@ func (s *subagentScheduler) close() {
 	if started {
 		<-done
 	}
+	s.wg.Wait()
 }
 
 func (r *Runtime) cancelSubagentWork(ids []string) []context.CancelFunc {
@@ -466,6 +478,7 @@ func (r *Runtime) cancelSubagentWork(ids []string) []context.CancelFunc {
 			addCancel(state.job)
 			state.job = nil
 			state.mailbox = nil
+			state.pending = nil
 		}
 		if job := s.resumeJobs[id]; job != nil {
 			addCancel(job)
@@ -547,50 +560,4 @@ func (r *Runtime) sessionStatus(id string, running bool) string {
 		return string(tool.SubagentQueued)
 	}
 	return string(tool.SubagentIdle)
-}
-
-func (r *Runtime) purgeSessionsAndCancel(ids []string) {
-	cancels := r.purgeSubagentSessions(ids)
-	for _, cancel := range cancels {
-		cancel()
-	}
-}
-
-func (r *Runtime) directChildIDs(parentID string) []string {
-	r.mu.RLock()
-	children := make([]string, 0)
-	for id, sess := range r.sessions {
-		if id == parentID {
-			continue
-		}
-		sess.mu.Lock()
-		parent := sess.meta.ParentID
-		sess.mu.Unlock()
-		if parent == parentID {
-			children = append(children, id)
-		}
-	}
-	r.mu.RUnlock()
-	slices.Sort(children)
-	return children
-}
-
-func (r *Runtime) descendantIDs(rootID string) []string {
-	seen := map[string]struct{}{rootID: {}}
-	var out []string
-	frontier := []string{rootID}
-	for len(frontier) > 0 {
-		parent := frontier[0]
-		frontier = frontier[1:]
-		for _, child := range r.directChildIDs(parent) {
-			if _, ok := seen[child]; ok {
-				continue
-			}
-			seen[child] = struct{}{}
-			out = append(out, child)
-			frontier = append(frontier, child)
-		}
-	}
-	slices.Sort(out)
-	return out
 }

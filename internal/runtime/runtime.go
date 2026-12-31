@@ -36,6 +36,7 @@ type Runtime struct {
 
 	mu       sync.RWMutex
 	sessions map[string]*session
+	blocked  map[string]bool
 
 	bgCtx     context.Context
 	bgCancel  context.CancelFunc
@@ -77,6 +78,7 @@ func New(cfg Config) (*Runtime, error) {
 		homeDir:   cfg.Store.HomeDir(),
 		workdir:   cfg.Workdir,
 		sessions:  make(map[string]*session, len(metas)),
+		blocked:   make(map[string]bool),
 		bgCtx:     bgCtx,
 		bgCancel:  bgCancel,
 		scheduler: newSubagentScheduler(),

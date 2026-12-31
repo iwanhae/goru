@@ -41,15 +41,21 @@ func (s *subagentScheduler) ensureChildLocked(meta store.SessionMeta) *childStat
 	return state
 }
 
-func (s *subagentScheduler) addNotificationLocked(r *Runtime, state *childState, content string, isError bool) {
+func (s *subagentScheduler) flushPendingLocked(r *Runtime, state *childState) {
+	if len(state.pending) == 0 {
+		return
+	}
+	pending := state.pending
+	state.pending = nil
 	if !r.sessionRegistered(state.parentID) {
 		return
 	}
-	formatted := formatSubagentNotification(state.id, state.agent, state.title, content, isError)
-	s.inbox[state.parentID] = append(s.inbox[state.parentID], pendingNotification{
-		formatted: formatted,
-		isError:   isError,
-	})
+	for _, notification := range pending {
+		s.inbox[state.parentID] = append(s.inbox[state.parentID], pendingNotification{
+			formatted: formatSubagentNotification(state.id, state.agent, state.title, notification.formatted, notification.isError),
+			isError:   notification.isError,
+		})
+	}
 	s.ensureResumeLocked(r, state.parentID)
 }
 

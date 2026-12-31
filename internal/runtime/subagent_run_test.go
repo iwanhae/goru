@@ -227,6 +227,27 @@ func TestSubagentNotificationTruncationAndSanitization(t *testing.T) {
 	if !strings.HasPrefix(content, "<subagent-result ") || !strings.HasSuffix(content, "\n</subagent-result>") {
 		t.Fatalf("unexpected notification envelope: %s", content)
 	}
+	hugeTitle := strings.Repeat("t", 1000)
+	formatted := formatSubagentNotification("id", "agent", hugeTitle, "ok", false)
+	formattedHeader := strings.SplitN(formatted, "\n", 2)[0]
+	if !utf8.ValidString(formattedHeader) || len(formattedHeader) > notificationMaxBytes || strings.Contains(formattedHeader, hugeTitle) {
+		t.Fatalf("notification header must bound long attributes: len=%d %s", len(formattedHeader), formattedHeader)
+	}
+}
+
+func TestSubagentScheduleCapsTitle(t *testing.T) {
+	cfg := subagentTestConfig(1)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	parent := h.createSession(t, "local")
+	longDescription := strings.Repeat("d", 500)
+	childID := scheduleSubagent(t, h, parent.ID, longDescription, "child work")
+	child, err := h.rt.GetSession(childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := utf8.RuneCountInString(child.Title); got > userTitleMaxRunes || !strings.HasSuffix(child.Title, "...") {
+		t.Fatalf("child title must be capped to %d runes, got %d %q", userTitleMaxRunes, got, child.Title)
+	}
 }
 
 func TestSubagentFailureNotificationAndIdleError(t *testing.T) {
@@ -256,6 +277,78 @@ func TestSubagentFailureNotificationAndIdleError(t *testing.T) {
 	}
 	if !strings.Contains(entry.Content, `is_error="true"`) || !strings.Contains(entry.Content, "full transcript in session "+childID) || !strings.Contains(entry.Content, "boom") {
 		t.Fatalf("unexpected failure notification content: %s", entry.Content)
+	}
+}
+
+func TestSubagentFailureWithMailboxDefersNotificationUntilSettled(t *testing.T) {
+	cfg := subagentTestConfig(1)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	firstStarted := make(chan struct{})
+	releaseFirst := newReleaseGate(t)
+	var mu sync.Mutex
+	childCalls := 0
+	parentResumes := 0
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		last := lastUserContent(req)
+		if strings.HasPrefix(last, "<subagent-result") {
+			mu.Lock()
+			parentResumes++
+			mu.Unlock()
+			return respond(ctx, textReply("parent ack", llm.Usage{}), onDelta)
+		}
+		mu.Lock()
+		childCalls++
+		mu.Unlock()
+		switch {
+		case last == "first":
+			close(firstStarted)
+			releaseFirst.wait()
+			return llm.ChatResponse{}, errors.New("first failed")
+		case last == "second":
+			return respond(ctx, textReply("second done", llm.Usage{}), onDelta)
+		default:
+			return llm.ChatResponse{}, errors.New("unexpected prompt " + last)
+		}
+	})
+	parent := h.createSession(t, "local")
+	childID := scheduleSubagent(t, h, parent.ID, "failure with mailbox", "first")
+	select {
+	case <-firstStarted:
+	case <-time.After(awaitTimeout):
+		t.Fatal("timed out waiting for first child turn")
+	}
+	if err := h.rt.SendSubagentMessage(context.Background(), parent.ID, childID, "second"); err != nil {
+		t.Fatalf("send follow-up: %v", err)
+	}
+	releaseFirst.release()
+	awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
+	waitForCondition(t, "batched notifications and resume", func() bool {
+		return len(sessionNotificationEntries(t, h, parent.ID)) == 2
+	})
+	entries := sessionNotificationEntries(t, h, parent.ID)
+	if !entries[0].IsError || !strings.Contains(entries[0].Content, "first failed") {
+		t.Fatalf("first notification must be the deferred failure: %+v", entries[0])
+	}
+	if entries[1].IsError || !strings.Contains(entries[1].Content, "second done") {
+		t.Fatalf("second notification must be the settled result: %+v", entries[1])
+	}
+	waitForCondition(t, "parent resume after settle", func() bool {
+		mu.Lock()
+		resumes := parentResumes
+		mu.Unlock()
+		if resumes != 1 {
+			return false
+		}
+		detail, err := h.rt.GetSession(parent.ID)
+		return err == nil && sessionHasAssistantContent(detail, "parent ack")
+	})
+	mu.Lock()
+	resumes := parentResumes
+	calls := childCalls
+	mu.Unlock()
+	if calls != 2 || resumes != 1 {
+		t.Fatalf("child calls=%d resumes=%d, want 2 and 1", calls, resumes)
 	}
 }
 

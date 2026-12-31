@@ -124,7 +124,7 @@ func (r *Runtime) CreateSession(ctx context.Context, model string) (SessionDetai
 	sess.mu.Lock()
 	detail := r.sessionDetail(sess, cfg)
 	sess.mu.Unlock()
-	detail.Status = r.sessionStatus(sess.meta.ID, false)
+	detail.Status = r.sessionStatus(detail.ID, false)
 	return detail, nil
 }
 
@@ -207,22 +207,13 @@ func (r *Runtime) DeleteSession(id string) error {
 	if err != nil {
 		return err
 	}
-	descendants := r.descendantIDs(id)
-	r.mu.RLock()
-	targets := make(map[string]*session, len(descendants)+1)
-	targets[id] = sess
-	for _, childID := range descendants {
-		if child, ok := r.sessions[childID]; ok {
-			targets[childID] = child
-		}
+	targets, orderedIDs, ok := r.blockSessionTree(id, sess)
+	if !ok {
+		return sessionNotFound(id)
 	}
-	r.mu.RUnlock()
-
-	if err := r.store.DeleteSession(id); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("delete session file: %w", err)
-	}
-	for _, childID := range descendants {
-		if err := r.store.DeleteSession(childID); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	for _, targetID := range orderedIDs {
+		if err := r.store.DeleteSession(targetID); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			r.unblockSessions(orderedIDs)
 			return fmt.Errorf("delete session file: %w", err)
 		}
 	}
@@ -232,13 +223,12 @@ func (r *Runtime) DeleteSession(id string) error {
 		if r.sessions[targetID] == target {
 			delete(r.sessions, targetID)
 		}
+		delete(r.blocked, targetID)
 	}
 	r.mu.Unlock()
 
-	ids := make([]string, 0, len(targets))
 	var cancellations []context.CancelFunc
-	for targetID, target := range targets {
-		ids = append(ids, targetID)
+	for _, target := range targets {
 		target.mu.Lock()
 		cancel := target.cancel
 		target.mu.Unlock()
@@ -246,7 +236,7 @@ func (r *Runtime) DeleteSession(id string) error {
 			cancellations = append(cancellations, cancel)
 		}
 	}
-	cancellations = append(cancellations, r.purgeSubagentSessions(ids)...)
+	cancellations = append(cancellations, r.purgeSubagentSessions(orderedIDs)...)
 	for _, cancel := range cancellations {
 		cancel()
 	}
@@ -258,10 +248,14 @@ func (r *Runtime) CancelSession(id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	ids, ok := r.blockSessionTreeIDs(id, sess)
+	if !ok {
+		return false, sessionNotFound(id)
+	}
+	defer r.unblockSessions(ids)
 	sess.mu.Lock()
 	cancel, running := sess.cancel, sess.running
 	sess.mu.Unlock()
-	ids := append([]string{id}, r.descendantIDs(id)...)
 	jobCancels := r.cancelSubagentWork(ids)
 	if cancel != nil {
 		cancel()
@@ -270,6 +264,58 @@ func (r *Runtime) CancelSession(id string) (bool, error) {
 		jobCancel()
 	}
 	return running, nil
+}
+
+func (r *Runtime) blockSessionTree(id string, expected *session) (map[string]*session, []string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sessions[id] != expected {
+		return nil, nil, false
+	}
+	targets := map[string]*session{id: expected}
+	frontier := []string{id}
+	for len(frontier) > 0 {
+		parent := frontier[0]
+		frontier = frontier[1:]
+		for childID, child := range r.sessions {
+			if _, seen := targets[childID]; seen {
+				continue
+			}
+			child.mu.Lock()
+			parentID := child.meta.ParentID
+			child.mu.Unlock()
+			if parentID == parent {
+				targets[childID] = child
+				frontier = append(frontier, childID)
+			}
+		}
+	}
+	ordered := []string{id}
+	descendants := make([]string, 0, len(targets)-1)
+	for targetID := range targets {
+		if targetID != id {
+			descendants = append(descendants, targetID)
+		}
+	}
+	slices.Sort(descendants)
+	ordered = append(ordered, descendants...)
+	for _, targetID := range ordered {
+		r.blocked[targetID] = true
+	}
+	return targets, ordered, true
+}
+
+func (r *Runtime) blockSessionTreeIDs(id string, expected *session) ([]string, bool) {
+	_, ids, ok := r.blockSessionTree(id, expected)
+	return ids, ok
+}
+
+func (r *Runtime) unblockSessions(ids []string) {
+	r.mu.Lock()
+	for _, id := range ids {
+		delete(r.blocked, id)
+	}
+	r.mu.Unlock()
 }
 
 func (r *Runtime) lookup(id string) (*session, error) {
