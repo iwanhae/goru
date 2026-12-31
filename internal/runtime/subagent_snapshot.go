@@ -20,9 +20,10 @@ func (s *subagentScheduler) queuePositionLocked(job *subagentJob) (position, ahe
 		if queued == job {
 			return ahead + 1, ahead, true
 		}
-		if !queued.canceled {
-			ahead++
+		if queued.canceled || queued.waiting {
+			continue
 		}
+		ahead++
 	}
 	return 0, 0, false
 }

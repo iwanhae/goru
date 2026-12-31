@@ -42,10 +42,58 @@ func normalizeSessionShell(shell string) string {
 }
 
 func normalizeSessionDepth(meta store.SessionMeta) store.SessionMeta {
-	if meta.ParentID != "" && meta.Depth == 0 {
+	return normalizeLegacySessionDepth(meta, 0)
+}
+
+func normalizeLegacySessionDepth(meta store.SessionMeta, fallback int) store.SessionMeta {
+	if meta.ParentID == "" || meta.Depth != 0 {
+		return meta
+	}
+	if fallback > 0 {
+		meta.Depth = fallback
+	} else {
 		meta.Depth = 1
 	}
 	return meta
+}
+
+func resolveSessionDepths(metas []store.SessionMeta) []store.SessionMeta {
+	byID := make(map[string]store.SessionMeta, len(metas))
+	for _, meta := range metas {
+		byID[meta.ID] = meta
+	}
+	cache := make(map[string]int, len(metas))
+	visiting := make(map[string]bool)
+	var depth func(id string) int
+	depth = func(id string) int {
+		if known, ok := cache[id]; ok {
+			return known
+		}
+		meta, ok := byID[id]
+		if !ok || meta.ParentID == "" {
+			cache[id] = 0
+			return 0
+		}
+		if meta.Depth > 0 {
+			cache[id] = meta.Depth
+			return meta.Depth
+		}
+		if visiting[id] {
+			cache[id] = 1
+			return 1
+		}
+		visiting[id] = true
+		derived := depth(meta.ParentID) + 1
+		delete(visiting, id)
+		cache[id] = derived
+		return derived
+	}
+	out := make([]store.SessionMeta, len(metas))
+	for i, meta := range metas {
+		meta.Depth = depth(meta.ID)
+		out[i] = meta
+	}
+	return out
 }
 
 func (r *Runtime) effectiveWorkdir(workdir string) string {
@@ -370,7 +418,7 @@ func (r *Runtime) load(sess *session) error {
 		}
 		return fmt.Errorf("load session %q: %w", sess.meta.ID, err)
 	}
-	loaded.Meta = normalizeSessionDepth(loaded.Meta)
+	loaded.Meta = normalizeLegacySessionDepth(loaded.Meta, sess.meta.Depth)
 	loaded.Meta.Shell = normalizeSessionShell(loaded.Meta.Shell)
 	sess.meta = loaded.Meta
 	sess.entries = loaded.Messages

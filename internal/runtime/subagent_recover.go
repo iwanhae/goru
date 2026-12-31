@@ -107,7 +107,7 @@ func (r *Runtime) recoverSubagents() error {
 			log.Printf("warning: skipping subagent recovery for unreadable session %s: %v", child.meta.ID, err)
 			continue
 		}
-		ss.Meta = normalizeSessionDepth(ss.Meta)
+		ss.Meta = normalizeLegacySessionDepth(ss.Meta, child.meta.Depth)
 		ss.Meta.Shell = normalizeSessionShell(ss.Meta.Shell)
 		child.sess.mu.Lock()
 		child.sess.meta = ss.Meta

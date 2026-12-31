@@ -829,4 +829,7 @@ test('mergeSessionSummary takes child execution context from the loaded detail',
   assert.equal(merged?.shell, 'sh');
   assert.equal(merged?.status, 'idle');
   assert.equal(mergeSessionSummary(listed, null)?.workdir, '/old');
+  const cleared = mergeSessionSummary(listed, { ...detail, workdir: undefined, model: undefined });
+  assert.equal(cleared?.workdir, '');
+  assert.equal(cleared?.model, '');
 });

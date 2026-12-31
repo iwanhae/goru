@@ -75,12 +75,8 @@ func (r *Runtime) executeChildTurn(ctx context.Context, cancel context.CancelFun
 }
 
 func (r *Runtime) childTurnBody(ctx context.Context, childSess *session, job *subagentJob) childTurnOutcome {
-	childSess.mu.Lock()
-	meta := childSess.meta
-	childSess.mu.Unlock()
-
 	cfg, gen := r.config.CurrentWithGeneration()
-	req, modelKey, err := r.childRunRequest(ctx, cfg, gen, meta)
+	req, modelKey, err := r.childRunRequest(ctx, cfg, gen, childSess)
 	if err != nil {
 		if ctx.Err() != nil {
 			return childTurnOutcome{canceled: true}
@@ -131,7 +127,10 @@ func (r *Runtime) childTurnBody(ctx context.Context, childSess *session, job *su
 	return childTurnOutcome{content: content}
 }
 
-func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uint64, meta store.SessionMeta) (agent.RunRequest, string, error) {
+func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uint64, childSess *session) (agent.RunRequest, string, error) {
+	childSess.mu.Lock()
+	meta := childSess.meta
+	childSess.mu.Unlock()
 	var eff store.EffectiveSubagent
 	found := false
 	for _, candidate := range store.EffectiveSubagents(cfg) {
@@ -163,7 +162,14 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 	}
 	modelKey := strings.TrimSpace(meta.Model)
 	if modelKey == "" {
-		return agent.RunRequest{}, "", fmt.Errorf("subagent %q has no frozen model", meta.ID)
+		rm, resolveErr := r.catalog.resolve(ctx, cfg, gen, "")
+		if resolveErr != nil {
+			return agent.RunRequest{}, "", fmt.Errorf("resolve legacy subagent model: %w", resolveErr)
+		}
+		modelKey = rm.Key
+		if err := r.freezeChildModel(childSess, modelKey); err != nil {
+			return agent.RunRequest{}, modelKey, fmt.Errorf("persist legacy subagent model: %w", err)
+		}
 	}
 	rm, err := r.catalog.resolve(ctx, cfg, gen, modelKey)
 	if err != nil {
@@ -192,6 +198,19 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 		service: service,
 	})
 	return req, modelKey, err
+}
+
+func (r *Runtime) freezeChildModel(childSess *session, modelKey string) error {
+	childSess.mu.Lock()
+	defer childSess.mu.Unlock()
+	meta := childSess.meta
+	meta.Model = modelKey
+	meta.UpdatedAt = time.Now().UTC()
+	if err := r.store.UpdateSessionMeta(meta.ID, meta); err != nil {
+		return err
+	}
+	childSess.meta = meta
+	return nil
 }
 
 func appendManagementTools(toolNames []string, registry *tool.Registry) []string {
@@ -301,7 +320,7 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 	cfg, gen := r.config.CurrentWithGeneration()
 	var req agent.RunRequest
 	if meta.ParentID != "" || meta.Agent != "" {
-		req, _, err = r.childRunRequest(ctx, cfg, gen, meta)
+		req, _, err = r.childRunRequest(ctx, cfg, gen, parentSess)
 	} else {
 		var shellRunner runner.Runner
 		shellRunner, err = r.shells.Resolve(meta.Shell)

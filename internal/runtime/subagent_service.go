@@ -57,27 +57,31 @@ func (r *Runtime) requireChildSession(callerID, taskID string) (*session, store.
 	return target, meta, nil
 }
 
-func resolveSubagentWorkdir(base, raw string) (string, error) {
-	if !filepath.IsAbs(base) {
-		absBase, err := filepath.Abs(base)
-		if err != nil {
-			return "", fmt.Errorf("%w: resolve workdir %q: %w", ErrInvalidInput, base, err)
+func (r *Runtime) canonicalSessionWorkdir(raw string) string {
+	workdir := strings.TrimSpace(raw)
+	if workdir == "" {
+		workdir = r.workdir
+	}
+	if !filepath.IsAbs(workdir) {
+		if filepath.IsAbs(r.workdir) {
+			workdir = filepath.Join(r.workdir, workdir)
+		} else if abs, err := filepath.Abs(workdir); err == nil {
+			workdir = abs
 		}
-		base = absBase
 	}
-	candidate := raw
-	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(base, candidate)
-	}
-	candidate = filepath.Clean(candidate)
-	info, err := os.Stat(candidate)
+	return filepath.Clean(workdir)
+}
+
+func validateWorkdir(path, label string) (string, error) {
+	path = filepath.Clean(path)
+	info, err := os.Stat(path)
 	if err != nil {
-		return "", fmt.Errorf("%w: workdir %q: %w", ErrInvalidInput, raw, err)
+		return "", fmt.Errorf("%w: workdir %q: %w", ErrInvalidInput, label, err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("%w: workdir %q is not a directory", ErrInvalidInput, raw)
+		return "", fmt.Errorf("%w: workdir %q is not a directory", ErrInvalidInput, label)
 	}
-	return candidate, nil
+	return path, nil
 }
 
 func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, req tool.ScheduleSubagentRequest) (tool.ScheduleSubagentResult, error) {
@@ -121,14 +125,23 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 	if !found {
 		return zero, tool.UnknownSubagentTypeError{Type: agentName, Available: available}
 	}
-	baseWorkdir := r.effectiveWorkdir(parentMeta.Workdir)
-	workdir := baseWorkdir
-	if req.Workdir != "" {
+	baseWorkdir := r.canonicalSessionWorkdir(parentMeta.Workdir)
+	var workdir string
+	if req.Workdir == "" {
+		workdir, err = validateWorkdir(baseWorkdir, baseWorkdir)
+		if err != nil {
+			return zero, err
+		}
+	} else {
 		rawWorkdir := strings.TrimSpace(req.Workdir)
 		if rawWorkdir == "" {
 			return zero, fmt.Errorf("%w: workdir must not be empty", ErrInvalidInput)
 		}
-		workdir, err = resolveSubagentWorkdir(baseWorkdir, rawWorkdir)
+		candidate := rawWorkdir
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(baseWorkdir, candidate)
+		}
+		workdir, err = validateWorkdir(candidate, rawWorkdir)
 		if err != nil {
 			return zero, err
 		}
@@ -156,9 +169,11 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 	if modelKey == "" {
 		modelKey = strings.TrimSpace(parentMeta.Model)
 	}
-	if _, err := r.catalog.resolve(ctx, cfg, gen, modelKey); err != nil {
+	resolved, err := r.catalog.resolve(ctx, cfg, gen, modelKey)
+	if err != nil {
 		return zero, fmt.Errorf("resolve subagent model: %w", err)
 	}
+	modelKey = resolved.Key
 	toolNames, err := r.subagentToolNames(selected)
 	if err != nil {
 		return zero, err
@@ -262,6 +277,15 @@ func (r *Runtime) startChildJob(meta store.SessionMeta, message string) (tool.Sc
 	s.signalLocked()
 	s.ensureStarted(r)
 	starts := r.dispatchLocked(concurrency)
+	valid := job.running
+	if !valid && !job.canceled {
+		_, _, valid = s.queuePositionLocked(job)
+	}
+	if !valid {
+		s.mu.Unlock()
+		r.startScheduledJobs(starts)
+		return zero, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, meta.ID)
+	}
 	result := s.scheduleResultLocked(meta, job, concurrency, maxDepth)
 	s.mu.Unlock()
 	r.startScheduledJobs(starts)
