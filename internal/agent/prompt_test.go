@@ -221,3 +221,99 @@ func TestBuildSystemPromptDiscoverySymlinkDedupAndSizeCap(t *testing.T) {
 		t.Fatalf("expected oversized instruction file to be skipped")
 	}
 }
+
+func TestBuildSystemPromptSubagentIgnoresRootOverride(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, systemPromptFileName), "ROOT_SYSTEM_MD_OVERRIDE")
+	writeTestFile(t, filepath.Join(home, appendPromptFileName), "SUBAGENT_ADDENDUM")
+
+	got := buildSystemPrompt(promptOptions{
+		HomeDir:            home,
+		Workdir:            "/tmp/proj",
+		Model:              "test-model",
+		Tools:              testToolSpecs("read", "shell"),
+		CustomSystemPrompt: "ROOT_CONFIG_OVERRIDE",
+		AppendSystemPrompt: "CONFIG_ADDENDUM",
+		Subagent:           &SubagentRole{Name: "reviewer", Instructions: "Review every change carefully."},
+	})
+
+	if !strings.Contains(got, `<subagent name="reviewer">`) || !strings.Contains(got, "</subagent>") {
+		t.Fatalf("expected subagent framing tag with name, got:\n%s", got)
+	}
+	for _, phrase := range []string{
+		"focused subagent",
+		"only result returned to the parent",
+		"autonomously",
+		"cannot create or manage subagents",
+		"concise report",
+	} {
+		if !strings.Contains(got, phrase) {
+			t.Fatalf("expected subagent framing to contain %q, got:\n%s", phrase, got)
+		}
+	}
+	if !strings.Contains(got, "<instructions>\nReview every change carefully.\n</instructions>") {
+		t.Fatalf("expected configured subagent instructions section, got:\n%s", got)
+	}
+	if !strings.Contains(got, "<tools>") || !strings.Contains(got, "- read: description for read") {
+		t.Fatalf("expected filtered tools section, got:\n%s", got)
+	}
+	if strings.Contains(got, "- task:") || !strings.Contains(got, "<guidelines>") || !strings.Contains(got, "Use read to inspect files") {
+		t.Fatalf("expected filtered guidelines section, got:\n%s", got)
+	}
+	for _, managementRule := range []string{
+		"Use task to delegate",
+		"Use send to deliver",
+		"Use stop to cancel",
+		"Use list to see",
+		"Use inspect to check",
+	} {
+		if strings.Contains(got, managementRule) {
+			t.Fatalf("subagent without management tools must not include %q, got:\n%s", managementRule, got)
+		}
+	}
+	if strings.Contains(got, "ROOT_SYSTEM_MD_OVERRIDE") || strings.Contains(got, "ROOT_CONFIG_OVERRIDE") {
+		t.Fatalf("subagent prompt must ignore root system prompt overrides, got:\n%s", got)
+	}
+	if !strings.Contains(got, "SUBAGENT_ADDENDUM") || !strings.Contains(got, "CONFIG_ADDENDUM") {
+		t.Fatalf("expected common addendum sections, got:\n%s", got)
+	}
+	if !strings.Contains(got, "<environment>") || !strings.Contains(got, "Model: test-model") {
+		t.Fatalf("expected common environment section, got:\n%s", got)
+	}
+}
+
+func TestBuildSystemPromptIncludesSubagentManagementGuidelines(t *testing.T) {
+	got := buildSystemPrompt(promptOptions{
+		Workdir: "/tmp/proj",
+		Tools:   testToolSpecs("task", "send", "stop", "list", "inspect"),
+	})
+	for _, want := range []string{
+		"Use task to delegate substantial independent work to a subagent; it starts in the background and returns a task_id immediately.",
+		"Use send to deliver follow-up instructions to a subagent by task_id.",
+		"Use stop to cancel a subagent that is no longer needed.",
+		"Use list to see subagents and their status.",
+		"Use inspect to check a subagent's queue position and latest activity.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected management guideline %q, got:\n%s", want, got)
+		}
+	}
+
+	partial := buildSystemPrompt(promptOptions{
+		Workdir: "/tmp/proj",
+		Tools:   testToolSpecs("task"),
+	})
+	if !strings.Contains(partial, "Use task to delegate") {
+		t.Fatalf("expected task guideline when task is registered, got:\n%s", partial)
+	}
+	for _, absent := range []string{
+		"Use send to deliver",
+		"Use stop to cancel",
+		"Use list to see",
+		"Use inspect to check",
+	} {
+		if strings.Contains(partial, absent) {
+			t.Fatalf("guideline %q must be absent when its tool is not registered, got:\n%s", absent, partial)
+		}
+	}
+}

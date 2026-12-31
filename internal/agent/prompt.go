@@ -28,7 +28,14 @@ type promptOptions struct {
 	Tools              []llm.ToolSpec
 	CustomSystemPrompt string
 	AppendSystemPrompt string
+	Subagent           *SubagentRole
 }
+
+const subagentFraming = `You are a focused subagent working for a parent agent.
+Your final response is the only result returned to the parent agent.
+Work autonomously in the shared workspace.
+You cannot create or manage subagents.
+Finish with a concise report.`
 
 type instructionFile struct {
 	path    string
@@ -38,22 +45,35 @@ type instructionFile struct {
 func buildSystemPrompt(opts promptOptions) string {
 	var sections []string
 
-	baseOverride := strings.TrimSpace(opts.CustomSystemPrompt)
-	if baseOverride == "" && opts.HomeDir != "" {
-		if content, ok := readBoundedFile(filepath.Join(opts.HomeDir, systemPromptFileName)); ok {
-			baseOverride = content
+	if opts.Subagent != nil {
+		sections = append(sections, fmt.Sprintf("<subagent name=\"%s\">\n%s\n</subagent>", strings.TrimSpace(opts.Subagent.Name), subagentFraming))
+		if instructions := strings.TrimSpace(opts.Subagent.Instructions); instructions != "" {
+			sections = append(sections, wrapSection("instructions", instructions))
 		}
-	}
-
-	if baseOverride != "" {
-		sections = append(sections, baseOverride)
-	} else {
-		sections = append(sections, "You are goru, a concise local AI coding agent. Help users inspect files, run commands, and modify code.")
 		if toolsSection := buildToolsSection(opts.Tools); toolsSection != "" {
 			sections = append(sections, wrapSection("tools", toolsSection))
 		}
 		if guidelines := buildGuidelinesSection(opts.Tools, opts.Shell); guidelines != "" {
 			sections = append(sections, wrapSection("guidelines", guidelines))
+		}
+	} else {
+		baseOverride := strings.TrimSpace(opts.CustomSystemPrompt)
+		if baseOverride == "" && opts.HomeDir != "" {
+			if content, ok := readBoundedFile(filepath.Join(opts.HomeDir, systemPromptFileName)); ok {
+				baseOverride = content
+			}
+		}
+
+		if baseOverride != "" {
+			sections = append(sections, baseOverride)
+		} else {
+			sections = append(sections, "You are goru, a concise local AI coding agent. Help users inspect files, run commands, and modify code.")
+			if toolsSection := buildToolsSection(opts.Tools); toolsSection != "" {
+				sections = append(sections, wrapSection("tools", toolsSection))
+			}
+			if guidelines := buildGuidelinesSection(opts.Tools, opts.Shell); guidelines != "" {
+				sections = append(sections, wrapSection("guidelines", guidelines))
+			}
 		}
 	}
 
@@ -145,6 +165,21 @@ func buildGuidelinesSection(tools []llm.ToolSpec, shell string) string {
 	}
 	if shell = strings.TrimSpace(shell); shell != "" {
 		rules = append(rules, fmt.Sprintf("The shell tool runs commands via %s; write commands using that shell's syntax.", shell))
+	}
+	if names["task"] {
+		rules = append(rules, "Use task to delegate substantial independent work to a subagent; it starts in the background and returns a task_id immediately.")
+	}
+	if names["send"] {
+		rules = append(rules, "Use send to deliver follow-up instructions to a subagent by task_id.")
+	}
+	if names["stop"] {
+		rules = append(rules, "Use stop to cancel a subagent that is no longer needed.")
+	}
+	if names["list"] {
+		rules = append(rules, "Use list to see subagents and their status.")
+	}
+	if names["inspect"] {
+		rules = append(rules, "Use inspect to check a subagent's queue position and latest activity.")
 	}
 	rules = append(rules,
 		"Be concise and accurate in your responses.",
