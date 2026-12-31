@@ -26,6 +26,7 @@ type Runtime struct {
 	store    *store.Store
 	config   *store.ConfigManager
 	catalog  *modelCatalog
+	quotas   *quotaManager
 	registry *tool.Registry
 	homeDir  string
 	workdir  string
@@ -59,6 +60,7 @@ func New(cfg Config) (*Runtime, error) {
 		store:    cfg.Store,
 		config:   cfg.ConfigManager,
 		catalog:  newModelCatalog(cfg.ProviderFactory),
+		quotas:   newQuotaManager(),
 		registry: cfg.Registry,
 		homeDir:  cfg.Store.HomeDir(),
 		workdir:  cfg.Workdir,
@@ -70,9 +72,12 @@ func New(cfg Config) (*Runtime, error) {
 	return rt, nil
 }
 
-func (r *Runtime) Config(ctx context.Context, forceRefresh bool) ConfigSnapshot {
+func (r *Runtime) Config(ctx context.Context, forceRefresh bool) (ConfigSnapshot, error) {
 	cfg, gen := r.config.CurrentWithGeneration()
-	models, discoveryErrors := r.catalog.listOptions(ctx, cfg, gen, forceRefresh)
+	models, discoveryErrors, err := r.catalog.listOptions(ctx, cfg, gen, forceRefresh)
+	if err != nil {
+		return ConfigSnapshot{}, err
+	}
 	return ConfigSnapshot{
 		DefaultModel:    defaultModelKey(cfg, models),
 		Workdir:         r.workdir,
@@ -81,7 +86,7 @@ func (r *Runtime) Config(ctx context.Context, forceRefresh bool) ConfigSnapshot 
 		MaxSteps:        cfg.Agent.MaxSteps,
 		Models:          models,
 		DiscoveryErrors: discoveryErrors,
-	}
+	}, nil
 }
 
 func (r *Runtime) UpdateModelContextWindow(modelKey string, contextWindow int) (ModelContextUpdate, error) {
@@ -99,7 +104,7 @@ func (r *Runtime) UpdateModelContextWindow(modelKey string, contextWindow int) (
 		}
 		return ModelContextUpdate{}, fmt.Errorf("update model context window: %w", err)
 	}
-	ctxWindow, isDefault := resolveContextWindow(updatedCfg, key)
+	ctxWindow, isDefault := r.catalog.contextWindow(updatedCfg, key)
 	return ModelContextUpdate{
 		Model:                key,
 		ContextWindow:        ctxWindow,

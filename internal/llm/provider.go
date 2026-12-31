@@ -1,6 +1,9 @@
 package llm
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type Role string
 
@@ -38,9 +41,10 @@ type ToolSpec struct {
 }
 
 type ChatRequest struct {
-	Model    string
-	Messages []Message
-	Tools    []ToolSpec
+	Model     string
+	Messages  []Message
+	Tools     []ToolSpec
+	SessionID string
 }
 
 type Usage struct {
@@ -65,6 +69,43 @@ type Provider interface {
 	Chat(ctx context.Context, req ChatRequest, onDelta func(StreamDelta)) (ChatResponse, error)
 }
 
+type ModelInfo struct {
+	ID            string
+	Name          string
+	ContextWindow int
+}
+
 type ModelLister interface {
-	ListModels(ctx context.Context) ([]string, error)
+	ListModels(ctx context.Context) ([]ModelInfo, error)
+}
+
+type QuotaWindow struct {
+	Key      string
+	Label    string
+	UsedPct  int
+	Limited  bool
+	ResetsAt *time.Time
+}
+
+type Quota struct {
+	Windows []QuotaWindow
+}
+
+const (
+	QuotaErrorUnauthorized    = "unauthorized"
+	QuotaErrorUnavailable     = "unavailable"
+	QuotaErrorInvalidResponse = "invalid_response"
+)
+
+type QuotaError struct {
+	Code    string
+	Message string
+}
+
+func (e *QuotaError) Error() string {
+	return e.Message
+}
+
+type QuotaReporter interface {
+	Quota(ctx context.Context) (Quota, error)
 }

@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"goru/internal/agent"
+	"goru/internal/llm"
 	"goru/internal/store"
 )
 
@@ -122,6 +126,92 @@ func TestConfigSnapshotDoesNotExposeProviderSecrets(t *testing.T) {
 	}
 	if strings.Contains(string(raw), snapshotValue) || strings.Contains(fmt.Sprintf("%+v", h.mustConfig(t, false)), snapshotValue) {
 		t.Fatalf("config snapshot exposed the provider API key: %s", raw)
+	}
+}
+
+func TestDiscoveredContextWindowIsUsedByRunsAndSurvivesDiscoveryFailure(t *testing.T) {
+	cfg := testConfig()
+	cfg.Providers["p"] = store.ProviderConfig{Type: store.ProviderTypeOpenAI, BaseURL: "http://p/v1", AutoDiscover: true}
+	cfg.Models = map[string]store.ModelConfig{
+		"alias": {Provider: "p", Model: "m1"},
+	}
+	cfg.Agent.DefaultModel = "p/m1"
+	p := &scriptedProvider{models: []llm.ModelInfo{{ID: "m1", Name: "Model One", ContextWindow: 1000000}}}
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": p})
+	now := time.Now()
+	h.rt.catalog.now = func() time.Time { return now }
+	p.setQueue(textReply("ok", llm.Usage{TotalTokens: 5}))
+
+	beforeDiscovery := h.createSession(t, "p/m1")
+	if beforeDiscovery.ContextWindow != store.DefaultContextWindow || !beforeDiscovery.ContextWindowDefault {
+		t.Fatalf("expected the default sentinel before discovery, got %+v", beforeDiscovery)
+	}
+	snapshot := h.mustConfig(t, false)
+	discovered := findOption(snapshot, "p/m1")
+	if discovered == nil || discovered.Name != "Model One (p)" || discovered.ContextWindow != 1000000 || discovered.ContextWindowDefault || !discovered.Discovered {
+		t.Fatalf("unexpected discovered model option: %+v", discovered)
+	}
+	aliasOption := findOption(snapshot, "alias")
+	if aliasOption == nil || aliasOption.ContextWindow != 1000000 || aliasOption.ContextWindowDefault {
+		t.Fatalf("alias must use the first-discovery context metadata in the same snapshot, got %+v", aliasOption)
+	}
+	detail := h.createSession(t, "p/m1")
+	if detail.ContextWindow != 1000000 || detail.ContextWindowDefault {
+		t.Fatalf("expected session to use discovered context window, got %+v", detail)
+	}
+	events := h.chat(t, detail.ID, "hello")
+	var usage *Event
+	for i := range events {
+		if events[i].Type == agent.EventUsage {
+			usage = &events[i]
+		}
+	}
+	if usage == nil || usage.ContextWindow != 1000000 || usage.ContextWindowDefault {
+		t.Fatalf("expected the run to resolve the discovered context window, got %+v", usage)
+	}
+
+	now = now.Add(modelDiscoverTTL)
+	p.listErr = errors.New("upstream 503")
+	failed := h.mustConfig(t, false)
+	if len(failed.DiscoveryErrors) != 1 {
+		t.Fatalf("expected a discovery error, got %+v", failed.DiscoveryErrors)
+	}
+	stored, err := h.rt.GetSession(detail.ID)
+	if err != nil {
+		t.Fatalf("get session after discovery failure: %v", err)
+	}
+	if stored.ContextWindow != 1000000 || stored.ContextWindowDefault {
+		t.Fatalf("last-known context window must survive a discovery failure, got %+v", stored)
+	}
+
+	rotated := cfg
+	rotated.Providers = maps.Clone(cfg.Providers)
+	providerCfg := rotated.Providers["p"]
+	providerCfg.APIKey = "rotated-key"
+	providerCfg.HeaderTimeoutSec = 30
+	providerCfg.BaseURL = "http://p/v1/"
+	rotated.Providers["p"] = providerCfg
+	raw, err := json.Marshal(rotated)
+	if err != nil {
+		t.Fatalf("marshal rotated config: %v", err)
+	}
+	if err := os.WriteFile(h.st.ConfigPath(), raw, 0o600); err != nil {
+		t.Fatalf("write rotated config: %v", err)
+	}
+	stored, err = h.rt.GetSession(detail.ID)
+	if err != nil {
+		t.Fatalf("get session after credential rotation: %v", err)
+	}
+	if stored.ContextWindow != 1000000 || stored.ContextWindowDefault {
+		t.Fatalf("last-known context window must survive credential or timeout rotation, got %+v", stored)
+	}
+	restarted := h.restart(t)
+	afterRestart, err := restarted.rt.GetSession(detail.ID)
+	if err != nil {
+		t.Fatalf("get session after restart: %v", err)
+	}
+	if afterRestart.ContextWindow != store.DefaultContextWindow || !afterRestart.ContextWindowDefault {
+		t.Fatalf("the discovered metadata cache must not persist across restart, got %+v", afterRestart)
 	}
 }
 

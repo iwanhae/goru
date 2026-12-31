@@ -28,6 +28,8 @@ type OpenAIConfig struct {
 	HTTPClient       *http.Client
 	HeaderTimeout    time.Duration
 	ChunkIdleTimeout time.Duration
+	UserAgent        string
+	SessionHeader    string
 }
 
 type OpenAIProvider struct {
@@ -35,6 +37,8 @@ type OpenAIProvider struct {
 	apiKey           string
 	client           *http.Client
 	chunkIdleTimeout time.Duration
+	userAgent        string
+	sessionHeader    string
 }
 
 const minRedactableKeyLength = 8
@@ -83,6 +87,8 @@ func NewOpenAIProvider(cfg OpenAIConfig) *OpenAIProvider {
 		apiKey:           cfg.APIKey,
 		client:           client,
 		chunkIdleTimeout: chunkIdleTimeout,
+		userAgent:        strings.TrimSpace(cfg.UserAgent),
+		sessionHeader:    strings.TrimSpace(cfg.SessionHeader),
 	}
 }
 
@@ -216,6 +222,12 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
+	if p.userAgent != "" {
+		httpReq.Header.Set("User-Agent", p.userAgent)
+	}
+	if p.sessionHeader != "" && req.SessionID != "" {
+		httpReq.Header.Set(p.sessionHeader, req.SessionID)
+	}
 	if p.apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
@@ -316,7 +328,7 @@ type openAIModelsResponse struct {
 	} `json:"error,omitempty"`
 }
 
-func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
+func (p *OpenAIProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	if p.baseURL == "" {
 		return nil, fmt.Errorf("openai provider: base URL is empty")
 	}
@@ -327,6 +339,9 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("openai provider: create models request: %w", err)
 	}
 	httpReq.Header.Set("Accept", "application/json")
+	if p.userAgent != "" {
+		httpReq.Header.Set("User-Agent", p.userAgent)
+	}
 	if p.apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
@@ -350,7 +365,7 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
 	}
 
 	seen := make(map[string]struct{}, len(parsed.Data))
-	ids := make([]string, 0, len(parsed.Data))
+	models := make([]ModelInfo, 0, len(parsed.Data))
 	for _, m := range parsed.Data {
 		id := strings.TrimSpace(m.ID)
 		if id == "" {
@@ -360,8 +375,8 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
 			continue
 		}
 		seen[id] = struct{}{}
-		ids = append(ids, id)
+		models = append(models, ModelInfo{ID: id})
 	}
-	slices.Sort(ids)
-	return ids, nil
+	slices.SortFunc(models, func(a, b ModelInfo) int { return strings.Compare(a.ID, b.ID) })
+	return models, nil
 }

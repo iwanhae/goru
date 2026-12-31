@@ -190,6 +190,32 @@ func TestNormalizeAndValidateErrors(t *testing.T) {
 	}
 }
 
+func TestNormalizeAndValidateOpenCodeGoBaseURL(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Providers["go"] = ProviderConfig{Type: ProviderTypeOpenCodeGo}
+	if err := normalizeAndValidate(&cfg); err != nil {
+		t.Fatalf("normalize opencode-go default: %v", err)
+	}
+	if got := cfg.Providers["go"].BaseURL; got != DefaultOpenCodeGoBaseURL {
+		t.Fatalf("opencode-go default base_url = %q, want %q", got, DefaultOpenCodeGoBaseURL)
+	}
+
+	custom := DefaultConfig()
+	custom.Providers["go"] = ProviderConfig{Type: ProviderTypeOpenCodeGo, BaseURL: "https://gateway.example/go/"}
+	if err := normalizeAndValidate(&custom); err != nil {
+		t.Fatalf("normalize opencode-go custom base: %v", err)
+	}
+	if got := custom.Providers["go"].BaseURL; got != "https://gateway.example/go/" {
+		t.Fatalf("explicit opencode-go base_url must be kept, got %q", got)
+	}
+
+	invalid := DefaultConfig()
+	invalid.Providers["go"] = ProviderConfig{Type: ProviderTypeOpenCodeGo, BaseURL: "https://opencode.ai/inference/go/openai/v1/"}
+	if err := normalizeAndValidate(&invalid); err == nil || !strings.Contains(err.Error(), "API root") {
+		t.Fatalf("expected an explicit error for a chat base on opencode-go, got %v", err)
+	}
+}
+
 func TestNormalizeAndValidateFillsZeroBashNumbersWithDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	if err := normalizeAndValidate(&cfg); err != nil {

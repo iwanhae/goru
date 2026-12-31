@@ -1,8 +1,15 @@
 import { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, ChevronDown, RefreshCw } from 'lucide-react';
 import { formatTokensCompact } from '../state/timeline';
-import type { DiscoveryError, ModelOption } from '../state/types';
+import type { DiscoveryError, ModelOption, ProviderQuotaState } from '../state/types';
+import { ProviderQuotaList } from './ProviderQuotaList';
 import { usePopoverDismiss } from './usePopoverDismiss';
+
+export interface ModelQuotaProps {
+  state: ProviderQuotaState;
+  onOpen: () => void;
+  onRefresh: () => void;
+}
 
 export interface ModelPickerProps {
   models: ModelOption[];
@@ -11,6 +18,7 @@ export interface ModelPickerProps {
   onChange: (modelId: string) => void;
   onRefresh: () => void;
   discoveryErrors: DiscoveryError[];
+  quota: ModelQuotaProps;
 }
 
 interface ModelPickerPopoverProps {
@@ -76,7 +84,10 @@ export function ModelPickerPopover({
         aria-expanded={open}
         title={`Model: ${model.activeModel || 'None'}`}
         onClick={() => {
-          if (!open) setQuery('');
+          if (!open) {
+            setQuery('');
+            model.quota.onOpen();
+          }
           onOpenChange(!open);
         }}
       >
@@ -102,6 +113,8 @@ export function ModelPickerPopover({
               <RefreshCw size={13} className={model.refreshing ? 'spin' : undefined} />
             </button>
           </div>
+
+          <ProviderQuotaList quota={model.quota.state} onRefresh={model.quota.onRefresh} />
 
           {model.models.length > 6 && (
             <input

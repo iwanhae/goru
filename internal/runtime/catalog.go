@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -9,12 +11,14 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"goru/internal/llm"
 	"goru/internal/store"
+	"goru/internal/version"
 )
 
 const (
@@ -27,17 +31,36 @@ type provider interface {
 	llm.ModelLister
 }
 
-type ProviderFactory func(name string, cfg store.ProviderConfig) provider
+type ProviderFactory func(name string, cfg store.ProviderConfig) (provider, error)
 
-func OpenAIProviderFactory(name string, cfg store.ProviderConfig) provider {
+func DefaultProviderFactory(name string, cfg store.ProviderConfig) (provider, error) {
 	apiKey := store.ResolveAPIKey(cfg.APIKey)
 	warnInsecureProvider(name, cfg.BaseURL, apiKey)
-	return llm.NewOpenAIProvider(llm.OpenAIConfig{
-		BaseURL:          cfg.BaseURL,
-		APIKey:           apiKey,
-		HeaderTimeout:    time.Duration(cfg.HeaderTimeoutSec) * time.Second,
-		ChunkIdleTimeout: time.Duration(cfg.ChunkIdleTimeoutSec) * time.Second,
-	})
+	headerTimeout := time.Duration(cfg.HeaderTimeoutSec) * time.Second
+	chunkIdleTimeout := time.Duration(cfg.ChunkIdleTimeoutSec) * time.Second
+	switch cfg.Type {
+	case store.ProviderTypeOpenAI:
+		return llm.NewOpenAIProvider(llm.OpenAIConfig{
+			BaseURL:          cfg.BaseURL,
+			APIKey:           apiKey,
+			HeaderTimeout:    headerTimeout,
+			ChunkIdleTimeout: chunkIdleTimeout,
+		}), nil
+	case store.ProviderTypeOpenCodeGo:
+		p, err := llm.NewOpenCodeGoProvider(llm.OpenCodeGoConfig{
+			BaseURL:          cfg.BaseURL,
+			APIKey:           apiKey,
+			UserAgent:        version.UserAgent(),
+			HeaderTimeout:    headerTimeout,
+			ChunkIdleTimeout: chunkIdleTimeout,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("provider %q: %w", name, err)
+		}
+		return p, nil
+	default:
+		return nil, fmt.Errorf("provider %q has unsupported type %q", name, cfg.Type)
+	}
 }
 
 func warnInsecureProvider(name, baseURL, apiKey string) {
@@ -77,8 +100,32 @@ type resolvedModel struct {
 }
 
 type discoveredCacheEntry struct {
-	models    []string
+	models    []llm.ModelInfo
 	fetchedAt time.Time
+}
+
+type knownModelsEntry struct {
+	cfgFingerprint string
+	models         []llm.ModelInfo
+}
+
+func providerConfigFingerprint(cfg store.ProviderConfig) string {
+	raw := strings.Join([]string{
+		cfg.Type,
+		cfg.BaseURL,
+		cfg.APIKey,
+		strconv.FormatBool(cfg.AutoDiscover),
+		strconv.Itoa(cfg.HeaderTimeoutSec),
+		strconv.Itoa(cfg.ChunkIdleTimeoutSec),
+	}, "\x00")
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func providerMetadataFingerprint(cfg store.ProviderConfig) string {
+	raw := strings.TrimSpace(cfg.Type) + "\x00" + strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
 }
 
 type modelCatalog struct {
@@ -89,32 +136,45 @@ type modelCatalog struct {
 	gen        uint64
 	providers  map[string]provider
 	discovered map[string]discoveredCacheEntry
+	known      map[string]knownModelsEntry
 }
 
 func newModelCatalog(factory ProviderFactory) *modelCatalog {
 	return &modelCatalog{
-		factory: factory,
-		now:     time.Now,
+		factory:    factory,
+		now:        time.Now,
+		discovered: make(map[string]discoveredCacheEntry),
+		known:      make(map[string]knownModelsEntry),
 	}
 }
 
-func (c *modelCatalog) snapshot(cfg store.Config, gen uint64) map[string]provider {
+func (c *modelCatalog) snapshot(cfg store.Config, gen uint64) (map[string]provider, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.providers != nil && c.gen == gen {
-		return c.providers
+		return c.providers, nil
 	}
 	providers := make(map[string]provider, len(cfg.Providers))
 	for name, pcfg := range cfg.Providers {
-		providers[name] = c.factory(name, pcfg)
+		p, err := c.factory(name, pcfg)
+		if err != nil {
+			return nil, fmt.Errorf("create provider %q: %w", name, err)
+		}
+		providers[name] = p
+	}
+	for name, entry := range c.known {
+		pcfg, ok := cfg.Providers[name]
+		if !ok || providerMetadataFingerprint(pcfg) != entry.cfgFingerprint {
+			delete(c.known, name)
+		}
 	}
 	c.providers = providers
 	c.discovered = make(map[string]discoveredCacheEntry)
 	c.gen = gen
-	return providers
+	return providers, nil
 }
 
-func (c *modelCatalog) cachedModels(gen uint64, provName string) ([]string, bool) {
+func (c *modelCatalog) cachedModels(gen uint64, provName string) ([]llm.ModelInfo, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gen != gen {
@@ -124,37 +184,40 @@ func (c *modelCatalog) cachedModels(gen uint64, provName string) ([]string, bool
 	if !ok || c.now().Sub(entry.fetchedAt) >= modelDiscoverTTL {
 		return nil, false
 	}
-	return entry.models, true
+	return slices.Clone(entry.models), true
 }
 
-func (c *modelCatalog) storeModels(gen uint64, provName string, models []string) {
+func (c *modelCatalog) storeModels(gen uint64, provName string, cfg store.ProviderConfig, models []llm.ModelInfo) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gen != gen {
 		return
 	}
-	c.discovered[provName] = discoveredCacheEntry{models: models, fetchedAt: c.now()}
+	copied := slices.Clone(models)
+	c.discovered[provName] = discoveredCacheEntry{models: copied, fetchedAt: c.now()}
+	c.known[provName] = knownModelsEntry{cfgFingerprint: providerMetadataFingerprint(cfg), models: copied}
 }
 
-func (c *modelCatalog) discover(ctx context.Context, cfg store.Config, gen uint64, providers map[string]provider, provName string, forceRefresh bool) ([]string, *DiscoveryError) {
+func (c *modelCatalog) discover(ctx context.Context, cfg store.Config, gen uint64, providers map[string]provider, provName string, forceRefresh bool) ([]llm.ModelInfo, *DiscoveryError) {
 	if !forceRefresh {
 		if models, ok := c.cachedModels(gen, provName); ok {
 			return models, nil
 		}
 	}
+	pcfg := cfg.Providers[provName]
 	dctx, cancel := context.WithTimeout(ctx, modelDiscoverTimeout)
 	fetched, err := providers[provName].ListModels(dctx)
 	cancel()
 	if err != nil {
-		message := sanitizeDiscoveryError(err, cfg.Providers[provName].BaseURL)
-		log.Printf("warning: model auto-discovery failed for provider %q (%s): %s", provName, publicBaseURL(cfg.Providers[provName].BaseURL), message)
+		message := sanitizeProviderError(err, pcfg.BaseURL)
+		log.Printf("warning: model auto-discovery failed for provider %q (%s): %s", provName, publicBaseURL(pcfg.BaseURL), message)
 		return nil, &DiscoveryError{Provider: provName, Error: message}
 	}
-	c.storeModels(gen, provName, fetched)
+	c.storeModels(gen, provName, pcfg, fetched)
 	return fetched, nil
 }
 
-func sanitizeDiscoveryError(err error, baseURL string) string {
+func sanitizeProviderError(err error, baseURL string) string {
 	text := err.Error()
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) && urlErr.URL != "" {
@@ -170,18 +233,64 @@ func sanitizeDiscoveryError(err error, baseURL string) string {
 	return text
 }
 
-func (c *modelCatalog) listOptions(ctx context.Context, cfg store.Config, gen uint64, forceRefresh bool) ([]ModelOption, []DiscoveryError) {
-	providers := c.snapshot(cfg, gen)
+func (c *modelCatalog) listOptions(ctx context.Context, cfg store.Config, gen uint64, forceRefresh bool) ([]ModelOption, []DiscoveryError, error) {
+	providers, err := c.snapshot(cfg, gen)
+	if err != nil {
+		return nil, nil, err
+	}
 
-	options := make([]ModelOption, 0, len(cfg.Models))
 	seen := make(map[string]struct{}, len(cfg.Models))
+	for alias := range cfg.Models {
+		seen[alias] = struct{}{}
+	}
+
+	var discoveryErrors []DiscoveryError
+	var discoveredOptions []ModelOption
+	for _, provName := range slices.Sorted(maps.Keys(cfg.Providers)) {
+		if !cfg.Providers[provName].AutoDiscover {
+			continue
+		}
+		models, discoveryErr := c.discover(ctx, cfg, gen, providers, provName, forceRefresh)
+		if discoveryErr != nil {
+			discoveryErrors = append(discoveryErrors, *discoveryErr)
+			continue
+		}
+		for _, model := range models {
+			key := provName + "/" + model.ID
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			displayName := model.ID
+			if model.Name != "" {
+				displayName = model.Name
+			}
+			ctxWindow := store.DefaultContextWindow
+			isDefault := true
+			if model.ContextWindow > 0 {
+				ctxWindow = model.ContextWindow
+				isDefault = false
+			}
+			discoveredOptions = append(discoveredOptions, ModelOption{
+				ID:                   key,
+				Name:                 displayName + " (" + provName + ")",
+				Provider:             provName,
+				Model:                model.ID,
+				ContextWindow:        ctxWindow,
+				ContextWindowDefault: isDefault,
+				Discovered:           true,
+			})
+		}
+	}
+
+	options := make([]ModelOption, 0, len(cfg.Models)+len(discoveredOptions))
 	for _, alias := range slices.Sorted(maps.Keys(cfg.Models)) {
 		mc := cfg.Models[alias]
 		display := strings.TrimSpace(mc.Name)
 		if display == "" {
 			display = alias
 		}
-		ctxWindow, isDefault := resolveContextWindow(cfg, alias)
+		ctxWindow, isDefault := c.contextWindow(cfg, alias)
 		options = append(options, ModelOption{
 			ID:                   alias,
 			Name:                 display,
@@ -190,45 +299,23 @@ func (c *modelCatalog) listOptions(ctx context.Context, cfg store.Config, gen ui
 			ContextWindow:        ctxWindow,
 			ContextWindowDefault: isDefault,
 		})
-		seen[alias] = struct{}{}
 	}
-
-	var discoveryErrors []DiscoveryError
-	for _, provName := range slices.Sorted(maps.Keys(cfg.Providers)) {
-		if !cfg.Providers[provName].AutoDiscover {
-			continue
-		}
-		ids, discoveryErr := c.discover(ctx, cfg, gen, providers, provName, forceRefresh)
-		if discoveryErr != nil {
-			discoveryErrors = append(discoveryErrors, *discoveryErr)
-			continue
-		}
-		for _, modelID := range ids {
-			key := provName + "/" + modelID
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
-			options = append(options, ModelOption{
-				ID:                   key,
-				Name:                 modelID + " (" + provName + ")",
-				Provider:             provName,
-				Model:                modelID,
-				ContextWindow:        store.DefaultContextWindow,
-				ContextWindowDefault: true,
-				Discovered:           true,
-			})
-		}
-	}
-	return options, discoveryErrors
+	options = append(options, discoveredOptions...)
+	return options, discoveryErrors, nil
 }
 
 func (c *modelCatalog) resolve(ctx context.Context, cfg store.Config, gen uint64, requestedKey string) (resolvedModel, error) {
-	providers := c.snapshot(cfg, gen)
+	providers, err := c.snapshot(cfg, gen)
+	if err != nil {
+		return resolvedModel{}, err
+	}
 
 	key := strings.TrimSpace(requestedKey)
 	if key == "" {
-		options, _ := c.listOptions(ctx, cfg, gen, false)
+		options, _, listErr := c.listOptions(ctx, cfg, gen, false)
+		if listErr != nil {
+			return resolvedModel{}, listErr
+		}
 		key = defaultModelKey(cfg, options)
 	}
 	if key == "" {
@@ -246,11 +333,36 @@ func (c *modelCatalog) resolve(ctx context.Context, cfg store.Config, gen uint64
 	}, nil
 }
 
-func resolveContextWindow(cfg store.Config, key string) (int, bool) {
+func (c *modelCatalog) contextWindow(cfg store.Config, key string) (int, bool) {
+	key = strings.TrimSpace(key)
 	if mc, ok := cfg.Models[key]; ok && mc.ContextWindow > 0 {
 		return mc.ContextWindow, false
 	}
+	if ref, err := store.ResolveModelRef(cfg, key); err == nil {
+		if window, ok := c.knownContextWindow(cfg, ref); ok {
+			return window, false
+		}
+	}
 	return store.DefaultContextWindow, true
+}
+
+func (c *modelCatalog) knownContextWindow(cfg store.Config, ref store.ModelRef) (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.known[ref.Provider]
+	if !ok {
+		return 0, false
+	}
+	pcfg, exists := cfg.Providers[ref.Provider]
+	if !exists || entry.cfgFingerprint != providerMetadataFingerprint(pcfg) {
+		return 0, false
+	}
+	for _, model := range entry.models {
+		if model.ID == ref.Model && model.ContextWindow > 0 {
+			return model.ContextWindow, true
+		}
+	}
+	return 0, false
 }
 
 func defaultModelKey(cfg store.Config, options []ModelOption) string {

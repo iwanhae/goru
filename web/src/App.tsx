@@ -6,6 +6,7 @@ import { EmptyState } from './components/EmptyState';
 import { ErrorBanner } from './components/ErrorBanner';
 import { SessionSidebar } from './components/SessionSidebar';
 import { useChatStream } from './hooks/useChatStream';
+import { useProviderQuotas } from './hooks/useProviderQuotas';
 import { useTheme } from './hooks/useTheme';
 import { useWorkspace } from './hooks/useWorkspace';
 import { errorMessage } from './state/errors';
@@ -41,6 +42,7 @@ export default function App() {
   const mountedRef = useRef(true);
 
   const { themeMode, cycleTheme } = useTheme();
+  const { state: providerQuotas, refresh: refreshProviderQuotas } = useProviderQuotas();
   const chat = useChatStream();
   const { streaming, items, runStatus, contextTokens } = chat;
 
@@ -114,6 +116,7 @@ export default function App() {
   }, []);
 
   const finishTurn = useCallback(async () => {
+    void refreshProviderQuotas(true);
     const refresh = await refreshSessions();
     if (!refresh.ok) {
       showWorkspaceAlert(
@@ -137,7 +140,7 @@ export default function App() {
       }
       target.focus();
     }, 0);
-  }, [refreshSessions, showWorkspaceAlert]);
+  }, [refreshProviderQuotas, refreshSessions, showWorkspaceAlert]);
 
   const handleSidebarWidthChange = useCallback((w: number) => {
     setSidebarWidth(w);
@@ -255,6 +258,11 @@ export default function App() {
         onChange: (id) => void changeModel(id),
         onRefresh: () => void refreshModels(),
         discoveryErrors,
+        quota: {
+          state: providerQuotas,
+          onOpen: () => void refreshProviderQuotas(false),
+          onRefresh: () => void refreshProviderQuotas(true),
+        },
       }}
       context={{
         tokens: contextTokens,

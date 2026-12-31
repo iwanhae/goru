@@ -6,6 +6,7 @@ import {
   createSession,
   deleteSession,
   fetchConfig,
+  fetchProviderQuotas,
   getSession,
   listSessions,
   patchSession,
@@ -96,6 +97,24 @@ test('JSON requests parse the body, hit the expected URL, and default to GET', a
   );
 });
 
+test('provider quota fetches use the quota route and force refresh query', async () => {
+  const quotas = [{ provider: 'opencode-go', windows: [{ key: 'rolling', label: '5-hour', used_pct: 30 }] }];
+  await withFetch(
+    () => jsonResponse(200, quotas),
+    async (calls) => {
+      assert.deepEqual(await fetchProviderQuotas(), quotas);
+      await fetchProviderQuotas(true);
+      assert.deepEqual(
+        calls.map((call) => [call.url, call.init?.method]),
+        [
+          ['/api/quotas', 'GET'],
+          ['/api/quotas?refresh=1', 'GET'],
+        ],
+      );
+    },
+  );
+});
+
 test('non-2xx responses surface the trimmed server error text for every endpoint', async () => {
   const failure = () => new Response('session store is locked\n', { status: 500 });
   const expected = { message: 'HTTP 500: session store is locked' };
@@ -110,6 +129,7 @@ test('non-2xx responses surface the trimmed server error text for every endpoint
     await assert.rejects(cancelSession('abc'), expected);
     await assert.rejects(compactSession('abc'), expected);
     await assert.rejects(updateModelContextWindow('fast', 64000), expected);
+    await assert.rejects(fetchProviderQuotas(), expected);
   });
 
   await withFetch(

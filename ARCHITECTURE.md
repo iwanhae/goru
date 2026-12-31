@@ -6,7 +6,7 @@ goru is a single Go standard-library binary: `main.go` wires store/config, tools
 
 Dependencies point downward. Backend:
 
-`main.go → internal/server → internal/runtime → {internal/agent, internal/store, internal/llm, internal/tool} → internal/llm`
+`main.go → internal/server → internal/runtime → {internal/agent, internal/store, internal/llm, internal/tool, internal/version} → internal/llm`
 
 - `main.go` — composition root.
 - `internal/server` — HTTP/SSE transport and embedded web assets.
@@ -15,6 +15,7 @@ Dependencies point downward. Backend:
 - `internal/store` — config and per-session JSONL persistence.
 - `internal/llm` — provider interface and OpenAI-compatible client, the only provider HTTP client.
 - `internal/tool` — built-in tools.
+- `internal/version` — product version and User-Agent (overridden via ldflags).
 
 The backend layer graph is registered in `allowedLayerImports` (`tools/gorulint/rules_arch.go`) and enforced by `arch/layer-imports`.
 

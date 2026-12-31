@@ -32,10 +32,18 @@ type scriptedProvider struct {
 	handle    func(ctx context.Context, call int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error)
 	calls     int
 	requests  []llm.ChatRequest
-	models    []string
+	models    []llm.ModelInfo
 	listErr   error
-	listHook  func(ctx context.Context) ([]string, error)
+	listHook  func(ctx context.Context) ([]llm.ModelInfo, error)
 	listCalls int
+}
+
+func infos(ids ...string) []llm.ModelInfo {
+	models := make([]llm.ModelInfo, len(ids))
+	for i, id := range ids {
+		models[i] = llm.ModelInfo{ID: id}
+	}
+	return models
 }
 
 func (p *scriptedProvider) Chat(ctx context.Context, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
@@ -51,7 +59,7 @@ func (p *scriptedProvider) Chat(ctx context.Context, req llm.ChatRequest, onDelt
 	return handle(ctx, call, req, onDelta)
 }
 
-func (p *scriptedProvider) ListModels(ctx context.Context) ([]string, error) {
+func (p *scriptedProvider) ListModels(ctx context.Context) ([]llm.ModelInfo, error) {
 	p.mu.Lock()
 	p.listCalls++
 	hook := p.listHook
@@ -83,7 +91,7 @@ func (p *scriptedProvider) setQueueHandler(next func(ctx context.Context, call i
 	})
 }
 
-func (p *scriptedProvider) setListHook(hook func(ctx context.Context) ([]string, error)) {
+func (p *scriptedProvider) setListHook(hook func(ctx context.Context) ([]llm.ModelInfo, error)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.listHook = hook
@@ -199,8 +207,12 @@ func buildDependencies(t *testing.T, home, workdir string, providers map[string]
 	if err != nil {
 		t.Fatalf("agent: %v", err)
 	}
-	factory := func(name string, _ store.ProviderConfig) provider {
-		return providers[name]
+	factory := func(name string, _ store.ProviderConfig) (provider, error) {
+		p := providers[name]
+		if p == nil {
+			return nil, fmt.Errorf("unknown test provider %q", name)
+		}
+		return p, nil
 	}
 	return dependencies{store: st, agent: ag, registry: reg, workdir: workdir, factory: factory}
 }
@@ -316,7 +328,11 @@ func (h *harness) chat(t *testing.T, id, message string) []Event {
 
 func (h *harness) mustConfig(t *testing.T, forceRefresh bool) ConfigSnapshot {
 	t.Helper()
-	return h.rt.Config(context.Background(), forceRefresh)
+	snapshot, err := h.rt.Config(context.Background(), forceRefresh)
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	return snapshot
 }
 
 func eventTypes(events []Event) []string {

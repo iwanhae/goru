@@ -2,6 +2,7 @@ import type {
   AgentEvent,
   CompactionEntry,
   Config,
+  ProviderQuota,
   SessionDetail,
   SessionSummary,
 } from '../state/types';
@@ -55,6 +56,14 @@ function sessionUrl(sessionId: string, suffix = ''): string {
 export function fetchConfig(refresh = false): Promise<Config> {
   const url = refresh ? '/api/config?refresh=1' : '/api/config';
   return requestJson<Config>(url, 'failed to load config');
+}
+
+export function fetchProviderQuotas(
+  refresh = false,
+  signal?: AbortSignal,
+): Promise<ProviderQuota[]> {
+  const url = refresh ? '/api/quotas?refresh=1' : '/api/quotas';
+  return requestJson<ProviderQuota[]>(url, 'failed to load provider quotas', { signal });
 }
 
 export function listSessions(): Promise<SessionSummary[]> {

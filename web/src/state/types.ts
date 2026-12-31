@@ -13,6 +13,31 @@ export interface DiscoveryError {
   error: string;
 }
 
+export interface ProviderQuotaWindow {
+  key: string;
+  label: string;
+  used_pct: number;
+  limited?: boolean;
+  resets_at?: string;
+}
+
+export interface ProviderQuotaError {
+  code: string;
+  message: string;
+}
+
+export interface ProviderQuota {
+  provider: string;
+  windows?: ProviderQuotaWindow[];
+  error?: ProviderQuotaError;
+}
+
+export interface ProviderQuotaState {
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  providers: ProviderQuota[];
+  error?: string;
+}
+
 export interface Config {
   default_model: string;
   workdir: string;

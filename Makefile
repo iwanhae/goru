@@ -1,4 +1,6 @@
 GO_PACKAGES := ./...
+VERSION ?= 1.0
+GO_LDFLAGS := -ldflags "-X goru/internal/version.Version=$(VERSION)"
 DIST_DIR := internal/server/web/dist
 WEB_DIR := web
 WEB_INSTALL_STAMP := $(WEB_DIR)/node_modules/.package-lock.json
@@ -65,10 +67,10 @@ _lint-web-stylelint: $(WEB_INSTALL_STAMP)
 	cd $(WEB_DIR) && npm run lint:css
 
 build: _web-build _gofmt-check
-	go build -o goru .
+	go build $(GO_LDFLAGS) -o goru .
 
 run: _web-build
-	go run . $(ARGS)
+	go run $(GO_LDFLAGS) . $(ARGS)
 
 test: _web-test _go-test
 	@:
@@ -77,7 +79,7 @@ lint: _gofmt-check _lint-gorulint _lint-mod _lint-golangci _lint-web-typecheck _
 	@:
 
 e2e: _web-build
-	go test -tags=e2e ./e2e/...
+	GOFLAGS="-ldflags=-X=goru/internal/version.Version=$(VERSION)" go test -tags=e2e ./e2e/...
 
 clean:
 	rm -rf goru gorulint $(DIST_DIR) $(WEB_DIR)/node_modules $(WEB_DIR)/*.tsbuildinfo

@@ -24,7 +24,9 @@ const (
 	defaultCompactionReserveTokens    = 16384
 	defaultCompactionKeepRecentTokens = 20000
 	configVersion                     = 1
-	providerTypeOpenAI                = "openai"
+	ProviderTypeOpenAI                = "openai"
+	ProviderTypeOpenCodeGo            = "opencode-go"
+	DefaultOpenCodeGoBaseURL          = "https://opencode.ai/inference/go"
 )
 
 var (
@@ -176,14 +178,20 @@ func normalizeAndValidate(cfg *Config) error {
 			return fmt.Errorf("provider name cannot be empty")
 		}
 		if strings.TrimSpace(p.Type) == "" {
-			p.Type = providerTypeOpenAI
+			p.Type = ProviderTypeOpenAI
 		}
-		if p.Type != providerTypeOpenAI {
-			return fmt.Errorf("provider %q has unsupported type %q (only %q is supported)", name, p.Type, providerTypeOpenAI)
+		if p.Type != ProviderTypeOpenAI && p.Type != ProviderTypeOpenCodeGo {
+			return fmt.Errorf("provider %q has unsupported type %q (supported types: %q, %q)", name, p.Type, ProviderTypeOpenAI, ProviderTypeOpenCodeGo)
 		}
 		p.BaseURL = strings.TrimSpace(p.BaseURL)
+		if p.BaseURL == "" && p.Type == ProviderTypeOpenCodeGo {
+			p.BaseURL = DefaultOpenCodeGoBaseURL
+		}
 		if p.BaseURL == "" {
 			return fmt.Errorf("provider %q is missing base_url", name)
+		}
+		if p.Type == ProviderTypeOpenCodeGo && strings.HasSuffix(strings.TrimRight(p.BaseURL, "/"), "/openai/v1") {
+			return fmt.Errorf("provider %q base_url must be the OpenCode Go API root (for example %s), not an OpenAI-compatible chat base", name, DefaultOpenCodeGoBaseURL)
 		}
 		if err := validateBaseURL(p.BaseURL); err != nil {
 			return fmt.Errorf("provider %q has an invalid base_url: %w", name, err)

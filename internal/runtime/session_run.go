@@ -42,7 +42,7 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 	if err != nil {
 		return r.runStartError(runCtx, id, sess, err)
 	}
-	req, err := r.newRunRequest(runCtx, cfg, gen, rm)
+	req, err := r.newRunRequest(runCtx, cfg, gen, rm, id)
 	if err != nil {
 		return r.runStartError(runCtx, id, sess, err)
 	}
@@ -152,6 +152,7 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 	res, err := agent.Compact(runCtx, agent.CompactRequest{
 		Provider:           compactionModel.Provider,
 		Model:              compactionModel.ModelID,
+		SessionID:          id,
 		Messages:           raw,
 		BaseMessageIndex:   baseIndex,
 		PreviousCompaction: compactionState(latest),
@@ -173,15 +174,16 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 	return store.CompactionEntry(res), nil
 }
 
-func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint64, rm resolvedModel) (agent.RunRequest, error) {
+func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint64, rm resolvedModel, sessionID string) (agent.RunRequest, error) {
 	compactionModel, err := r.resolveCompactionModel(ctx, cfg, gen, rm)
 	if err != nil {
 		return agent.RunRequest{}, err
 	}
-	ctxWindow, isDefault := resolveContextWindow(cfg, rm.Key)
+	ctxWindow, isDefault := r.catalog.contextWindow(cfg, rm.Key)
 	return agent.RunRequest{
 		Provider:             rm.Provider,
 		Model:                rm.ModelID,
+		SessionID:            sessionID,
 		MaxSteps:             cfg.Agent.MaxSteps,
 		SystemPrompt:         cfg.Agent.SystemPrompt,
 		AppendSystemPrompt:   cfg.Agent.AppendSystemPrompt,

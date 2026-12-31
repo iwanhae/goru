@@ -313,7 +313,11 @@ func TestOpenAIProviderListModels(t *testing.T) {
 		t.Fatalf("auth = %q, want Bearer tok", gotAuth)
 	}
 	want := "deepseek-v4.1-flash:cloud,gemma4:cloud"
-	if got := strings.Join(models, ","); got != want {
+	gotIDs := make([]string, len(models))
+	for i, model := range models {
+		gotIDs[i] = model.ID
+	}
+	if got := strings.Join(gotIDs, ","); got != want {
 		t.Fatalf("models = %q, want %q", got, want)
 	}
 }

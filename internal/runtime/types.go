@@ -19,6 +19,25 @@ type DiscoveryError struct {
 	Error    string `json:"error"`
 }
 
+type QuotaWindow struct {
+	Key      string     `json:"key"`
+	Label    string     `json:"label"`
+	UsedPct  int        `json:"used_pct"`
+	Limited  bool       `json:"limited,omitempty"`
+	ResetsAt *time.Time `json:"resets_at,omitempty"`
+}
+
+type ProviderQuotaError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type ProviderQuota struct {
+	Provider string              `json:"provider"`
+	Windows  []QuotaWindow       `json:"windows,omitempty"`
+	Error    *ProviderQuotaError `json:"error,omitempty"`
+}
+
 type ModelOption struct {
 	ID                   string `json:"id"`
 	Name                 string `json:"name"`

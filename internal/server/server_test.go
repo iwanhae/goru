@@ -36,6 +36,9 @@ type fakeService struct {
 	calls          []recordedCall
 	reached        chan time.Time
 	config         runtime.ConfigSnapshot
+	configErr      error
+	quotas         []runtime.ProviderQuota
+	quotasErr      error
 	updateModel    runtime.ModelContextUpdate
 	updateModelErr error
 	list           []runtime.SessionSummary
@@ -81,9 +84,14 @@ func (f *fakeService) callCount() int {
 	return len(f.calls)
 }
 
-func (f *fakeService) Config(_ context.Context, forceRefresh bool) runtime.ConfigSnapshot {
+func (f *fakeService) Config(_ context.Context, forceRefresh bool) (runtime.ConfigSnapshot, error) {
 	f.record(recordedCall{path: "config", forceRefresh: forceRefresh})
-	return f.config
+	return f.config, f.configErr
+}
+
+func (f *fakeService) ProviderQuotas(_ context.Context, forceRefresh bool) ([]runtime.ProviderQuota, error) {
+	f.record(recordedCall{path: "quotas", forceRefresh: forceRefresh})
+	return f.quotas, f.quotasErr
 }
 
 func (f *fakeService) UpdateModelContextWindow(modelKey string, contextWindow int) (runtime.ModelContextUpdate, error) {
@@ -333,7 +341,41 @@ func TestConfigRoutesDelegateToService(t *testing.T) {
 		}
 	}
 
-	resp := doRequest(t, ts, http.MethodPatch, "/api/config/models", `{"model":"fast","context_window":4096}`)
+	svc.quotas = []runtime.ProviderQuota{{Provider: "go", Windows: []runtime.QuotaWindow{{Key: "rolling", Label: "5-hour", UsedPct: 30}}}}
+	for _, tc := range []struct {
+		query        string
+		forceRefresh bool
+	}{
+		{query: "", forceRefresh: false},
+		{query: "?refresh=1", forceRefresh: true},
+		{query: "?refresh=0", forceRefresh: false},
+	} {
+		resp := doRequest(t, ts, http.MethodGet, "/api/quotas"+tc.query, "")
+		if resp.Status != http.StatusOK {
+			t.Fatalf("GET /api/quotas%s status=%d body=%s", tc.query, resp.Status, resp.Body)
+		}
+		if resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("GET /api/quotas%s Cache-Control = %q, want no-store", tc.query, resp.Header.Get("Cache-Control"))
+		}
+		var got []runtime.ProviderQuota
+		if err := json.Unmarshal([]byte(resp.Body), &got); err != nil {
+			t.Fatalf("decode quotas: %v", err)
+		}
+		if !reflect.DeepEqual(got, svc.quotas) {
+			t.Fatalf("quotas mismatch:\ngot:  %+v\nwant: %+v", got, svc.quotas)
+		}
+		if last := svc.lastCall(); last.path != "quotas" || last.forceRefresh != tc.forceRefresh {
+			t.Fatalf("unexpected quota service call for %q: %+v", tc.query, last)
+		}
+	}
+	svc.quotasErr = errors.New("provider snapshot failed")
+	resp := doRequest(t, ts, http.MethodGet, "/api/quotas", "")
+	if resp.Status != http.StatusInternalServerError || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET /api/quotas error status=%d cache-control=%q", resp.Status, resp.Header.Get("Cache-Control"))
+	}
+	svc.quotasErr = nil
+
+	resp = doRequest(t, ts, http.MethodPatch, "/api/config/models", `{"model":"fast","context_window":4096}`)
 	if resp.Status != http.StatusOK {
 		t.Fatalf("PATCH /api/config/models status=%d body=%s", resp.Status, resp.Body)
 	}

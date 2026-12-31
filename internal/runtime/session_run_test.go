@@ -325,6 +325,9 @@ func TestManualCompactSummarizesHistoryAndInjectsCheckpoint(t *testing.T) {
 	}
 	var compactPrompt string
 	for _, req := range p.requests {
+		if req.SessionID != detail.ID {
+			t.Fatalf("expected session id %q on every chat and compaction request, got %q", detail.ID, req.SessionID)
+		}
 		if isCompactionRequest(req) && len(req.Messages) > 1 {
 			compactPrompt = req.Messages[1].Content
 		}
@@ -408,10 +411,10 @@ func blockModelDiscovery(t *testing.T, p *scriptedProvider) (<-chan struct{}, *r
 	entered := make(chan struct{})
 	release := newReleaseGate(t)
 	var once sync.Once
-	p.setListHook(func(context.Context) ([]string, error) {
+	p.setListHook(func(context.Context) ([]llm.ModelInfo, error) {
 		once.Do(func() { close(entered) })
 		release.wait()
-		return []string{"dynamic"}, nil
+		return infos("dynamic"), nil
 	})
 	return entered, release
 }
@@ -434,7 +437,7 @@ const discoveringSessionID = "0123456789abcdef"
 
 func discoveringCompactionHarness(t *testing.T) (*harness, *scriptedProvider) {
 	t.Helper()
-	p := &scriptedProvider{models: []string{"dynamic"}}
+	p := &scriptedProvider{models: infos("dynamic")}
 	return discoveringHarness(t, p, discoveringSessionID, measuredTranscript()...), p
 }
 
@@ -518,7 +521,7 @@ func TestChatReturnsTheCallersCancellationWhenModelResolutionFailsAfterIt(t *tes
 	entered := make(chan struct{})
 	release := newReleaseGate(t)
 	var once sync.Once
-	p.setListHook(func(ctx context.Context) ([]string, error) {
+	p.setListHook(func(ctx context.Context) ([]llm.ModelInfo, error) {
 		once.Do(func() { close(entered) })
 		release.wait()
 		return nil, ctx.Err()
@@ -664,6 +667,11 @@ func TestAutoCompactionTriggersAtReserveThresholdAndPersists(t *testing.T) {
 		t.Fatalf("unexpected auto compaction events: %+v", second[1:3])
 	}
 
+	for _, req := range h.providers["p"].requests {
+		if req.SessionID != detail.ID {
+			t.Fatalf("expected session id %q on auto compaction and chat requests, got %q", detail.ID, req.SessionID)
+		}
+	}
 	stored, err := h.rt.GetSession(detail.ID)
 	if err != nil {
 		t.Fatalf("get session: %v", err)

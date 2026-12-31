@@ -83,7 +83,7 @@ func run() error {
 		Agent:           ag,
 		Registry:        registry,
 		Workdir:         absWorkdir,
-		ProviderFactory: runtime.OpenAIProviderFactory,
+		ProviderFactory: runtime.DefaultProviderFactory,
 	})
 	if err != nil {
 		return err

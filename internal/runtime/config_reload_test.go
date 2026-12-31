@@ -27,8 +27,8 @@ func multiProviderConfig() (store.Config, map[string]*scriptedProvider) {
 	}
 	cfg.Agent.DefaultModel = "fast"
 	providers := map[string]*scriptedProvider{
-		"one": {models: []string{"auto-a", "auto-b"}},
-		"two": {models: []string{"auto-c"}},
+		"one": {models: infos("auto-a", "auto-b")},
+		"two": {models: infos("auto-c")},
 	}
 	return cfg, providers
 }
@@ -273,7 +273,7 @@ func TestSessionsPersistAcrossRestart(t *testing.T) {
 func TestConfigReportsDiscoveryFailuresWithoutCachingThem(t *testing.T) {
 	cfg := testConfig()
 	cfg.Providers["p"] = store.ProviderConfig{Type: "openai", BaseURL: "http://p/v1", AutoDiscover: true}
-	p := &scriptedProvider{models: []string{"dynamic"}, listErr: errors.New("upstream 503")}
+	p := &scriptedProvider{models: infos("dynamic"), listErr: errors.New("upstream 503")}
 	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": p})
 
 	for attempt := 1; attempt <= 2; attempt++ {
@@ -298,7 +298,7 @@ func TestCreateSessionAndChatOnDiscoveredModel(t *testing.T) {
 	cfg.Agent.DefaultModel = ""
 	cfg.Models = map[string]store.ModelConfig{}
 	cfg.Providers["p"] = store.ProviderConfig{Type: "openai", BaseURL: "http://p/v1", AutoDiscover: true}
-	p := &scriptedProvider{models: []string{"dynamic"}}
+	p := &scriptedProvider{models: infos("dynamic")}
 	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": p})
 	p.setQueue(textReply("dynamic reply", llm.Usage{TotalTokens: 5}))
 
@@ -322,12 +322,12 @@ func TestConfigHotReloadRebuildsProviderFromUpdatedConfig(t *testing.T) {
 	var seen []store.ProviderConfig
 	p := &scriptedProvider{}
 	deps := buildDependencies(t, "", "", map[string]*scriptedProvider{"p": p})
-	deps.factory = func(name string, pcfg store.ProviderConfig) provider {
+	deps.factory = func(name string, pcfg store.ProviderConfig) (provider, error) {
 		if name != "p" {
 			t.Errorf("unexpected provider %q", name)
 		}
 		seen = append(seen, pcfg)
-		return p
+		return p, nil
 	}
 	deps.writeConfig(t, cfg)
 	h := startHarness(t, deps, map[string]*scriptedProvider{"p": p})

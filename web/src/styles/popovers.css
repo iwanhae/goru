@@ -53,6 +53,125 @@
   overflow-wrap: anywhere;
 }
 
+.provider-quotas {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 6px 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border-l1);
+}
+
+.provider-quotas-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 525;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--fg-tertiary);
+}
+
+.quota-loading,
+.quota-provider-name {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--fg-tertiary);
+}
+
+.quota-provider {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.quota-window {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quota-window-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quota-window-label {
+  flex: 0 0 52px;
+  font-size: 11px;
+  color: var(--fg-secondary);
+}
+
+.quota-track {
+  flex: 1;
+  min-width: 0;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--surface-l2);
+  overflow: hidden;
+}
+
+.quota-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--fg-accent);
+  transition: width 160ms var(--ease-frame);
+}
+
+.quota-fill.limited {
+  background: var(--fg-danger);
+}
+
+.quota-window-pct {
+  flex: 0 0 34px;
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--fg-secondary);
+}
+
+.quota-window-pct.limited {
+  color: var(--fg-danger);
+}
+
+.quota-limited-tag {
+  font-size: 10px;
+  font-weight: 525;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--fg-danger);
+}
+
+.quota-window-reset {
+  padding-left: 58px;
+  font-size: 10px;
+  color: var(--fg-tertiary);
+}
+
+.quota-list-error,
+.quota-provider-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--fg-warning);
+}
+
+.quota-list-error svg,
+.quota-provider-error svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.quota-list-error span,
+.quota-provider-error span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .popover-header {
   display: flex;
   align-items: center;

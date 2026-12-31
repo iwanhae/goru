@@ -28,7 +28,8 @@ const (
 )
 
 type Service interface {
-	Config(ctx context.Context, forceRefresh bool) runtime.ConfigSnapshot
+	Config(ctx context.Context, forceRefresh bool) (runtime.ConfigSnapshot, error)
+	ProviderQuotas(ctx context.Context, forceRefresh bool) ([]runtime.ProviderQuota, error)
 	UpdateModelContextWindow(modelKey string, contextWindow int) (runtime.ModelContextUpdate, error)
 	ListSessions() []runtime.SessionSummary
 	CreateSession(ctx context.Context, model string) (runtime.SessionDetail, error)
@@ -76,6 +77,7 @@ func listenHost(listenAddr string) string {
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/config", s.handleConfig)
+	mux.HandleFunc("GET /api/quotas", s.handleQuotas)
 	mux.HandleFunc("PATCH /api/config/models", s.handleUpdateModelConfig)
 	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
@@ -132,7 +134,24 @@ func (s *Server) serveIndexHTML(w http.ResponseWriter) {
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	refresh := r.URL.Query().Get("refresh")
 	forceRefresh := refresh == "1" || strings.EqualFold(refresh, "true")
-	writeJSON(w, http.StatusOK, s.svc.Config(r.Context(), forceRefresh))
+	snapshot, err := s.svc.Config(r.Context(), forceRefresh)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snapshot)
+}
+
+func (s *Server) handleQuotas(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	refresh := r.URL.Query().Get("refresh")
+	forceRefresh := refresh == "1" || strings.EqualFold(refresh, "true")
+	quotas, err := s.svc.ProviderQuotas(r.Context(), forceRefresh)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, quotas)
 }
 
 type updateModelConfigRequest struct {

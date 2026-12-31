@@ -89,6 +89,7 @@ type CompactionResult struct {
 type CompactRequest struct {
 	Provider           llm.Provider
 	Model              string
+	SessionID          string
 	Messages           []llm.Message
 	BaseMessageIndex   int
 	PreviousCompaction *CompactionState
@@ -420,7 +421,7 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 	var summaryParts []string
 	switch {
 	case len(historyMsgs) > 0:
-		text, err := runSummarizationCall(ctx, req.Provider, model, buildHistoryPrompt(historyMsgs, previous.Summary, req.CustomInstructions))
+		text, err := runSummarizationCall(ctx, req.Provider, model, req.SessionID, buildHistoryPrompt(historyMsgs, previous.Summary, req.CustomInstructions))
 		if err != nil {
 			return CompactionResult{}, fmt.Errorf("compaction history summary: %w", err)
 		}
@@ -432,7 +433,7 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 	}
 
 	if cut.IsSplitTurn && len(turnPrefixMsgs) > 0 {
-		turnText, err := runSummarizationCall(ctx, req.Provider, model, buildTurnPrefixPrompt(turnPrefixMsgs, req.CustomInstructions))
+		turnText, err := runSummarizationCall(ctx, req.Provider, model, req.SessionID, buildTurnPrefixPrompt(turnPrefixMsgs, req.CustomInstructions))
 		if err != nil {
 			return CompactionResult{}, fmt.Errorf("compaction turn-prefix summary: %w", err)
 		}
@@ -502,9 +503,10 @@ func conversationBlock(messages []llm.Message, customInstructions string) string
 	return b.String()
 }
 
-func runSummarizationCall(ctx context.Context, provider llm.Provider, model, userPrompt string) (string, error) {
+func runSummarizationCall(ctx context.Context, provider llm.Provider, model, sessionID, userPrompt string) (string, error) {
 	resp, err := provider.Chat(ctx, llm.ChatRequest{
-		Model: model,
+		Model:     model,
+		SessionID: sessionID,
 		Messages: []llm.Message{
 			{Role: llm.RoleSystem, Content: summarizationSystemPrompt},
 			{Role: llm.RoleUser, Content: userPrompt},

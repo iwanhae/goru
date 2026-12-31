@@ -88,6 +88,7 @@ type MessageRecord struct {
 type RunRequest struct {
 	Provider             llm.Provider
 	Model                string
+	SessionID            string
 	History              []llm.Message
 	UsageBaseline        *UsageBaseline
 	MaxSteps             int
@@ -250,6 +251,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 		res, err := Compact(ctx, CompactRequest{
 			Provider:           req.Compaction.Provider,
 			Model:              strings.TrimSpace(req.Compaction.Model),
+			SessionID:          req.SessionID,
 			Messages:           rawMessages,
 			BaseMessageIndex:   baseIndex,
 			PreviousCompaction: prevCompaction,
@@ -326,9 +328,10 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 		for {
 			reqMsgs := buildRequestMessages(isLastStep && step > 1)
 			resp, err = req.Provider.Chat(ctx, llm.ChatRequest{
-				Model:    model,
-				Messages: reqMsgs,
-				Tools:    callTools,
+				Model:     model,
+				Messages:  reqMsgs,
+				Tools:     callTools,
+				SessionID: req.SessionID,
 			}, func(d llm.StreamDelta) {
 				if d.Reasoning != "" {
 					emit(Event{

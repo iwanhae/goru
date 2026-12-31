@@ -51,7 +51,10 @@ func (r *Runtime) CreateSession(ctx context.Context, model string) (SessionDetai
 	cfg, gen := r.config.CurrentWithGeneration()
 	modelKey := strings.TrimSpace(model)
 	if modelKey == "" {
-		options, _ := r.catalog.listOptions(ctx, cfg, gen, false)
+		options, _, err := r.catalog.listOptions(ctx, cfg, gen, false)
+		if err != nil {
+			return SessionDetail{}, err
+		}
 		modelKey = defaultModelKey(cfg, options)
 	} else if _, err := r.catalog.resolve(ctx, cfg, gen, modelKey); err != nil {
 		return SessionDetail{}, err
@@ -80,7 +83,7 @@ func (r *Runtime) CreateSession(ctx context.Context, model string) (SessionDetai
 
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	return sess.detailLocked(cfg), nil
+	return r.sessionDetail(sess, cfg), nil
 }
 
 func (r *Runtime) GetSession(id string) (SessionDetail, error) {
@@ -94,7 +97,7 @@ func (r *Runtime) GetSession(id string) (SessionDetail, error) {
 	cfg, _ := r.config.CurrentWithGeneration()
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	return sess.detailLocked(cfg), nil
+	return r.sessionDetail(sess, cfg), nil
 }
 
 func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessionInput) (SessionSummary, error) {
@@ -206,12 +209,12 @@ func (r *Runtime) load(sess *session) error {
 	return nil
 }
 
-func (s *session) detailLocked(cfg store.Config) SessionDetail {
+func (r *Runtime) sessionDetail(s *session, cfg store.Config) SessionDetail {
 	key := strings.TrimSpace(s.meta.Model)
 	if key == "" {
 		key = strings.TrimSpace(cfg.Agent.DefaultModel)
 	}
-	ctxWindow, isDefault := resolveContextWindow(cfg, key)
+	ctxWindow, isDefault := r.catalog.contextWindow(cfg, key)
 	return SessionDetail{
 		ID:                   s.meta.ID,
 		Title:                s.meta.Title,

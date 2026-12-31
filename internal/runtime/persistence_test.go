@@ -138,7 +138,7 @@ func TestChatLeavesNothingBehindWhenTheFirstTurnCannotBePersisted(t *testing.T) 
 
 func TestChatFailsBeforeStreamingWhenTheRunRequestIsInvalid(t *testing.T) {
 	deps := buildDependencies(t, "", "", nil)
-	deps.factory = func(string, store.ProviderConfig) provider { return nil }
+	deps.factory = func(string, store.ProviderConfig) (provider, error) { return nil, nil }
 	deps.writeConfig(t, testConfig())
 	h := startHarness(t, deps, nil)
 	detail := h.createSession(t, "local")
@@ -407,14 +407,14 @@ func TestCancelSessionInterruptsManualCompaction(t *testing.T) {
 }
 
 func TestChatReportsNotFoundWhenSessionIsDeletedDuringModelResolution(t *testing.T) {
-	p := &scriptedProvider{models: []string{"dynamic"}}
+	p := &scriptedProvider{models: infos("dynamic")}
 	const sessionID = "0123456789abcdef"
 	h := discoveringHarness(t, p, sessionID)
 	t.Cleanup(func() { _, _ = h.rt.CancelSession(sessionID) })
 
 	entered := make(chan struct{})
 	var once sync.Once
-	p.setListHook(func(ctx context.Context) ([]string, error) {
+	p.setListHook(func(ctx context.Context) ([]llm.ModelInfo, error) {
 		once.Do(func() { close(entered) })
 		<-ctx.Done()
 		return nil, ctx.Err()
