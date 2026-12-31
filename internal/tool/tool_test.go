@@ -173,12 +173,23 @@ func TestBuiltInToolSpecs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	task, err := NewTaskTool(func() []SubagentAgent {
+		return []SubagentAgent{{Name: "general", Description: "General-purpose agent."}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	tools := []Tool{
 		NewReadTool(""),
 		NewWriteTool(""),
 		NewEditTool(""),
 		NewRGTool("", ""),
 		shell,
+		task,
+		NewSendTool(),
+		NewStopTool(),
+		NewListTool(),
+		NewInspectTool(),
 	}
 	names := make(map[string]bool, len(tools))
 	for _, tool := range tools {
@@ -194,7 +205,20 @@ func TestBuiltInToolSpecs(t *testing.T) {
 			t.Errorf("%s: parameters type = %v, want object", spec.Name, spec.Parameters["type"])
 		}
 		props, ok := spec.Parameters["properties"].(map[string]any)
-		if !ok || len(props) == 0 {
+		if !ok {
+			t.Errorf("%s: properties must be a map", spec.Name)
+			continue
+		}
+		if spec.Name == "list" {
+			if len(props) != 0 {
+				t.Errorf("%s: properties must be empty", spec.Name)
+			}
+			if _, exists := spec.Parameters["required"]; exists {
+				t.Errorf("%s: required must be omitted", spec.Name)
+			}
+			continue
+		}
+		if len(props) == 0 {
 			t.Errorf("%s: properties must be a non-empty map", spec.Name)
 			continue
 		}

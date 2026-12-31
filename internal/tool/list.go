@@ -1,0 +1,50 @@
+package tool
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"goru/internal/llm"
+)
+
+type listTool struct{}
+
+func NewListTool() Tool {
+	return &listTool{}
+}
+
+func (t *listTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "list",
+		Description: "List your subagents with task ID, status, agent type, and title. Returns No subagents when there are none. Use inspect to see details for one task.",
+		Parameters: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	}
+}
+
+func (t *listTool) Execute(ctx context.Context, raw json.RawMessage) Result {
+	var args struct{}
+	if res := decodeArgs(raw, &args); res != nil {
+		return *res
+	}
+	svc, caller, res := subagentToolService(ctx)
+	if res != nil {
+		return *res
+	}
+	subagents, err := svc.ListSubagents(ctx, caller)
+	if err != nil {
+		return subagentToolError("", err)
+	}
+	if len(subagents) == 0 {
+		return Result{Output: "No subagents"}
+	}
+	lines := make([]string, 0, len(subagents))
+	for _, subagent := range subagents {
+		lines = append(lines, fmt.Sprintf("%s  %s  %s  %s", subagent.ID, subagent.Status, subagent.Agent, subagent.Title))
+	}
+	return Result{Output: strings.Join(lines, "\n")}
+}
