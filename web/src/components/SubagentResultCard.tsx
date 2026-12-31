@@ -5,9 +5,10 @@ import type { NotificationItem } from '../state/types';
 interface SubagentResultCardProps {
   item: NotificationItem;
   onOpenChild?: (id: string) => void;
+  disabled?: boolean;
 }
 
-export function SubagentResultCard({ item, onOpenChild }: SubagentResultCardProps) {
+export function SubagentResultCard({ item, onOpenChild, disabled = false }: SubagentResultCardProps) {
   const childId = item.childId;
   const agent = item.agent || 'Subagent';
   const title = item.title || 'Subagent result';
@@ -16,7 +17,7 @@ export function SubagentResultCard({ item, onOpenChild }: SubagentResultCardProp
   return (
     <article className={`subagent-card${item.isError ? ' error' : ''}`} aria-label={`Subagent ${outcome} from ${agent}`}>
       <header className="subagent-card-head">
-        <span className="subagent-agent-badge">
+        <span className="subagent-agent-badge" title={`Agent: ${agent}`}>
           <Bot size={13} aria-hidden="true" />
           <span>{agent}</span>
         </span>
@@ -34,6 +35,7 @@ export function SubagentResultCard({ item, onOpenChild }: SubagentResultCardProp
             type="button"
             className="subagent-card-open"
             title="Open subagent session"
+            disabled={disabled}
             onClick={() => onOpenChild(childId)}
           >
             <span>Open session</span>

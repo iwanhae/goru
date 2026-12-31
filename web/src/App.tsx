@@ -372,6 +372,7 @@ export default function App() {
               globalExpand={globalExpand}
               resetScrollKey={resetScrollKey}
               onOpenSession={openSessionById}
+              openSessionDisabled={locked}
             />
 
             <div className="composer-dock">

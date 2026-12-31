@@ -80,6 +80,7 @@ export const SessionSidebar = memo(function SessionSidebar({
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
 
   const editInputRef = useRef<HTMLInputElement | null>(null);
+  const revealedBranchRef = useRef('');
   const editingIdRef = useRef<string | null>(null);
   const refocusAfterRenameRef = useRef<string | null>(null);
   const [titleButtons] = useState(() => new Map<string, HTMLButtonElement>());
@@ -94,15 +95,21 @@ export const SessionSidebar = memo(function SessionSidebar({
   );
 
   useEffect(() => {
-    if (!sessions.activeId) return;
+    if (!sessions.activeId) {
+      revealedBranchRef.current = '';
+      return;
+    }
     const ancestors = ancestorIds(tree, sessions.activeId);
-    if (!ancestors.some((id) => collapsed.has(id))) return;
+    const branchKey = `${sessions.activeId}\u0000${ancestors.join(',')}`;
+    if (revealedBranchRef.current === branchKey) return;
+    revealedBranchRef.current = branchKey;
     setCollapsed((prev) => {
+      if (!ancestors.some((id) => prev.has(id))) return prev;
       const next = new Set(prev);
       for (const id of ancestors) next.delete(id);
       return next;
     });
-  }, [sessions.activeId, tree, collapsed]);
+  }, [sessions.activeId, tree]);
 
   useEffect(() => {
     if (editingId) {
@@ -304,7 +311,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                             </span>
                           )}
                         </button>
-                        <SessionStatusBadge status={node.status} />
+                        <SessionStatusBadge status={node.status} showLabel={node.status !== 'idle'} />
                         <div className="session-item-actions">
                           <button
                             type="button"

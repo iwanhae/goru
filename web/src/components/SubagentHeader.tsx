@@ -16,7 +16,7 @@ export function SubagentHeader({ session, onOpenParent, disabled = false }: Suba
   return (
     <header className="subagent-header">
       <div className="subagent-header-inner">
-        <span className="subagent-agent-badge">
+        <span className="subagent-agent-badge" title={`Agent: ${agent}`}>
           <Bot size={13} aria-hidden="true" />
           <span>{agent}</span>
         </span>

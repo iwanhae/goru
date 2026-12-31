@@ -157,6 +157,15 @@ interface DeletionEffects {
   replaceActiveSession: (sessions: SessionSummary[]) => Promise<void>;
 }
 
+export function activeSessionDeleted(
+  refresh: SessionListRefresh,
+  activeId: string | null,
+  deletedId: string,
+): boolean {
+  if (!refresh.ok) return activeId === deletedId;
+  return activeId !== null && !refresh.sessions.some((session) => session.id === activeId);
+}
+
 export async function settleDeletion(
   refresh: SessionListRefresh,
   wasActive: boolean,

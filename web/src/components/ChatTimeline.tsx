@@ -16,6 +16,7 @@ interface ChatTimelineProps {
   globalExpand: GlobalExpandState;
   resetScrollKey: number;
   onOpenSession?: (id: string) => void;
+  openSessionDisabled?: boolean;
 }
 
 export function ChatTimeline({
@@ -24,6 +25,7 @@ export function ChatTimeline({
   globalExpand,
   resetScrollKey,
   onOpenSession,
+  openSessionDisabled = false,
 }: ChatTimelineProps) {
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const chatRef = useRef<HTMLElement | null>(null);
@@ -110,7 +112,12 @@ export function ChatTimeline({
                 return <CompactionCard key={item.id} item={item} />;
               case 'notification':
                 return (
-                  <SubagentResultCard key={item.id} item={item} onOpenChild={onOpenSession} />
+                  <SubagentResultCard
+                    key={item.id}
+                    item={item}
+                    onOpenChild={onOpenSession}
+                    disabled={openSessionDisabled}
+                  />
                 );
               case 'error':
                 return (

@@ -113,7 +113,8 @@
 }
 
 .session-status.queued .session-status-dot {
-  background: var(--fg-warning);
+  border: 1.5px solid var(--fg-warning);
+  background: transparent;
   opacity: 1;
 }
 
@@ -334,9 +335,13 @@
   line-height: 18px;
 }
 
+.subagent-card-open:disabled {
+  opacity: 0.5;
+}
+
 @media (width <= 720px) {
   .subagent-header {
-    padding: 12px 16px 0;
+    padding: 52px 16px 0;
   }
 
   .subagent-header-inner {

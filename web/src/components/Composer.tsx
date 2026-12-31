@@ -163,8 +163,8 @@ export function Composer({
             ) : (
               <button
                 type="submit"
-                className={`icon-btn composer-send-btn${hasInput ? ' active' : ''}`}
-                disabled={!hasInput || disabled}
+                className={`icon-btn composer-send-btn${hasInput && !locked ? ' active' : ''}`}
+                disabled={!hasInput || locked}
                 title="Send (Enter)"
                 aria-label="Send message"
               >

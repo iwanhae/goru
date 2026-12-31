@@ -28,6 +28,7 @@ import {
   replacementLoadFailed,
   runActivation,
   sessionListRefreshFailed,
+  activeSessionDeleted,
   settleDeletion,
 } from '../state/workspace';
 import type {
@@ -254,7 +255,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
       try {
         await deleteSessionApi(id);
         await runActivation(activations, ticket, refreshSessions, (refresh) =>
-          settleDeletion(refresh, sessionIdRef.current === id, {
+          settleDeletion(refresh, activeSessionDeleted(refresh, sessionIdRef.current, id), {
             clearActiveSession,
             report: (message) => callbacksRef.current.onWorkspaceError(message),
             replaceActiveSession,

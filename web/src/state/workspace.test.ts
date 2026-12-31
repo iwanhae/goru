@@ -16,6 +16,7 @@ import {
   reportedWorkspaceAlert,
   runActivation,
   sessionListRefreshFailed,
+  activeSessionDeleted,
   settleDeletion,
   settleFailedPick,
   settlePersistedPick,
@@ -332,6 +333,21 @@ test('settleDeletion replaces the deleted active session, or clears it and repor
 
   await settleDeletion({ ok: true, sessions: [] }, true, effects);
   assert.deepEqual(calls.slice(-2), ['replace:', 'replaced']);
+});
+
+test('activeSessionDeleted detects a cascaded child delete that removed the active session', () => {
+  const summary = (id: string): SessionSummary => ({
+    id,
+    title: id,
+    shell: 'auto',
+    created_at: '',
+    updated_at: '',
+  });
+  assert.equal(activeSessionDeleted({ ok: true, sessions: [summary('parent')] }, 'child', 'parent'), true);
+  assert.equal(activeSessionDeleted({ ok: true, sessions: [summary('parent'), summary('child')] }, 'child', 'parent'), false);
+  assert.equal(activeSessionDeleted({ ok: true, sessions: [summary('parent')] }, null, 'parent'), false);
+  assert.equal(activeSessionDeleted({ ok: false, reason: 'HTTP 500: list failed' }, 'child', 'parent'), false);
+  assert.equal(activeSessionDeleted({ ok: false, reason: 'HTTP 500: list failed' }, 'parent', 'parent'), true);
 });
 
 test('a failed session list refresh names the completed action and what a reload shows', () => {
