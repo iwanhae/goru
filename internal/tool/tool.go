@@ -180,6 +180,9 @@ func invalidArgsResult(dst any, err error) *Result {
 	if rest, ok := strings.CutPrefix(err.Error(), unknownPrefix); ok {
 		name, _, _ := strings.Cut(rest, `"`)
 		allowed := strings.Join(jsonFieldNames(dst), ", ")
+		if allowed == "" {
+			allowed = "none"
+		}
 		return &Result{Output: fmt.Sprintf("invalid arguments: unknown field %q (allowed: %s)", name, allowed), IsError: true}
 	}
 	if errors.Is(err, io.EOF) {

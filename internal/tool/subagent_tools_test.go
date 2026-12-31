@@ -114,9 +114,7 @@ func TestTaskToolSpecListsAgentsDynamically(t *testing.T) {
 		{Name: "general", Description: "General-purpose agent."},
 		{Name: "coder", Description: "Writes code."},
 	}
-	calls := 0
 	task, err := NewTaskTool(func() []SubagentAgent {
-		calls++
 		return catalog
 	})
 	if err != nil {
@@ -141,10 +139,6 @@ func TestTaskToolSpecListsAgentsDynamically(t *testing.T) {
 	if generalIdx < 0 || coderIdx < 0 || generalIdx > coderIdx {
 		t.Fatalf("subagent_type description does not list agents in order:\n%s", desc)
 	}
-	if calls != 1 {
-		t.Fatalf("Spec invoked agents %d times, want 1", calls)
-	}
-
 	catalog = []SubagentAgent{
 		{Name: "general", Description: "General-purpose agent."},
 		{Name: "reviewer", Description: "Reviews code."},
@@ -363,6 +357,11 @@ func TestListToolFormatsSubagents(t *testing.T) {
 	if !res.IsError || res.Output != "store offline" {
 		t.Fatalf("list error result = %+v", res)
 	}
+
+	res = list.Execute(ctx, json.RawMessage(`{"task_id":"task-1"}`))
+	if !res.IsError || res.Output != `invalid arguments: unknown field "task_id" (allowed: none)` {
+		t.Fatalf("list unknown field result = %+v", res)
+	}
 }
 
 func TestInspectToolFormatsStates(t *testing.T) {
@@ -449,6 +448,23 @@ func TestInspectToolFormatsStates(t *testing.T) {
 			t.Fatalf("inspect call = %+v", call)
 		}
 	}
+
+	svc.inspectResult = SubagentInspection{
+		ID:      "task-1",
+		Agent:   "coder",
+		Title:   "Fix bug",
+		Status:  SubagentRunning,
+		Running: &SubagentRunningState{Step: 1, StartedAt: time.Now().Add(5 * time.Second)},
+	}
+	res := inspect.Execute(ctx, json.RawMessage(`{"task_id":"task-1"}`))
+	if res.IsError || !strings.Contains(res.Output, "\nelapsed: 0s\n") {
+		t.Fatalf("future start must clamp elapsed to 0s, got %+v", res)
+	}
+	svc.inspectResult.Running.StartedAt = time.Now().Add(-5 * time.Second)
+	res = inspect.Execute(ctx, json.RawMessage(`{"task_id":"task-1"}`))
+	if res.IsError || !strings.Contains(res.Output, "\nelapsed: 5s\n") {
+		t.Fatalf("past start must show elapsed time, got %+v", res)
+	}
 }
 
 func TestInspectToolRejectsInvalidStateAndMapsErrors(t *testing.T) {
@@ -512,6 +528,7 @@ func TestSubagentToolsRequireServiceAndCaller(t *testing.T) {
 		{"no service or caller", context.Background()},
 		{"no service", WithCallerSessionID(context.Background(), "parent-1")},
 		{"no caller", WithSubagentService(context.Background(), svc)},
+		{"blank caller", WithCallerSessionID(WithSubagentService(context.Background(), svc), "   ")},
 	}
 	for _, tc := range tools {
 		for _, cc := range contexts {

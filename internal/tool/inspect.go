@@ -19,7 +19,7 @@ func NewInspectTool() Tool {
 func (t *inspectTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "inspect",
-		Description: "Show details for one subagent by task_id: identity, status, queue position when queued, current step and latest activity when running, or last activity and error when idle.",
+		Description: "Show details for one subagent by task_id: identity, status, queue position when queued, current step and latest activity when running, or last activity and error when idle. Use list to find task IDs.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -71,8 +71,10 @@ func (t *inspectTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 			fmt.Sprintf("ahead: %d", queued.Ahead),
 			fmt.Sprintf("running: %d", queued.Running),
 			fmt.Sprintf("concurrency: %d", queued.Concurrency),
-			"queued_since: "+queued.Since.UTC().Format(time.RFC3339),
 		)
+		if !queued.Since.IsZero() {
+			lines = append(lines, "queued_since: "+queued.Since.UTC().Format(time.RFC3339))
+		}
 	case SubagentRunning:
 		running := inspection.Running
 		step := fmt.Sprintf("%d", running.Step)
@@ -80,7 +82,7 @@ func (t *inspectTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 			step = fmt.Sprintf("%d/%d", running.Step, running.MaxSteps)
 		}
 		elapsed := "0s"
-		if !running.StartedAt.IsZero() {
+		if !running.StartedAt.IsZero() && time.Since(running.StartedAt) > 0 {
 			elapsed = time.Since(running.StartedAt).Round(time.Second).String()
 		}
 		lines = append(lines,

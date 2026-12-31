@@ -79,7 +79,7 @@ func (t *taskTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		SubagentType: strings.TrimSpace(args.SubagentType),
 	})
 	if err != nil {
-		return subagentToolError("", err)
+		return Result{Output: err.Error(), IsError: true}
 	}
 	return Result{Output: fmt.Sprintf("scheduled subagent %s", taskID)}
 }

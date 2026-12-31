@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 func subagentToolService(ctx context.Context) (SubagentService, string, *Result) {
 	svc := subagentServiceFromContext(ctx)
 	caller := callerSessionIDFromContext(ctx)
-	if svc == nil || caller == "" {
+	if svc == nil || strings.TrimSpace(caller) == "" {
 		return nil, "", &Result{Output: "subagents are not available", IsError: true}
 	}
 	return svc, caller, nil
