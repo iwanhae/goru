@@ -41,22 +41,7 @@ func normalizeSessionShell(shell string) string {
 	return trimmed
 }
 
-func normalizeSessionDepth(meta store.SessionMeta) store.SessionMeta {
-	if meta.ParentID != "" && meta.Depth == 0 {
-		meta.Depth = 1
-	}
-	return meta
-}
-
-func (r *Runtime) effectiveWorkdir(workdir string) string {
-	if trimmed := strings.TrimSpace(workdir); trimmed != "" {
-		return trimmed
-	}
-	return r.workdir
-}
-
 func sessionSummaryFromMeta(meta store.SessionMeta) SessionSummary {
-	meta = normalizeSessionDepth(meta)
 	meta.Shell = normalizeSessionShell(meta.Shell)
 	return SessionSummary{
 		ID:        meta.ID,
@@ -285,12 +270,15 @@ func (r *Runtime) CancelSession(id string) (bool, error) {
 	sess.mu.Lock()
 	cancel, running := sess.cancel, sess.running
 	sess.mu.Unlock()
-	jobCancels := r.cancelSubagentWork(ids)
+	jobCancels, eventErr := r.cancelSubagentWork(ids)
 	if cancel != nil {
 		cancel()
 	}
 	for _, jobCancel := range jobCancels {
 		jobCancel()
+	}
+	if eventErr != nil {
+		return false, eventErr
 	}
 	return running, nil
 }
@@ -370,7 +358,6 @@ func (r *Runtime) load(sess *session) error {
 		}
 		return fmt.Errorf("load session %q: %w", sess.meta.ID, err)
 	}
-	loaded.Meta = normalizeSessionDepth(loaded.Meta)
 	loaded.Meta.Shell = normalizeSessionShell(loaded.Meta.Shell)
 	sess.meta = loaded.Meta
 	sess.entries = loaded.Messages

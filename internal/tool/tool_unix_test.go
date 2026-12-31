@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"goru/internal/runner"
 )
 
 func TestRGToolCancellationPreservesPartialOutput(t *testing.T) {
@@ -72,5 +74,53 @@ func TestWriteAndEditPreserveFileMode(t *testing.T) {
 	}
 	if info, err := os.Stat(private); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected edit to keep the mode, got %v err=%v", info.Mode().Perm(), err)
+	}
+}
+
+func TestToolsUseContextWorkdir(t *testing.T) {
+	parent := t.TempDir()
+	child := t.TempDir()
+	ctx := WithWorkdir(context.Background(), child)
+
+	if res := NewWriteTool(parent).Execute(ctx, json.RawMessage(`{"path":"note.txt","content":"hello"}`)); res.IsError {
+		t.Fatalf("write: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(child, "note.txt")); err != nil {
+		t.Fatalf("write did not target context workdir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(parent, "note.txt")); !os.IsNotExist(err) {
+		t.Fatalf("write leaked into parent workdir: %v", err)
+	}
+	if res := NewReadTool(parent).Execute(ctx, json.RawMessage(`{"path":"note.txt"}`)); res.IsError || !strings.Contains(res.Output, "hello") {
+		t.Fatalf("read: %+v", res)
+	}
+	if res := NewEditTool(parent).Execute(ctx, json.RawMessage(`{"path":"note.txt","old_text":"hello","new_text":"edited"}`)); res.IsError {
+		t.Fatalf("edit: %+v", res)
+	}
+	if data, err := os.ReadFile(filepath.Join(child, "note.txt")); err != nil || string(data) != "edited" {
+		t.Fatalf("edit did not target context workdir: %q err=%v", data, err)
+	}
+
+	shellDir := ""
+	shellRunner := &fakeRunner{run: func(_ context.Context, req runner.Request) runner.Outcome {
+		shellDir = req.Dir
+		return runner.Outcome{}
+	}}
+	if res := runShell(t, shellOptions(parent, t.TempDir()), ctx, shellRunner, map[string]any{"command": "echo hi"}); res.IsError {
+		t.Fatalf("shell: %+v", res)
+	}
+	if shellDir != child {
+		t.Fatalf("shell dir = %q, want context workdir %q", shellDir, child)
+	}
+
+	rgScript := filepath.Join(t.TempDir(), "fake-rg")
+	if err := os.WriteFile(rgScript, []byte("#!/bin/sh\npwd > rg-marker\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if res := NewRGTool(parent, rgScript).Execute(ctx, json.RawMessage(`{"pattern":"needle"}`)); res.IsError {
+		t.Fatalf("rg: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(child, "rg-marker")); err != nil {
+		t.Fatalf("rg did not run in context workdir: %v", err)
 	}
 }

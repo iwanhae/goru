@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"goru/internal/llm"
 	"goru/internal/store"
 	"goru/internal/tool"
 )
@@ -57,27 +56,30 @@ func (r *Runtime) requireChildSession(callerID, taskID string) (*session, store.
 	return target, meta, nil
 }
 
-func resolveSubagentWorkdir(base, raw string) (string, error) {
-	if !filepath.IsAbs(base) {
-		absBase, err := filepath.Abs(base)
-		if err != nil {
-			return "", fmt.Errorf("%w: resolve workdir %q: %w", ErrInvalidInput, base, err)
+func (r *Runtime) canonicalSessionWorkdir(raw string) (string, error) {
+	workdir := strings.TrimSpace(raw)
+	if workdir == "" {
+		return "", fmt.Errorf("%w: session workdir is required", ErrInvalidInput)
+	}
+	if !filepath.IsAbs(workdir) {
+		if !filepath.IsAbs(r.workdir) {
+			return "", fmt.Errorf("%w: runtime workdir %q is not absolute", ErrInvalidInput, r.workdir)
 		}
-		base = absBase
+		workdir = filepath.Join(r.workdir, workdir)
 	}
-	candidate := raw
-	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(base, candidate)
-	}
-	candidate = filepath.Clean(candidate)
-	info, err := os.Stat(candidate)
+	return filepath.Clean(workdir), nil
+}
+
+func validateWorkdir(path, label string) (string, error) {
+	path = filepath.Clean(path)
+	info, err := os.Stat(path)
 	if err != nil {
-		return "", fmt.Errorf("%w: workdir %q: %w", ErrInvalidInput, raw, err)
+		return "", fmt.Errorf("%w: workdir %q: %w", ErrInvalidInput, label, err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("%w: workdir %q is not a directory", ErrInvalidInput, raw)
+		return "", fmt.Errorf("%w: workdir %q is not a directory", ErrInvalidInput, label)
 	}
-	return candidate, nil
+	return path, nil
 }
 
 func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, req tool.ScheduleSubagentRequest) (tool.ScheduleSubagentResult, error) {
@@ -121,14 +123,26 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 	if !found {
 		return zero, tool.UnknownSubagentTypeError{Type: agentName, Available: available}
 	}
-	baseWorkdir := r.effectiveWorkdir(parentMeta.Workdir)
-	workdir := baseWorkdir
-	if req.Workdir != "" {
+	baseWorkdir, err := r.canonicalSessionWorkdir(parentMeta.Workdir)
+	if err != nil {
+		return zero, err
+	}
+	var workdir string
+	if req.Workdir == "" {
+		workdir, err = validateWorkdir(baseWorkdir, baseWorkdir)
+		if err != nil {
+			return zero, err
+		}
+	} else {
 		rawWorkdir := strings.TrimSpace(req.Workdir)
 		if rawWorkdir == "" {
 			return zero, fmt.Errorf("%w: workdir must not be empty", ErrInvalidInput)
 		}
-		workdir, err = resolveSubagentWorkdir(baseWorkdir, rawWorkdir)
+		candidate := rawWorkdir
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(baseWorkdir, candidate)
+		}
+		workdir, err = validateWorkdir(candidate, rawWorkdir)
 		if err != nil {
 			return zero, err
 		}
@@ -156,9 +170,11 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 	if modelKey == "" {
 		modelKey = strings.TrimSpace(parentMeta.Model)
 	}
-	if _, err := r.catalog.resolve(ctx, cfg, gen, modelKey); err != nil {
+	resolved, err := r.catalog.resolve(ctx, cfg, gen, modelKey)
+	if err != nil {
 		return zero, fmt.Errorf("resolve subagent model: %w", err)
 	}
+	modelKey = resolved.Key
 	toolNames, err := r.subagentToolNames(selected)
 	if err != nil {
 		return zero, err
@@ -238,7 +254,11 @@ func (r *Runtime) startChildJob(meta store.SessionMeta, message string) (tool.Sc
 		return zero, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, meta.ID)
 	}
 	now := time.Now().UTC()
-	runID := newRunID()
+	runID, err := newRunID()
+	if err != nil {
+		s.mu.Unlock()
+		return zero, fmt.Errorf("generate subagent run id: %w", err)
+	}
 	if err := r.store.AppendSubagentEvents(meta.ID, store.SubagentEvent{
 		Type:      store.SubagentEventQueued,
 		RunID:     runID,
@@ -262,6 +282,15 @@ func (r *Runtime) startChildJob(meta store.SessionMeta, message string) (tool.Sc
 	s.signalLocked()
 	s.ensureStarted(r)
 	starts := r.dispatchLocked(concurrency)
+	valid := job.running
+	if !valid && !job.canceled {
+		_, _, valid = s.queuePositionLocked(job)
+	}
+	if !valid {
+		s.mu.Unlock()
+		r.startScheduledJobs(starts)
+		return zero, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, meta.ID)
+	}
 	result := s.scheduleResultLocked(meta, job, concurrency, maxDepth)
 	s.mu.Unlock()
 	r.startScheduledJobs(starts)
@@ -292,7 +321,10 @@ func (r *Runtime) SendSubagentMessage(ctx context.Context, callerSessionID, task
 		return fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
 	}
 	now := time.Now().UTC()
-	runID := newRunID()
+	runID, err := newRunID()
+	if err != nil {
+		return fmt.Errorf("generate subagent run id: %w", err)
+	}
 	if err := r.store.AppendSubagentEvents(meta.ID, store.SubagentEvent{
 		Type:      store.SubagentEventQueued,
 		RunID:     runID,
@@ -352,7 +384,6 @@ func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID stri
 	}
 	now := time.Now().UTC()
 	job := state.job
-	job.canceled = true
 	events := make([]store.SubagentEvent, 0, 1+len(state.mailbox)+len(state.pending))
 	if job.runID != "" {
 		events = append(events, store.SubagentEvent{
@@ -381,6 +412,13 @@ func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID stri
 			})
 		}
 	}
+	if len(events) > 0 {
+		if err := r.store.AppendSubagentEvents(taskID, events...); err != nil {
+			s.mu.Unlock()
+			return false, fmt.Errorf("persist subagent stop events: %w", err)
+		}
+	}
+	job.canceled = true
 	state.job = nil
 	state.mailbox = nil
 	state.pending = nil
@@ -396,9 +434,6 @@ func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID stri
 	s.notifyStateChangedLocked()
 	s.signalLocked()
 	s.mu.Unlock()
-	if len(events) > 0 {
-		_ = r.store.AppendSubagentEvents(taskID, events...)
-	}
 	if cancel != nil {
 		cancel()
 	}
@@ -471,104 +506,4 @@ func (r *Runtime) ListSubagents(ctx context.Context, callerSessionID string) (to
 	}
 	s.mu.Unlock()
 	return list, nil
-}
-
-func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID string, opts tool.InspectSubagentOptions) (tool.SubagentInspection, error) {
-	if r.subagentsClosed() {
-		return tool.SubagentInspection{}, subagentsUnavailableError()
-	}
-	if _, err := r.requireCallerSession(callerSessionID); err != nil {
-		return tool.SubagentInspection{}, err
-	}
-	target, meta, err := r.requireChildSession(callerSessionID, taskID)
-	if err != nil {
-		return tool.SubagentInspection{}, err
-	}
-	cfg, _ := r.config.CurrentWithGeneration()
-	concurrency := cfg.Agent.Subagents.Concurrency
-	maxDepth := cfg.Agent.Subagents.MaxDepth
-	s := r.scheduler
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return tool.SubagentInspection{}, subagentsUnavailableError()
-	}
-	if r.sessionBlocked(callerSessionID) || r.sessionBlocked(taskID) || !r.sessionRegistered(taskID) {
-		s.mu.Unlock()
-		return tool.SubagentInspection{}, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
-	}
-	state := s.ensureChildLocked(meta)
-	inspection, needLoad := s.snapshotChildLocked(meta, state, concurrency, maxDepth)
-	s.mu.Unlock()
-
-	metaUpdatedAt := meta.UpdatedAt
-	var rawOutput string
-	loadedEntries := false
-	if needLoad || opts.IncludeOutput {
-		if err := r.load(target); err == nil {
-			target.mu.Lock()
-			entries := slices.Clone(target.entries)
-			metaUpdatedAt = target.meta.UpdatedAt
-			target.mu.Unlock()
-			loadedEntries = true
-			rawOutput = rawLastAssistantContent(entries)
-			loadedLast := lastAssistantContent(entries)
-			if loadedLast != "" {
-				loadedLast = trimTailUTF8(loadedLast, idleLastMaxBytes)
-			}
-			loadedTrace := reconstructTraceFromEntries(entries)
-			s.mu.Lock()
-			current := s.children[taskID]
-			if current != nil && current.job == nil {
-				if current.last == "" && loadedLast != "" {
-					current.last = loadedLast
-				}
-				if len(current.trace) == 0 && len(loadedTrace) > 0 {
-					current.trace = loadedTrace
-				}
-				if current.outputBytes == 0 && len(rawOutput) > 0 {
-					current.outputBytes = len(rawOutput)
-				}
-			}
-			if current != nil {
-				inspection, _ = s.snapshotChildLocked(meta, current, concurrency, maxDepth)
-			}
-			s.mu.Unlock()
-		}
-	}
-	if inspection.Status == tool.SubagentIdle && inspection.Idle != nil && inspection.Idle.LastActivity.IsZero() {
-		inspection.Idle.LastActivity = metaUpdatedAt
-	}
-	if opts.IncludeOutput {
-		if !loadedEntries {
-			rawOutput = ""
-		}
-		inspection.Output = sliceOutputUTF8(rawOutput, opts.OutputOffset, opts.OutputLimit)
-	}
-	return inspection, nil
-}
-
-func rawLastAssistantContent(entries []store.MessageEntry) string {
-	for i := len(entries) - 1; i >= 0; i-- {
-		entry := entries[i]
-		if entry.Role != llm.RoleAssistant {
-			continue
-		}
-		return entry.Content
-	}
-	return ""
-}
-
-func lastAssistantContent(entries []store.MessageEntry) string {
-	for i := len(entries) - 1; i >= 0; i-- {
-		entry := entries[i]
-		if entry.Role != llm.RoleAssistant {
-			continue
-		}
-		if strings.TrimSpace(entry.Content) == "" {
-			return emptySubagentResponse
-		}
-		return entry.Content
-	}
-	return ""
 }

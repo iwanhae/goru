@@ -2,13 +2,14 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"goru/internal/store"
 	"goru/internal/tool"
 )
 
-func (r *Runtime) cancelSubagentWork(ids []string) []context.CancelFunc {
+func (r *Runtime) cancelSubagentWork(ids []string) ([]context.CancelFunc, error) {
 	s := r.scheduler
 	idSet := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
@@ -103,10 +104,13 @@ func (r *Runtime) cancelSubagentWork(ids []string) []context.CancelFunc {
 	s.signalLocked()
 	s.mu.Unlock()
 
+	var persistErr error
 	for childID, events := range eventsByChild {
-		_ = r.store.AppendSubagentEvents(childID, events...)
+		if err := r.store.AppendSubagentEvents(childID, events...); err != nil && persistErr == nil {
+			persistErr = fmt.Errorf("persist cancelled subagent events for %s: %w", childID, err)
+		}
 	}
-	return cancels
+	return cancels, persistErr
 }
 
 func (r *Runtime) purgeSubagentSessions(ids []string) []context.CancelFunc {

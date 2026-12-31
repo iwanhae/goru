@@ -2,6 +2,7 @@ package store
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +68,18 @@ func TestEnsureConfigNormalizesSubagentDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadConfigRejectsExplicitZeroMaxDepth(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"version":1,"agent":{"max_steps":1,"subagents":{"max_depth":0}},"providers":{"p":{"type":"openai","base_url":"http://p/v1","api_key":"k"}},"models":{},"tools":{"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":1}}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadConfigFile(path)
+	if err == nil || !strings.Contains(err.Error(), "agent.subagents.max_depth must be >= 1") {
+		t.Fatalf("explicit zero max_depth in config must be rejected, got %v", err)
+	}
+}
+
 func TestSubagentsConcurrencyValidation(t *testing.T) {
 	cfg := subagentTestConfig()
 	cfg.Agent.Subagents.Concurrency = -1
@@ -89,6 +102,12 @@ func TestSubagentsConcurrencyValidation(t *testing.T) {
 	err = normalizeAndValidate(&cfg)
 	if err == nil || err.Error() != "agent.subagents.max_depth must be >= 1" {
 		t.Fatalf("negative max_depth must be rejected with the documented error, got %v", err)
+	}
+	cfg = subagentTestConfig()
+	cfg.Agent.Subagents.MaxDepth = 0
+	err = normalizeAndValidate(&cfg)
+	if err == nil || err.Error() != "agent.subagents.max_depth must be >= 1" {
+		t.Fatalf("explicit zero max_depth must be rejected with the documented error, got %v", err)
 	}
 	cfg = subagentTestConfig()
 	cfg.Agent.Subagents.MaxDepth = 2
@@ -216,6 +235,7 @@ func TestSubagentsValidConfigAndEffectiveList(t *testing.T) {
 	maxSteps := 7
 	cfg.Agent.Subagents = SubagentsConfig{
 		Concurrency: 3,
+		MaxDepth:    1,
 		Agents: map[string]SubagentConfig{
 			"zeta": {
 				Description: "  Zeta agent  ",
@@ -285,6 +305,7 @@ func TestCloneConfigIsolatesSubagents(t *testing.T) {
 	cfg := subagentTestConfig()
 	cfg.Agent.Subagents = SubagentsConfig{
 		Concurrency: 3,
+		MaxDepth:    1,
 		Agents: map[string]SubagentConfig{
 			"reviewer": {
 				Description: "Reviewer",

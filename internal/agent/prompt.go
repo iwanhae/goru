@@ -131,9 +131,6 @@ func buildSystemPrompt(opts promptOptions) string {
 }
 
 func subagentDelegationPolicy(depth, maxDepth int) string {
-	if maxDepth <= 0 {
-		return "You cannot create or manage subagents."
-	}
 	if depth < maxDepth {
 		return fmt.Sprintf("You may create and manage child subagents with task_create (current depth %d, maximum depth %d).", depth, maxDepth)
 	}

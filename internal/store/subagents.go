@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -84,6 +85,25 @@ func EffectiveSubagents(cfg Config) []EffectiveSubagent {
 	return out
 }
 
+func (s *SubagentsConfig) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Concurrency int                       `json:"concurrency"`
+		MaxDepth    *int                      `json:"max_depth"`
+		Agents      map[string]SubagentConfig `json:"agents"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	s.Concurrency = raw.Concurrency
+	if raw.MaxDepth == nil {
+		s.MaxDepth = defaultSubagentMaxDepth
+	} else {
+		s.MaxDepth = *raw.MaxDepth
+	}
+	s.Agents = raw.Agents
+	return nil
+}
+
 func normalizeSubagents(cfg *Config) error {
 	sub := &cfg.Agent.Subagents
 	if sub.Concurrency < 0 {
@@ -92,11 +112,8 @@ func normalizeSubagents(cfg *Config) error {
 	if sub.Concurrency == 0 {
 		sub.Concurrency = defaultSubagentConcurrency
 	}
-	if sub.MaxDepth < 0 {
+	if sub.MaxDepth < 1 {
 		return fmt.Errorf("agent.subagents.max_depth must be >= 1")
-	}
-	if sub.MaxDepth == 0 {
-		sub.MaxDepth = defaultSubagentMaxDepth
 	}
 	if sub.Agents == nil {
 		sub.Agents = map[string]SubagentConfig{}

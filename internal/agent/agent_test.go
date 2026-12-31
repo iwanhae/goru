@@ -274,7 +274,7 @@ func TestAgentMultiTurnWriteReadAndErrorRecovery(t *testing.T) {
 		},
 	}
 
-	ag := mustNewAgent(t, Config{Workdir: dir})
+	ag := mustNewAgent(t, Config{})
 	var types []string
 	var sawToolErr bool
 	_, err := ag.Run(context.Background(), RunRequest{
@@ -338,7 +338,7 @@ func TestAgentToolOutputDelta(t *testing.T) {
 		},
 	}
 
-	ag := mustNewAgent(t, Config{Workdir: dir})
+	ag := mustNewAgent(t, Config{})
 	var streamed strings.Builder
 	var sawDelta bool
 	_, err := ag.Run(context.Background(), RunRequest{
@@ -590,6 +590,7 @@ func TestValidateRunRequestSubagentAndRegistryRequirements(t *testing.T) {
 		Model:           "m",
 		Registry:        reg,
 		SessionID:       "session-1",
+		MaxDepth:        1,
 		Subagent:        &SubagentRole{Name: "general", Instructions: "Work carefully."},
 		SubagentService: svc,
 	}
@@ -969,7 +970,7 @@ func TestRunStepCallbacksAndEventOrder(t *testing.T) {
 		},
 	}
 
-	ag := mustNewAgent(t, Config{Workdir: dir})
+	ag := mustNewAgent(t, Config{})
 	var trace []string
 	_, err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
@@ -1010,7 +1011,7 @@ func TestRunStepCallbacksAndEventOrder(t *testing.T) {
 func TestRunCapsLiveToolOutput(t *testing.T) {
 	dir := t.TempDir()
 	reg := tool.NewRegistry(newShellTool(t, dir, dir))
-	ag := mustNewAgent(t, Config{Workdir: dir})
+	ag := mustNewAgent(t, Config{})
 	fr := &fakeRunner{info: runner.Info{ID: "fake", CommandHint: "fake -c"}, output: strings.Repeat("x", 1500000)}
 	p := &mockProvider{
 		fn: func(_ context.Context, call int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {

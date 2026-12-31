@@ -62,7 +62,7 @@ func discoveringHarness(t *testing.T, p *scriptedProvider, sessionID string, ent
 	cfg.Providers["p"] = store.ProviderConfig{Type: "openai", BaseURL: "http://p/v1", AutoDiscover: true}
 	deps := buildDependencies(t, "", "", map[string]*scriptedProvider{"p": p})
 	deps.writeConfig(t, cfg)
-	if err := deps.store.CreateSession(store.SessionMeta{ID: sessionID, CreatedAt: time.Now().UTC()}); err != nil {
+	if err := deps.store.CreateSession(store.SessionMeta{ID: sessionID, Workdir: deps.workdir, CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatalf("seed session without a model: %v", err)
 	}
 	if err := deps.store.AppendMessages(sessionID, entries...); err != nil {

@@ -498,6 +498,21 @@ test('agent conversion keeps custom text isolated and validates numeric fields',
       assert.notEqual(result.errors['agent.subagents.max_depth'], undefined);
     }
   }
+  const bothInvalid = agentUpdateBody(
+    {
+      ...draft,
+      subagents: { ...draft.subagents, max_depth: '0' },
+      compaction: { ...draft.compaction, reserve_tokens: '0' },
+    },
+    1,
+  );
+  assert.equal(bothInvalid.ok, false);
+  if (!bothInvalid.ok) {
+    assert.deepEqual(Object.keys(bothInvalid.errors), [
+      'agent.subagents.max_depth',
+      'agent.compaction.reserve_tokens',
+    ]);
+  }
   assert.equal(
     isAgentDraftDirty({ ...draft, subagents: { max_depth: '2' } }, base),
     true,

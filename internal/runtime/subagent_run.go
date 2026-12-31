@@ -22,13 +22,16 @@ type childTurnOutcome struct {
 	canceled bool
 }
 
-func (r *Runtime) runChildJob(ctx context.Context, cancel context.CancelFunc, job *subagentJob) {
+func (r *Runtime) runChildJob(ctx context.Context, cancel context.CancelFunc, job *subagentJob) error {
 	outcome, requeued := r.executeChildTurn(ctx, cancel, job)
 	cancel()
 	if requeued {
-		return
+		return nil
 	}
-	r.finishChildJob(job, outcome)
+	if err := r.finishChildJob(job, outcome); err != nil {
+		return fmt.Errorf("finish child job %s: %w", job.target, err)
+	}
+	return nil
 }
 
 func (r *Runtime) executeChildTurn(ctx context.Context, cancel context.CancelFunc, job *subagentJob) (childTurnOutcome, bool) {
@@ -179,7 +182,7 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 	}
 	req, err := r.newRunRequest(ctx, cfg, gen, rm, runRequestOptions{
 		sessionID: meta.ID,
-		workdir:   r.effectiveWorkdir(meta.Workdir),
+		workdir:   meta.Workdir,
 		depth:     meta.Depth,
 		maxDepth:  maxDepth,
 		shell:     shellRunner,
@@ -237,7 +240,7 @@ func childToolRegistry(registry *tool.Registry, names []string) (*tool.Registry,
 	return registry.Subset(names)
 }
 
-func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelFunc, job *subagentJob) {
+func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelFunc, job *subagentJob) error {
 	defer r.finishParentResumeJob(job)
 	defer cancel()
 	parentID := job.target
@@ -245,7 +248,7 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 	s.mu.Lock()
 	if s.closed || job.canceled {
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	if !r.sessionRegistered(parentID) {
 		s.inbox[parentID] = nil
@@ -254,26 +257,26 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 		}
 		job.claimed = nil
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	claimed := append([]pendingNotification(nil), s.inbox[parentID]...)
 	s.inbox[parentID] = nil
 	job.claimed = claimed
 	s.mu.Unlock()
 	if len(claimed) == 0 {
-		return
+		return nil
 	}
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
 	parentSess, err := r.lookup(parentID)
 	if err != nil {
 		r.restoreParentClaim(job, false)
-		return
+		return nil
 	}
 	if err := r.load(parentSess); err != nil {
 		r.restoreParentClaim(job, false)
-		return
+		return nil
 	}
 	if err := beginRun(parentSess, cancel); err != nil {
 		if errors.Is(err, ErrSessionRunning) {
@@ -281,7 +284,7 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 		} else {
 			r.restoreParentClaim(job, false)
 		}
-		return
+		return nil
 	}
 	defer func() {
 		releaseRun(parentSess)
@@ -291,7 +294,7 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 	if s.closed || job.canceled || job.claimed == nil {
 		job.claimed = nil
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	s.mu.Unlock()
 
@@ -311,7 +314,7 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 			if err == nil {
 				req, err = r.newRunRequest(ctx, cfg, gen, rm, runRequestOptions{
 					sessionID: parentID,
-					workdir:   r.effectiveWorkdir(meta.Workdir),
+					workdir:   meta.Workdir,
 					depth:     meta.Depth,
 					maxDepth:  cfg.Agent.Subagents.MaxDepth,
 					shell:     shellRunner,
@@ -324,7 +327,7 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 	}
 	if err != nil {
 		r.restoreParentClaim(job, false)
-		return
+		return nil
 	}
 	req.OnStepMessages = func(records []agent.MessageRecord) error {
 		return r.appendStepMessages(parentSess, records)
@@ -333,7 +336,7 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 		return r.appendCompaction(parentSess, res)
 	}
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
 	entries := notificationEntries(claimed, time.Now().UTC())
 	parentSess.mu.Lock()
@@ -341,11 +344,15 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 	parentSess.mu.Unlock()
 	if err != nil {
 		r.restoreParentClaim(job, false)
-		return
+		return nil
 	}
-	r.markNotificationsDelivered(claimed)
+	var markErr error
+	if err := r.markNotificationsDelivered(claimed); err != nil {
+		markErr = fmt.Errorf("mark subagent notifications delivered: %w", err)
+	}
 	r.releaseParentClaim(job)
 	_, _ = r.agent.Run(ctx, req, nil)
+	return markErr
 }
 
 func (r *Runtime) finishParentResumeJob(job *subagentJob) {

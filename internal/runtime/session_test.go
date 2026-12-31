@@ -18,17 +18,17 @@ func sortedSessionsHarness(t *testing.T) *harness {
 	at := func(minutes int) time.Time {
 		return time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(minutes) * time.Minute)
 	}
-	metas := []store.SessionMeta{
-		{ID: "aaaa0001", CreatedAt: at(10), UpdatedAt: at(30)},
-		{ID: "bbbb0002", CreatedAt: at(20), UpdatedAt: at(20)},
-		{ID: "cccc0003", CreatedAt: at(30), UpdatedAt: at(20)},
-		{ID: "dddd0004", CreatedAt: at(40), UpdatedAt: at(20)},
-		{ID: "eeee0005", CreatedAt: at(0), UpdatedAt: at(40)},
-		{ID: "ffff0006", CreatedAt: at(50), UpdatedAt: at(10)},
-	}
 	providers := map[string]*scriptedProvider{"p": {}}
 	deps := buildDependencies(t, "", "", providers)
 	deps.writeConfig(t, testConfig())
+	metas := []store.SessionMeta{
+		{ID: "aaaa0001", Workdir: deps.workdir, CreatedAt: at(10), UpdatedAt: at(30)},
+		{ID: "bbbb0002", Workdir: deps.workdir, CreatedAt: at(20), UpdatedAt: at(20)},
+		{ID: "cccc0003", Workdir: deps.workdir, CreatedAt: at(30), UpdatedAt: at(20)},
+		{ID: "dddd0004", Workdir: deps.workdir, CreatedAt: at(40), UpdatedAt: at(20)},
+		{ID: "eeee0005", Workdir: deps.workdir, CreatedAt: at(0), UpdatedAt: at(40)},
+		{ID: "ffff0006", Workdir: deps.workdir, CreatedAt: at(50), UpdatedAt: at(10)},
+	}
 	for _, meta := range metas {
 		if err := deps.store.CreateSession(meta); err != nil {
 			t.Fatalf("seed session %s: %v", meta.ID, err)

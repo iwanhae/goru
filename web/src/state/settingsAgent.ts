@@ -47,6 +47,10 @@ export function agentUpdateBody(draft: AgentDraft, baseRevision: number): DraftR
   if (maxSteps === null || maxSteps < 0) {
     errors['agent.max_steps'] = 'Enter a whole number, 0 or greater.';
   }
+  const maxDepth = parseInteger(draft.subagents.max_depth);
+  if (maxDepth === null || maxDepth < 1) {
+    errors['agent.subagents.max_depth'] = 'Enter a whole number, 1 or greater.';
+  }
   const reserve = parseInteger(draft.compaction.reserve_tokens);
   if (reserve === null || reserve < 1) {
     errors['agent.compaction.reserve_tokens'] = 'Enter a whole number, 1 or greater.';
@@ -56,10 +60,6 @@ export function agentUpdateBody(draft: AgentDraft, baseRevision: number): DraftR
     errors['agent.compaction.keep_recent_tokens'] = 'Enter a whole number, 1 or greater.';
   }
   const compactionModel = modelRefError(draft.compaction.model, 'agent.compaction.model', errors);
-  const maxDepth = parseInteger(draft.subagents.max_depth);
-  if (maxDepth === null || maxDepth < 1) {
-    errors['agent.subagents.max_depth'] = 'Enter a whole number, 1 or greater.';
-  }
   if (
     Object.keys(errors).length > 0 ||
     maxSteps === null ||

@@ -62,7 +62,7 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 	}
 	req, err := r.newRunRequest(runCtx, cfg, gen, rm, runRequestOptions{
 		sessionID: id,
-		workdir:   r.effectiveWorkdir(sessionWorkdir),
+		workdir:   sessionWorkdir,
 		depth:     sessionDepth,
 		maxDepth:  cfg.Agent.Subagents.MaxDepth,
 		shell:     shellRunner,
@@ -94,7 +94,9 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 		r.restoreChatNotifications(id, notifications)
 		return r.runStartError(runCtx, id, sess, err)
 	}
-	r.markNotificationsDelivered(notifications)
+	if err := r.markNotificationsDelivered(notifications); err != nil {
+		return fmt.Errorf("mark subagent notifications delivered: %w", err)
+	}
 
 	if onStart != nil {
 		onStart()
@@ -233,6 +235,10 @@ type runRequestOptions struct {
 }
 
 func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint64, rm resolvedModel, opts runRequestOptions) (agent.RunRequest, error) {
+	workdir := strings.TrimSpace(opts.workdir)
+	if workdir == "" {
+		return agent.RunRequest{}, fmt.Errorf("%w: session workdir is required", ErrInvalidInput)
+	}
 	compactionModel, err := r.resolveCompactionModel(ctx, cfg, gen, rm)
 	if err != nil {
 		return agent.RunRequest{}, err
@@ -242,7 +248,7 @@ func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint6
 		Provider:             rm.Provider,
 		Model:                rm.ModelID,
 		SessionID:            opts.sessionID,
-		Workdir:              opts.workdir,
+		Workdir:              workdir,
 		Depth:                opts.depth,
 		MaxDepth:             opts.maxDepth,
 		Registry:             opts.registry,
