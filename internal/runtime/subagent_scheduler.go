@@ -127,6 +127,13 @@ func (r *Runtime) sessionRegistered(id string) bool {
 	return exists
 }
 
+func (r *Runtime) sessionBlocked(id string) bool {
+	r.mu.RLock()
+	blocked := r.blocked[id]
+	r.mu.RUnlock()
+	return blocked
+}
+
 func (r *Runtime) subagentDispatchLoop() {
 	s := r.scheduler
 	defer close(s.done)
@@ -235,8 +242,7 @@ func (s *subagentScheduler) dropMissingTargetLocked(job *subagentJob) {
 	switch job.kind {
 	case jobChildTurn:
 		if state := s.children[job.target]; state != nil && state.job == job {
-			state.job = nil
-			state.mailbox = nil
+			delete(s.children, job.target)
 		}
 	case jobParentResume:
 		if s.resumeJobs[job.target] == job {

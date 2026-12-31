@@ -98,7 +98,11 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 	if _, err := r.catalog.resolve(ctx, cfg, gen, modelKey); err != nil {
 		return "", fmt.Errorf("resolve subagent model: %w", err)
 	}
-	if _, err := childToolRegistry(r.registry, selected.Tools); err != nil {
+	toolNames, err := r.subagentToolNames(selected)
+	if err != nil {
+		return "", err
+	}
+	if _, err := childToolRegistry(r.registry, toolNames); err != nil {
 		return "", fmt.Errorf("subagent %q: %w", selected.Name, err)
 	}
 	workdir := strings.TrimSpace(parentMeta.Workdir)
@@ -166,6 +170,9 @@ func (r *Runtime) startChildJob(meta store.SessionMeta, message string) error {
 	if s.closed {
 		return subagentsUnavailableError()
 	}
+	if r.sessionBlocked(meta.ParentID) || r.sessionBlocked(meta.ID) || !r.sessionRegistered(meta.ID) {
+		return fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, meta.ID)
+	}
 	state := s.ensureChildLocked(meta)
 	job := &subagentJob{
 		kind:     jobChildTurn,
@@ -200,6 +207,9 @@ func (r *Runtime) SendSubagentMessage(ctx context.Context, callerSessionID, task
 	defer s.mu.Unlock()
 	if s.closed {
 		return subagentsUnavailableError()
+	}
+	if r.sessionBlocked(callerSessionID) || r.sessionBlocked(meta.ID) || !r.sessionRegistered(meta.ID) {
+		return fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
 	}
 	state := s.ensureChildLocked(meta)
 	if state.job != nil {
@@ -236,6 +246,10 @@ func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID stri
 		s.mu.Unlock()
 		return false, subagentsUnavailableError()
 	}
+	if r.sessionBlocked(callerSessionID) || r.sessionBlocked(taskID) || !r.sessionRegistered(taskID) {
+		s.mu.Unlock()
+		return false, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
+	}
 	state := s.children[taskID]
 	if state == nil || state.job == nil {
 		s.mu.Unlock()
@@ -264,7 +278,10 @@ func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID stri
 func (r *Runtime) childMetas(callerID string) []store.SessionMeta {
 	r.mu.RLock()
 	out := make([]store.SessionMeta, 0)
-	for _, sess := range r.sessions {
+	for id, sess := range r.sessions {
+		if r.blocked[id] {
+			continue
+		}
 		sess.mu.Lock()
 		meta := sess.meta
 		sess.mu.Unlock()
@@ -376,6 +393,10 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 	if s.closed {
 		s.mu.Unlock()
 		return tool.SubagentInspection{}, subagentsUnavailableError()
+	}
+	if r.sessionBlocked(callerSessionID) || r.sessionBlocked(taskID) || !r.sessionRegistered(taskID) {
+		s.mu.Unlock()
+		return tool.SubagentInspection{}, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
 	}
 	state := s.ensureChildLocked(meta)
 	inspection, needLoad := snapshot(state)

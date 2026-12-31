@@ -122,7 +122,11 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 	if err != nil {
 		return agent.RunRequest{}, fmt.Errorf("resolve shell: %w", err)
 	}
-	registry, err := childToolRegistry(r.registry, eff.Tools)
+	toolNames, err := r.subagentToolNames(eff)
+	if err != nil {
+		return agent.RunRequest{}, err
+	}
+	registry, err := childToolRegistry(r.registry, toolNames)
 	if err != nil {
 		return agent.RunRequest{}, fmt.Errorf("subagent %q: %w", meta.Agent, err)
 	}
@@ -156,6 +160,26 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 		},
 		service: nil,
 	})
+}
+
+func (r *Runtime) subagentToolNames(eff store.EffectiveSubagent) ([]string, error) {
+	if eff.Name != store.GeneralSubagentName {
+		return eff.Tools, nil
+	}
+	available := make(map[string]bool, len(r.registry.Names()))
+	for _, name := range r.registry.Names() {
+		available[name] = true
+	}
+	names := make([]string, 0, len(eff.Tools))
+	for _, name := range eff.Tools {
+		if available[name] {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("subagent %q has no available tools", eff.Name)
+	}
+	return names, nil
 }
 
 func childToolRegistry(registry *tool.Registry, names []string) (*tool.Registry, error) {

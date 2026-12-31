@@ -705,6 +705,82 @@ func TestSubagentCancelSessionAndDeleteCascade(t *testing.T) {
 	})
 }
 
+func TestSubagentChatOnChildIsRejected(t *testing.T) {
+	cfg := subagentTestConfig(1)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	p.setHandler(func(ctx context.Context, _ int, _ llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		return respond(ctx, textReply("child done", llm.Usage{}), onDelta)
+	})
+	parent := h.createSession(t, "local")
+	childID := scheduleSubagent(t, h, parent.ID, "child title", "child work")
+	awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
+	before, err := h.rt.GetSession(childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = h.rt.Chat(context.Background(), childID, "override child", func() {}, nil)
+	if !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("chat on child must be rejected as read-only input, got %v", err)
+	}
+	after, err := h.rt.GetSession(childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Messages) != len(before.Messages) || strings.HasSuffix(after.Messages[len(after.Messages)-1].Content, "override child") {
+		t.Fatalf("rejected chat must not persist a turn: before=%d after=%d", len(before.Messages), len(after.Messages))
+	}
+}
+
+func TestSubagentGeneralUsesAvailableTools(t *testing.T) {
+	cfg := subagentTestConfig(1)
+	cfg.Agent.Subagents.Agents = map[string]store.SubagentConfig{
+		"reviewer": {Description: "reviewer", Prompt: "review code", Tools: []string{"read", "rg"}},
+	}
+	providers := map[string]*scriptedProvider{"p": {}}
+	deps := buildDependencies(t, "", "", providers)
+	deps.writeConfig(t, cfg)
+	h := startHarness(t, deps, providers)
+	t.Cleanup(func() { h.rt.Close() })
+	parent := h.createSession(t, "local")
+	childID, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{
+		Description: "general without rg", Prompt: "work",
+	})
+	if err != nil || childID == "" {
+		t.Fatalf("general subagent must use the available subset of base tools, got %q err=%v", childID, err)
+	}
+	if _, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{
+		Description: "reviewer needs rg", Prompt: "review", SubagentType: "reviewer",
+	}); err == nil || !strings.Contains(err.Error(), "rg") {
+		t.Fatalf("custom subagent with an unavailable tool must fail explicitly, got %v", err)
+	}
+}
+
+func TestSubagentServiceRejectsBlockedSessions(t *testing.T) {
+	cfg := subagentTestConfig(1)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	p.setHandler(func(ctx context.Context, _ int, _ llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		return respond(ctx, textReply("done", llm.Usage{}), onDelta)
+	})
+	parent := h.createSession(t, "local")
+	childID := scheduleSubagent(t, h, parent.ID, "blocked child", "work")
+	awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
+	h.rt.mu.Lock()
+	h.rt.blocked[childID] = true
+	h.rt.mu.Unlock()
+	defer h.rt.unblockSessions([]string{childID})
+	if err := h.rt.SendSubagentMessage(context.Background(), parent.ID, childID, "more"); !errors.Is(err, tool.ErrSubagentNotFound) {
+		t.Fatalf("send to blocked child must be rejected, got %v", err)
+	}
+	if _, err := h.rt.StopSubagent(context.Background(), parent.ID, childID); !errors.Is(err, tool.ErrSubagentNotFound) {
+		t.Fatalf("stop on blocked child must be rejected, got %v", err)
+	}
+	if _, err := h.rt.InspectSubagent(context.Background(), parent.ID, childID); !errors.Is(err, tool.ErrSubagentNotFound) {
+		t.Fatalf("inspect on blocked child must be rejected, got %v", err)
+	}
+}
+
 func TestSubagentRestartLeavesChildrenIdleAndInspectLoadsLast(t *testing.T) {
 	cfg := subagentTestConfig(2)
 	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})

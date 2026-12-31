@@ -29,7 +29,11 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 	}
 	sess.mu.Lock()
 	sessionShell := sess.meta.Shell
+	parentID, agentName := sess.meta.ParentID, sess.meta.Agent
 	sess.mu.Unlock()
+	if parentID != "" || agentName != "" {
+		return fmt.Errorf("%w: subagent session %q is read-only; use send from the parent session", ErrInvalidInput, id)
+	}
 	shellRunner, err := r.shells.Resolve(sessionShell)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
