@@ -58,6 +58,20 @@ func (r *Runtime) ListSessions() []SessionSummary {
 	return list
 }
 
+func (r *Runtime) AnyRunning() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, sess := range r.sessions {
+		sess.mu.Lock()
+		running := sess.running
+		sess.mu.Unlock()
+		if running {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Runtime) CreateSession(ctx context.Context, model string) (SessionDetail, error) {
 	cfg, gen := r.config.CurrentWithGeneration()
 	modelKey := strings.TrimSpace(model)

@@ -255,7 +255,7 @@ func TestLoadConfigRejectsNegativeShellNumbers(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, err := loadConfigFile(path); err == nil || !strings.Contains(err.Error(), field+" must be >= 0") {
+		if _, err := loadConfigFile(path); err == nil || !strings.Contains(err.Error(), field+" must be >= 1") {
 			t.Errorf("%s: a negative value must fail loading the config by naming the field, got %v", field, err)
 		}
 	}
@@ -529,7 +529,7 @@ func TestLoadSessionStopsAtTornRecordInTheMiddle(t *testing.T) {
 	}
 }
 
-func TestUpdateModelContextWindowKeepsExternalEdits(t *testing.T) {
+func TestConfigManagerUpdateReturnsConflictForExternalEdits(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -542,6 +542,7 @@ func TestUpdateModelContextWindowKeepsExternalEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, staleGen := mgr.CurrentWithGeneration()
 
 	edited := cfg
 	edited.Models = map[string]ModelConfig{"external": {Provider: "ollama", Model: "external-model"}}
@@ -549,27 +550,37 @@ func TestUpdateModelContextWindowKeepsExternalEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(st.ConfigPath(), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	future := time.Now().Add(2 * time.Second)
-	if err := os.Chtimes(st.ConfigPath(), future, future); err != nil {
-		t.Fatal(err)
-	}
+	writeConfigAt(t, st.ConfigPath(), string(raw), future)
 
-	if _, err := mgr.UpdateModelContextWindow("external", 32000); err != nil {
-		t.Fatalf("UpdateModelContextWindow: %v", err)
+	mutated := false
+	if _, _, err := mgr.Update(staleGen, func(cfg *Config) error {
+		mutated = true
+		cfg.Agent.MaxSteps = 99
+		return nil
+	}); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("expected ErrRevisionConflict for a stale revision, got %v", err)
+	}
+	if mutated {
+		t.Fatal("mutate must not run when the revision is stale")
 	}
 	reloaded, err := st.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mc := reloaded.Models["external"]; mc.ContextWindow != 32000 || mc.Model != "external-model" {
-		t.Fatalf("expected the external edit and the update to coexist, got %+v", reloaded.Models)
+	if mc := reloaded.Models["external"]; mc.Model != "external-model" {
+		t.Fatalf("stale update must preserve the external edit, got %+v", reloaded.Models)
+	}
+	if reloaded.Agent.MaxSteps == 99 {
+		t.Fatal("stale update must not persist changes")
+	}
+	_, currentGen := mgr.CurrentWithGeneration()
+	if currentGen <= staleGen {
+		t.Fatalf("expected the valid external edit to bump the revision: %d -> %d", staleGen, currentGen)
 	}
 }
 
-func TestConfigManagerUpdateModelContextWindow(t *testing.T) {
+func TestConfigManagerUpdatePersistsAndLeavesStateOnFailure(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -582,63 +593,367 @@ func TestConfigManagerUpdateModelContextWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, gen := mgr.CurrentWithGeneration()
 
-	updated, err := mgr.UpdateModelContextWindow("ollama/qwen3:32b", 65536)
+	updated, revision, err := mgr.Update(gen, func(cfg *Config) error {
+		cfg.Models["qwen"] = ModelConfig{Provider: "ollama", Model: "qwen3:32b", ContextWindow: 65536}
+		return nil
+	})
 	if err != nil {
-		t.Fatalf("UpdateModelContextWindow: %v", err)
+		t.Fatalf("update: %v", err)
 	}
-	mc, ok := updated.Models["ollama/qwen3:32b"]
-	if !ok || mc.ContextWindow != 65536 || mc.Provider != "ollama" || mc.Model != "qwen3:32b" {
-		t.Fatalf("unexpected updated model config: %+v", mc)
+	if revision != gen+1 || updated.Models["qwen"].ContextWindow != 65536 {
+		t.Fatalf("unexpected update result: revision=%d gen=%d models=%+v", revision, gen, updated.Models)
 	}
 	info, err := os.Stat(st.ConfigPath())
 	if err != nil {
-		t.Fatalf("stat config.json: %v", err)
+		t.Fatal(err)
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected config.json mode 0600 after atomic rewrite, got %o", info.Mode().Perm())
 	}
-
 	reloaded, err := st.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.Models["ollama/qwen3:32b"].ContextWindow != 65536 {
-		t.Fatalf("expected persisted context_window=65536, got %+v", reloaded.Models)
+	if reloaded.Models["qwen"].ContextWindow != 65536 {
+		t.Fatalf("expected persisted model, got %+v", reloaded.Models)
+	}
+	current, currentGen := mgr.CurrentWithGeneration()
+	if currentGen != revision || !reflect.DeepEqual(current, updated) {
+		t.Fatalf("expected manager state to match the returned update: gen=%d rev=%d", currentGen, revision)
 	}
 
-	for _, tc := range []struct {
+	failures := []struct {
 		name   string
-		model  string
-		window int
+		mutate func(*Config) error
 	}{
-		{name: "unknown model", model: "unknown", window: 32000},
-		{name: "negative context_window", model: "ollama/qwen3:32b", window: -1},
-	} {
+		{name: "mutate error", mutate: func(*Config) error { return errors.New("boom") }},
+		{name: "validation error", mutate: func(cfg *Config) error { cfg.Agent.MaxSteps = -1; return nil }},
+	}
+	for _, tc := range failures {
 		t.Run(tc.name, func(t *testing.T) {
-			before, gen := mgr.CurrentWithGeneration()
 			rawBefore, err := os.ReadFile(st.ConfigPath())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := mgr.UpdateModelContextWindow(tc.model, tc.window); err == nil {
-				t.Fatalf("expected %s to be rejected", tc.name)
+			before, beforeGen := mgr.CurrentWithGeneration()
+			if _, _, err := mgr.Update(beforeGen, tc.mutate); err == nil {
+				t.Fatalf("expected %s to fail", tc.name)
 			}
 			rawAfter, err := os.ReadFile(st.ConfigPath())
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !bytes.Equal(rawAfter, rawBefore) {
-				t.Fatalf("a rejected update must leave config.json byte for byte unchanged, got %s", rawAfter)
+				t.Fatalf("%s must leave config.json byte for byte unchanged", tc.name)
 			}
 			after, afterGen := mgr.CurrentWithGeneration()
-			if afterGen != gen {
-				t.Fatalf("a rejected update must not bump the generation, got %d want %d", afterGen, gen)
+			if afterGen != beforeGen {
+				t.Fatalf("%s must not bump the revision: got %d want %d", tc.name, afterGen, beforeGen)
 			}
 			if !reflect.DeepEqual(after, before) {
-				t.Fatalf("a rejected update must leave the current config unchanged, got %+v want %+v", after, before)
+				t.Fatalf("%s must leave the in-memory config unchanged", tc.name)
 			}
 		})
+	}
+}
+
+func TestConfigManagerUpdateWriteFailureLeavesState(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := st.EnsureConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configPath := st.ConfigPath()
+	if err := os.Remove(configPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(configPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(configPath, "keep.txt")
+	if err := os.WriteFile(marker, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := &ConfigManager{
+		path:        configPath,
+		initialAddr: cfg.Server.Addr,
+		cfg:         cloneConfig(cfg),
+		gen:         1,
+		modTime:     info.ModTime(),
+		size:        info.Size(),
+	}
+	_, _, err = mgr.Update(1, func(cfg *Config) error {
+		cfg.Agent.MaxSteps = 11
+		return nil
+	})
+	if err == nil {
+		t.Fatal("expected the config write to fail")
+	}
+	current, gen := mgr.CurrentWithGeneration()
+	if gen != 1 || current.Agent.MaxSteps != cfg.Agent.MaxSteps {
+		t.Fatalf("failed write must leave memory and revision unchanged: gen=%d max_steps=%d", gen, current.Agent.MaxSteps)
+	}
+	raw, err := os.ReadFile(marker)
+	if err != nil || string(raw) != "kept" {
+		t.Fatalf("failed write must leave existing path contents unchanged: %q err=%v", raw, err)
+	}
+}
+
+func TestConfigManagerUpdateRefusesBrokenExternalFile(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := st.EnsureConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewConfigManager(st.ConfigPath(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, gen := mgr.CurrentWithGeneration()
+
+	broken := `{"version": 1, "providers": {"p": {"type": "openai", "base_url": ""}}, "server": {"addr": ":8080"}}`
+	future := time.Now().Add(2 * time.Second)
+	writeConfigAt(t, st.ConfigPath(), broken, future)
+
+	kept, keptGen := mgr.CurrentWithGeneration()
+	if keptGen != gen || kept.Providers["ollama"].BaseURL != cfg.Providers["ollama"].BaseURL {
+		t.Fatalf("invalid external reload must keep previous config and revision: gen %d -> %d", gen, keptGen)
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		mutated := false
+		_, _, err := mgr.Update(gen, func(cfg *Config) error {
+			mutated = true
+			cfg.Agent.MaxSteps = 7
+			return nil
+		})
+		var fieldErr *FieldError
+		var reloadErr *ConfigReloadError
+		if err == nil || errors.Is(err, ErrRevisionConflict) || errors.As(err, &fieldErr) || !errors.As(err, &reloadErr) {
+			t.Fatalf("attempt %d: expected an opaque ConfigReloadError, got %#v", attempt, err)
+		}
+		if mutated {
+			t.Fatalf("attempt %d: mutate must not run while the config file is broken", attempt)
+		}
+		raw, readErr := os.ReadFile(st.ConfigPath())
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if string(raw) != broken {
+			t.Fatalf("attempt %d: update must not overwrite a broken config file, got %s", attempt, raw)
+		}
+	}
+}
+
+func TestLoadConfigAcceptsLegacyProviderAndModelKeys(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Providers = map[string]ProviderConfig{
+		"legacy provider": {Type: ProviderTypeOpenAI, BaseURL: "http://legacy/v1"},
+		"p":               {Type: ProviderTypeOpenAI, BaseURL: "http://p/v1"},
+	}
+	cfg.Models = map[string]ModelConfig{
+		"p/m":                  {Provider: "p", Model: "m", ContextWindow: 32000},
+		"legacy provider/dyn%": {Provider: "legacy provider", Model: "dyn", Name: "Legacy"},
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadConfigFile(path)
+	if err != nil {
+		t.Fatalf("legacy provider/model keys must load: %v", err)
+	}
+	if loaded.Models["p/m"].ContextWindow != 32000 || loaded.Models["legacy provider/dyn%"].Provider != "legacy provider" {
+		t.Fatalf("legacy keys were not preserved: %+v", loaded.Models)
+	}
+
+	blank := DefaultConfig()
+	blank.Providers["   "] = ProviderConfig{Type: ProviderTypeOpenAI, BaseURL: "http://p/v1"}
+	var fieldErr *FieldError
+	if err := normalizeAndValidate(&blank); err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != "name" {
+		t.Fatalf("blank provider name must be rejected, got %v", err)
+	}
+	blank = DefaultConfig()
+	blank.Models = map[string]ModelConfig{"   ": {Provider: "ollama", Model: "m"}}
+	if err := normalizeAndValidate(&blank); err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != "alias" {
+		t.Fatalf("blank model alias must be rejected, got %v", err)
+	}
+}
+
+func TestValidateName(t *testing.T) {
+	for _, valid := range []string{"a", "A", "0", "openai", "my-provider_1.2", strings.Repeat("a", 64)} {
+		if err := ValidateName(valid, "name"); err != nil {
+			t.Errorf("expected %q to be accepted, got %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"", " ", " name", "name ", "a/b", "a%2Fb", "a?b", "a#b", ".", "..", "-a", "_a", "한글", strings.Repeat("a", 65)} {
+		err := ValidateName(invalid, "name")
+		if err == nil {
+			t.Errorf("expected %q to be rejected", invalid)
+			continue
+		}
+		var fieldErr *FieldError
+		if !errors.As(err, &fieldErr) || fieldErr.Field != "name" || fieldErr.Message != nameRuleMessage {
+			t.Errorf("unexpected error for %q: %#v", invalid, err)
+		}
+	}
+}
+
+func TestValidateServerAddr(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"127.0.0.1:08080", "127.0.0.1:8080"},
+		{" 127.0.0.1:8080 ", "127.0.0.1:8080"},
+		{":8080", ":8080"},
+		{"[::1]:8080", "[::1]:8080"},
+		{"localhost:1", "localhost:1"},
+		{"example.com:65535", "example.com:65535"},
+	} {
+		got, err := ValidateServerAddr(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("ValidateServerAddr(%q) = %q, %v; want %q", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, raw := range []string{
+		"",
+		"   ",
+		"127.0.0.1",
+		":0",
+		":65536",
+		"127.0.0.1:http",
+		"127.0.0.1:+80",
+		"::1:8080",
+		"[::1%lo]:8080",
+		"user@host:80",
+		"example.com.:80",
+		"-bad:80",
+		"bad-:80",
+		strings.Repeat("a", 64) + ":80",
+	} {
+		got, err := ValidateServerAddr(raw)
+		if err == nil {
+			t.Errorf("expected %q to be rejected, got %q", raw, got)
+			continue
+		}
+		var fieldErr *FieldError
+		if !errors.As(err, &fieldErr) || fieldErr.Field != "addr" || fieldErr.Message != serverAddrRuleMessage {
+			t.Errorf("unexpected error for %q: %#v", raw, err)
+		}
+	}
+}
+
+func TestValidateShellErrors(t *testing.T) {
+	valid := ShellToolConfig{DefaultTimeoutSec: 10, MaxTimeoutSec: 20, SpillRetentionDays: 3}
+	if err := ValidateShell(valid); err != nil {
+		t.Fatalf("valid shell rejected: %v", err)
+	}
+	cases := []struct {
+		name  string
+		shell ShellToolConfig
+		field string
+	}{
+		{name: "zero default", shell: ShellToolConfig{MaxTimeoutSec: 20, SpillRetentionDays: 3}, field: "tools.shell.default_timeout_sec"},
+		{name: "zero max", shell: ShellToolConfig{DefaultTimeoutSec: 10, SpillRetentionDays: 3}, field: "tools.shell.max_timeout_sec"},
+		{name: "default over max", shell: ShellToolConfig{DefaultTimeoutSec: 30, MaxTimeoutSec: 20, SpillRetentionDays: 3}, field: "tools.shell.default_timeout_sec"},
+		{name: "zero retention", shell: ShellToolConfig{DefaultTimeoutSec: 10, MaxTimeoutSec: 20}, field: "tools.shell.spill_retention_days"},
+		{name: "default overflow", shell: ShellToolConfig{DefaultTimeoutSec: int(maxTimeoutSec) + 1, MaxTimeoutSec: 20, SpillRetentionDays: 3}, field: "tools.shell.default_timeout_sec"},
+		{name: "max overflow", shell: ShellToolConfig{DefaultTimeoutSec: 10, MaxTimeoutSec: int(maxTimeoutSec) + 1, SpillRetentionDays: 3}, field: "tools.shell.max_timeout_sec"},
+		{name: "retention overflow", shell: ShellToolConfig{DefaultTimeoutSec: 10, MaxTimeoutSec: 20, SpillRetentionDays: int(maxSpillRetentionDays) + 1}, field: "tools.shell.spill_retention_days"},
+	}
+	for _, tc := range cases {
+		err := ValidateShell(tc.shell)
+		var fieldErr *FieldError
+		if err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != tc.field {
+			t.Errorf("%s: expected FieldError %q, got %#v", tc.name, tc.field, err)
+		}
+	}
+}
+
+func TestValidateCompactionAndTimeoutOverflow(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := normalizeAndValidate(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Agent.Compaction.ReserveTokens != defaultCompactionReserveTokens || cfg.Agent.Compaction.KeepRecentTokens != defaultCompactionKeepRecentTokens {
+		t.Fatalf("zero compaction tokens must use defaults, got %+v", cfg.Agent.Compaction)
+	}
+	for _, tc := range []struct {
+		name  string
+		set   func(*Config)
+		field string
+	}{
+		{name: "reserve negative", set: func(c *Config) { c.Agent.Compaction.ReserveTokens = -1 }, field: "agent.compaction.reserve_tokens"},
+		{name: "keep negative", set: func(c *Config) { c.Agent.Compaction.KeepRecentTokens = -1 }, field: "agent.compaction.keep_recent_tokens"},
+		{name: "header overflow", set: func(c *Config) {
+			p := c.Providers["ollama"]
+			p.HeaderTimeoutSec = int(maxTimeoutSec) + 1
+			c.Providers["ollama"] = p
+		}, field: "header_timeout_sec"},
+		{name: "chunk overflow", set: func(c *Config) {
+			p := c.Providers["ollama"]
+			p.ChunkIdleTimeoutSec = int(maxTimeoutSec) + 1
+			c.Providers["ollama"] = p
+		}, field: "chunk_idle_timeout_sec"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			tc.set(&cfg)
+			err := normalizeAndValidate(&cfg)
+			var fieldErr *FieldError
+			if err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != tc.field {
+				t.Fatalf("expected FieldError %q, got %#v", tc.field, err)
+			}
+		})
+	}
+}
+
+func TestAPIKeyEnvVarAndNormalize(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"$GORU_KEY", "GORU_KEY"},
+		{"${GORU_KEY}", "GORU_KEY"},
+		{" $GORU_KEY ", "GORU_KEY"},
+	} {
+		name, ok := APIKeyEnvVar(tc.raw)
+		if !ok || name != tc.want {
+			t.Errorf("APIKeyEnvVar(%q) = %q, %v; want %q, true", tc.raw, name, ok, tc.want)
+		}
+	}
+	for _, raw := range []string{"", "plain", "$", "${}", "$1BAD", "$BAD-NAME", "${A-B}", "${NAME}x", "$NAME/x"} {
+		if name, ok := APIKeyEnvVar(raw); ok {
+			t.Errorf("APIKeyEnvVar(%q) = %q, true; want false", raw, name)
+		}
+	}
+	for _, tc := range []struct{ raw, want string }{
+		{" key ", "key"},
+		{"$GORU_KEY", "${GORU_KEY}"},
+		{"${GORU_KEY}", "${GORU_KEY}"},
+	} {
+		got, err := NormalizeAPIKeyValue(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("NormalizeAPIKeyValue(%q) = %q, %v; want %q", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, raw := range []string{"", "   ", "$", "$BAD-NAME", "line\nbreak", "bell\x7f"} {
+		_, err := NormalizeAPIKeyValue(raw)
+		var fieldErr *FieldError
+		if err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != "api_key" {
+			t.Errorf("NormalizeAPIKeyValue(%q) expected api_key FieldError, got %v", raw, err)
+		}
 	}
 }
 

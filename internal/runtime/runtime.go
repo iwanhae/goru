@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -99,28 +98,5 @@ func (r *Runtime) Config(ctx context.Context, forceRefresh bool) (ConfigSnapshot
 		MaxSteps:        cfg.Agent.MaxSteps,
 		Models:          models,
 		DiscoveryErrors: discoveryErrors,
-	}, nil
-}
-
-func (r *Runtime) UpdateModelContextWindow(modelKey string, contextWindow int) (ModelContextUpdate, error) {
-	key := strings.TrimSpace(modelKey)
-	if key == "" {
-		return ModelContextUpdate{}, fmt.Errorf("%w: model is required", ErrInvalidModel)
-	}
-	if contextWindow < 0 {
-		return ModelContextUpdate{}, fmt.Errorf("%w: context_window must be >= 0", ErrInvalidInput)
-	}
-	updatedCfg, err := r.config.UpdateModelContextWindow(key, contextWindow)
-	if err != nil {
-		if errors.Is(err, store.ErrUnknownModel) || errors.Is(err, store.ErrUnknownProvider) {
-			return ModelContextUpdate{}, fmt.Errorf("%w: %w", ErrInvalidModel, err)
-		}
-		return ModelContextUpdate{}, fmt.Errorf("update model context window: %w", err)
-	}
-	ctxWindow, isDefault := r.catalog.contextWindow(updatedCfg, key)
-	return ModelContextUpdate{
-		Model:                key,
-		ContextWindow:        ctxWindow,
-		ContextWindowDefault: isDefault,
 	}, nil
 }

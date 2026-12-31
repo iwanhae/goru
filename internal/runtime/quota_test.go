@@ -3,12 +3,10 @@ package runtime
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -41,9 +39,15 @@ func newQuotaHarness(t *testing.T, cfg store.Config, providers map[string]provid
 		}
 		return p, nil
 	}
+	original := cfg.Providers
+	defaults := quotaTestConfig().Providers
 	cfg.Providers = make(map[string]store.ProviderConfig)
 	for name := range providers {
-		cfg.Providers[name] = quotaTestConfig().Providers[name]
+		if pcfg, ok := original[name]; ok {
+			cfg.Providers[name] = pcfg
+			continue
+		}
+		cfg.Providers[name] = defaults[name]
 	}
 	deps.writeConfig(t, cfg)
 	return startHarness(t, deps, nil)
@@ -131,6 +135,30 @@ func TestProviderQuotasSanitizesUnstructuredErrors(t *testing.T) {
 	}
 }
 
+func TestProviderQuotasRedactsShortAPIKeys(t *testing.T) {
+	p := &quotaScriptedProvider{
+		scriptedProvider: &scriptedProvider{},
+		quotaFn: func(context.Context) (llm.Quota, error) {
+			return llm.Quota{}, errors.New("quota rejected key abc at https://alpha.example/v1/usage")
+		},
+	}
+	cfg := quotaTestConfig()
+	cfg.Providers = map[string]store.ProviderConfig{
+		"alpha": {Type: store.ProviderTypeOpenAI, BaseURL: "https://alpha.example/v1", APIKey: "abc"},
+	}
+	h := newQuotaHarness(t, cfg, map[string]provider{"alpha": p})
+	quotas, err := h.rt.ProviderQuotas(context.Background(), false)
+	if err != nil {
+		t.Fatalf("provider quotas: %v", err)
+	}
+	if len(quotas) != 1 || quotas[0].Error == nil {
+		t.Fatalf("expected one quota error, got %+v", quotas)
+	}
+	if message := quotas[0].Error.Message; strings.Contains(message, "abc") || !strings.Contains(message, "***") {
+		t.Fatalf("short api key leaked in quota error: %q", message)
+	}
+}
+
 func TestProviderQuotasCachesWithinTTLAndForceBypasses(t *testing.T) {
 	var mu sync.Mutex
 	calls := 0
@@ -164,19 +192,14 @@ func TestProviderQuotasCachesWithinTTLAndForceBypasses(t *testing.T) {
 	if err != nil || forced[0].Windows[0].UsedPct != 3 {
 		t.Fatalf("forced quotas: %+v err=%v", forced, err)
 	}
-	updated, err := h.st.LoadConfig()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	providerCfg := updated.Providers["alpha"]
-	providerCfg.HeaderTimeoutSec = 42
-	updated.Providers["alpha"] = providerCfg
-	raw, err := json.Marshal(updated)
-	if err != nil {
-		t.Fatalf("marshal updated config: %v", err)
-	}
-	if err := os.WriteFile(h.st.ConfigPath(), raw, 0o600); err != nil {
-		t.Fatalf("write updated config: %v", err)
+	snapshot := settingsOf(t, h)
+	if _, err := h.rt.UpdateProvider(context.Background(), "alpha", ProviderUpdateRequest{
+		BaseRevision:     u64Ptr(snapshot.Revision),
+		Type:             store.ProviderTypeOpenAI,
+		BaseURL:          "https://alpha.example/v1",
+		HeaderTimeoutSec: 42,
+	}); err != nil {
+		t.Fatalf("update provider: %v", err)
 	}
 	reloaded, err := h.rt.ProviderQuotas(context.Background(), false)
 	if err != nil || reloaded[0].Windows[0].UsedPct != 4 {

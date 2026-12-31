@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Monitor, Moon, PanelLeftClose, Pencil, Plus, Sun, Trash2 } from 'lucide-react';
+import { Monitor, Moon, PanelLeftClose, Pencil, Plus, Settings, Sun, Trash2 } from 'lucide-react';
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../state/storage';
 import type { SessionSummary, ThemeMode } from '../state/types';
 import { renameCommit } from '../state/workspace';
@@ -36,6 +36,7 @@ interface SessionSidebarProps {
   sessions: SidebarSessionsProps;
   env: SidebarEnvProps;
   theme: SidebarThemeProps;
+  onOpenSettings: () => void;
 }
 
 const NEW_SESSION_TITLE = 'New session';
@@ -55,6 +56,7 @@ export const SessionSidebar = memo(function SessionSidebar({
   sessions,
   env,
   theme,
+  onOpenSettings,
 }: SessionSidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
@@ -277,6 +279,17 @@ export const SessionSidebar = memo(function SessionSidebar({
               )}
             </div>
           )}
+
+          <button
+            type="button"
+            className="row-btn sidebar-settings-btn"
+            onClick={onOpenSettings}
+            title="Settings"
+            aria-label="Settings"
+          >
+            <Settings size={15} />
+            <span>Settings</span>
+          </button>
 
           <button
             type="button"

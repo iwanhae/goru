@@ -20,6 +20,7 @@ html.dark {
   --mask-opaque: #000;
   --fg-accent: #299fff;
   --fg-accent-hover: #47acff;
+  --fg-accent-text: #47acff;
   --accent-primary: #1084fe;
   --accent-primary-hover: #4b9bff;
   --accent-primary-active: #0076e8;
@@ -29,8 +30,11 @@ html.dark {
   --border-hairline: #ffffff0f;
   --input-border-focus: hsl(0deg 0% 100% / 16%);
   --fg-ok: #3fb97c;
+  --fg-ok-text: #3fb97c;
   --fg-danger: hsl(0deg 84% 60%);
+  --fg-danger-text: #ff6b6b;
   --fg-warning: hsl(47deg 100% 45%);
+  --fg-warning-text: hsl(47deg 100% 45%);
   --fg-warning-soft: rgb(245 179 66 / 12%);
   --border-warning: rgb(245 179 66 / 32%);
   --fg-danger-soft: rgb(239 68 68 / 12%);
@@ -88,6 +92,7 @@ html.light {
   --fg-invert: #fff;
   --fg-accent: #0890ff;
   --fg-accent-hover: #0078d8;
+  --fg-accent-text: #005fcc;
   --accent-primary: #0890ff;
   --accent-primary-hover: #249cff;
   --accent-primary-active: #0076d6;
@@ -97,8 +102,11 @@ html.light {
   --border-hairline: #f0efed;
   --input-border-focus: hsl(0deg 0% 39% / 50%);
   --fg-ok: #1a8f56;
+  --fg-ok-text: #0f6b3d;
   --fg-danger: hsl(0deg 72% 50%);
+  --fg-danger-text: #b91c1c;
   --fg-warning: hsl(38deg 92% 40%);
+  --fg-warning-text: #7a4b00;
   --fg-warning-soft: rgb(217 139 12 / 10%);
   --border-warning: rgb(217 139 12 / 28%);
   --fg-danger-soft: rgb(220 38 38 / 8%);

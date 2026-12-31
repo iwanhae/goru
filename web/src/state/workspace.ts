@@ -1,6 +1,7 @@
 import type {
   Config,
   ConfigLoad,
+  ContextWindowUpdate,
   GlobalExpandState,
   SessionListRefresh,
   SessionSummary,
@@ -184,6 +185,18 @@ export function effectiveSessionModel(
   defaultModel: string | null | undefined,
 ): string {
   return shownModel || defaultModel || '';
+}
+
+export function contextWindowFromConfig(
+  config: Config | null,
+  shownModel: string,
+): ContextWindowUpdate | null {
+  if (!config) return null;
+  const key = effectiveSessionModel(shownModel, config.default_model);
+  const option = config.models?.find((item) => item.id === key);
+  return option
+    ? { contextWindow: option.context_window, isDefault: Boolean(option.context_window_default) }
+    : null;
 }
 
 export function activeModelTargetFor(

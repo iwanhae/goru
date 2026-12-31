@@ -5,8 +5,10 @@ import { Composer } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
 import { ErrorBanner } from './components/ErrorBanner';
 import { SessionSidebar } from './components/SessionSidebar';
+import { SettingsDialog } from './components/SettingsDialog';
 import { useChatStream } from './hooks/useChatStream';
 import { useProviderQuotas } from './hooks/useProviderQuotas';
+import { useSettingsDialog } from './hooks/useSettingsDialog';
 import { useTheme } from './hooks/useTheme';
 import { useWorkspace } from './hooks/useWorkspace';
 import { errorMessage } from './state/errors';
@@ -104,6 +106,24 @@ export default function App() {
   } = workspace;
 
   const locked = streaming || busy;
+  const {
+    open: settingsOpen,
+    section: settingsSection,
+    settings,
+    openSettings,
+    closeSettings,
+  } = useSettingsDialog({
+    onChanged: (kind) => {
+      if (kind === 'provider') {
+        void workspace.refreshConfig({ refreshModels: true });
+        void refreshProviderQuotas(true);
+      } else if (kind === 'model') {
+        void workspace.refreshConfig({ refreshModels: true });
+      } else if (kind === 'agent') {
+        void workspace.refreshConfig({ refreshModels: false });
+      }
+    },
+  });
 
   useEffect(() => {
     if (locked || !composerFocusRef.current) return;
@@ -155,15 +175,25 @@ export default function App() {
 
   const keyCancelRef = useRef({ streaming, sessionId, cancel: chat.cancel });
   keyCancelRef.current = { streaming, sessionId, cancel: chat.cancel };
+  const settingsOpenRef = useRef(false);
+  settingsOpenRef.current = settingsOpen;
 
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      const mod = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey;
+      if (settingsOpenRef.current) {
+        if (mod) {
+          const key = e.key.toLowerCase();
+          if (key === 'o' || key === 'b') e.preventDefault();
+        }
+        return;
+      }
       if (e.key === 'Escape' && keyCancelRef.current.streaming) {
         e.preventDefault();
         void keyCancelRef.current.cancel(keyCancelRef.current.sessionId);
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+      if (mod) {
         const key = e.key.toLowerCase();
         if (key === 'o') {
           e.preventDefault();
@@ -226,6 +256,7 @@ export default function App() {
         mode: themeMode,
         onCycle: cycleTheme,
       },
+      onOpenSettings: () => openSettings('providers'),
     }),
     [
       config,
@@ -234,6 +265,7 @@ export default function App() {
       handleSidebarWidthChange,
       locked,
       openSession,
+      openSettings,
       renameSession,
       sessionId,
       sessions,
@@ -292,12 +324,23 @@ export default function App() {
       streaming={streaming}
       disabled={busy}
       runStatus={runStatus}
+      onOpenSettings={() => openSettings('providers')}
     />
   );
 
   return (
     <div className="app">
       <SessionSidebar {...sidebarProps} />
+      {settingsOpen && (
+        <SettingsDialog
+          initialSection={settingsSection}
+          settings={settings}
+          canMutate={!streaming}
+          discoveryErrors={discoveryErrors}
+          modelOptions={modelOptions}
+          onClose={closeSettings}
+        />
+      )}
 
       <div className="main-column">
         {!sidebarOpen && (

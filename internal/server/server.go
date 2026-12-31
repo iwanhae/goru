@@ -30,7 +30,19 @@ const (
 type Service interface {
 	Config(ctx context.Context, forceRefresh bool) (runtime.ConfigSnapshot, error)
 	ProviderQuotas(ctx context.Context, forceRefresh bool) ([]runtime.ProviderQuota, error)
-	UpdateModelContextWindow(modelKey string, contextWindow int) (runtime.ModelContextUpdate, error)
+	GetSettings(ctx context.Context) (runtime.SettingsSnapshot, error)
+	CreateProvider(ctx context.Context, req runtime.ProviderCreateRequest) (runtime.SettingsSnapshot, error)
+	UpdateProvider(ctx context.Context, name string, req runtime.ProviderUpdateRequest) (runtime.SettingsSnapshot, error)
+	DeleteProvider(ctx context.Context, name string, baseRevision uint64) (runtime.SettingsSnapshot, error)
+	TestProvider(ctx context.Context, req runtime.ProviderTestRequest) (runtime.ProviderTestResult, error)
+	DiscoverProvider(ctx context.Context, name string) (runtime.ProviderTestResult, error)
+	CreateModelAlias(ctx context.Context, req runtime.ModelCreateRequest) (runtime.SettingsSnapshot, error)
+	UpdateModelAlias(ctx context.Context, alias string, req runtime.ModelUpdateRequest) (runtime.SettingsSnapshot, error)
+	DeleteModelAlias(ctx context.Context, alias string, baseRevision uint64) (runtime.SettingsSnapshot, error)
+	UpdateModelContextWindow(ctx context.Context, req runtime.ModelContextUpdateRequest) (runtime.SettingsSnapshot, error)
+	UpdateAgentSettings(ctx context.Context, req runtime.AgentUpdateRequest) (runtime.SettingsSnapshot, error)
+	UpdateToolsSettings(ctx context.Context, req runtime.ToolsUpdateRequest) (runtime.SettingsSnapshot, error)
+	UpdateServerSettings(ctx context.Context, req runtime.ServerUpdateRequest) (runtime.SettingsSnapshot, error)
 	ListSessions() []runtime.SessionSummary
 	CreateSession(ctx context.Context, model string) (runtime.SessionDetail, error)
 	GetSession(id string) (runtime.SessionDetail, error)
@@ -78,7 +90,19 @@ func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/config", s.handleConfig)
 	mux.HandleFunc("GET /api/quotas", s.handleQuotas)
-	mux.HandleFunc("PATCH /api/config/models", s.handleUpdateModelConfig)
+	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	mux.HandleFunc("POST /api/settings/providers", s.handleCreateProvider)
+	mux.HandleFunc("PATCH /api/settings/providers/{name}", s.handleUpdateProvider)
+	mux.HandleFunc("DELETE /api/settings/providers/{name}", s.handleDeleteProvider)
+	mux.HandleFunc("POST /api/settings/providers/test", s.handleTestProvider)
+	mux.HandleFunc("POST /api/settings/providers/{name}/discover", s.handleDiscoverProvider)
+	mux.HandleFunc("POST /api/settings/models", s.handleCreateModelAlias)
+	mux.HandleFunc("PATCH /api/settings/models/{alias}", s.handleUpdateModelAlias)
+	mux.HandleFunc("DELETE /api/settings/models/{alias}", s.handleDeleteModelAlias)
+	mux.HandleFunc("PATCH /api/settings/model-context", s.handleUpdateModelContext)
+	mux.HandleFunc("PATCH /api/settings/agent", s.handleUpdateAgentSettings)
+	mux.HandleFunc("PATCH /api/settings/tools", s.handleUpdateToolsSettings)
+	mux.HandleFunc("PATCH /api/settings/server", s.handleUpdateServerSettings)
 	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
 	mux.HandleFunc("GET /api/sessions/{id}", s.handleGetSession)
@@ -89,7 +113,12 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("/api/", serveNotFound)
 	mux.HandleFunc("/", s.handleStatic)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/settings") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func serveNotFound(w http.ResponseWriter, _ *http.Request) {
@@ -152,29 +181,6 @@ func (s *Server) handleQuotas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, quotas)
-}
-
-type updateModelConfigRequest struct {
-	Model         string `json:"model"`
-	ContextWindow *int   `json:"context_window"`
-}
-
-func (s *Server) handleUpdateModelConfig(w http.ResponseWriter, r *http.Request) {
-	var req updateModelConfigRequest
-	if err := decodeJSON(w, r, &req, false); err != nil {
-		writeError(w, err)
-		return
-	}
-	if req.ContextWindow == nil {
-		writeError(w, &requestError{status: http.StatusBadRequest, message: "context_window is required"})
-		return
-	}
-	updated, err := s.svc.UpdateModelContextWindow(req.Model, *req.ContextWindow)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, _ *http.Request) {

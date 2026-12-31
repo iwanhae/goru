@@ -39,6 +39,7 @@ interface ComposerProps {
   streaming: boolean;
   disabled: boolean;
   runStatus: RunStatus | null;
+  onOpenSettings: () => void;
 }
 
 export function Composer({
@@ -51,6 +52,7 @@ export function Composer({
   streaming,
   disabled,
   runStatus,
+  onOpenSettings,
 }: ComposerProps) {
   const [openPopover, setOpenPopover] = useState<PopoverName | null>(null);
 
@@ -107,6 +109,7 @@ export function Composer({
               placement={popoverPlacement}
               disabled={locked}
               model={model}
+              onOpenSettings={onOpenSettings}
             />
 
             <ShellPickerPopover

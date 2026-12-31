@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"goru/internal/llm"
+	"goru/internal/store"
 )
 
 const (
@@ -140,6 +141,7 @@ func (r *Runtime) ProviderQuotas(ctx context.Context, forceRefresh bool) ([]Prov
 	type quotaTarget struct {
 		name           string
 		baseURL        string
+		resolvedKey    string
 		cfgFingerprint string
 		reporter       llm.QuotaReporter
 	}
@@ -153,6 +155,7 @@ func (r *Runtime) ProviderQuotas(ctx context.Context, forceRefresh bool) ([]Prov
 		targets = append(targets, quotaTarget{
 			name:           name,
 			baseURL:        pcfg.BaseURL,
+			resolvedKey:    store.ResolveAPIKey(pcfg.APIKey),
 			cfgFingerprint: providerConfigFingerprint(pcfg),
 			reporter:       reporter,
 		})
@@ -174,7 +177,7 @@ func (r *Runtime) ProviderQuotas(ctx context.Context, forceRefresh bool) ([]Prov
 			})
 			result := ProviderQuota{Provider: target.name}
 			if err != nil {
-				result.Error = quotaDTOError(err, target.baseURL)
+				result.Error = quotaDTOError(err, target.baseURL, target.resolvedKey)
 			} else {
 				result.Windows = quotaWindowsDTO(windows)
 			}
@@ -204,16 +207,16 @@ func quotaWindowsDTO(windows []llm.QuotaWindow) []QuotaWindow {
 	return out
 }
 
-func quotaDTOError(err error, baseURL string) *ProviderQuotaError {
+func quotaDTOError(err error, baseURL, resolvedKey string) *ProviderQuotaError {
 	var quotaErr *llm.QuotaError
 	if errors.As(err, &quotaErr) {
 		return &ProviderQuotaError{
 			Code:    quotaErr.Code,
-			Message: sanitizeProviderError(quotaErr, baseURL),
+			Message: redactKey(sanitizeProviderError(quotaErr, baseURL), resolvedKey),
 		}
 	}
 	return &ProviderQuotaError{
 		Code:    llm.QuotaErrorUnavailable,
-		Message: sanitizeProviderError(err, baseURL),
+		Message: redactKey(sanitizeProviderError(err, baseURL), resolvedKey),
 	}
 }

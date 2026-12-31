@@ -101,6 +101,12 @@ func run() error {
 	defer cancelRuns()
 	httpServer := newHTTPServer(cfg.Server.Addr, handler, runCtx)
 
+	var listenConfig net.ListenConfig
+	ln, err := listenConfig.Listen(context.Background(), "tcp", cfg.Server.Addr)
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -110,7 +116,7 @@ func run() error {
 	}
 	serveErr := make(chan error, 1)
 	go func() {
-		log.Printf("goru listening on %s", cfg.Server.Addr)
+		log.Printf("goru listening on %s", ln.Addr())
 		log.Printf("  home:     %s", st.HomeDir())
 		if created {
 			log.Printf("  config:   %s (created default)", st.ConfigPath())
@@ -120,7 +126,7 @@ func run() error {
 		log.Printf("  workdir:  %s", absWorkdir)
 		log.Printf("  tools:    %s", strings.Join(registry.Names(), ", "))
 		log.Printf("  shells:   %s", shellNames)
-		serveErr <- httpServer.ListenAndServe()
+		serveErr <- httpServer.Serve(ln)
 	}()
 
 	select {
