@@ -89,6 +89,7 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 		r.restoreChatNotifications(id, notifications)
 		return r.runStartError(runCtx, id, sess, err)
 	}
+	r.markNotificationsDelivered(notifications)
 
 	if onStart != nil {
 		onStart()
@@ -318,10 +319,26 @@ func releaseRun(sess *session) {
 	sess.mu.Unlock()
 }
 
-func activeWindow(entries []store.MessageEntry, compactions []store.CompactionEntry) ([]llm.Message, *agent.CompactionResult, int) {
-	messages := make([]llm.Message, len(entries))
-	for i := range entries {
-		messages[i] = entries[i].Message
+func activeWindow(entries []store.MessageEntry, compactions []store.CompactionEntry) ([]agent.HistoryEntry, *agent.CompactionResult, int) {
+	messages := make([]agent.HistoryEntry, len(entries))
+	for i, entry := range entries {
+		if entry.Kind == store.MessageKindSubagentResult && entry.SubagentResult != nil {
+			res := entry.SubagentResult
+			messages[i] = agent.HistoryEntry{
+				SubagentResult: &agent.SubagentResult{
+					TaskID:      res.TaskID,
+					Agent:       res.Agent,
+					Title:       res.Title,
+					Status:      string(res.Status),
+					Content:     res.Content,
+					OutputBytes: res.OutputBytes,
+					Truncated:   res.Truncated,
+					IsError:     res.IsError,
+				},
+			}
+			continue
+		}
+		messages[i] = agent.HistoryEntry{Message: entry.Message}
 	}
 	if len(compactions) == 0 {
 		return messages, nil, 0

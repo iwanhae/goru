@@ -28,13 +28,57 @@ type SessionMeta struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+type SubagentResultStatus string
+
+const (
+	SubagentStatusCompleted   SubagentResultStatus = "completed"
+	SubagentStatusFailed      SubagentResultStatus = "failed"
+	SubagentStatusCanceled    SubagentResultStatus = "canceled"
+	SubagentStatusInterrupted SubagentResultStatus = "interrupted"
+)
+
+const MessageKindSubagentResult = "subagent_result"
+
+type SubagentResult struct {
+	TaskID      string               `json:"task_id"`
+	Agent       string               `json:"agent,omitempty"`
+	Title       string               `json:"title,omitempty"`
+	Status      SubagentResultStatus `json:"status"`
+	Content     string               `json:"content,omitempty"`
+	OutputBytes int                  `json:"output_bytes,omitempty"`
+	Truncated   bool                 `json:"truncated,omitempty"`
+	IsError     bool                 `json:"is_error,omitempty"`
+}
+
 type MessageEntry struct {
 	llm.Message
-	Kind       string     `json:"kind,omitempty"`
-	IsError    bool       `json:"is_error,omitempty"`
-	DurationMs int64      `json:"duration_ms,omitempty"`
-	Usage      *llm.Usage `json:"usage,omitempty"`
-	Timestamp  time.Time  `json:"ts,omitempty"`
+	Kind           string          `json:"kind,omitempty"`
+	SubagentResult *SubagentResult `json:"subagent_result,omitempty"`
+	IsError        bool            `json:"is_error,omitempty"`
+	DurationMs     int64           `json:"duration_ms,omitempty"`
+	Usage          *llm.Usage      `json:"usage,omitempty"`
+	Timestamp      time.Time       `json:"ts,omitempty"`
+}
+
+type SubagentEventType string
+
+const (
+	SubagentEventQueued    SubagentEventType = "queued"
+	SubagentEventStarted   SubagentEventType = "started"
+	SubagentEventFinished  SubagentEventType = "finished"
+	SubagentEventDelivered SubagentEventType = "delivered"
+)
+
+type SubagentEvent struct {
+	Type        SubagentEventType    `json:"type"`
+	RunID       string               `json:"run_id"`
+	Message     string               `json:"message,omitempty"`
+	Status      SubagentResultStatus `json:"status,omitempty"`
+	Content     string               `json:"content,omitempty"`
+	OutputBytes int                  `json:"output_bytes,omitempty"`
+	Truncated   bool                 `json:"truncated,omitempty"`
+	Error       string               `json:"error,omitempty"`
+	Timestamp   time.Time            `json:"ts"`
 }
 
 type CompactionEntry struct {
@@ -50,28 +94,31 @@ type CompactionEntry struct {
 }
 
 const (
-	recordTypeMeta       = "meta"
-	recordTypeMessage    = "message"
-	recordTypeMessages   = "messages"
-	recordTypeTurn       = "turn"
-	recordTypeCompaction = "compaction"
+	recordTypeMeta          = "meta"
+	recordTypeMessage       = "message"
+	recordTypeMessages      = "messages"
+	recordTypeTurn          = "turn"
+	recordTypeCompaction    = "compaction"
+	recordTypeSubagentEvent = "subagent_event"
 )
 
 const tailScanChunkBytes = 64 << 10
 
 type StoredSession struct {
-	Meta        SessionMeta
-	Messages    []MessageEntry
-	Compactions []CompactionEntry
+	Meta           SessionMeta
+	Messages       []MessageEntry
+	Compactions    []CompactionEntry
+	SubagentEvents []SubagentEvent
 }
 
 type jsonlRecord struct {
-	Type       string           `json:"type"`
-	Meta       *SessionMeta     `json:"meta,omitempty"`
-	Message    *MessageEntry    `json:"message,omitempty"`
-	Messages   []MessageEntry   `json:"messages,omitempty"`
-	Compaction *CompactionEntry `json:"compaction,omitempty"`
-	TS         time.Time        `json:"ts,omitempty"`
+	Type          string           `json:"type"`
+	Meta          *SessionMeta     `json:"meta,omitempty"`
+	Message       *MessageEntry    `json:"message,omitempty"`
+	Messages      []MessageEntry   `json:"messages,omitempty"`
+	Compaction    *CompactionEntry `json:"compaction,omitempty"`
+	SubagentEvent *SubagentEvent   `json:"subagent_event,omitempty"`
+	TS            time.Time        `json:"ts,omitempty"`
 }
 
 func isValidSessionID(id string) bool {
@@ -306,6 +353,26 @@ func (s *Store) AppendCompaction(id string, entry CompactionEntry) error {
 	})
 }
 
+func (s *Store) AppendSubagentEvents(id string, events ...SubagentEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	records := make([]jsonlRecord, len(events))
+	for i, ev := range events {
+		if ev.Timestamp.IsZero() {
+			ev.Timestamp = now
+		}
+		evCopy := ev
+		records[i] = jsonlRecord{
+			Type:          recordTypeSubagentEvent,
+			SubagentEvent: &evCopy,
+			TS:            evCopy.Timestamp,
+		}
+	}
+	return s.appendRecords(id, records...)
+}
+
 func (s *Store) LoadSession(id string) (*StoredSession, error) {
 	p, err := s.sessionPath(id)
 	if err != nil {
@@ -328,9 +395,10 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 
 	reader := bufio.NewReader(f)
 	ss := &StoredSession{
-		Meta:        SessionMeta{ID: id},
-		Messages:    []MessageEntry{},
-		Compactions: []CompactionEntry{},
+		Meta:           SessionMeta{ID: id},
+		Messages:       []MessageEntry{},
+		Compactions:    []CompactionEntry{},
+		SubagentEvents: []SubagentEvent{},
 	}
 
 	var lastMsgTS time.Time
@@ -408,6 +476,18 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 				}
 				rec.Compaction.Timestamp = ts
 				ss.Compactions = append(ss.Compactions, *rec.Compaction)
+			}
+		case recordTypeSubagentEvent:
+			if rec.SubagentEvent != nil {
+				ts := rec.SubagentEvent.Timestamp
+				if ts.IsZero() {
+					ts = rec.TS
+				}
+				if ts.After(lastMsgTS) {
+					lastMsgTS = ts
+				}
+				rec.SubagentEvent.Timestamp = ts
+				ss.SubagentEvents = append(ss.SubagentEvents, *rec.SubagentEvent)
 			}
 		}
 	}

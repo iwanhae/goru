@@ -90,7 +90,7 @@ type CompactRequest struct {
 	Provider           llm.Provider
 	Model              string
 	SessionID          string
-	Messages           []llm.Message
+	Messages           []HistoryEntry
 	BaseMessageIndex   int
 	PreviousCompaction *CompactionState
 	KeepRecentTokens   int
@@ -131,7 +131,8 @@ func estimateTokens(chars int) int {
 	return (chars + estimatedTokenChars - 1) / estimatedTokenChars
 }
 
-func estimateMessageTokens(m llm.Message) int {
+func estimateMessageTokens(e HistoryEntry) int {
+	m := projectHistoryEntry(e)
 	chars := len(m.Content)
 	for _, tc := range m.ToolCalls {
 		chars += len(tc.Name) + len(tc.Arguments)
@@ -139,7 +140,7 @@ func estimateMessageTokens(m llm.Message) int {
 	return estimateTokens(chars)
 }
 
-func estimateContextTokens(systemPrompt string, activeMsgs []llm.Message, lastUsage *llm.Usage, lastUsageIdx int) int {
+func estimateContextTokens(systemPrompt string, activeMsgs []HistoryEntry, lastUsage *llm.Usage, lastUsageIdx int) int {
 	if lastUsage != nil && lastUsageIdx >= 0 && lastUsageIdx < len(activeMsgs) {
 		if base := lastUsage.EffectiveTotal(); base > 0 {
 			total := base
@@ -159,12 +160,12 @@ func estimateContextTokens(systemPrompt string, activeMsgs []llm.Message, lastUs
 	return total
 }
 
-func isCutPoint(m llm.Message) bool {
-	return m.Role == llm.RoleUser || m.Role == llm.RoleAssistant
+func isCutPoint(e HistoryEntry) bool {
+	return e.SubagentResult != nil || e.Message.Role == llm.RoleUser || e.Message.Role == llm.RoleAssistant
 }
 
-func isUserMessage(m llm.Message) bool {
-	return m.Role == llm.RoleUser
+func isTurnStart(e HistoryEntry) bool {
+	return e.SubagentResult != nil || e.Message.Role == llm.RoleUser
 }
 
 func lastMatch[E any](s []E, match func(E) bool) int {
@@ -176,10 +177,10 @@ func lastMatch[E any](s []E, match func(E) bool) int {
 	return -1
 }
 
-func cutResultAt(messages []llm.Message, cutIndex int) cutResult {
+func cutResultAt(messages []HistoryEntry, cutIndex int) cutResult {
 	res := cutResult{CutIndex: cutIndex}
-	if cutIndex < len(messages) && messages[cutIndex].Role == llm.RoleAssistant {
-		if turnStart := lastMatch(messages[:cutIndex], isUserMessage); turnStart >= 0 {
+	if cutIndex < len(messages) && messages[cutIndex].SubagentResult == nil && messages[cutIndex].Message.Role == llm.RoleAssistant {
+		if turnStart := lastMatch(messages[:cutIndex], isTurnStart); turnStart >= 0 {
 			res.IsSplitTurn = true
 			res.TurnStartIndex = turnStart
 		}
@@ -187,7 +188,7 @@ func cutResultAt(messages []llm.Message, cutIndex int) cutResult {
 	return res
 }
 
-func findCutPoint(messages []llm.Message, keepRecentTokens int) cutResult {
+func findCutPoint(messages []HistoryEntry, keepRecentTokens int) cutResult {
 	n := len(messages)
 	if n == 0 || keepRecentTokens <= 0 {
 		return cutResult{}
@@ -213,7 +214,7 @@ func findCutPoint(messages []llm.Message, keepRecentTokens int) cutResult {
 	return cutResult{}
 }
 
-func lastCutPointOrEnd(messages []llm.Message) cutResult {
+func lastCutPointOrEnd(messages []HistoryEntry) cutResult {
 	cutIndex := lastMatch(messages, isCutPoint)
 	if cutIndex <= 0 {
 		cutIndex = len(messages)
@@ -221,9 +222,30 @@ func lastCutPointOrEnd(messages []llm.Message) cutResult {
 	return cutResultAt(messages, cutIndex)
 }
 
-func serializeConversation(messages []llm.Message) string {
+func serializeConversation(messages []HistoryEntry) string {
 	var parts []string
-	for _, m := range messages {
+	for _, entry := range messages {
+		if entry.SubagentResult != nil {
+			res := entry.SubagentResult
+			var header strings.Builder
+			fmt.Fprintf(&header, "[Subagent result task_id=%s", res.TaskID)
+			if res.Agent != "" {
+				fmt.Fprintf(&header, " agent=%s", res.Agent)
+			}
+			if res.Status != "" {
+				fmt.Fprintf(&header, " status=%s", res.Status)
+			}
+			if res.Title != "" {
+				fmt.Fprintf(&header, " title=%q", res.Title)
+			}
+			if res.IsError {
+				header.WriteString(" error=true")
+			}
+			header.WriteString("]: ")
+			parts = append(parts, header.String()+clipToolText(res.Content))
+			continue
+		}
+		m := entry.Message
 		switch m.Role {
 		case llm.RoleSystem:
 		case llm.RoleUser:
@@ -288,7 +310,7 @@ func clipToolText(s string) string {
 	return trimPrefixUTF8(s, half) + "\n... [truncated] ...\n" + trimSuffixUTF8(s, half)
 }
 
-func extractFileOps(messages []llm.Message, prevRead, prevModified []string) (readFiles, modifiedFiles []string) {
+func extractFileOps(messages []HistoryEntry, prevRead, prevModified []string) (readFiles, modifiedFiles []string) {
 	readSet := make(map[string]struct{}, len(prevRead))
 	modSet := make(map[string]struct{}, len(prevModified))
 
@@ -306,11 +328,11 @@ func extractFileOps(messages []llm.Message, prevRead, prevModified []string) (re
 	var pathArg struct {
 		Path string `json:"path"`
 	}
-	for _, m := range messages {
-		if m.Role != llm.RoleAssistant {
+	for _, entry := range messages {
+		if entry.SubagentResult != nil || entry.Message.Role != llm.RoleAssistant {
 			continue
 		}
-		for _, tc := range m.ToolCalls {
+		for _, tc := range entry.Message.ToolCalls {
 			switch tc.Name {
 			case "read", "write", "edit":
 				pathArg.Path = ""
@@ -401,7 +423,7 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 		}
 	}
 
-	var historyMsgs, turnPrefixMsgs []llm.Message
+	var historyMsgs, turnPrefixMsgs []HistoryEntry
 	if cut.IsSplitTurn {
 		historyMsgs = req.Messages[:cut.TurnStartIndex]
 		turnPrefixMsgs = req.Messages[cut.TurnStartIndex:cut.CutIndex]
@@ -440,7 +462,7 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 		summaryParts = append(summaryParts, "---\n\n**Turn Context (split turn):**\n\n"+turnText)
 	}
 
-	summarizedAll := make([]llm.Message, 0, len(historyMsgs)+len(turnPrefixMsgs))
+	summarizedAll := make([]HistoryEntry, 0, len(historyMsgs)+len(turnPrefixMsgs))
 	summarizedAll = append(summarizedAll, historyMsgs...)
 	summarizedAll = append(summarizedAll, turnPrefixMsgs...)
 	readFiles, modifiedFiles := extractFileOps(summarizedAll, previous.ReadFiles, previous.ModifiedFiles)
@@ -474,7 +496,7 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 	}, nil
 }
 
-func buildHistoryPrompt(messages []llm.Message, previousSummary, customInstructions string) string {
+func buildHistoryPrompt(messages []HistoryEntry, previousSummary, customInstructions string) string {
 	var b strings.Builder
 	if prev := strings.TrimSpace(previousSummary); prev != "" {
 		b.WriteString(updateSummarizationPromptTemplate)
@@ -487,11 +509,11 @@ func buildHistoryPrompt(messages []llm.Message, previousSummary, customInstructi
 	return b.String() + conversationBlock(messages, customInstructions)
 }
 
-func buildTurnPrefixPrompt(messages []llm.Message, customInstructions string) string {
+func buildTurnPrefixPrompt(messages []HistoryEntry, customInstructions string) string {
 	return turnPrefixPromptTemplate + conversationBlock(messages, customInstructions)
 }
 
-func conversationBlock(messages []llm.Message, customInstructions string) string {
+func conversationBlock(messages []HistoryEntry, customInstructions string) string {
 	var b strings.Builder
 	b.WriteString("\n\n<conversation>\n")
 	b.WriteString(serializeConversation(messages))

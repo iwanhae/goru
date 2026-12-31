@@ -64,6 +64,7 @@ type SubagentRunningState struct {
 
 type SubagentIdleState struct {
 	LastActivity time.Time
+	LastStatus   string
 	Last         string
 	LastError    string
 }

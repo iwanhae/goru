@@ -106,6 +106,10 @@ func New(cfg Config) (*Runtime, error) {
 		meta.Shell = normalizeSessionShell(meta.Shell)
 		rt.sessions[meta.ID] = &session{meta: meta}
 	}
+	if err := rt.recoverSubagents(); err != nil {
+		rt.Close()
+		return nil, fmt.Errorf("runtime: recover subagents: %w", err)
+	}
 	return rt, nil
 }
 

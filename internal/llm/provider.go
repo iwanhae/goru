@@ -21,7 +21,7 @@ type ToolCall struct {
 }
 
 type Message struct {
-	Role       Role       `json:"role"`
+	Role       Role       `json:"role,omitempty"`
 	Content    string     `json:"content,omitempty"`
 	Reasoning  string     `json:"reasoning,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`

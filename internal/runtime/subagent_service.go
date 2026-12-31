@@ -173,13 +173,24 @@ func (r *Runtime) startChildJob(meta store.SessionMeta, message string) error {
 	if r.sessionBlocked(meta.ParentID) || r.sessionBlocked(meta.ID) || !r.sessionRegistered(meta.ID) {
 		return fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, meta.ID)
 	}
+	now := time.Now().UTC()
+	runID := newRunID()
+	if err := r.store.AppendSubagentEvents(meta.ID, store.SubagentEvent{
+		Type:      store.SubagentEventQueued,
+		RunID:     runID,
+		Message:   message,
+		Timestamp: now,
+	}); err != nil {
+		return fmt.Errorf("persist subagent queued event: %w", err)
+	}
 	state := s.ensureChildLocked(meta)
 	job := &subagentJob{
 		kind:     jobChildTurn,
+		runID:    runID,
 		target:   meta.ID,
 		parent:   meta.ParentID,
 		message:  message,
-		queuedAt: time.Now().UTC(),
+		queuedAt: now,
 	}
 	state.job = job
 	s.queue = append(s.queue, job)
@@ -211,16 +222,31 @@ func (r *Runtime) SendSubagentMessage(ctx context.Context, callerSessionID, task
 	if r.sessionBlocked(callerSessionID) || r.sessionBlocked(meta.ID) || !r.sessionRegistered(meta.ID) {
 		return fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
 	}
+	now := time.Now().UTC()
+	runID := newRunID()
+	if err := r.store.AppendSubagentEvents(meta.ID, store.SubagentEvent{
+		Type:      store.SubagentEventQueued,
+		RunID:     runID,
+		Message:   message,
+		Timestamp: now,
+	}); err != nil {
+		return fmt.Errorf("persist subagent queued event: %w", err)
+	}
 	state := s.ensureChildLocked(meta)
 	if state.job != nil {
-		state.mailbox = append(state.mailbox, message)
+		state.mailbox = append(state.mailbox, queuedRun{
+			runID:    runID,
+			message:  message,
+			queuedAt: now,
+		})
 	} else {
 		job := &subagentJob{
 			kind:     jobChildTurn,
+			runID:    runID,
 			target:   meta.ID,
 			parent:   meta.ParentID,
 			message:  message,
-			queuedAt: time.Now().UTC(),
+			queuedAt: now,
 		}
 		state.job = job
 		s.queue = append(s.queue, job)
@@ -255,12 +281,43 @@ func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID stri
 		s.mu.Unlock()
 		return false, nil
 	}
+	now := time.Now().UTC()
 	job := state.job
 	job.canceled = true
+	events := make([]store.SubagentEvent, 0, 1+len(state.mailbox)+len(state.pending))
+	if job.runID != "" {
+		events = append(events, store.SubagentEvent{
+			Type:      store.SubagentEventFinished,
+			RunID:     job.runID,
+			Status:    store.SubagentStatusCanceled,
+			Timestamp: now,
+		})
+	}
+	for _, queued := range state.mailbox {
+		if queued.runID != "" {
+			events = append(events, store.SubagentEvent{
+				Type:      store.SubagentEventFinished,
+				RunID:     queued.runID,
+				Status:    store.SubagentStatusCanceled,
+				Timestamp: now,
+			})
+		}
+	}
+	for _, n := range state.pending {
+		if n.runID != "" {
+			events = append(events, store.SubagentEvent{
+				Type:      store.SubagentEventDelivered,
+				RunID:     n.runID,
+				Timestamp: now,
+			})
+		}
+	}
 	state.job = nil
 	state.mailbox = nil
 	state.pending = nil
-	state.lastActivity = time.Now().UTC()
+	state.lastStatus = store.SubagentStatusCanceled
+	state.lastError = ""
+	state.lastActivity = now
 	var cancel context.CancelFunc
 	if job.running {
 		cancel = job.cancel
@@ -269,6 +326,9 @@ func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID stri
 	}
 	s.signalLocked()
 	s.mu.Unlock()
+	if len(events) > 0 {
+		_ = r.store.AppendSubagentEvents(taskID, events...)
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -384,10 +444,11 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 		inspection.Status = tool.SubagentIdle
 		inspection.Idle = &tool.SubagentIdleState{
 			LastActivity: state.lastActivity,
+			LastStatus:   string(state.lastStatus),
 			Last:         state.last,
 			LastError:    state.lastError,
 		}
-		return inspection, state.last == ""
+		return inspection, state.last == "" && state.lastStatus == ""
 	}
 	s.mu.Lock()
 	if s.closed {

@@ -135,3 +135,56 @@ func TestAppendTurnMultiEntryEncodingFailureLeavesNoPartialWrite(t *testing.T) {
 		t.Fatalf("nothing of the rejected multi-entry turn may load, got %+v", loaded)
 	}
 }
+
+func TestSubagentResultAndLifecycleEventsRoundTrip(t *testing.T) {
+	st, p := newSessionStore(t, "cafe1234")
+	res := &SubagentResult{
+		TaskID:      "child01",
+		Agent:       "general",
+		Title:       "Inspect",
+		Status:      SubagentStatusCompleted,
+		Content:     "all good",
+		OutputBytes: 4096,
+		Truncated:   true,
+	}
+	if err := st.AppendMessages("cafe1234", MessageEntry{
+		Kind:           MessageKindSubagentResult,
+		SubagentResult: res,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw := string(readTranscript(t, p))
+	if strings.Contains(raw, `"role":"user"`) {
+		t.Fatalf("structured subagent_result must not serialize role=user: %s", raw)
+	}
+
+	if err := st.AppendSubagentEvents("cafe1234",
+		SubagentEvent{Type: SubagentEventQueued, RunID: "run_1", Message: "do work"},
+		SubagentEvent{Type: SubagentEventStarted, RunID: "run_1"},
+		SubagentEvent{Type: SubagentEventFinished, RunID: "run_1", Status: SubagentStatusCompleted, Content: "done", OutputBytes: 4},
+		SubagentEvent{Type: SubagentEventDelivered, RunID: "run_1"},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := st.LoadSession("cafe1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Messages) != 1 || loaded.Messages[0].Role != "" || loaded.Messages[0].SubagentResult == nil {
+		t.Fatalf("structured subagent_result did not round-trip: %+v", loaded.Messages)
+	}
+	gotRes := loaded.Messages[0].SubagentResult
+	if *gotRes != *res {
+		t.Fatalf("subagent_result mismatch: got %+v want %+v", *gotRes, *res)
+	}
+	if len(loaded.SubagentEvents) != 4 {
+		t.Fatalf("expected 4 lifecycle events, got %+v", loaded.SubagentEvents)
+	}
+	if loaded.SubagentEvents[0].Type != SubagentEventQueued || loaded.SubagentEvents[0].Message != "do work" ||
+		loaded.SubagentEvents[1].Type != SubagentEventStarted ||
+		loaded.SubagentEvents[2].Type != SubagentEventFinished || loaded.SubagentEvents[2].Status != SubagentStatusCompleted ||
+		loaded.SubagentEvents[3].Type != SubagentEventDelivered {
+		t.Fatalf("unexpected lifecycle event sequence: %+v", loaded.SubagentEvents)
+	}
+}

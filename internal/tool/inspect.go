@@ -97,6 +97,9 @@ func (t *inspectTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		if !idle.LastActivity.IsZero() {
 			lines = append(lines, "last_activity: "+idle.LastActivity.UTC().Format(time.RFC3339))
 		}
+		if idle.LastStatus != "" {
+			lines = append(lines, "last_status: "+idle.LastStatus)
+		}
 		lines = append(lines, "last: "+idle.Last)
 		if idle.LastError != "" {
 			lines = append(lines, "last_error: "+idle.LastError)

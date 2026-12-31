@@ -2,11 +2,14 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"strings"
 	"sync"
 	"time"
 
 	"goru/internal/agent"
-	"goru/internal/tool"
+	"goru/internal/store"
 )
 
 const subagentDispatchPollInterval = 50 * time.Millisecond
@@ -19,12 +22,19 @@ const (
 )
 
 type pendingNotification struct {
-	formatted string
-	isError   bool
+	runID  string
+	result store.SubagentResult
+}
+
+type queuedRun struct {
+	runID    string
+	message  string
+	queuedAt time.Time
 }
 
 type subagentJob struct {
 	kind           subagentJobKind
+	runID          string
 	target         string
 	parent         string
 	message        string
@@ -48,11 +58,18 @@ type childState struct {
 	agent        string
 	title        string
 	job          *subagentJob
-	mailbox      []string
+	mailbox      []queuedRun
 	pending      []pendingNotification
+	lastStatus   store.SubagentResultStatus
 	last         string
 	lastError    string
 	lastActivity time.Time
+}
+
+func newRunID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return "run_" + hex.EncodeToString(b[:])
 }
 
 type subagentScheduler struct {
@@ -319,29 +336,100 @@ func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
 	}
 	now := time.Now().UTC()
 	state.lastActivity = now
+
+	var ev store.SubagentEvent
+	var notif pendingNotification
+	hasMailbox := len(state.mailbox) > 0
 	if outcome.failed {
-		state.lastError = boundLastError(outcome.errText)
-		state.pending = append(state.pending, pendingNotification{formatted: outcome.errText, isError: true})
+		errText := outcome.errText
+		if strings.TrimSpace(errText) == "" {
+			errText = "subagent failed"
+		}
+		summary, truncated := truncateNotificationContent(errText, job.target)
+		boundedErr := boundLastError(errText)
+		state.lastStatus = store.SubagentStatusFailed
+		state.lastError = boundedErr
+		ev = store.SubagentEvent{
+			Type:        store.SubagentEventFinished,
+			RunID:       job.runID,
+			Status:      store.SubagentStatusFailed,
+			Content:     summary,
+			OutputBytes: len(errText),
+			Truncated:   truncated,
+			Error:       boundedErr,
+			Timestamp:   now,
+		}
+		notif = pendingNotification{
+			runID: job.runID,
+			result: store.SubagentResult{
+				TaskID:      state.id,
+				Agent:       state.agent,
+				Title:       state.title,
+				Status:      store.SubagentStatusFailed,
+				Content:     summary,
+				OutputBytes: len(errText),
+				Truncated:   truncated,
+				IsError:     true,
+			},
+		}
+		state.pending = append(state.pending, notif)
 	} else {
+		summary, truncated := truncateNotificationContent(outcome.content, job.target)
+		state.lastStatus = store.SubagentStatusCompleted
 		state.last = trimTailUTF8(outcome.content, idleLastMaxBytes)
 		state.lastError = ""
+		ev = store.SubagentEvent{
+			Type:        store.SubagentEventFinished,
+			RunID:       job.runID,
+			Status:      store.SubagentStatusCompleted,
+			Content:     summary,
+			OutputBytes: len(outcome.content),
+			Truncated:   truncated,
+			Timestamp:   now,
+		}
+		notif = pendingNotification{
+			runID: job.runID,
+			result: store.SubagentResult{
+				TaskID:      state.id,
+				Agent:       state.agent,
+				Title:       state.title,
+				Status:      store.SubagentStatusCompleted,
+				Content:     summary,
+				OutputBytes: len(outcome.content),
+				Truncated:   truncated,
+			},
+		}
 	}
-	if len(state.mailbox) > 0 {
-		nextMessage := state.mailbox[0]
+
+	eventsToPersist := []store.SubagentEvent{ev}
+	if hasMailbox && !outcome.failed {
+		eventsToPersist = append(eventsToPersist, store.SubagentEvent{
+			Type:      store.SubagentEventDelivered,
+			RunID:     job.runID,
+			Timestamp: now,
+		})
+	}
+	if job.runID != "" {
+		_ = r.store.AppendSubagentEvents(job.target, eventsToPersist...)
+	}
+
+	if hasMailbox {
+		nextRun := state.mailbox[0]
 		state.mailbox = state.mailbox[1:]
 		next := &subagentJob{
 			kind:     jobChildTurn,
+			runID:    nextRun.runID,
 			target:   job.target,
 			parent:   job.parent,
-			message:  nextMessage,
-			queuedAt: now,
+			message:  nextRun.message,
+			queuedAt: nextRun.queuedAt,
 		}
 		state.job = next
 		s.queue = append(s.queue, next)
 	} else {
 		state.job = nil
 		if !outcome.failed {
-			state.pending = append(state.pending, pendingNotification{formatted: outcome.content, isError: false})
+			state.pending = append(state.pending, notif)
 		}
 		s.flushPendingLocked(r, state)
 	}
@@ -445,125 +533,4 @@ func (s *subagentScheduler) close() {
 		<-done
 	}
 	s.wg.Wait()
-}
-
-func (r *Runtime) cancelSubagentWork(ids []string) []context.CancelFunc {
-	s := r.scheduler
-	idSet := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		idSet[id] = struct{}{}
-	}
-	var cancels []context.CancelFunc
-	seen := make(map[*subagentJob]struct{})
-	addCancel := func(job *subagentJob) {
-		if job == nil {
-			return
-		}
-		job.canceled = true
-		if _, ok := seen[job]; ok {
-			return
-		}
-		seen[job] = struct{}{}
-		if job.running && job.cancel != nil {
-			cancels = append(cancels, job.cancel)
-			job.cancel = nil
-		}
-	}
-	s.mu.Lock()
-	kept := s.queue[:0]
-	for _, job := range s.queue {
-		if _, ok := idSet[job.target]; ok {
-			addCancel(job)
-			continue
-		}
-		kept = append(kept, job)
-	}
-	s.queue = kept
-	for _, id := range ids {
-		if state := s.children[id]; state != nil {
-			addCancel(state.job)
-			state.job = nil
-			state.mailbox = nil
-			state.pending = nil
-		}
-		if job := s.resumeJobs[id]; job != nil {
-			addCancel(job)
-			job.claimed = nil
-			delete(s.resumeJobs, id)
-		}
-		s.inbox[id] = nil
-	}
-	s.signalLocked()
-	s.mu.Unlock()
-	return cancels
-}
-
-func (r *Runtime) purgeSubagentSessions(ids []string) []context.CancelFunc {
-	s := r.scheduler
-	idSet := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		idSet[id] = struct{}{}
-	}
-	var cancels []context.CancelFunc
-	seen := make(map[*subagentJob]struct{})
-	addCancel := func(job *subagentJob) {
-		if job == nil {
-			return
-		}
-		job.canceled = true
-		if _, ok := seen[job]; ok {
-			return
-		}
-		seen[job] = struct{}{}
-		if job.cancel != nil {
-			cancels = append(cancels, job.cancel)
-			job.cancel = nil
-		}
-	}
-	s.mu.Lock()
-	kept := s.queue[:0]
-	for _, job := range s.queue {
-		if _, ok := idSet[job.target]; ok {
-			job.canceled = true
-			if job.running {
-				addCancel(job)
-			}
-			continue
-		}
-		kept = append(kept, job)
-	}
-	s.queue = kept
-	for _, id := range ids {
-		if state := s.children[id]; state != nil {
-			addCancel(state.job)
-			delete(s.children, id)
-		}
-		if job := s.resumeJobs[id]; job != nil {
-			addCancel(job)
-			delete(s.resumeJobs, id)
-		}
-		delete(s.inbox, id)
-	}
-	s.signalLocked()
-	s.mu.Unlock()
-	return cancels
-}
-
-func (r *Runtime) sessionStatus(id string, running bool) string {
-	if running {
-		return string(tool.SubagentRunning)
-	}
-	s := r.scheduler
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if state := s.children[id]; state != nil && state.job != nil {
-		if state.job.running {
-			return string(tool.SubagentRunning)
-		}
-		return string(tool.SubagentQueued)
-	}
-	if s.resumeJobs[id] != nil {
-		return string(tool.SubagentQueued)
-	}
-	return string(tool.SubagentIdle)
 }

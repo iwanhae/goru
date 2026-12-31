@@ -13,9 +13,23 @@ export function SubagentResultCard({ item, onOpenChild, disabled = false }: Suba
   const agent = item.agent || 'Subagent';
   const title = item.title || 'Subagent result';
   const body = item.text || (item.isError ? 'The subagent failed without output.' : 'The subagent returned no output.');
-  const outcome = item.isError ? 'failed' : 'result';
+  const outcome =
+    item.status === 'interrupted'
+      ? 'interrupted'
+      : item.status === 'canceled'
+        ? 'canceled'
+        : item.isError
+          ? 'failed'
+          : 'result';
+  const badgeLabel =
+    item.status === 'interrupted'
+      ? 'Interrupted'
+      : item.status === 'canceled'
+        ? 'Canceled'
+        : 'Failed';
+  const showErrorBadge = item.isError || item.status === 'interrupted' || item.status === 'canceled';
   return (
-    <article className={`subagent-card${item.isError ? ' error' : ''}`} aria-label={`Subagent ${outcome} from ${agent}`}>
+    <article className={`subagent-card${showErrorBadge ? ' error' : ''}`} aria-label={`Subagent ${outcome} from ${agent}`}>
       <header className="subagent-card-head">
         <span className="subagent-agent-badge" title={`Agent: ${agent}`}>
           <Bot size={13} aria-hidden="true" />
@@ -24,10 +38,10 @@ export function SubagentResultCard({ item, onOpenChild, disabled = false }: Suba
         <span className="subagent-card-title ellipsis" title={title}>
           {title}
         </span>
-        {item.isError && (
+        {showErrorBadge && (
           <span className="subagent-card-failed">
             <CircleAlert size={13} aria-hidden="true" />
-            <span>Failed</span>
+            <span>{badgeLabel}</span>
           </span>
         )}
         {onOpenChild && childId && (

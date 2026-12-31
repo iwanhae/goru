@@ -767,10 +767,15 @@ test('syncSession replaces the loaded session timeline when idle and ignores act
     messages: [
       { role: 'user', content: 'earlier in a' },
       {
-        role: 'user',
         kind: 'subagent_result',
-        content:
-          '<subagent-result task_id="c1" agent="general" title="Child">\nDone\n</subagent-result>',
+        subagent_result: {
+          task_id: 'c1',
+          agent: 'general',
+          title: 'Child',
+          status: 'completed',
+          content: 'Done',
+          output_bytes: 4,
+        },
       },
     ],
   });

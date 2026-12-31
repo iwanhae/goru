@@ -184,7 +184,7 @@ func TestAgentSingleTurn(t *testing.T) {
 		Model:          "test",
 		Registry:       reg,
 		MaxSteps:       10,
-		History:        []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+		History:        MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "hi"}),
 		OnStepMessages: steps.onStep,
 	}, func(ev Event) {
 		events = append(events, ev)
@@ -276,7 +276,7 @@ func TestAgentMultiTurnWriteReadAndErrorRecovery(t *testing.T) {
 	_, err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
-		History:  []llm.Message{{Role: llm.RoleUser, Content: "do it"}},
+		History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "do it"}),
 		Registry: reg,
 	}, func(ev Event) {
 		types = append(types, ev.Type)
@@ -341,7 +341,7 @@ func TestAgentToolOutputDelta(t *testing.T) {
 		Provider: p,
 		Model:    "test",
 		Shell:    fr,
-		History:  []llm.Message{{Role: llm.RoleUser, Content: "run"}},
+		History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "run"}),
 		Registry: reg,
 	}, func(ev Event) {
 		if ev.Type == EventToolOutputDelta && ev.ToolCallID == "b1" {
@@ -401,7 +401,7 @@ func TestAgentMaxStepsGracefulStop(t *testing.T) {
 		Model:          "test",
 		Registry:       reg,
 		MaxSteps:       3,
-		History:        []llm.Message{{Role: llm.RoleUser, Content: "work"}},
+		History:        MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "work"}),
 		OnStepMessages: steps.onStep,
 	}, func(ev Event) {
 		events = append(events, ev)
@@ -445,7 +445,7 @@ func TestAgentUnlimitedStepsByDefault(t *testing.T) {
 		Provider:       p,
 		Model:          "test",
 		Registry:       reg,
-		History:        []llm.Message{{Role: llm.RoleUser, Content: "go"}},
+		History:        MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "go"}),
 		OnStepMessages: steps.onStep,
 	}, nil)
 	if err != nil {
@@ -481,7 +481,7 @@ func TestAgentRepeatedToolCallLoopDetected(t *testing.T) {
 		Provider:       p,
 		Model:          "test",
 		Registry:       reg,
-		History:        []llm.Message{{Role: llm.RoleUser, Content: "loop"}},
+		History:        MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "loop"}),
 		OnStepMessages: steps.onStep,
 	}, func(ev Event) { events = append(events, ev) })
 	if err == nil || !strings.Contains(err.Error(), "repeated identical tool call") {
@@ -530,7 +530,7 @@ func TestAgentContextCancelled(t *testing.T) {
 		Provider: p,
 		Model:    "test",
 		Registry: reg,
-		History:  []llm.Message{{Role: llm.RoleUser, Content: "cancel"}},
+		History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "cancel"}),
 	}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got: %v", err)
@@ -759,7 +759,7 @@ func TestRunFailFastValidation(t *testing.T) {
 					Registry:      reg,
 					Provider:      p,
 					Model:         "m",
-					History:       []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+					History:       MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "hi"}),
 					UsageBaseline: &UsageBaseline{Usage: llm.Usage{TotalTokens: 10}, Index: -1},
 				}
 			},
@@ -771,7 +771,7 @@ func TestRunFailFastValidation(t *testing.T) {
 					Registry:      reg,
 					Provider:      p,
 					Model:         "m",
-					History:       []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+					History:       MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "hi"}),
 					UsageBaseline: &UsageBaseline{Usage: llm.Usage{TotalTokens: 10}, Index: 1},
 				}
 			},
@@ -818,7 +818,7 @@ func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 			Registry: reg,
 			Provider: p,
 			Model:    "m",
-			History:  []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+			History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "hi"}),
 			Compaction: &CompactionRunConfig{
 				Enabled:          false,
 				Provider:         p,
@@ -833,7 +833,7 @@ func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 	})
 
 	t.Run("usage baseline may point at last history message", func(t *testing.T) {
-		history := []llm.Message{{Role: llm.RoleUser, Content: "hi"}, {Role: llm.RoleAssistant, Content: "there"}}
+		history := MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "hi"}, llm.Message{Role: llm.RoleAssistant, Content: "there"})
 		err := ValidateRunRequest(RunRequest{
 			Registry:      reg,
 			Provider:      p,
@@ -851,7 +851,7 @@ func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 			Registry:      reg,
 			Provider:      p,
 			Model:         "m",
-			History:       []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+			History:       MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "hi"}),
 			ContextWindow: 0,
 			Compaction: &CompactionRunConfig{
 				Enabled:          true,
@@ -892,7 +892,7 @@ func TestRunUsageBaselineSeedsContextEstimate(t *testing.T) {
 			Provider:      p,
 			Model:         "m",
 			Registry:      reg,
-			History:       history,
+			History:       MessagesHistory(history...),
 			UsageBaseline: baseline,
 			ContextWindow: 1000,
 			Compaction: &CompactionRunConfig{
@@ -971,7 +971,7 @@ func TestRunStepCallbacksAndEventOrder(t *testing.T) {
 		Provider: p,
 		Model:    "test",
 		Registry: reg,
-		History:  []llm.Message{{Role: llm.RoleUser, Content: "write a file"}},
+		History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "write a file"}),
 		OnStepMessages: func(records []MessageRecord) error {
 			roles := make([]string, len(records))
 			for i, r := range records {
@@ -1027,7 +1027,7 @@ func TestRunCapsLiveToolOutput(t *testing.T) {
 		Model:    "test",
 		Registry: reg,
 		Shell:    fr,
-		History:  []llm.Message{{Role: llm.RoleUser, Content: "make noise"}},
+		History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "make noise"}),
 	}, func(ev Event) {
 		switch ev.Type {
 		case EventToolOutputDelta:
@@ -1074,7 +1074,7 @@ func TestRunFailsFastWhenStepPersistenceFails(t *testing.T) {
 		Provider: p,
 		Model:    "test",
 		Registry: reg,
-		History:  []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+		History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "hi"}),
 		OnStepMessages: func([]MessageRecord) error {
 			return errors.New("disk full")
 		},
@@ -1108,7 +1108,7 @@ func TestRunFailsFastWhenAutoCompactionFails(t *testing.T) {
 		Provider:      p,
 		Model:         "test",
 		Registry:      reg,
-		History:       history,
+		History:       MessagesHistory(history...),
 		ContextWindow: 100,
 		Compaction: &CompactionRunConfig{
 			Enabled:          true,
@@ -1151,7 +1151,7 @@ func TestRunContinuesWhenAutoCompactionHasNothingToCompact(t *testing.T) {
 		Provider:      p,
 		Model:         "test",
 		Registry:      reg,
-		History:       []llm.Message{{Role: llm.RoleUser, Content: strings.Repeat("huge ", 200)}},
+		History:       MessagesHistory(llm.Message{Role: llm.RoleUser, Content: strings.Repeat("huge ", 200)}),
 		ContextWindow: 100,
 		Compaction: &CompactionRunConfig{
 			Enabled:          true,
@@ -1188,11 +1188,11 @@ func TestRunReportsOverflowRecoveryFailureWithBothCauses(t *testing.T) {
 		Provider: p,
 		Model:    "test",
 		Registry: reg,
-		History: []llm.Message{
-			{Role: llm.RoleUser, Content: "first"},
-			{Role: llm.RoleAssistant, Content: "second"},
-			{Role: llm.RoleUser, Content: "third"},
-		},
+		History: MessagesHistory(
+			llm.Message{Role: llm.RoleUser, Content: "first"},
+			llm.Message{Role: llm.RoleAssistant, Content: "second"},
+			llm.Message{Role: llm.RoleUser, Content: "third"},
+		),
 		Compaction: &CompactionRunConfig{Enabled: true, Provider: p, Model: "test", ReserveTokens: 10, KeepRecentTokens: 10},
 	}, func(ev Event) { events = append(events, ev) })
 	if err == nil || !strings.Contains(err.Error(), "context_length_exceeded") || !strings.Contains(err.Error(), "summarizer offline") {
@@ -1248,7 +1248,7 @@ func TestRunNamesAnOverflowRecoveryThatFoundNothingToCompact(t *testing.T) {
 				Provider: p,
 				Model:    "test",
 				Registry: reg,
-				History:  tc.history,
+				History:  MessagesHistory(tc.history...),
 				Compaction: &CompactionRunConfig{
 					Enabled:          true,
 					Provider:         p,
@@ -1294,11 +1294,11 @@ func TestRunPrefixesACompactionPersistenceFailureOnce(t *testing.T) {
 		Provider: p,
 		Model:    "test",
 		Registry: reg,
-		History: []llm.Message{
-			{Role: llm.RoleUser, Content: strings.Repeat("old ", 400)},
-			{Role: llm.RoleAssistant, Content: strings.Repeat("reply ", 400)},
-			{Role: llm.RoleUser, Content: "next"},
-		},
+		History: MessagesHistory(
+			llm.Message{Role: llm.RoleUser, Content: strings.Repeat("old ", 400)},
+			llm.Message{Role: llm.RoleAssistant, Content: strings.Repeat("reply ", 400)},
+			llm.Message{Role: llm.RoleUser, Content: "next"},
+		),
 		ContextWindow: 200,
 		Compaction: &CompactionRunConfig{
 			Enabled:          true,
@@ -1347,7 +1347,7 @@ func TestRunUsesRequestRegistryForSpecsAndExecution(t *testing.T) {
 			Provider: p,
 			Model:    "test",
 			Registry: reg,
-			History:  []llm.Message{{Role: llm.RoleUser, Content: "go"}},
+			History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "go"}),
 		}, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1392,7 +1392,7 @@ func TestRunReturnsFinalAssistantMessage(t *testing.T) {
 		Provider: p,
 		Model:    "test",
 		Registry: reg,
-		History:  []llm.Message{{Role: llm.RoleUser, Content: "go"}},
+		History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "go"}),
 	}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1413,7 +1413,7 @@ func TestRunReturnsZeroResultOnError(t *testing.T) {
 		Provider: p,
 		Model:    "test",
 		Registry: tool.NewRegistry(),
-		History:  []llm.Message{{Role: llm.RoleUser, Content: "go"}},
+		History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "go"}),
 	}
 	res, err := ag.Run(context.Background(), failing, nil)
 	if err == nil {
