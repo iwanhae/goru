@@ -71,7 +71,7 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 	if onStart != nil {
 		onStart()
 	}
-	if err := r.agent.Run(runCtx, req, onEvent); err != nil {
+	if _, err := r.agent.Run(runCtx, req, onEvent); err != nil {
 		return fmt.Errorf("run agent: %w", err)
 	}
 	return nil
@@ -192,6 +192,7 @@ func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint6
 		Provider:             rm.Provider,
 		Model:                rm.ModelID,
 		SessionID:            sessionID,
+		Registry:             r.registry,
 		Shell:                shell,
 		MaxSteps:             cfg.Agent.MaxSteps,
 		SystemPrompt:         cfg.Agent.SystemPrompt,

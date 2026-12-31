@@ -242,7 +242,7 @@ func buildDependencies(t *testing.T, home, workdir string, providers map[string]
 		t.Fatalf("open store: %v", err)
 	}
 	reg := tool.NewRegistry(tool.NewReadTool(workdir), tool.NewWriteTool(workdir), tool.NewEditTool(workdir))
-	ag, err := agent.New(agent.Config{Registry: reg, Workdir: workdir, HomeDir: st.HomeDir()})
+	ag, err := agent.New(agent.Config{Workdir: workdir, HomeDir: st.HomeDir()})
 	if err != nil {
 		t.Fatalf("agent: %v", err)
 	}

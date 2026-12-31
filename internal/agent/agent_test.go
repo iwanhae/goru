@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -120,6 +122,42 @@ func mustNewAgent(t *testing.T, cfg Config) *Agent {
 	return ag
 }
 
+type recordingTool struct {
+	name  string
+	calls int
+}
+
+func (r *recordingTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{Name: r.name, Description: "description for " + r.name}
+}
+
+func (r *recordingTool) Execute(context.Context, json.RawMessage) tool.Result {
+	r.calls++
+	return tool.Result{Output: r.name + " output"}
+}
+
+type stubSubagentService struct{}
+
+func (stubSubagentService) ScheduleSubagent(context.Context, string, tool.ScheduleSubagentRequest) (string, error) {
+	return "", nil
+}
+
+func (stubSubagentService) SendSubagentMessage(context.Context, string, string, string) error {
+	return nil
+}
+
+func (stubSubagentService) StopSubagent(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+func (stubSubagentService) ListSubagents(context.Context, string) ([]tool.SubagentSummary, error) {
+	return nil, nil
+}
+
+func (stubSubagentService) InspectSubagent(context.Context, string, string) (tool.SubagentInspection, error) {
+	return tool.SubagentInspection{}, nil
+}
+
 func TestAgentSingleTurn(t *testing.T) {
 	p := &mockProvider{
 		fn: func(_ context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
@@ -137,12 +175,14 @@ func TestAgentSingleTurn(t *testing.T) {
 		},
 	}
 
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	var events []Event
 	steps := &stepRecorder{}
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider:       p,
 		Model:          "test",
+		Registry:       reg,
 		MaxSteps:       10,
 		History:        []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
 		OnStepMessages: steps.onStep,
@@ -230,13 +270,14 @@ func TestAgentMultiTurnWriteReadAndErrorRecovery(t *testing.T) {
 		},
 	}
 
-	ag := mustNewAgent(t, Config{Registry: reg, Workdir: dir})
+	ag := mustNewAgent(t, Config{Workdir: dir})
 	var types []string
 	var sawToolErr bool
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "do it"}},
+		Registry: reg,
 	}, func(ev Event) {
 		types = append(types, ev.Type)
 		if ev.Type == EventToolResult && ev.ToolCallID == "c2" && ev.IsError {
@@ -293,14 +334,15 @@ func TestAgentToolOutputDelta(t *testing.T) {
 		},
 	}
 
-	ag := mustNewAgent(t, Config{Registry: reg, Workdir: dir})
+	ag := mustNewAgent(t, Config{Workdir: dir})
 	var streamed strings.Builder
 	var sawDelta bool
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
 		Shell:    fr,
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "run"}},
+		Registry: reg,
 	}, func(ev Event) {
 		if ev.Type == EventToolOutputDelta && ev.ToolCallID == "b1" {
 			sawDelta = true
@@ -351,12 +393,13 @@ func TestAgentMaxStepsGracefulStop(t *testing.T) {
 		},
 	}
 
-	ag := mustNewAgent(t, Config{Registry: reg})
+	ag := mustNewAgent(t, Config{})
 	var events []Event
 	steps := &stepRecorder{}
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider:       p,
 		Model:          "test",
+		Registry:       reg,
 		MaxSteps:       3,
 		History:        []llm.Message{{Role: llm.RoleUser, Content: "work"}},
 		OnStepMessages: steps.onStep,
@@ -395,11 +438,13 @@ func TestAgentUnlimitedStepsByDefault(t *testing.T) {
 		},
 	}
 
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	steps := &stepRecorder{}
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider:       p,
 		Model:          "test",
+		Registry:       reg,
 		History:        []llm.Message{{Role: llm.RoleUser, Content: "go"}},
 		OnStepMessages: steps.onStep,
 	}, nil)
@@ -428,12 +473,14 @@ func TestAgentRepeatedToolCallLoopDetected(t *testing.T) {
 		},
 	}
 
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	var events []Event
 	steps := &stepRecorder{}
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider:       p,
 		Model:          "test",
+		Registry:       reg,
 		History:        []llm.Message{{Role: llm.RoleUser, Content: "loop"}},
 		OnStepMessages: steps.onStep,
 	}, func(ev Event) { events = append(events, ev) })
@@ -477,10 +524,12 @@ func TestAgentContextCancelled(t *testing.T) {
 		},
 	}
 
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
-	err := ag.Run(ctx, RunRequest{
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
+	_, err := ag.Run(ctx, RunRequest{
 		Provider: p,
 		Model:    "test",
+		Registry: reg,
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "cancel"}},
 	}, nil)
 	if !errors.Is(err, context.Canceled) {
@@ -488,15 +537,66 @@ func TestAgentContextCancelled(t *testing.T) {
 	}
 }
 
-func TestNewFailFastNilRegistry(t *testing.T) {
-	ag, err := New(Config{})
-	if err == nil || ag != nil {
-		t.Fatalf("expected error and nil agent for nil registry, got ag=%v err=%v", ag, err)
+func TestValidateRunRequestSubagentAndRegistryRequirements(t *testing.T) {
+	p := &mockProvider{}
+	reg := tool.NewRegistry()
+	svc := stubSubagentService{}
+	cases := []struct {
+		name string
+		req  RunRequest
+		want string
+	}{
+		{
+			name: "nil registry",
+			req:  RunRequest{Provider: p, Model: "m"},
+			want: "agent: registry is required",
+		},
+		{
+			name: "service without session id",
+			req:  RunRequest{Provider: p, Model: "m", Registry: reg, SubagentService: svc},
+			want: "agent: session_id is required when subagents are available",
+		},
+		{
+			name: "service with whitespace session id",
+			req:  RunRequest{Provider: p, Model: "m", Registry: reg, SessionID: "   ", SubagentService: svc},
+			want: "agent: session_id is required when subagents are available",
+		},
+		{
+			name: "subagent without name",
+			req:  RunRequest{Provider: p, Model: "m", Registry: reg, Subagent: &SubagentRole{}},
+			want: "agent: subagent name is required",
+		},
+		{
+			name: "subagent with whitespace name",
+			req:  RunRequest{Provider: p, Model: "m", Registry: reg, Subagent: &SubagentRole{Name: "  "}},
+			want: "agent: subagent name is required",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateRunRequest(tc.req)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("ValidateRunRequest() error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+
+	valid := RunRequest{
+		Provider:        p,
+		Model:           "m",
+		Registry:        reg,
+		SessionID:       "session-1",
+		Subagent:        &SubagentRole{Name: "general", Instructions: "Work carefully."},
+		SubagentService: svc,
+	}
+	if err := ValidateRunRequest(valid); err != nil {
+		t.Fatalf("unexpected validation error for valid subagent request: %v", err)
 	}
 }
 
 func TestRunFailFastValidation(t *testing.T) {
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	okProvider := func() *mockProvider {
 		return &mockProvider{
 			fn: func(_ context.Context, _ int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
@@ -512,43 +612,50 @@ func TestRunFailFastValidation(t *testing.T) {
 		{
 			name: "nil provider",
 			build: func(_ llm.Provider) RunRequest {
-				return RunRequest{Model: "m"}
+				return RunRequest{Registry: reg, Model: "m"}
+			},
+		},
+		{
+			name: "nil registry",
+			build: func(p llm.Provider) RunRequest {
+				return RunRequest{Provider: p, Model: "m"}
 			},
 		},
 		{
 			name: "empty model",
 			build: func(p llm.Provider) RunRequest {
-				return RunRequest{Provider: p, Model: ""}
+				return RunRequest{Registry: reg, Provider: p, Model: ""}
 			},
 		},
 		{
 			name: "whitespace model",
 			build: func(p llm.Provider) RunRequest {
-				return RunRequest{Provider: p, Model: "   "}
+				return RunRequest{Registry: reg, Provider: p, Model: "   "}
 			},
 		},
 		{
 			name: "negative max_steps",
 			build: func(p llm.Provider) RunRequest {
-				return RunRequest{Provider: p, Model: "m", MaxSteps: -1}
+				return RunRequest{Registry: reg, Provider: p, Model: "m", MaxSteps: -1}
 			},
 		},
 		{
 			name: "negative context_window",
 			build: func(p llm.Provider) RunRequest {
-				return RunRequest{Provider: p, Model: "m", ContextWindow: -1}
+				return RunRequest{Registry: reg, Provider: p, Model: "m", ContextWindow: -1}
 			},
 		},
 		{
 			name: "negative base_message_index",
 			build: func(p llm.Provider) RunRequest {
-				return RunRequest{Provider: p, Model: "m", BaseMessageIndex: -1}
+				return RunRequest{Registry: reg, Provider: p, Model: "m", BaseMessageIndex: -1}
 			},
 		},
 		{
 			name: "compaction enabled zero reserve_tokens",
 			build: func(p llm.Provider) RunRequest {
 				return RunRequest{
+					Registry: reg,
 					Provider: p,
 					Model:    "m",
 					Compaction: &CompactionRunConfig{
@@ -565,6 +672,7 @@ func TestRunFailFastValidation(t *testing.T) {
 			name: "compaction enabled negative reserve_tokens",
 			build: func(p llm.Provider) RunRequest {
 				return RunRequest{
+					Registry: reg,
 					Provider: p,
 					Model:    "m",
 					Compaction: &CompactionRunConfig{
@@ -581,6 +689,7 @@ func TestRunFailFastValidation(t *testing.T) {
 			name: "compaction enabled missing provider",
 			build: func(p llm.Provider) RunRequest {
 				return RunRequest{
+					Registry: reg,
 					Provider: p,
 					Model:    "m",
 					Compaction: &CompactionRunConfig{
@@ -596,6 +705,7 @@ func TestRunFailFastValidation(t *testing.T) {
 			name: "compaction enabled empty model",
 			build: func(p llm.Provider) RunRequest {
 				return RunRequest{
+					Registry: reg,
 					Provider: p,
 					Model:    "m",
 					Compaction: &CompactionRunConfig{
@@ -612,6 +722,7 @@ func TestRunFailFastValidation(t *testing.T) {
 			name: "compaction enabled whitespace model",
 			build: func(p llm.Provider) RunRequest {
 				return RunRequest{
+					Registry: reg,
 					Provider: p,
 					Model:    "m",
 					Compaction: &CompactionRunConfig{
@@ -628,6 +739,7 @@ func TestRunFailFastValidation(t *testing.T) {
 			name: "compaction enabled zero keep_recent_tokens",
 			build: func(p llm.Provider) RunRequest {
 				return RunRequest{
+					Registry: reg,
 					Provider: p,
 					Model:    "m",
 					Compaction: &CompactionRunConfig{
@@ -644,6 +756,7 @@ func TestRunFailFastValidation(t *testing.T) {
 			name: "usage baseline negative index",
 			build: func(p llm.Provider) RunRequest {
 				return RunRequest{
+					Registry:      reg,
 					Provider:      p,
 					Model:         "m",
 					History:       []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
@@ -655,6 +768,7 @@ func TestRunFailFastValidation(t *testing.T) {
 			name: "usage baseline index beyond history",
 			build: func(p llm.Provider) RunRequest {
 				return RunRequest{
+					Registry:      reg,
 					Provider:      p,
 					Model:         "m",
 					History:       []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
@@ -666,6 +780,7 @@ func TestRunFailFastValidation(t *testing.T) {
 			name: "usage baseline with empty history",
 			build: func(p llm.Provider) RunRequest {
 				return RunRequest{
+					Registry:      reg,
 					Provider:      p,
 					Model:         "m",
 					UsageBaseline: &UsageBaseline{Usage: llm.Usage{TotalTokens: 10}, Index: 0},
@@ -678,7 +793,7 @@ func TestRunFailFastValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := okProvider()
 			var events []Event
-			err := ag.Run(context.Background(), tc.build(p), func(ev Event) {
+			_, err := ag.Run(context.Background(), tc.build(p), func(ev Event) {
 				events = append(events, ev)
 			})
 			if err == nil {
@@ -696,9 +811,11 @@ func TestRunFailFastValidation(t *testing.T) {
 
 func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 	p := &mockProvider{}
+	reg := tool.NewRegistry()
 
 	t.Run("disabled compaction allows zero reserve_tokens", func(t *testing.T) {
 		err := ValidateRunRequest(RunRequest{
+			Registry: reg,
 			Provider: p,
 			Model:    "m",
 			History:  []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
@@ -718,6 +835,7 @@ func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 	t.Run("usage baseline may point at last history message", func(t *testing.T) {
 		history := []llm.Message{{Role: llm.RoleUser, Content: "hi"}, {Role: llm.RoleAssistant, Content: "there"}}
 		err := ValidateRunRequest(RunRequest{
+			Registry:      reg,
 			Provider:      p,
 			Model:         "m",
 			History:       history,
@@ -730,6 +848,7 @@ func TestRunValidationAllowsValidBoundaries(t *testing.T) {
 
 	t.Run("enabled compaction allows zero context_window", func(t *testing.T) {
 		err := ValidateRunRequest(RunRequest{
+			Registry:      reg,
 			Provider:      p,
 			Model:         "m",
 			History:       []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
@@ -759,7 +878,8 @@ func TestRunUsageBaselineSeedsContextEstimate(t *testing.T) {
 			},
 		}
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	history := []llm.Message{
 		{Role: llm.RoleUser, Content: strings.Repeat("first", 9)},
 		{Role: llm.RoleAssistant, Content: strings.Repeat("second", 8)},
@@ -768,9 +888,10 @@ func TestRunUsageBaselineSeedsContextEstimate(t *testing.T) {
 	run := func(p llm.Provider, baseline *UsageBaseline) []Event {
 		t.Helper()
 		var events []Event
-		err := ag.Run(context.Background(), RunRequest{
+		_, err := ag.Run(context.Background(), RunRequest{
 			Provider:      p,
 			Model:         "m",
+			Registry:      reg,
 			History:       history,
 			UsageBaseline: baseline,
 			ContextWindow: 1000,
@@ -844,11 +965,12 @@ func TestRunStepCallbacksAndEventOrder(t *testing.T) {
 		},
 	}
 
-	ag := mustNewAgent(t, Config{Registry: reg, Workdir: dir})
+	ag := mustNewAgent(t, Config{Workdir: dir})
 	var trace []string
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
+		Registry: reg,
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "write a file"}},
 		OnStepMessages: func(records []MessageRecord) error {
 			roles := make([]string, len(records))
@@ -883,7 +1005,8 @@ func TestRunStepCallbacksAndEventOrder(t *testing.T) {
 
 func TestRunCapsLiveToolOutput(t *testing.T) {
 	dir := t.TempDir()
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(newShellTool(t, dir, dir)), Workdir: dir})
+	reg := tool.NewRegistry(newShellTool(t, dir, dir))
+	ag := mustNewAgent(t, Config{Workdir: dir})
 	fr := &fakeRunner{info: runner.Info{ID: "fake", CommandHint: "fake -c"}, output: strings.Repeat("x", 1500000)}
 	p := &mockProvider{
 		fn: func(_ context.Context, call int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
@@ -899,9 +1022,10 @@ func TestRunCapsLiveToolOutput(t *testing.T) {
 
 	var deltas []Event
 	var results []Event
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
+		Registry: reg,
 		Shell:    fr,
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "make noise"}},
 	}, func(ev Event) {
@@ -943,11 +1067,13 @@ func TestRunFailsFastWhenStepPersistenceFails(t *testing.T) {
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "partial"}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	var events []Event
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
+		Registry: reg,
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
 		OnStepMessages: func([]MessageRecord) error {
 			return errors.New("disk full")
@@ -970,16 +1096,18 @@ func TestRunFailsFastWhenAutoCompactionFails(t *testing.T) {
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "should not run"}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	history := []llm.Message{
 		{Role: llm.RoleUser, Content: strings.Repeat("old ", 200)},
 		{Role: llm.RoleAssistant, Content: strings.Repeat("reply ", 200)},
 		{Role: llm.RoleUser, Content: "next"},
 	}
 	var events []Event
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider:      p,
 		Model:         "test",
+		Registry:      reg,
 		History:       history,
 		ContextWindow: 100,
 		Compaction: &CompactionRunConfig{
@@ -1016,11 +1144,13 @@ func TestRunContinuesWhenAutoCompactionHasNothingToCompact(t *testing.T) {
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "answered"}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	var events []Event
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider:      p,
 		Model:         "test",
+		Registry:      reg,
 		History:       []llm.Message{{Role: llm.RoleUser, Content: strings.Repeat("huge ", 200)}},
 		ContextWindow: 100,
 		Compaction: &CompactionRunConfig{
@@ -1051,11 +1181,13 @@ func TestRunReportsOverflowRecoveryFailureWithBothCauses(t *testing.T) {
 			return llm.ChatResponse{}, errors.New("openai provider: HTTP 400: context_length_exceeded")
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	var events []Event
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
+		Registry: reg,
 		History: []llm.Message{
 			{Role: llm.RoleUser, Content: "first"},
 			{Role: llm.RoleAssistant, Content: "second"},
@@ -1109,11 +1241,13 @@ func TestRunNamesAnOverflowRecoveryThatFoundNothingToCompact(t *testing.T) {
 					return llm.ChatResponse{}, overflowErr
 				},
 			}
-			ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+			reg := tool.NewRegistry()
+			ag := mustNewAgent(t, Config{})
 			var events []Event
-			err := ag.Run(context.Background(), RunRequest{
+			_, err := ag.Run(context.Background(), RunRequest{
 				Provider: p,
 				Model:    "test",
+				Registry: reg,
 				History:  tc.history,
 				Compaction: &CompactionRunConfig{
 					Enabled:          true,
@@ -1153,11 +1287,13 @@ func TestRunPrefixesACompactionPersistenceFailureOnce(t *testing.T) {
 			return llm.ChatResponse{}, errors.New("the turn must stop at the failed compaction write")
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	var events []Event
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
+		Registry: reg,
 		History: []llm.Message{
 			{Role: llm.RoleUser, Content: strings.Repeat("old ", 400)},
 			{Role: llm.RoleAssistant, Content: strings.Repeat("reply ", 400)},
@@ -1181,5 +1317,117 @@ func TestRunPrefixesACompactionPersistenceFailureOnce(t *testing.T) {
 	}
 	if last := events[len(events)-1]; last.Error != err.Error() {
 		t.Fatalf("the terminal event must carry the error text, got %+v", last)
+	}
+}
+
+func TestRunUsesRequestRegistryForSpecsAndExecution(t *testing.T) {
+	ag := mustNewAgent(t, Config{})
+	run := func(t *testing.T, toolName string) RunResult {
+		t.Helper()
+		rec := &recordingTool{name: toolName}
+		reg := tool.NewRegistry(rec)
+		var seenSpecs []string
+		var seenOutput string
+		p := &mockProvider{
+			fn: func(_ context.Context, call int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+				if call == 1 {
+					for _, spec := range req.Tools {
+						seenSpecs = append(seenSpecs, spec.Name)
+					}
+					return llm.ChatResponse{Message: llm.Message{
+						Role:      llm.RoleAssistant,
+						ToolCalls: []llm.ToolCall{{ID: "c1", Name: toolName, Arguments: "{}"}},
+					}}, nil
+				}
+				seenOutput = req.Messages[len(req.Messages)-1].Content
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}, nil
+			},
+		}
+		res, err := ag.Run(context.Background(), RunRequest{
+			Provider: p,
+			Model:    "test",
+			Registry: reg,
+			History:  []llm.Message{{Role: llm.RoleUser, Content: "go"}},
+		}, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got, want := strings.Join(seenSpecs, ","), toolName; got != want {
+			t.Fatalf("provider specs = %q, want %q", got, want)
+		}
+		if rec.calls != 1 {
+			t.Fatalf("tool executions = %d, want 1", rec.calls)
+		}
+		if seenOutput != toolName+" output" {
+			t.Fatalf("tool output = %q, want %q", seenOutput, toolName+" output")
+		}
+		if res.Message.Content != "done" {
+			t.Fatalf("final content = %q, want done", res.Message.Content)
+		}
+		return res
+	}
+	run(t, "alpha")
+	run(t, "beta")
+}
+
+func TestRunReturnsFinalAssistantMessage(t *testing.T) {
+	reg := tool.NewRegistry(&recordingTool{name: "probe"})
+	p := &mockProvider{
+		fn: func(_ context.Context, call int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if call == 1 {
+				return llm.ChatResponse{Message: llm.Message{
+					Role:      llm.RoleAssistant,
+					ToolCalls: []llm.ToolCall{{ID: "c1", Name: "probe", Arguments: "{}"}},
+				}}, nil
+			}
+			return llm.ChatResponse{Message: llm.Message{
+				Role:      llm.RoleAssistant,
+				Reasoning: "private reasoning",
+				Content:   "final report",
+			}}, nil
+		},
+	}
+	ag := mustNewAgent(t, Config{})
+	res, err := ag.Run(context.Background(), RunRequest{
+		Provider: p,
+		Model:    "test",
+		Registry: reg,
+		History:  []llm.Message{{Role: llm.RoleUser, Content: "go"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Message.Role != llm.RoleAssistant || res.Message.Content != "final report" || len(res.Message.ToolCalls) != 0 {
+		t.Fatalf("unexpected result message: %+v", res.Message)
+	}
+}
+
+func TestRunReturnsZeroResultOnError(t *testing.T) {
+	ag := mustNewAgent(t, Config{})
+	p := &mockProvider{
+		fn: func(context.Context, int, llm.ChatRequest, func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			return llm.ChatResponse{}, errors.New("provider down")
+		},
+	}
+	failing := RunRequest{
+		Provider: p,
+		Model:    "test",
+		Registry: tool.NewRegistry(),
+		History:  []llm.Message{{Role: llm.RoleUser, Content: "go"}},
+	}
+	res, err := ag.Run(context.Background(), failing, nil)
+	if err == nil {
+		t.Fatal("expected provider error")
+	}
+	if !reflect.DeepEqual(res, RunResult{}) {
+		t.Fatalf("provider error must return zero RunResult, got %+v", res)
+	}
+	invalid := RunRequest{Provider: p, Model: "test"}
+	res, err = ag.Run(context.Background(), invalid, nil)
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	if !reflect.DeepEqual(res, RunResult{}) {
+		t.Fatalf("validation error must return zero RunResult, got %+v", res)
 	}
 }

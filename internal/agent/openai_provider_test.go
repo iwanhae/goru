@@ -92,12 +92,14 @@ func TestRunFillsTheIDOfAToolCallTheProviderOmits(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			writeDir := t.TempDir()
 			provider := llm.NewOpenAIProvider(llm.OpenAIConfig{BaseURL: startRawUpstream(t, tc.contentType, tc.toolStep, tc.finalStep)})
-			ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(tool.NewWriteTool(writeDir))})
+			reg := tool.NewRegistry(tool.NewWriteTool(writeDir))
+			ag := mustNewAgent(t, Config{})
 			var eventIDs []string
 			steps := &stepRecorder{}
-			if err := ag.Run(context.Background(), RunRequest{
+			if _, err := ag.Run(context.Background(), RunRequest{
 				Provider:       provider,
 				Model:          "test",
+				Registry:       reg,
 				History:        []llm.Message{{Role: llm.RoleUser, Content: "write twice"}},
 				OnStepMessages: steps.onStep,
 			}, func(ev Event) {

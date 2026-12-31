@@ -49,7 +49,8 @@ func TestRunCancelDuringFirstOfTwoToolCallsAnswersEveryCall(t *testing.T) {
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: twoCallStep()}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(block, tool.NewWriteTool(writeDir)), Workdir: writeDir})
+	reg := tool.NewRegistry(block, tool.NewWriteTool(writeDir))
+	ag := mustNewAgent(t, Config{Workdir: writeDir})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -60,9 +61,10 @@ func TestRunCancelDuringFirstOfTwoToolCallsAnswersEveryCall(t *testing.T) {
 
 	var events []Event
 	steps := &stepRecorder{}
-	err := ag.Run(ctx, RunRequest{
+	_, err := ag.Run(ctx, RunRequest{
 		Provider:       p,
 		Model:          "test",
+		Registry:       reg,
 		History:        []llm.Message{{Role: llm.RoleUser, Content: "run two tools"}},
 		OnStepMessages: steps.onStep,
 	}, func(ev Event) { events = append(events, ev) })
@@ -114,9 +116,10 @@ func TestRunCancelDuringFirstOfTwoToolCallsAnswersEveryCall(t *testing.T) {
 		},
 	}
 	next := &stepRecorder{}
-	if err := ag.Run(context.Background(), RunRequest{
+	if _, err := ag.Run(context.Background(), RunRequest{
 		Provider:       replay,
 		Model:          "test",
+		Registry:       reg,
 		History:        steps.messages(),
 		OnStepMessages: next.onStep,
 	}, nil); err != nil {
@@ -136,12 +139,14 @@ func TestRunPersistsTheUnansweredCallsWhenTheProviderCancelsTheRun(t *testing.T)
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: twoCallStep()}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	steps := &stepRecorder{}
 	var events []Event
-	err := ag.Run(ctx, RunRequest{
+	_, err := ag.Run(ctx, RunRequest{
 		Provider:       p,
 		Model:          "test",
+		Registry:       reg,
 		History:        []llm.Message{{Role: llm.RoleUser, Content: "cancel while answering"}},
 		OnStepMessages: steps.onStep,
 	}, func(ev Event) { events = append(events, ev) })
@@ -187,11 +192,13 @@ func TestRunReportsAnExpiredDeadlineAsNotRunInsteadOfCancelled(t *testing.T) {
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: twoCallStep()}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	steps := &stepRecorder{}
-	err := ag.Run(ctx, RunRequest{
+	_, err := ag.Run(ctx, RunRequest{
 		Provider:       p,
 		Model:          "test",
+		Registry:       reg,
 		History:        []llm.Message{{Role: llm.RoleUser, Content: "outlive the deadline"}},
 		OnStepMessages: steps.onStep,
 	}, nil)
@@ -245,11 +252,13 @@ func TestRunRequestCompletesUnansweredToolCallsFromHistory(t *testing.T) {
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "ok"}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	steps := &stepRecorder{}
-	if err := ag.Run(context.Background(), RunRequest{
+	if _, err := ag.Run(context.Background(), RunRequest{
 		Provider:       p,
 		Model:          "test",
+		Registry:       reg,
 		History:        history,
 		OnStepMessages: steps.onStep,
 	}, nil); err != nil {
@@ -297,7 +306,8 @@ func TestRunReportsThePersistenceFailureWhenClosingAnInterruptedStep(t *testing.
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: twoCallStep()}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(block, tool.NewWriteTool(writeDir))})
+	reg := tool.NewRegistry(block, tool.NewWriteTool(writeDir))
+	ag := mustNewAgent(t, Config{})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -308,9 +318,10 @@ func TestRunReportsThePersistenceFailureWhenClosingAnInterruptedStep(t *testing.
 
 	var events []Event
 	var persisted [][]MessageRecord
-	err := ag.Run(ctx, RunRequest{
+	_, err := ag.Run(ctx, RunRequest{
 		Provider: p,
 		Model:    "test",
+		Registry: reg,
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "run two tools"}},
 		OnStepMessages: func(records []MessageRecord) error {
 			persisted = append(persisted, records)
@@ -346,11 +357,13 @@ func TestRunFillsInMissingToolCallIDsBeforeRecordingAStep(t *testing.T) {
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(tool.NewWriteTool(writeDir))})
+	reg := tool.NewRegistry(tool.NewWriteTool(writeDir))
+	ag := mustNewAgent(t, Config{})
 	steps := &stepRecorder{}
-	if err := ag.Run(context.Background(), RunRequest{
+	if _, err := ag.Run(context.Background(), RunRequest{
 		Provider:       p,
 		Model:          "test",
+		Registry:       reg,
 		History:        []llm.Message{{Role: llm.RoleUser, Content: "write twice"}},
 		OnStepMessages: steps.onStep,
 	}, nil); err != nil {
@@ -434,11 +447,13 @@ func requestFor(t *testing.T, history []llm.Message) []llm.Message {
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "ok"}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	steps := &stepRecorder{}
-	if err := ag.Run(context.Background(), RunRequest{
+	if _, err := ag.Run(context.Background(), RunRequest{
 		Provider:       p,
 		Model:          "test",
+		Registry:       reg,
 		History:        history,
 		OnStepMessages: steps.onStep,
 	}, nil); err != nil {
@@ -773,11 +788,13 @@ func TestRunReplaysAnIDlessProviderStepWithTheIDsItRecorded(t *testing.T) {
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(tool.NewWriteTool(writeDir))})
+	reg := tool.NewRegistry(tool.NewWriteTool(writeDir))
+	ag := mustNewAgent(t, Config{})
 	steps := &stepRecorder{}
-	if err := ag.Run(context.Background(), RunRequest{
+	if _, err := ag.Run(context.Background(), RunRequest{
 		Provider:       p,
 		Model:          "test",
+		Registry:       reg,
 		History:        []llm.Message{{Role: llm.RoleUser, Content: "write twice"}},
 		OnStepMessages: steps.onStep,
 	}, nil); err != nil {
@@ -817,12 +834,14 @@ func TestRunFillsInAnIDThatNoOtherCallOfTheStepHolds(t *testing.T) {
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}, nil
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(tool.NewWriteTool(writeDir))})
+	reg := tool.NewRegistry(tool.NewWriteTool(writeDir))
+	ag := mustNewAgent(t, Config{})
 	var eventIDs []string
 	steps := &stepRecorder{}
-	if err := ag.Run(context.Background(), RunRequest{
+	if _, err := ag.Run(context.Background(), RunRequest{
 		Provider:       p,
 		Model:          "test",
+		Registry:       reg,
 		History:        []llm.Message{{Role: llm.RoleUser, Content: "write twice"}},
 		OnStepMessages: steps.onStep,
 	}, func(ev Event) {
@@ -863,11 +882,13 @@ func TestRunSkipsOverflowRecoveryWhenCompactionIsDisabled(t *testing.T) {
 			return llm.ChatResponse{}, errors.New("openai provider: HTTP 400: context_length_exceeded")
 		},
 	}
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
 	var events []Event
-	err := ag.Run(context.Background(), RunRequest{
+	_, err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
+		Registry: reg,
 		History: []llm.Message{
 			{Role: llm.RoleUser, Content: "first"},
 			{Role: llm.RoleAssistant, Content: "second"},

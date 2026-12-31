@@ -56,26 +56,29 @@ type Event struct {
 }
 
 type Config struct {
-	Registry *tool.Registry
-	Workdir  string
-	HomeDir  string
+	Workdir string
+	HomeDir string
 }
 
 type Agent struct {
-	registry *tool.Registry
-	workdir  string
-	homeDir  string
+	workdir string
+	homeDir string
 }
 
 func New(cfg Config) (*Agent, error) {
-	if cfg.Registry == nil {
-		return nil, fmt.Errorf("agent: registry is required")
-	}
 	return &Agent{
-		registry: cfg.Registry,
-		workdir:  cfg.Workdir,
-		homeDir:  cfg.HomeDir,
+		workdir: cfg.Workdir,
+		homeDir: cfg.HomeDir,
 	}, nil
+}
+
+type SubagentRole struct {
+	Name         string
+	Instructions string
+}
+
+type RunResult struct {
+	Message llm.Message
 }
 
 type MessageRecord struct {
@@ -90,6 +93,7 @@ type RunRequest struct {
 	Provider             llm.Provider
 	Model                string
 	SessionID            string
+	Registry             *tool.Registry
 	Shell                runner.Runner
 	History              []llm.Message
 	UsageBaseline        *UsageBaseline
@@ -101,6 +105,8 @@ type RunRequest struct {
 	BaseMessageIndex     int
 	PreviousCompaction   *CompactionState
 	Compaction           *CompactionRunConfig
+	Subagent             *SubagentRole
+	SubagentService      tool.SubagentService
 	OnStepMessages       func([]MessageRecord) error
 	OnCompaction         func(CompactionResult) error
 }
@@ -116,6 +122,15 @@ func ValidateRunRequest(req RunRequest) error {
 	}
 	if strings.TrimSpace(req.Model) == "" {
 		return fmt.Errorf("agent: model is required")
+	}
+	if req.Registry == nil {
+		return fmt.Errorf("agent: registry is required")
+	}
+	if req.SubagentService != nil && strings.TrimSpace(req.SessionID) == "" {
+		return fmt.Errorf("agent: session_id is required when subagents are available")
+	}
+	if req.Subagent != nil && strings.TrimSpace(req.Subagent.Name) == "" {
+		return fmt.Errorf("agent: subagent name is required")
 	}
 	if req.MaxSteps < 0 {
 		return fmt.Errorf("agent: max_steps must be non-negative")
@@ -146,7 +161,7 @@ func ValidateRunRequest(req RunRequest) error {
 	return nil
 }
 
-func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) error {
+func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (RunResult, error) {
 	emit := func(ev Event) {
 		if onEvent != nil {
 			onEvent(ev)
@@ -160,13 +175,14 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 		return abort(fmt.Errorf("%s: %w", what, err))
 	}
 
-	if a == nil || a.registry == nil {
-		return abort(errors.New("agent: registry is required"))
+	if a == nil {
+		return RunResult{}, abort(errors.New("agent: agent is nil"))
 	}
 	if err := ValidateRunRequest(req); err != nil {
-		return abort(err)
+		return RunResult{}, abort(err)
 	}
 
+	specs := req.Registry.Specs()
 	model := strings.TrimSpace(req.Model)
 	maxSteps := req.MaxSteps
 	shell := ""
@@ -179,9 +195,10 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 		HomeDir:            a.homeDir,
 		Model:              model,
 		Shell:              shell,
-		Tools:              a.registry.Specs(),
+		Tools:              specs,
 		CustomSystemPrompt: strings.TrimSpace(req.SystemPrompt),
 		AppendSystemPrompt: strings.TrimSpace(req.AppendSystemPrompt),
+		Subagent:           req.Subagent,
 	})
 
 	rawMessages := make([]llm.Message, len(req.History))
@@ -295,13 +312,12 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 		return nil
 	}
 
-	specs := a.registry.Specs()
 	var lastToolSig string
 	repeatCount := 0
 
 	for step := 1; ; step++ {
 		if err := ctx.Err(); err != nil {
-			return abort(err)
+			return RunResult{}, abort(err)
 		}
 
 		isLastStep := maxSteps > 0 && step == maxSteps
@@ -318,7 +334,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 			if req.ContextWindow > reserve && ctxTokens > req.ContextWindow-reserve {
 				if err := runCompaction(TriggerAuto, ctxTokens); err != nil {
 					if !errors.Is(err, ErrNothingToCompact) {
-						return fail("auto compaction", err)
+						return RunResult{}, fail("auto compaction", err)
 					}
 					emit(Event{Type: EventCompactionEnd, Trigger: TriggerAuto})
 				}
@@ -369,7 +385,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 					continue
 				}
 			}
-			return abort(err)
+			return RunResult{}, abort(err)
 		}
 
 		assistantMsg := resp.Message
@@ -394,12 +410,12 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 					Usage:     usagePtr,
 					Timestamp: time.Now().UTC(),
 				}}); err != nil {
-					return fail("persist step messages", err)
+					return RunResult{}, fail("persist step messages", err)
 				}
 			}
 			emitUsage(usagePtr)
 			emit(Event{Type: EventDone})
-			return nil
+			return RunResult{Message: assistantMsg}, nil
 		}
 
 		sig := toolCallsSignature(assistantMsg.ToolCalls)
@@ -457,7 +473,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 				stepErr = ctx.Err()
 			}
 			if stepErr != nil {
-				return closeStep(stepErr)
+				return RunResult{}, closeStep(stepErr)
 			}
 
 			args := toolCallArguments(tc)
@@ -485,9 +501,13 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 					Output:     chunk,
 				})
 			}), req.Shell)
+			if req.SubagentService != nil {
+				toolCtx = tool.WithSubagentService(toolCtx, req.SubagentService)
+				toolCtx = tool.WithCallerSessionID(toolCtx, req.SessionID)
+			}
 
 			start := time.Now()
-			res := a.registry.Execute(toolCtx, tc.Name, json.RawMessage(args))
+			res := req.Registry.Execute(toolCtx, tc.Name, json.RawMessage(args))
 			durationMs := time.Since(start).Milliseconds()
 
 			emit(Event{
@@ -515,7 +535,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 		}
 
 		if err := persistStep(); err != nil {
-			return err
+			return RunResult{}, err
 		}
 	}
 }

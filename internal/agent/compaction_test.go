@@ -260,7 +260,8 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 			},
 		}
 
-		ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+		reg := tool.NewRegistry()
+		ag := mustNewAgent(t, Config{})
 		oldTurn := strings.Repeat("x", 400)
 		history := []llm.Message{
 			{Role: llm.RoleUser, Content: oldTurn},
@@ -268,9 +269,10 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 			{Role: llm.RoleUser, Content: "latest"},
 		}
 		var gotStart, gotEnd, gotUsage bool
-		err := ag.Run(context.Background(), RunRequest{
+		_, err := ag.Run(context.Background(), RunRequest{
 			Provider:      p,
 			Model:         "m",
+			Registry:      reg,
 			History:       history,
 			ContextWindow: 200,
 			Compaction: &CompactionRunConfig{
@@ -324,7 +326,8 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 			},
 		}
 
-		ag := mustNewAgent(t, Config{Registry: tool.NewRegistry()})
+		reg := tool.NewRegistry()
+		ag := mustNewAgent(t, Config{})
 		history := []llm.Message{
 			{Role: llm.RoleUser, Content: "first"},
 			{Role: llm.RoleAssistant, Content: "second"},
@@ -332,9 +335,10 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 		}
 		var trigger string
 		steps := &stepRecorder{}
-		err := ag.Run(context.Background(), RunRequest{
+		_, err := ag.Run(context.Background(), RunRequest{
 			Provider:       chat,
 			Model:          "m",
+			Registry:       reg,
 			History:        history,
 			OnStepMessages: steps.onStep,
 			Compaction: &CompactionRunConfig{
