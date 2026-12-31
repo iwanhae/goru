@@ -258,21 +258,25 @@ func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
 	return s.appendRecords(id, messagesRecord(entries, time.Now().UTC()))
 }
 
-func turnRecord(id string, meta SessionMeta, entry MessageEntry, now time.Time) (jsonlRecord, error) {
+func turnRecord(id string, meta SessionMeta, entries []MessageEntry, now time.Time) (jsonlRecord, error) {
 	if meta.ID != "" && meta.ID != id {
 		return jsonlRecord{}, fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
 	}
 	if meta.ID == "" {
 		meta.ID = id
 	}
-	if entry.Timestamp.IsZero() {
-		entry.Timestamp = now
+	stamped := make([]MessageEntry, len(entries))
+	for i, entry := range entries {
+		if entry.Timestamp.IsZero() {
+			entry.Timestamp = now
+		}
+		stamped[i] = entry
 	}
 	return jsonlRecord{
-		Type:    recordTypeTurn,
-		Meta:    &meta,
-		Message: &entry,
-		TS:      entry.Timestamp,
+		Type:     recordTypeTurn,
+		Meta:     &meta,
+		Messages: stamped,
+		TS:       stamped[0].Timestamp,
 	}, nil
 }
 
@@ -282,15 +286,11 @@ func (s *Store) AppendTurn(id string, meta *SessionMeta, entries ...MessageEntry
 	}
 	now := time.Now().UTC()
 	if meta != nil {
-		rec, err := turnRecord(id, *meta, entries[0], now)
+		rec, err := turnRecord(id, *meta, entries, now)
 		if err != nil {
 			return err
 		}
-		records := []jsonlRecord{rec}
-		if len(entries) > 1 {
-			records = append(records, messagesRecord(entries[1:], now))
-		}
-		return s.appendRecords(id, records...)
+		return s.appendRecords(id, rec)
 	}
 	return s.appendRecords(id, messagesRecord(entries, now))
 }
@@ -393,6 +393,9 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 			}
 			if rec.Message != nil {
 				addMessage(rec.Message, rec.TS)
+			}
+			for i := range rec.Messages {
+				addMessage(&rec.Messages[i], rec.TS)
 			}
 		case recordTypeCompaction:
 			if rec.Compaction != nil {

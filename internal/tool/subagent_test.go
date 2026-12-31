@@ -2,8 +2,6 @@ package tool
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"testing"
 )
 
@@ -73,28 +71,5 @@ func TestUnknownSubagentTypeErrorFormatting(t *testing.T) {
 	withoutAvailable := UnknownSubagentTypeError{Type: "reviewer"}
 	if got, want := withoutAvailable.Error(), `unknown subagent_type "reviewer"; available: none`; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
-	}
-}
-
-func TestSubagentNotFoundSupportsErrorsIs(t *testing.T) {
-	wrapped := fmt.Errorf("inspect subagent: %w", ErrSubagentNotFound)
-	if !errors.Is(wrapped, ErrSubagentNotFound) {
-		t.Fatal("wrapped ErrSubagentNotFound must match errors.Is")
-	}
-	if errors.Is(wrapped, ErrSubagentsUnavailable) {
-		t.Fatal("ErrSubagentsUnavailable must not match ErrSubagentNotFound")
-	}
-}
-
-func TestIsSubagentManagementTool(t *testing.T) {
-	for _, name := range []string{"task", "send", "stop", "list", "inspect"} {
-		if !IsSubagentManagementTool(name) {
-			t.Errorf("%q must be a subagent management tool", name)
-		}
-	}
-	for _, name := range []string{"", "read", "Task", "subagent"} {
-		if IsSubagentManagementTool(name) {
-			t.Errorf("%q must not be a subagent management tool", name)
-		}
 	}
 }

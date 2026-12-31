@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,8 +30,8 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 	if err := st.AppendTurn(id, meta, entries...); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,turn,messages"; got != want {
-		t.Fatalf("a multi-entry turn with meta must write one turn and one messages record, got %q", got)
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,turn"; got != want {
+		t.Fatalf("a multi-entry turn with meta must write one turn record, got %q", got)
 	}
 	loaded, err := st.LoadSession(id)
 	if err != nil {
@@ -55,7 +56,7 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,turn,messages,messages"; got != want {
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,turn,messages"; got != want {
 		t.Fatalf("a multi-entry turn without meta must write one messages record, got %q", got)
 	}
 	loaded, err = st.LoadSession(id)
@@ -86,6 +87,29 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 	}
 	if loaded.Meta.ParentID != "22222222" || loaded.Meta.Agent != "coder" {
 		t.Fatalf("parent and agent must survive UpdateSessionMeta: %+v", loaded.Meta)
+	}
+}
+
+func TestAppendTurnMultiEntryTornTailDropsWholeTurn(t *testing.T) {
+	st, p := newSessionStore(t, "abcd9012")
+	if err := st.AppendTurn("abcd9012", &SessionMeta{ID: "abcd9012", Title: "after torn"},
+		MessageEntry{Kind: "notification", Message: llm.Message{Role: llm.RoleUser, Content: "notice"}},
+		MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "user turn"}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	data := readTranscript(t, p)
+	lastLine := bytes.LastIndexByte(data[:len(data)-1], '\n') + 1
+	cut := lastLine + (len(data)-lastLine)/2
+	if err := os.Truncate(p, int64(cut)); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := st.LoadSession("abcd9012")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.Title != "shape" || len(loaded.Messages) != 0 {
+		t.Fatalf("a torn turn record must not leave any part of the turn behind: %+v", loaded)
 	}
 }
 

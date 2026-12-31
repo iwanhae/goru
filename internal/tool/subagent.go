@@ -11,6 +11,10 @@ import (
 
 var subagentManagementTools = []string{"task", "send", "stop", "list", "inspect"}
 
+func SubagentManagementToolNames() []string {
+	return slices.Clone(subagentManagementTools)
+}
+
 func IsSubagentManagementTool(name string) bool {
 	return slices.Contains(subagentManagementTools, name)
 }

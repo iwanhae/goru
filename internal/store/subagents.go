@@ -14,9 +14,32 @@ const (
 )
 
 var (
-	SubagentBaseTools       = []string{"read", "write", "edit", "shell", "rg"}
-	SubagentManagementTools = []string{"task", "send", "stop", "list", "inspect"}
+	subagentBaseTools       = []string{"read", "write", "edit", "shell", "rg"}
+	subagentManagementTools = []string{"task", "send", "stop", "list", "inspect"}
 )
+
+func SubagentBaseToolNames() []string {
+	return slices.Clone(subagentBaseTools)
+}
+
+func SubagentManagementToolNames() []string {
+	return slices.Clone(subagentManagementTools)
+}
+
+func validSubagentName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isLetter := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if !isLetter && !isDigit && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
 
 type EffectiveSubagent struct {
 	Name        string   `json:"name"`
@@ -34,7 +57,7 @@ func EffectiveSubagents(cfg Config) []EffectiveSubagent {
 		Name:        GeneralSubagentName,
 		Description: generalSubagentDescription,
 		Prompt:      generalSubagentPrompt,
-		Tools:       slices.Clone(SubagentBaseTools),
+		Tools:       slices.Clone(subagentBaseTools),
 	})
 	names := make([]string, 0, len(agents))
 	for name := range agents {
@@ -80,6 +103,9 @@ func normalizeSubagents(cfg *Config, validateModelRef func(field, ref string) er
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("agent.subagents.agents: agent name must not be empty")
 		}
+		if !validSubagentName(name) {
+			return fmt.Errorf("agent.subagents.agents: invalid agent name %q (use lowercase letters, digits, underscore, or hyphen)", name)
+		}
 		if name == GeneralSubagentName {
 			return fmt.Errorf("agent.subagents.agents.%s is reserved", name)
 		}
@@ -115,11 +141,11 @@ func validateSubagentTools(base string, tools []string) error {
 	}
 	seen := make(map[string]struct{}, len(tools))
 	for _, tool := range tools {
-		if !slices.Contains(SubagentBaseTools, tool) {
-			if slices.Contains(SubagentManagementTools, tool) {
-				return fmt.Errorf("%s.tools: management tool %q cannot be assigned to a subagent (allowed base tools: %s)", base, tool, strings.Join(SubagentBaseTools, ", "))
+		if !slices.Contains(subagentBaseTools, tool) {
+			if slices.Contains(subagentManagementTools, tool) {
+				return fmt.Errorf("%s.tools: management tool %q cannot be assigned to a subagent (allowed base tools: %s)", base, tool, strings.Join(subagentBaseTools, ", "))
 			}
-			return fmt.Errorf("%s.tools: tool %q is not allowed (allowed base tools: %s)", base, tool, strings.Join(SubagentBaseTools, ", "))
+			return fmt.Errorf("%s.tools: tool %q is not allowed (allowed base tools: %s)", base, tool, strings.Join(subagentBaseTools, ", "))
 		}
 		if _, ok := seen[tool]; ok {
 			return fmt.Errorf("%s.tools: duplicate tool %q", base, tool)

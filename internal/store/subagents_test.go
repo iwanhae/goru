@@ -103,6 +103,11 @@ func TestSubagentsConfigValidation(t *testing.T) {
 			wantIn: []string{"agent.subagents.agents", "empty"},
 		},
 		{
+			name:   "invalid name",
+			agents: withAgent(" general ", nil),
+			wantIn: []string{"agent.subagents.agents", "invalid agent name", `" general "`},
+		},
+		{
 			name:   "general reserved",
 			agents: withAgent(GeneralSubagentName, nil),
 			wantIn: []string{"agent.subagents.agents.general is reserved"},
@@ -236,8 +241,8 @@ func TestSubagentsValidConfigAndEffectiveList(t *testing.T) {
 		t.Fatalf("general tools mismatch: %+v", effective[0].Tools)
 	}
 	effective[0].Tools[0] = "mutated"
-	if SubagentBaseTools[0] != "read" {
-		t.Fatalf("effective general tools must not alias the exported base tools")
+	if SubagentBaseToolNames()[0] != "read" {
+		t.Fatalf("effective general tools must not alias the base tool list")
 	}
 	if effective[1].Name != "alpha" || effective[2].Name != "zeta" {
 		t.Fatalf("configured agents must sort by name after general, got %+v", effective)

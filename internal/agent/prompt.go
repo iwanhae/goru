@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"os"
@@ -46,7 +47,7 @@ func buildSystemPrompt(opts promptOptions) string {
 	var sections []string
 
 	if opts.Subagent != nil {
-		sections = append(sections, fmt.Sprintf("<subagent name=\"%s\">\n%s\n</subagent>", strings.TrimSpace(opts.Subagent.Name), subagentFraming))
+		sections = append(sections, fmt.Sprintf("<subagent name=\"%s\">\n%s\n</subagent>", html.EscapeString(strings.TrimSpace(opts.Subagent.Name)), subagentFraming))
 		if instructions := strings.TrimSpace(opts.Subagent.Instructions); instructions != "" {
 			sections = append(sections, wrapSection("instructions", instructions))
 		}
