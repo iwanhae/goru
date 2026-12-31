@@ -48,6 +48,25 @@ func (r *Runtime) executeChildTurn(ctx context.Context, cancel context.CancelFun
 		}
 		return childTurnOutcome{failed: true, errText: err.Error()}, false
 	}
+	if ctx.Err() != nil {
+		releaseRun(childSess)
+		r.sessionIdle(job.target)
+		return childTurnOutcome{canceled: true}, false
+	}
+	if job.runID != "" {
+		if err := r.store.AppendSubagentEvents(job.target, store.SubagentEvent{
+			Type:      store.SubagentEventStarted,
+			RunID:     job.runID,
+			Timestamp: time.Now().UTC(),
+		}); err != nil {
+			releaseRun(childSess)
+			r.sessionIdle(job.target)
+			if ctx.Err() != nil {
+				return childTurnOutcome{canceled: true}, false
+			}
+			return childTurnOutcome{failed: true, errText: fmt.Sprintf("persist subagent started event: %v", err)}, false
+		}
+	}
 	outcome := r.childTurnBody(ctx, childSess, job)
 	releaseRun(childSess)
 	r.sessionIdle(job.target)
@@ -306,6 +325,7 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 		r.restoreParentClaim(job, false)
 		return
 	}
+	r.markNotificationsDelivered(claimed)
 	r.releaseParentClaim(job)
 	_, _ = r.agent.Run(ctx, req, nil)
 }

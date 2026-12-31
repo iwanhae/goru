@@ -176,12 +176,12 @@ func TestSubagentChildFreshContextFilteredToolsPromptAndUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get parent: %v", err)
 	}
-	if storedRoles(parentDetail.Messages) != "user,assistant,user,assistant" {
+	if storedRoles(parentDetail.Messages) != "user,assistant,,assistant" {
 		t.Fatalf("unexpected parent roles after resume: %s", storedRoles(parentDetail.Messages))
 	}
 	notification := parentDetail.Messages[2]
-	if notification.Kind != subagentResultKind || notification.IsError || notification.Role != llm.RoleUser {
-		t.Fatalf("parent resume must persist a non-error subagent_result entry: %+v", notification)
+	if notification.Kind != store.MessageKindSubagentResult || notification.Role != "" || notification.SubagentResult == nil || notification.SubagentResult.IsError || notification.SubagentResult.Status != store.SubagentStatusCompleted {
+		t.Fatalf("parent resume must persist a structured non-error subagent_result entry: %+v", notification)
 	}
 	for _, entry := range parentDetail.Messages {
 		if entry.Usage != nil && entry.Usage.TotalTokens == 42 {
@@ -209,29 +209,37 @@ func TestSubagentNotificationTruncationAndSanitization(t *testing.T) {
 		return len(sessionNotificationEntries(t, h, parent.ID)) == 1
 	})
 	entries := sessionNotificationEntries(t, h, parent.ID)
-	content := entries[0].Content
-	if !utf8.ValidString(content) {
-		t.Fatal("formatted notification must remain valid UTF-8")
+	if entries[0].Role != "" || entries[0].Content != "" || entries[0].SubagentResult == nil {
+		t.Fatalf("notification must be stored as a structured subagent_result, got %+v", entries[0])
 	}
-	header := strings.SplitN(content, "\n", 2)[0]
-	if !strings.Contains(header, `task_id="`+childID+`"`) || !strings.Contains(header, `agent="general"`) || !strings.Contains(header, `title="bad &quot;quote&quot; line"`) {
-		t.Fatalf("unexpected sanitized notification header: %s", header)
+	res := entries[0].SubagentResult
+	if res.TaskID != childID || res.Agent != store.GeneralSubagentName || res.Title != "bad \"quote\"\nline" || res.Status != store.SubagentStatusCompleted {
+		t.Fatalf("unexpected structured notification metadata: %+v", res)
 	}
-	if strings.ContainsAny(header, "\r") || strings.Contains(header, `title="bad "quote"`) {
-		t.Fatalf("attributes must sanitize quotes and newlines: %s", header)
+	if !res.Truncated || res.OutputBytes != len(longResult) || res.IsError {
+		t.Fatalf("expected truncated=true and full output_bytes=%d, got %+v", len(longResult), res)
 	}
-	body := strings.TrimSuffix(strings.TrimPrefix(content, header+"\n"), "\n</subagent-result>")
-	if len(body) > notificationMaxBytes || !strings.Contains(body, "HEAD-MARKER-") || !strings.Contains(body, "-TAIL-MARKER") || !strings.Contains(body, "full transcript in session "+childID) {
-		t.Fatalf("truncated body must keep head, tail, and session note within bound: len=%d %s", len(body), body)
+	if !utf8.ValidString(res.Content) {
+		t.Fatal("notification content must remain valid UTF-8")
 	}
-	if !strings.HasPrefix(content, "<subagent-result ") || !strings.HasSuffix(content, "\n</subagent-result>") {
-		t.Fatalf("unexpected notification envelope: %s", content)
+	if len(res.Content) > notificationMaxBytes || !strings.Contains(res.Content, "HEAD-MARKER-") || !strings.Contains(res.Content, "-TAIL-MARKER") || !strings.Contains(res.Content, "full transcript in session "+childID) {
+		t.Fatalf("truncated body must keep head, tail, and session note within bound: len=%d %s", len(res.Content), res.Content)
 	}
-	hugeTitle := strings.Repeat("t", 1000)
-	formatted := formatSubagentNotification("id", "agent", hugeTitle, "ok", false)
-	formattedHeader := strings.SplitN(formatted, "\n", 2)[0]
-	if !utf8.ValidString(formattedHeader) || len(formattedHeader) > notificationMaxBytes || strings.Contains(formattedHeader, hugeTitle) {
-		t.Fatalf("notification header must bound long attributes: len=%d %s", len(formattedHeader), formattedHeader)
+	p.mu.Lock()
+	requests := append([]llm.ChatRequest(nil), p.requests...)
+	p.mu.Unlock()
+	var wireContent string
+	for _, req := range requests {
+		if req.SessionID == parent.ID && strings.HasPrefix(lastUserContent(req), "<subagent-result") {
+			wireContent = lastUserContent(req)
+		}
+	}
+	if wireContent == "" {
+		t.Fatal("expected parent resume LLM request with projected <subagent-result>")
+	}
+	header := strings.SplitN(wireContent, "\n", 2)[0]
+	if !strings.Contains(header, `task_id="`+childID+`"`) || !strings.Contains(header, `agent="general"`) || !strings.Contains(header, `title="bad &quot;quote&quot; line"`) || !strings.Contains(header, `status="completed"`) || !strings.Contains(header, `truncated="true"`) {
+		t.Fatalf("unexpected projected wire header: %s", header)
 	}
 }
 
@@ -272,11 +280,11 @@ func TestSubagentFailureNotificationAndIdleError(t *testing.T) {
 		return len(sessionNotificationEntries(t, h, parent.ID)) == 1
 	})
 	entry := sessionNotificationEntries(t, h, parent.ID)[0]
-	if !entry.IsError || !utf8.ValidString(entry.Content) {
+	if entry.SubagentResult == nil || !entry.SubagentResult.IsError || entry.SubagentResult.Status != store.SubagentStatusFailed || !utf8.ValidString(entry.SubagentResult.Content) {
 		t.Fatalf("failure notification must be marked error and stay valid UTF-8: %+v", entry)
 	}
-	if !strings.Contains(entry.Content, `is_error="true"`) || !strings.Contains(entry.Content, "full transcript in session "+childID) || !strings.Contains(entry.Content, "boom") {
-		t.Fatalf("unexpected failure notification content: %s", entry.Content)
+	if !entry.SubagentResult.Truncated || !strings.Contains(entry.SubagentResult.Content, "full transcript in session "+childID) || !strings.Contains(entry.SubagentResult.Content, "boom") {
+		t.Fatalf("unexpected failure notification content: %+v", entry.SubagentResult)
 	}
 }
 
@@ -327,10 +335,10 @@ func TestSubagentFailureWithMailboxDefersNotificationUntilSettled(t *testing.T) 
 		return len(sessionNotificationEntries(t, h, parent.ID)) == 2
 	})
 	entries := sessionNotificationEntries(t, h, parent.ID)
-	if !entries[0].IsError || !strings.Contains(entries[0].Content, "first failed") {
+	if entries[0].SubagentResult == nil || !entries[0].SubagentResult.IsError || !strings.Contains(entries[0].SubagentResult.Content, "first failed") {
 		t.Fatalf("first notification must be the deferred failure: %+v", entries[0])
 	}
-	if entries[1].IsError || !strings.Contains(entries[1].Content, "second done") {
+	if entries[1].SubagentResult == nil || entries[1].SubagentResult.IsError || !strings.Contains(entries[1].SubagentResult.Content, "second done") {
 		t.Fatalf("second notification must be the settled result: %+v", entries[1])
 	}
 	waitForCondition(t, "parent resume after settle", func() bool {
@@ -415,7 +423,7 @@ func TestSubagentParentBusyRequeuesNotificationWithoutSpin(t *testing.T) {
 			return false
 		}
 		for i := range detail.Messages {
-			if detail.Messages[i].Kind == subagentResultKind && detail.Messages[i].Content != "" && i+1 < len(detail.Messages) && detail.Messages[i+1].Content == "parent resume reply" {
+			if detail.Messages[i].Kind == store.MessageKindSubagentResult && detail.Messages[i].SubagentResult != nil && detail.Messages[i].SubagentResult.Content != "" && i+1 < len(detail.Messages) && detail.Messages[i+1].Content == "parent resume reply" {
 				return true
 			}
 		}
@@ -432,11 +440,11 @@ func TestSubagentParentBusyRequeuesNotificationWithoutSpin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get parent: %v", err)
 	}
-	if storedRoles(detail.Messages) != "user,assistant,user,assistant" {
+	if storedRoles(detail.Messages) != "user,assistant,,assistant" {
 		t.Fatalf("unexpected parent transcript after resume: %s", storedRoles(detail.Messages))
 	}
 	notification := detail.Messages[2]
-	if notification.Kind != subagentResultKind || notification.IsError || !strings.Contains(notification.Content, "child result") {
+	if notification.Kind != store.MessageKindSubagentResult || notification.SubagentResult == nil || notification.SubagentResult.IsError || !strings.Contains(notification.SubagentResult.Content, "child result") {
 		t.Fatalf("unexpected persisted resume notification: %+v", notification)
 	}
 	var resumeRequest llm.ChatRequest
@@ -543,7 +551,7 @@ func TestSubagentUserTurnConsumesPendingNotificationsAtomically(t *testing.T) {
 	if len(detail.Messages) != 3 {
 		t.Fatalf("expected notification, user message, and assistant reply, got %+v", detail.Messages)
 	}
-	if detail.Messages[0].Kind != subagentResultKind || !strings.Contains(detail.Messages[0].Content, "first result") {
+	if detail.Messages[0].Kind != store.MessageKindSubagentResult || detail.Messages[0].SubagentResult == nil || !strings.Contains(detail.Messages[0].SubagentResult.Content, "first result") {
 		t.Fatalf("expected leading subagent_result entry, got %+v", detail.Messages[0])
 	}
 	if detail.Messages[1].Kind != "" || detail.Messages[1].Content != "user prompt" {
@@ -813,7 +821,7 @@ func TestSubagentRestartLeavesChildrenIdleAndInspectLoadsLast(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get parent before restart: %v", err)
 	}
-	if detail.Title != "" || storedRoles(detail.Messages) != "user,assistant" || detail.Messages[0].Kind != subagentResultKind {
+	if detail.Title != "" || storedRoles(detail.Messages) != ",assistant" || detail.Messages[0].Kind != store.MessageKindSubagentResult || detail.Messages[0].SubagentResult == nil {
 		t.Fatalf("notification resume must not derive a title and must persist subagent_result: title=%q messages=%+v", detail.Title, detail.Messages)
 	}
 	h.rt.Close()
@@ -879,5 +887,205 @@ func TestSubagentRestartLeavesChildrenIdleAndInspectLoadsLast(t *testing.T) {
 	}
 	waitForCondition(t, "second parent resume", func() bool {
 		return len(sessionNotificationEntries(t, restarted, parent.ID)) == 2
+	})
+}
+
+func TestSubagentRestartRecovery(t *testing.T) {
+	t.Run("interrupted in-flight run notifies parent and reflects interrupted status in inspect", func(t *testing.T) {
+		cfg := subagentTestConfig(2)
+		h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+		p := h.providers["p"]
+		started := make(chan struct{})
+		p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			last := lastUserContent(req)
+			if strings.HasPrefix(last, "<subagent-result") {
+				return respond(ctx, textReply("ack interrupted", llm.Usage{}), onDelta)
+			}
+			close(started)
+			<-ctx.Done()
+			return llm.ChatResponse{}, ctx.Err()
+		})
+		parent := h.createSession(t, "local")
+		childID := scheduleSubagent(t, h, parent.ID, "inflight task", "long running work")
+		select {
+		case <-started:
+		case <-time.After(awaitTimeout):
+			t.Fatal("timed out waiting for child run to start")
+		}
+		h.rt.Close()
+
+		restarted := restartSubagentHarness(t, h)
+		waitForCondition(t, "interrupted notification delivered to parent", func() bool {
+			return len(sessionNotificationEntries(t, restarted, parent.ID)) == 1
+		})
+		notif := sessionNotificationEntries(t, restarted, parent.ID)[0]
+		if notif.SubagentResult == nil || notif.SubagentResult.Status != store.SubagentStatusInterrupted || !notif.SubagentResult.IsError || notif.SubagentResult.TaskID != childID {
+			t.Fatalf("expected interrupted structured notification, got %+v", notif)
+		}
+		inspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, childID)
+		if err != nil {
+			t.Fatalf("inspect interrupted child: %v", err)
+		}
+		if inspection.Status != tool.SubagentIdle || inspection.Idle == nil || inspection.Idle.LastStatus != string(store.SubagentStatusInterrupted) || inspection.Idle.LastError == "" {
+			t.Fatalf("inspect after restart must report interrupted status and error, got %+v", inspection)
+		}
+	})
+
+	t.Run("undelivered finished run resumes parent on restart and is not duplicated on second restart", func(t *testing.T) {
+		cfg := subagentTestConfig(1)
+		h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+		p := h.providers["p"]
+		p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if strings.HasPrefix(lastUserContent(req), "<subagent-result") {
+				return respond(ctx, textReply("parent received recovered result", llm.Usage{}), onDelta)
+			}
+			return respond(ctx, textReply("unexpected child call", llm.Usage{}), onDelta)
+		})
+		parent := h.createSession(t, "local")
+		childID := "deadbeef01020304"
+		now := time.Now().UTC()
+		if err := h.rt.store.CreateSession(store.SessionMeta{
+			ID:        childID,
+			Title:     "finished before crash",
+			Workdir:   h.workdir,
+			Model:     "local",
+			Shell:     "auto",
+			ParentID:  parent.ID,
+			Agent:     store.GeneralSubagentName,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.rt.store.AppendSubagentEvents(childID,
+			store.SubagentEvent{Type: store.SubagentEventQueued, RunID: "run_done", Message: "work", Timestamp: now},
+			store.SubagentEvent{Type: store.SubagentEventStarted, RunID: "run_done", Timestamp: now},
+			store.SubagentEvent{Type: store.SubagentEventFinished, RunID: "run_done", Status: store.SubagentStatusCompleted, Content: "recovered answer", OutputBytes: len("recovered answer"), Timestamp: now},
+		); err != nil {
+			t.Fatal(err)
+		}
+		h.rt.Close()
+
+		restarted := restartSubagentHarness(t, h)
+		waitForCondition(t, "recovered notification delivered to parent", func() bool {
+			detail, err := restarted.rt.GetSession(parent.ID)
+			return err == nil && len(notificationEntriesOf(detail.Messages)) == 1 && sessionHasAssistantContent(detail, "parent received recovered result")
+		})
+		notif := sessionNotificationEntries(t, restarted, parent.ID)[0]
+		if notif.SubagentResult == nil || notif.SubagentResult.Status != store.SubagentStatusCompleted || notif.SubagentResult.Content != "recovered answer" {
+			t.Fatalf("unexpected recovered notification: %+v", notif)
+		}
+		restarted.rt.Close()
+
+		p.clearRequests()
+		restartedAgain := restartSubagentHarness(t, restarted)
+		time.Sleep(100 * time.Millisecond)
+		if got := p.requestCount(); got != 0 {
+			t.Fatalf("already-delivered notification must not re-deliver on second restart, provider calls=%d", got)
+		}
+		if got := len(sessionNotificationEntries(t, restartedAgain, parent.ID)); got != 1 {
+			t.Fatalf("expected exactly one notification after second restart, got %d", got)
+		}
+	})
+
+	t.Run("queued and mailbox runs survive restart and execute in order", func(t *testing.T) {
+		cfg := subagentTestConfig(1)
+		h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+		p := h.providers["p"]
+		var mu sync.Mutex
+		var childPrompts []string
+		p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			last := lastUserContent(req)
+			if strings.HasPrefix(last, "<subagent-result") {
+				return respond(ctx, textReply("parent ack", llm.Usage{}), onDelta)
+			}
+			mu.Lock()
+			childPrompts = append(childPrompts, last)
+			mu.Unlock()
+			return respond(ctx, textReply("done:"+last, llm.Usage{}), onDelta)
+		})
+		parent := h.createSession(t, "local")
+		childID := "feedface01020304"
+		now := time.Now().UTC()
+		if err := h.rt.store.CreateSession(store.SessionMeta{
+			ID:        childID,
+			Title:     "queued before crash",
+			Workdir:   h.workdir,
+			Model:     "local",
+			Shell:     "auto",
+			ParentID:  parent.ID,
+			Agent:     store.GeneralSubagentName,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.rt.store.AppendSubagentEvents(childID,
+			store.SubagentEvent{Type: store.SubagentEventQueued, RunID: "run_q1", Message: "first queued", Timestamp: now},
+			store.SubagentEvent{Type: store.SubagentEventQueued, RunID: "run_q2", Message: "second queued", Timestamp: now.Add(time.Millisecond)},
+		); err != nil {
+			t.Fatal(err)
+		}
+		h.rt.Close()
+
+		restarted := restartSubagentHarness(t, h)
+		waitForCondition(t, "queued runs drained and parent notified", func() bool {
+			return len(sessionNotificationEntries(t, restarted, parent.ID)) == 1
+		})
+		awaitChildStatus(t, restarted, parent.ID, childID, tool.SubagentIdle)
+		mu.Lock()
+		gotPrompts := append([]string(nil), childPrompts...)
+		mu.Unlock()
+		if len(gotPrompts) != 2 || gotPrompts[0] != "first queued" || gotPrompts[1] != "second queued" {
+			t.Fatalf("queued runs must execute in FIFO order after restart, got %+v", gotPrompts)
+		}
+		notif := sessionNotificationEntries(t, restarted, parent.ID)[0]
+		if notif.SubagentResult == nil || notif.SubagentResult.Content != "done:second queued" {
+			t.Fatalf("expected final mailbox result notification, got %+v", notif)
+		}
+	})
+
+	t.Run("stopped runs do not resurrect on restart", func(t *testing.T) {
+		cfg := subagentTestConfig(1)
+		h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+		p := h.providers["p"]
+		started := make(chan struct{})
+		p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if lastUserContent(req) == "run1" {
+				close(started)
+				<-ctx.Done()
+				return llm.ChatResponse{}, ctx.Err()
+			}
+			return respond(ctx, textReply("should not run", llm.Usage{}), onDelta)
+		})
+		parent := h.createSession(t, "local")
+		childID := scheduleSubagent(t, h, parent.ID, "cancel me", "run1")
+		select {
+		case <-started:
+		case <-time.After(awaitTimeout):
+			t.Fatal("timed out waiting for child to start")
+		}
+		if err := h.rt.SendSubagentMessage(context.Background(), parent.ID, childID, "run2"); err != nil {
+			t.Fatalf("enqueue mailbox message: %v", err)
+		}
+		stopped, err := h.rt.StopSubagent(context.Background(), parent.ID, childID)
+		if err != nil || !stopped {
+			t.Fatalf("stop subagent failed: stopped=%v err=%v", stopped, err)
+		}
+		h.rt.Close()
+
+		p.clearRequests()
+		restarted := restartSubagentHarness(t, h)
+		time.Sleep(100 * time.Millisecond)
+		if got := p.requestCount(); got != 0 {
+			t.Fatalf("canceled runs must not resurrect after restart, provider calls=%d", got)
+		}
+		inspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, childID)
+		if err != nil {
+			t.Fatalf("inspect canceled child: %v", err)
+		}
+		if inspection.Status != tool.SubagentIdle || inspection.Idle == nil || inspection.Idle.LastStatus != string(store.SubagentStatusCanceled) {
+			t.Fatalf("inspect after restart must report canceled status, got %+v", inspection)
+		}
 	})
 }

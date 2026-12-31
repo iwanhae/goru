@@ -50,7 +50,7 @@ The frontend layer graph is registered in `LAYERS`/`ALLOWED_LAYER_IMPORTS` (`web
 1. The parent agent calls `task`; runtime creates a child session (`parent_id`, `agent`) and enqueues a child turn on a process-global FIFO scheduler bounded by `agent.subagents.concurrency`. Child tool registries exclude management tools.
 2. Child turns run the same agent loop with fresh history, a filtered registry, a subagent prompt role, and configured model and step limits; runtime tracks bounded live activity and persists child steps to the child session.
 3. A mailbox message queues the next child turn. When a child settles, runtime appends a `subagent_result` notification to the parent inbox and enqueues one `parent_resume` job; a user chat turn consumes pending notifications atomically and retires that job.
-4. Interactive chat turns run immediately outside the queue. Cancel and delete cascade to descendant sessions; queues and mailboxes are in-memory, so restart leaves children idle.
+4. Interactive chat turns run immediately outside the queue. Cancel and delete cascade to descendant sessions; child lifecycle events (`queued`, `started`, `finished`, `delivered`) are persisted in child JSONL and recovered on startup.
 
 ### Persistence
 

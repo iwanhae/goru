@@ -8,9 +8,8 @@ import (
 
 const (
 	emptySubagentResponse      = "(empty response)"
-	subagentResultKind         = "subagent_result"
+	interruptedSubagentMessage = "subagent run interrupted by restart"
 	notificationMaxBytes       = 2000
-	notificationAttrMaxBytes   = 160
 	liveLatestMaxBytes         = 400
 	liveActivityMaxBytes       = 240
 	liveArgumentMaxBytes       = 160
@@ -18,16 +17,6 @@ const (
 	idleErrorMaxBytes          = 1000
 	subagentNotificationNote   = "\n\n[... output truncated; full transcript in session %s ...]\n\n"
 	subagentToolActivityFormat = "tool %s: %s"
-)
-
-var subagentAttrReplacer = strings.NewReplacer(
-	"&", "&amp;",
-	`"`, "&quot;",
-	"<", "&lt;",
-	">", "&gt;",
-	"\r", " ",
-	"\n", " ",
-	"\t", " ",
 )
 
 func trimHeadUTF8(s string, maxBytes int) string {
@@ -58,30 +47,18 @@ func trimTailUTF8(s string, maxBytes int) string {
 	return s[start:]
 }
 
-func truncateHeadTail(s string, maxBytes int, childID string) string {
-	if len(s) <= maxBytes {
-		return s
+func truncateNotificationContent(s string, childID string) (string, bool) {
+	if len(s) <= notificationMaxBytes {
+		return s, false
 	}
 	note := fmt.Sprintf(subagentNotificationNote, childID)
-	budget := maxBytes - len(note)
+	budget := notificationMaxBytes - len(note)
 	if budget < 2 {
-		return note
+		return note, true
 	}
 	headBytes := budget / 2
 	tailBytes := budget - headBytes
-	return trimHeadUTF8(s, headBytes) + note + trimTailUTF8(s, tailBytes)
-}
-
-func sanitizeSubagentAttr(value string) string {
-	return strings.TrimSpace(subagentAttrReplacer.Replace(value))
-}
-
-func boundSubagentAttr(value string) string {
-	sanitized := sanitizeSubagentAttr(value)
-	if len(sanitized) <= notificationAttrMaxBytes {
-		return sanitized
-	}
-	return trimHeadUTF8(sanitized, notificationAttrMaxBytes)
+	return trimHeadUTF8(s, headBytes) + note + trimTailUTF8(s, tailBytes), true
 }
 
 func boundSubagentTitle(value string) string {
@@ -90,25 +67,6 @@ func boundSubagentTitle(value string) string {
 	}
 	runes := []rune(value)
 	return string(runes[:userTitleMaxRunes-3]) + "..."
-}
-
-func formatSubagentNotification(childID, agent, title, content string, isError bool) string {
-	if isError && strings.TrimSpace(content) == "" {
-		content = "subagent failed"
-	}
-	content = truncateHeadTail(content, notificationMaxBytes, childID)
-	errorAttr := ""
-	if isError {
-		errorAttr = ` is_error="true"`
-	}
-	return fmt.Sprintf(
-		"<subagent-result task_id=\"%s\" agent=\"%s\" title=\"%s\"%s>\n%s\n</subagent-result>",
-		boundSubagentAttr(childID),
-		boundSubagentAttr(agent),
-		boundSubagentAttr(title),
-		errorAttr,
-		content,
-	)
 }
 
 func formatToolActivity(name, arguments string) string {

@@ -4,7 +4,6 @@ import (
 	"slices"
 	"time"
 
-	"goru/internal/llm"
 	"goru/internal/store"
 )
 
@@ -14,14 +13,35 @@ func notificationEntries(notifications []pendingNotification, now time.Time) []s
 	}
 	entries := make([]store.MessageEntry, len(notifications))
 	for i, notification := range notifications {
+		res := notification.result
 		entries[i] = store.MessageEntry{
-			Kind:      subagentResultKind,
-			IsError:   notification.isError,
-			Message:   llm.Message{Role: llm.RoleUser, Content: notification.formatted},
-			Timestamp: now,
+			Kind:           store.MessageKindSubagentResult,
+			SubagentResult: &res,
+			Timestamp:      now,
 		}
 	}
 	return entries
+}
+
+func (r *Runtime) markNotificationsDelivered(notifications []pendingNotification) {
+	if len(notifications) == 0 {
+		return
+	}
+	now := time.Now().UTC()
+	byChild := make(map[string][]store.SubagentEvent)
+	for _, n := range notifications {
+		if n.runID == "" || n.result.TaskID == "" {
+			continue
+		}
+		byChild[n.result.TaskID] = append(byChild[n.result.TaskID], store.SubagentEvent{
+			Type:      store.SubagentEventDelivered,
+			RunID:     n.runID,
+			Timestamp: now,
+		})
+	}
+	for childID, events := range byChild {
+		_ = r.store.AppendSubagentEvents(childID, events...)
+	}
 }
 
 func (s *subagentScheduler) ensureChildLocked(meta store.SessionMeta) *childState {
@@ -51,10 +71,10 @@ func (s *subagentScheduler) flushPendingLocked(r *Runtime, state *childState) {
 		return
 	}
 	for _, notification := range pending {
-		s.inbox[state.parentID] = append(s.inbox[state.parentID], pendingNotification{
-			formatted: formatSubagentNotification(state.id, state.agent, state.title, notification.formatted, notification.isError),
-			isError:   notification.isError,
-		})
+		notification.result.TaskID = state.id
+		notification.result.Agent = state.agent
+		notification.result.Title = state.title
+		s.inbox[state.parentID] = append(s.inbox[state.parentID], notification)
 	}
 	s.ensureResumeLocked(r, state.parentID)
 }

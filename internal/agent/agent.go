@@ -95,7 +95,7 @@ type RunRequest struct {
 	SessionID            string
 	Registry             *tool.Registry
 	Shell                runner.Runner
-	History              []llm.Message
+	History              []HistoryEntry
 	UsageBaseline        *UsageBaseline
 	MaxSteps             int
 	SystemPrompt         string
@@ -201,7 +201,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 		Subagent:           req.Subagent,
 	})
 
-	rawMessages := make([]llm.Message, len(req.History))
+	rawMessages := make([]HistoryEntry, len(req.History))
 	copy(rawMessages, req.History)
 
 	baseIndex := req.BaseMessageIndex
@@ -214,14 +214,16 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 	var lastUsage *llm.Usage
 	lastUsageActiveIdx := -1
 
-	buildActiveMessages := func() []llm.Message {
+	buildActiveMessages := func() []HistoryEntry {
 		if prevCompaction == nil {
 			return rawMessages
 		}
-		out := make([]llm.Message, 0, len(rawMessages)+1)
-		out = append(out, llm.Message{
-			Role:    llm.RoleUser,
-			Content: formatCompactionCheckpoint(prevCompaction.Summary),
+		out := make([]HistoryEntry, 0, len(rawMessages)+1)
+		out = append(out, HistoryEntry{
+			Message: llm.Message{
+				Role:    llm.RoleUser,
+				Content: formatCompactionCheckpoint(prevCompaction.Summary),
+			},
 		})
 		out = append(out, rawMessages...)
 		return out
@@ -234,7 +236,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 	}
 
 	buildRequestMessages := func(includeLastStepPrompt bool) []llm.Message {
-		active := buildActiveMessages()
+		active := projectHistory(buildActiveMessages())
 		reqMsgs := make([]llm.Message, 0, len(active)+2)
 		if systemPrompt != "" {
 			reqMsgs = append(reqMsgs, llm.Message{Role: llm.RoleSystem, Content: systemPrompt})
@@ -247,7 +249,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 	}
 
 	recordAssistantMessage := func(msg llm.Message, usagePtr *llm.Usage) {
-		rawMessages = append(rawMessages, msg)
+		rawMessages = append(rawMessages, HistoryEntry{Message: msg})
 		if usagePtr != nil {
 			lastUsage = usagePtr
 			lastUsageActiveIdx = len(buildActiveMessages()) - 1
@@ -459,7 +461,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 				toolMsg := llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, ToolName: tc.Name, Content: content}
 				emit(Event{Type: EventToolCall, ToolCallID: tc.ID, ToolName: tc.Name, Arguments: toolCallArguments(tc)})
 				emit(Event{Type: EventToolResult, ToolCallID: tc.ID, ToolName: tc.Name, Output: content, IsError: true})
-				rawMessages = append(rawMessages, toolMsg)
+				rawMessages = append(rawMessages, HistoryEntry{Message: toolMsg})
 				stepRecords = append(stepRecords, MessageRecord{Message: toolMsg, IsError: true, Timestamp: time.Now().UTC()})
 			}
 			if err := persistStep(); err != nil {
@@ -525,7 +527,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 				ToolName:   tc.Name,
 				Content:    res.Output,
 			}
-			rawMessages = append(rawMessages, toolMsg)
+			rawMessages = append(rawMessages, HistoryEntry{Message: toolMsg})
 			stepRecords = append(stepRecords, MessageRecord{
 				Message:    toolMsg,
 				IsError:    res.IsError,

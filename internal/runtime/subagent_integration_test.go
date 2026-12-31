@@ -10,6 +10,7 @@ import (
 
 	"goru/internal/agent"
 	"goru/internal/llm"
+	"goru/internal/store"
 	"goru/internal/tool"
 )
 
@@ -119,7 +120,8 @@ func TestSubagentTaskToolIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(notificationEntriesOf(detail.Messages)) != 1 || !strings.Contains(notificationEntriesOf(detail.Messages)[0].Content, "child finished") {
+	notifs := notificationEntriesOf(detail.Messages)
+	if len(notifs) != 1 || notifs[0].SubagentResult == nil || !strings.Contains(notifs[0].SubagentResult.Content, "child finished") {
 		t.Fatalf("parent notification mismatch: %+v", detail.Messages)
 	}
 }
@@ -136,7 +138,7 @@ func sessionHasAssistantContent(detail SessionDetail, content string) bool {
 func notificationEntriesOf(messages []Message) []Message {
 	var out []Message
 	for _, entry := range messages {
-		if entry.Kind == subagentResultKind {
+		if entry.Kind == store.MessageKindSubagentResult {
 			out = append(out, entry)
 		}
 	}

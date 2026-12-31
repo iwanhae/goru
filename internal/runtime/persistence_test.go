@@ -465,8 +465,8 @@ func TestUsageBaselineIndexIsRelativeToTheActiveWindow(t *testing.T) {
 	if baseline == nil || baseline.Usage.TotalTokens != 10 {
 		t.Fatalf("expected only the post-compaction usage to seed the estimate, got %+v", baseline)
 	}
-	if baseline.Index != len(raw)-1 || raw[baseline.Index].Content != "reply three" {
-		t.Fatalf("baseline index must point at the measured message inside the active window, got index=%d pointing at %q", baseline.Index, raw[baseline.Index].Content)
+	if baseline.Index != len(raw)-1 || raw[baseline.Index].Message.Content != "reply three" {
+		t.Fatalf("baseline index must point at the measured message inside the active window, got index=%d pointing at %q", baseline.Index, raw[baseline.Index].Message.Content)
 	}
 
 	if before := usageBaseline(entries[:4], 2, latest); before != nil {
