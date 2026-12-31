@@ -300,12 +300,12 @@ func TestSubagentFailureWithMailboxDefersNotificationUntilSettled(t *testing.T) 
 		mu.Lock()
 		childCalls++
 		mu.Unlock()
-		switch {
-		case last == "first":
+		switch last {
+		case "first":
 			close(firstStarted)
 			releaseFirst.wait()
 			return llm.ChatResponse{}, errors.New("first failed")
-		case last == "second":
+		case "second":
 			return respond(ctx, textReply("second done", llm.Usage{}), onDelta)
 		default:
 			return llm.ChatResponse{}, errors.New("unexpected prompt " + last)
