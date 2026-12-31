@@ -288,8 +288,8 @@ func TestDeleteWhileRunningCancelsAndRemovesSession(t *testing.T) {
 		t.Fatalf("the transcript must be gone before the run is cancelled, got %v", err)
 	}
 	first := await(t, "the deleted session's run to return", held)
-	if !errors.Is(first.err, context.Canceled) {
-		t.Fatalf("expected the deleted session's run to return its cancellation, got %v", first.err)
+	if !errors.Is(first.err, ErrSessionNotFound) {
+		t.Fatalf("expected the deleted session's run to report not found, got %v", first.err)
 	}
 	if _, err := os.Stat(filepath.Join(h.st.SessionsDir(), detail.ID+".jsonl")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected JSONL removed, got %v", err)
@@ -1054,9 +1054,9 @@ func TestCompactSessionRedactsShortKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sess.mu.Lock()
+		h.rt.mu.Lock()
 		sess.entries = measuredTranscript()
-		sess.mu.Unlock()
+		h.rt.mu.Unlock()
 	}
 
 	t.Run("chat model key", func(t *testing.T) {

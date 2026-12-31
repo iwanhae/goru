@@ -143,32 +143,23 @@ func TestChatLeavesNothingBehindWhenTheFirstTurnCannotBePersisted(t *testing.T) 
 	}
 }
 
-func TestChatFailsBeforeStreamingWhenTheRunRequestIsInvalid(t *testing.T) {
+func TestChatWithInvalidRunRequestFailsTheTurnVisibly(t *testing.T) {
 	deps := buildDependencies(t, "", "", nil)
 	deps.factory = func(string, store.ProviderConfig) (provider, error) { return nil, nil }
 	deps.writeConfig(t, testConfig())
 	h := startHarness(t, deps, nil)
 	detail := h.createSession(t, "local")
-	transcript := h.sessionPath(detail.ID)
-	linesBefore := countLines(t, transcript)
 
-	started := false
-	var events []Event
-	err := h.rt.Chat(context.Background(), detail.ID, "hello", func() { started = true }, func(ev Event) { events = append(events, ev) })
+	err := h.rt.Chat(context.Background(), detail.ID, "hello", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "agent: provider is required") {
-		t.Fatalf("expected the run request validation to reject the turn, got %v", err)
+		t.Fatalf("expected the run request validation to fail the turn, got %v", err)
 	}
-	if started || len(events) != 0 {
-		t.Fatalf("an invalid run request must fail before the stream opens: started=%v events=%v", started, eventTypes(events))
+	stored, getErr := h.rt.GetSession(detail.ID)
+	if getErr != nil || stored.Status != "idle" || stored.Title != "hello" || len(stored.Messages) != 1 {
+		t.Fatalf("the failed turn must settle visibly without leaving the session locked: %+v err=%v", stored, getErr)
 	}
-	if got := countLines(t, transcript); got != linesBefore {
-		t.Fatalf("a rejected turn must not add records, had %d lines and got %d", linesBefore, got)
-	}
-	if list := h.rt.ListSessions(); len(list) != 1 || list[0].Title != "" || !list[0].UpdatedAt.Equal(detail.UpdatedAt) {
-		t.Fatalf("memory must not run ahead of disk: %+v", list)
-	}
-	if stored, _ := h.rt.GetSession(detail.ID); len(stored.Messages) != 0 || stored.Title != "" {
-		t.Fatalf("memory must not run ahead of disk: %+v", stored)
+	if len(h.providers) != 0 {
+		t.Fatal("no provider should be used")
 	}
 }
 
@@ -210,7 +201,7 @@ func TestCompactAndPatchPersistBeforeCommittingToMemory(t *testing.T) {
 	h.chat(t, detail.ID, "turn two")
 	makeReadOnly(t, h.sessionPath(detail.ID))
 
-	if _, err := h.rt.CompactSession(context.Background(), detail.ID, ""); err == nil || !strings.Contains(err.Error(), "persist compaction") {
+	if _, err := h.rt.CompactSession(context.Background(), detail.ID, ""); err == nil || !strings.Contains(err.Error(), "persist turn") {
 		t.Fatalf("expected the compaction write to fail, got %v", err)
 	}
 	title := "Renamed"

@@ -674,9 +674,9 @@ func TestSettingsSnapshotReportsViewsReferencesAndCounts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("lookup session %s: %v", id, err)
 		}
-		sess.mu.Lock()
+		h.rt.mu.Lock()
 		sess.meta.Model = model
-		sess.mu.Unlock()
+		h.rt.mu.Unlock()
 	}
 	setModel(emptySession.ID, "")
 	setModel(ghostSession.ID, "ghost")

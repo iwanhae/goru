@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -130,6 +131,20 @@ type AgentEventDTO struct {
 	Error                string                   `json:"error"`
 }
 
+type TurnDTO struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	State string `json:"state"`
+	Error string `json:"error"`
+}
+
+type SessionEventDTO struct {
+	Type    string                 `json:"type"`
+	Session *SessionDetailResponse `json:"session"`
+	Event   *AgentEventDTO         `json:"event"`
+	Turn    *TurnDTO               `json:"turn"`
+}
+
 type AsyncChatResult struct {
 	Status      int
 	ContentType string
@@ -143,66 +158,82 @@ type AsyncChatStream struct {
 }
 
 func doChatStreamRaw(ctx context.Context, ts *TestServer, sessionID string, rawBody []byte) AsyncChatResult {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.BaseURL+"/api/sessions/"+sessionID+"/chat", bytes.NewReader(rawBody))
+	eventsCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	streamReq, err := http.NewRequestWithContext(eventsCtx, http.MethodGet, ts.BaseURL+"/api/sessions/"+sessionID+"/events", nil)
+	if err != nil {
+		return AsyncChatResult{Err: fmt.Errorf("create events request: %w", err)}
+	}
+	client := &http.Client{}
+	streamResp, err := client.Do(streamReq)
+	if err != nil {
+		return AsyncChatResult{Err: fmt.Errorf("open session events: %w", err)}
+	}
+	defer closeQuietly(streamResp.Body)
+	ct := streamResp.Header.Get("Content-Type")
+	if streamResp.StatusCode != http.StatusOK || !strings.Contains(ct, "text/event-stream") {
+		body, _ := io.ReadAll(streamResp.Body)
+		return AsyncChatResult{Status: streamResp.StatusCode, ContentType: ct, RawBody: body}
+	}
+
+	chatReq, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.BaseURL+"/api/sessions/"+sessionID+"/chat", bytes.NewReader(rawBody))
 	if err != nil {
 		return AsyncChatResult{Err: fmt.Errorf("create chat request: %w", err)}
 	}
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{}
-	resp, err := client.Do(req)
+	chatReq.Header.Set("Content-Type", "application/json")
+	chatResp, err := client.Do(chatReq)
 	if err != nil {
-		return AsyncChatResult{Err: fmt.Errorf("execute chat request: %w", err)}
+		return AsyncChatResult{Err: fmt.Errorf("submit chat request: %w", err)}
 	}
-	defer closeQuietly(resp.Body)
-
-	ct := resp.Header.Get("Content-Type")
-	if resp.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(resp.Body)
-		if readErr != nil {
-			return AsyncChatResult{Status: resp.StatusCode, ContentType: ct, Err: readErr}
-		}
-		return AsyncChatResult{Status: resp.StatusCode, ContentType: ct, RawBody: body}
+	chatBody, readErr := io.ReadAll(chatResp.Body)
+	_ = chatResp.Body.Close()
+	if readErr != nil {
+		return AsyncChatResult{Status: chatResp.StatusCode, Err: readErr}
+	}
+	if chatResp.StatusCode != http.StatusAccepted {
+		return AsyncChatResult{Status: chatResp.StatusCode, ContentType: chatResp.Header.Get("Content-Type"), RawBody: chatBody}
+	}
+	var accepted TurnDTO
+	if err := json.Unmarshal(chatBody, &accepted); err != nil {
+		return AsyncChatResult{Status: chatResp.StatusCode, RawBody: chatBody, Err: fmt.Errorf("decode accepted turn: %w", err)}
 	}
 
-	scanner := bufio.NewScanner(resp.Body)
+	scanner := bufio.NewScanner(streamResp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
 	var events []AgentEventDTO
-	var rawBuf bytes.Buffer
 	for scanner.Scan() {
 		line := scanner.Text()
-		rawBuf.WriteString(line)
-		rawBuf.WriteByte('\n')
 		if !strings.HasPrefix(line, "data: ") {
 			continue
 		}
 		data := strings.TrimPrefix(line, "data: ")
-		var ev AgentEventDTO
+		var ev SessionEventDTO
 		if unmarshalErr := json.Unmarshal([]byte(data), &ev); unmarshalErr != nil {
-			return AsyncChatResult{
-				Status:      resp.StatusCode,
-				ContentType: ct,
-				Events:      events,
-				RawBody:     rawBuf.Bytes(),
-				Err:         fmt.Errorf("decode SSE event %q: %w", data, unmarshalErr),
+			return AsyncChatResult{Status: chatResp.StatusCode, ContentType: ct, Events: events, RawBody: chatBody, Err: fmt.Errorf("decode session event %q: %w", data, unmarshalErr)}
+		}
+		switch ev.Type {
+		case "agent":
+			if ev.Event != nil {
+				events = append(events, *ev.Event)
+			}
+		case "turn":
+			if ev.Turn != nil && ev.Turn.ID == accepted.ID && isTerminalTurnState(ev.Turn.State) {
+				return AsyncChatResult{Status: chatResp.StatusCode, ContentType: ct, Events: events, RawBody: chatBody}
 			}
 		}
-		events = append(events, ev)
 	}
 	if scanErr := scanner.Err(); scanErr != nil {
-		return AsyncChatResult{
-			Status:      resp.StatusCode,
-			ContentType: ct,
-			Events:      events,
-			RawBody:     rawBuf.Bytes(),
-			Err:         fmt.Errorf("scan SSE stream: %w", scanErr),
-		}
+		return AsyncChatResult{Status: chatResp.StatusCode, ContentType: ct, Events: events, RawBody: chatBody, Err: fmt.Errorf("scan SSE stream: %w", scanErr)}
 	}
-	return AsyncChatResult{
-		Status:      resp.StatusCode,
-		ContentType: ct,
-		Events:      events,
-		RawBody:     rawBuf.Bytes(),
+	return AsyncChatResult{Status: chatResp.StatusCode, ContentType: ct, Events: events, RawBody: chatBody, Err: errors.New("session stream closed before the turn finished")}
+}
+
+func isTerminalTurnState(state string) bool {
+	switch state {
+	case "completed", "failed", "canceled", "interrupted":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -224,8 +255,8 @@ func ChatStream(t *testing.T, ts *TestServer, sessionID string, message string) 
 func ChatStreamMustSucceed(t *testing.T, ts *TestServer, sessionID string, message string) []AgentEventDTO {
 	t.Helper()
 	status, ct, events, raw := ChatStream(t, ts, sessionID, message)
-	if status != http.StatusOK {
-		t.Fatalf("expected 200 SSE chat, got %d body=%s", status, string(raw))
+	if status != http.StatusAccepted {
+		t.Fatalf("expected 202 accepted chat, got %d body=%s", status, string(raw))
 	}
 	if !strings.Contains(ct, "text/event-stream") {
 		t.Fatalf("expected text/event-stream content type, got %q", ct)

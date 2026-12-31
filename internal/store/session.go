@@ -16,6 +16,8 @@ import (
 	"goru/internal/llm"
 )
 
+const SessionSchemaVersion = 2
+
 type SessionMeta struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
@@ -61,27 +63,6 @@ type MessageEntry struct {
 	Timestamp      time.Time       `json:"ts,omitempty"`
 }
 
-type SubagentEventType string
-
-const (
-	SubagentEventQueued    SubagentEventType = "queued"
-	SubagentEventStarted   SubagentEventType = "started"
-	SubagentEventFinished  SubagentEventType = "finished"
-	SubagentEventDelivered SubagentEventType = "delivered"
-)
-
-type SubagentEvent struct {
-	Type        SubagentEventType    `json:"type"`
-	RunID       string               `json:"run_id"`
-	Message     string               `json:"message,omitempty"`
-	Status      SubagentResultStatus `json:"status,omitempty"`
-	Content     string               `json:"content,omitempty"`
-	OutputBytes int                  `json:"output_bytes,omitempty"`
-	Truncated   bool                 `json:"truncated,omitempty"`
-	Error       string               `json:"error,omitempty"`
-	Timestamp   time.Time            `json:"ts"`
-}
-
 type CompactionEntry struct {
 	ID             string    `json:"id"`
 	Trigger        string    `json:"trigger"`
@@ -94,32 +75,79 @@ type CompactionEntry struct {
 	Timestamp      time.Time `json:"ts"`
 }
 
+type ResultRef struct {
+	ChildID string `json:"child_id"`
+	TurnID  string `json:"turn_id"`
+}
+
+type TurnKind string
+
 const (
-	recordTypeMeta          = "meta"
-	recordTypeMessage       = "message"
-	recordTypeMessages      = "messages"
-	recordTypeTurn          = "turn"
-	recordTypeCompaction    = "compaction"
-	recordTypeSubagentEvent = "subagent_event"
+	TurnChat     TurnKind = "chat"
+	TurnCompact  TurnKind = "compact"
+	TurnChild    TurnKind = "child"
+	TurnContinue TurnKind = "continue"
+)
+
+type TurnState string
+
+const (
+	TurnQueued      TurnState = "queued"
+	TurnRunning     TurnState = "running"
+	TurnCompleted   TurnState = "completed"
+	TurnFailed      TurnState = "failed"
+	TurnCanceled    TurnState = "canceled"
+	TurnInterrupted TurnState = "interrupted"
+)
+
+func (s TurnState) Terminal() bool {
+	return s == TurnCompleted || s == TurnFailed || s == TurnCanceled || s == TurnInterrupted
+}
+
+type TurnRecord struct {
+	ID          string    `json:"id"`
+	Kind        TurnKind  `json:"kind"`
+	State       TurnState `json:"state"`
+	Input       string    `json:"input,omitempty"`
+	ResultEntry int       `json:"result_entry,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	QueuedAt    time.Time `json:"queued_at,omitempty"`
+	StartedAt   time.Time `json:"started_at,omitempty"`
+	EndedAt     time.Time `json:"ended_at,omitempty"`
+}
+
+type Commit struct {
+	Meta       *SessionMeta     `json:"meta,omitempty"`
+	Turn       *TurnRecord      `json:"turn,omitempty"`
+	Messages   []MessageEntry   `json:"messages,omitempty"`
+	Compaction *CompactionEntry `json:"compaction,omitempty"`
+	Consumed   []ResultRef      `json:"consumed,omitempty"`
+}
+
+type StoredSession struct {
+	Meta        SessionMeta
+	Messages    []MessageEntry
+	Compactions []CompactionEntry
+	Turns       []TurnRecord
+	Consumed    []ResultRef
+}
+
+const (
+	recordTypeMeta   = "meta"
+	recordTypeCommit = "commit"
 )
 
 const tailScanChunkBytes = 64 << 10
 
-type StoredSession struct {
-	Meta           SessionMeta
-	Messages       []MessageEntry
-	Compactions    []CompactionEntry
-	SubagentEvents []SubagentEvent
-}
-
-type jsonlRecord struct {
-	Type          string           `json:"type"`
-	Meta          *SessionMeta     `json:"meta,omitempty"`
-	Message       *MessageEntry    `json:"message,omitempty"`
-	Messages      []MessageEntry   `json:"messages,omitempty"`
-	Compaction    *CompactionEntry `json:"compaction,omitempty"`
-	SubagentEvent *SubagentEvent   `json:"subagent_event,omitempty"`
-	TS            time.Time        `json:"ts,omitempty"`
+type sessionRecord struct {
+	Type       string           `json:"type"`
+	Schema     int              `json:"schema,omitempty"`
+	TS         time.Time        `json:"ts,omitempty"`
+	Meta       *SessionMeta     `json:"meta,omitempty"`
+	Turn       *TurnRecord      `json:"turn,omitempty"`
+	Messages   []MessageEntry   `json:"messages,omitempty"`
+	Compaction *CompactionEntry `json:"compaction,omitempty"`
+	Consumed   []ResultRef      `json:"consumed,omitempty"`
 }
 
 func isValidSessionID(id string) bool {
@@ -143,6 +171,13 @@ func (s *Store) sessionPath(id string) (string, error) {
 	return filepath.Join(s.SessionsDir(), id+".jsonl"), nil
 }
 
+func cloneResultRefs(refs []ResultRef) []ResultRef {
+	if len(refs) == 0 {
+		return nil
+	}
+	return append([]ResultRef(nil), refs...)
+}
+
 func (s *Store) CreateSession(meta SessionMeta) error {
 	p, err := s.sessionPath(meta.ID)
 	if err != nil {
@@ -154,21 +189,21 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	if meta.UpdatedAt.IsZero() {
 		meta.UpdatedAt = meta.CreatedAt
 	}
-
 	mu := s.sessionLock(meta.ID)
 	mu.Lock()
 	defer mu.Unlock()
 
-	rec, err := metaRecord(meta.ID, meta, time.Now().UTC())
-	if err != nil {
-		return err
+	rec := sessionRecord{
+		Type:   recordTypeMeta,
+		Schema: SessionSchemaVersion,
+		TS:     time.Now().UTC(),
+		Meta:   &meta,
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("marshal session meta: %w", err)
 	}
 	line = append(line, '\n')
-
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("create session file %s: %w", p, err)
@@ -184,29 +219,84 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	return nil
 }
 
-func (s *Store) appendRecords(id string, records ...jsonlRecord) error {
-	if len(records) == 0 {
-		return nil
+func (s *Store) normalizeCommit(id string, commit Commit) (sessionRecord, error) {
+	if commit.Meta != nil && commit.Meta.ID != "" && commit.Meta.ID != id {
+		return sessionRecord{}, fmt.Errorf("session id mismatch: %q != %q", id, commit.Meta.ID)
+	}
+	if commit.Meta == nil && commit.Turn == nil && len(commit.Messages) == 0 && commit.Compaction == nil && len(commit.Consumed) == 0 {
+		return sessionRecord{}, fmt.Errorf("empty session commit for %s", id)
+	}
+	if commit.Turn != nil {
+		if strings.TrimSpace(commit.Turn.ID) == "" {
+			return sessionRecord{}, fmt.Errorf("turn id is required in session commit for %s", id)
+		}
+		if strings.TrimSpace(string(commit.Turn.Kind)) == "" || strings.TrimSpace(string(commit.Turn.State)) == "" {
+			return sessionRecord{}, fmt.Errorf("turn kind and state are required for turn %q in session %s", commit.Turn.ID, id)
+		}
+	}
+	now := time.Now().UTC()
+	rec := sessionRecord{Type: recordTypeCommit, TS: now}
+	if commit.Meta != nil {
+		meta := *commit.Meta
+		if meta.ID == "" {
+			meta.ID = id
+		}
+		rec.Meta = &meta
+	}
+	if commit.Turn != nil {
+		turn := *commit.Turn
+		if turn.QueuedAt.IsZero() && turn.State == TurnQueued {
+			turn.QueuedAt = now
+		}
+		if turn.StartedAt.IsZero() && turn.State == TurnRunning {
+			turn.StartedAt = now
+		}
+		if turn.EndedAt.IsZero() && turn.State.Terminal() {
+			turn.EndedAt = now
+		}
+		rec.Turn = &turn
+	}
+	if len(commit.Messages) > 0 {
+		msgs := make([]MessageEntry, len(commit.Messages))
+		for i, entry := range commit.Messages {
+			if entry.Timestamp.IsZero() {
+				entry.Timestamp = now
+			}
+			msgs[i] = entry
+		}
+		rec.Messages = msgs
+	}
+	if commit.Compaction != nil {
+		cp := *commit.Compaction
+		if cp.Timestamp.IsZero() {
+			cp.Timestamp = now
+		}
+		rec.Compaction = &cp
+	}
+	if len(commit.Consumed) > 0 {
+		rec.Consumed = cloneResultRefs(commit.Consumed)
+	}
+	return rec, nil
+}
+
+func (s *Store) AppendCommit(id string, commit Commit) error {
+	rec, err := s.normalizeCommit(id, commit)
+	if err != nil {
+		return err
 	}
 	p, err := s.sessionPath(id)
 	if err != nil {
 		return err
 	}
-
-	var buf bytes.Buffer
-	for _, rec := range records {
-		line, err := json.Marshal(rec)
-		if err != nil {
-			return fmt.Errorf("marshal session record %q: %w", rec.Type, err)
-		}
-		buf.Write(line)
-		buf.WriteByte('\n')
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return fmt.Errorf("marshal session commit: %w", err)
 	}
+	line = append(line, '\n')
 
 	mu := s.sessionLock(id)
 	mu.Lock()
 	defer mu.Unlock()
-
 	f, err := os.OpenFile(p, os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open session file %s: %w", p, err)
@@ -219,9 +309,9 @@ func (s *Store) appendRecords(id string, records ...jsonlRecord) error {
 		_ = f.Close()
 		return fmt.Errorf("seek session file %s: %w", p, err)
 	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
+	if _, err := f.Write(line); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("append session records %s: %w", p, err)
+		return fmt.Errorf("append session commit %s: %w", p, err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close session file %s: %w", p, err)
@@ -262,116 +352,12 @@ func repairTornTail(f *os.File) error {
 	return fmt.Errorf("session file %s holds one unterminated record of %d bytes; refusing to append after it", f.Name(), size)
 }
 
-func metaRecord(id string, meta SessionMeta, now time.Time) (jsonlRecord, error) {
-	if meta.ID != "" && meta.ID != id {
-		return jsonlRecord{}, fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
-	}
-	if meta.ID == "" {
-		meta.ID = id
-	}
-	return jsonlRecord{
-		Type: recordTypeMeta,
-		Meta: &meta,
-		TS:   now,
-	}, nil
-}
-
-func messagesRecord(entries []MessageEntry, now time.Time) jsonlRecord {
-	stamped := make([]MessageEntry, len(entries))
-	for i, entry := range entries {
-		if entry.Timestamp.IsZero() {
-			entry.Timestamp = now
-		}
-		stamped[i] = entry
-	}
-	return jsonlRecord{
-		Type:     recordTypeMessages,
-		Messages: stamped,
-		TS:       stamped[0].Timestamp,
-	}
-}
-
 func (s *Store) UpdateSessionMeta(id string, meta SessionMeta) error {
-	rec, err := metaRecord(id, meta, time.Now().UTC())
-	if err != nil {
-		return err
-	}
-	return s.appendRecords(id, rec)
-}
-
-func (s *Store) AppendMessages(id string, entries ...MessageEntry) error {
-	if len(entries) == 0 {
-		return nil
-	}
-	return s.appendRecords(id, messagesRecord(entries, time.Now().UTC()))
-}
-
-func turnRecord(id string, meta SessionMeta, entries []MessageEntry, now time.Time) (jsonlRecord, error) {
 	if meta.ID != "" && meta.ID != id {
-		return jsonlRecord{}, fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
+		return fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
 	}
-	if meta.ID == "" {
-		meta.ID = id
-	}
-	stamped := make([]MessageEntry, len(entries))
-	for i, entry := range entries {
-		if entry.Timestamp.IsZero() {
-			entry.Timestamp = now
-		}
-		stamped[i] = entry
-	}
-	return jsonlRecord{
-		Type:     recordTypeTurn,
-		Meta:     &meta,
-		Messages: stamped,
-		TS:       stamped[0].Timestamp,
-	}, nil
-}
-
-func (s *Store) AppendTurn(id string, meta *SessionMeta, entries ...MessageEntry) error {
-	if len(entries) == 0 {
-		return nil
-	}
-	now := time.Now().UTC()
-	if meta != nil {
-		rec, err := turnRecord(id, *meta, entries, now)
-		if err != nil {
-			return err
-		}
-		return s.appendRecords(id, rec)
-	}
-	return s.appendRecords(id, messagesRecord(entries, now))
-}
-
-func (s *Store) AppendCompaction(id string, entry CompactionEntry) error {
-	if entry.Timestamp.IsZero() {
-		entry.Timestamp = time.Now().UTC()
-	}
-	return s.appendRecords(id, jsonlRecord{
-		Type:       recordTypeCompaction,
-		Compaction: &entry,
-		TS:         entry.Timestamp,
-	})
-}
-
-func (s *Store) AppendSubagentEvents(id string, events ...SubagentEvent) error {
-	if len(events) == 0 {
-		return nil
-	}
-	now := time.Now().UTC()
-	records := make([]jsonlRecord, len(events))
-	for i, ev := range events {
-		if ev.Timestamp.IsZero() {
-			ev.Timestamp = now
-		}
-		evCopy := ev
-		records[i] = jsonlRecord{
-			Type:          recordTypeSubagentEvent,
-			SubagentEvent: &evCopy,
-			TS:            evCopy.Timestamp,
-		}
-	}
-	return s.appendRecords(id, records...)
+	meta.ID = id
+	return s.AppendCommit(id, Commit{Meta: &meta})
 }
 
 func (s *Store) LoadSession(id string) (*StoredSession, error) {
@@ -379,12 +365,23 @@ func (s *Store) LoadSession(id string) (*StoredSession, error) {
 	if err != nil {
 		return nil, err
 	}
-
 	mu := s.sessionLock(id)
 	mu.Lock()
 	defer mu.Unlock()
-
 	return loadSessionFile(id, p)
+}
+
+func decodeSessionRecord(trimmed []byte) (sessionRecord, error) {
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	var rec sessionRecord
+	if err := dec.Decode(&rec); err != nil {
+		return sessionRecord{}, err
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return sessionRecord{}, fmt.Errorf("trailing data after JSON record")
+	}
+	return rec, nil
 }
 
 func loadSessionFile(id, path string) (*StoredSession, error) {
@@ -396,25 +393,13 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 
 	reader := bufio.NewReader(f)
 	ss := &StoredSession{
-		Meta:           SessionMeta{ID: id},
-		Messages:       []MessageEntry{},
-		Compactions:    []CompactionEntry{},
-		SubagentEvents: []SubagentEvent{},
+		Meta:        SessionMeta{ID: id},
+		Messages:    []MessageEntry{},
+		Compactions: []CompactionEntry{},
 	}
-
-	var lastMsgTS time.Time
-	addMessage := func(entry *MessageEntry, fallbackTS time.Time) {
-		ts := entry.Timestamp
-		if ts.IsZero() {
-			ts = fallbackTS
-		}
-		if ts.After(lastMsgTS) {
-			lastMsgTS = ts
-		}
-		entry.Timestamp = ts
-		ss.Messages = append(ss.Messages, *entry)
-	}
-
+	turnsByID := make(map[string]int)
+	consumedSeen := make(map[ResultRef]struct{})
+	seenMeta := false
 	lineNo := 0
 	for {
 		line, readErr := reader.ReadBytes('\n')
@@ -432,69 +417,75 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 		if len(trimmed) == 0 {
 			continue
 		}
-		var rec jsonlRecord
-		if err := json.Unmarshal(trimmed, &rec); err != nil {
-			log.Printf("warning: stopping session %s at corrupt record on line %d; loaded %d messages before it: %v", id, lineNo, len(ss.Messages), err)
-			break
+		rec, err := decodeSessionRecord(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("session %s line %d: %w", id, lineNo, err)
+		}
+		if !seenMeta {
+			if rec.Type != recordTypeMeta || rec.Meta == nil {
+				return nil, fmt.Errorf("session %s line %d: first record must be schema %d meta", id, lineNo, SessionSchemaVersion)
+			}
+			if rec.Schema != SessionSchemaVersion {
+				return nil, fmt.Errorf("session %s line %d: unsupported schema %d (want %d)", id, lineNo, rec.Schema, SessionSchemaVersion)
+			}
+			ss.Meta = *rec.Meta
+			if ss.Meta.ID == "" {
+				ss.Meta.ID = id
+			}
+			seenMeta = true
+			continue
 		}
 		switch rec.Type {
-		case recordTypeMeta:
+		case recordTypeCommit:
 			if rec.Meta != nil {
 				ss.Meta = *rec.Meta
 				if ss.Meta.ID == "" {
 					ss.Meta.ID = id
 				}
 			}
-		case recordTypeMessage:
-			if rec.Message != nil {
-				addMessage(rec.Message, rec.TS)
-			}
-		case recordTypeMessages:
-			for i := range rec.Messages {
-				addMessage(&rec.Messages[i], rec.TS)
-			}
-		case recordTypeTurn:
-			if rec.Meta != nil {
-				ss.Meta = *rec.Meta
-				if ss.Meta.ID == "" {
-					ss.Meta.ID = id
+			if rec.Turn != nil {
+				turn := *rec.Turn
+				if idx, ok := turnsByID[turn.ID]; ok {
+					ss.Turns[idx] = turn
+				} else {
+					turnsByID[turn.ID] = len(ss.Turns)
+					ss.Turns = append(ss.Turns, turn)
 				}
 			}
-			if rec.Message != nil {
-				addMessage(rec.Message, rec.TS)
-			}
 			for i := range rec.Messages {
-				addMessage(&rec.Messages[i], rec.TS)
+				entry := rec.Messages[i]
+				if entry.Timestamp.IsZero() {
+					entry.Timestamp = rec.TS
+				}
+				if entry.Timestamp.After(ss.Meta.UpdatedAt) {
+					ss.Meta.UpdatedAt = entry.Timestamp
+				}
+				ss.Messages = append(ss.Messages, entry)
 			}
-		case recordTypeCompaction:
 			if rec.Compaction != nil {
-				ts := rec.Compaction.Timestamp
-				if ts.IsZero() {
-					ts = rec.TS
+				cp := *rec.Compaction
+				if cp.Timestamp.IsZero() {
+					cp.Timestamp = rec.TS
 				}
-				if ts.After(lastMsgTS) {
-					lastMsgTS = ts
+				if cp.Timestamp.After(ss.Meta.UpdatedAt) {
+					ss.Meta.UpdatedAt = cp.Timestamp
 				}
-				rec.Compaction.Timestamp = ts
-				ss.Compactions = append(ss.Compactions, *rec.Compaction)
+				ss.Compactions = append(ss.Compactions, cp)
 			}
-		case recordTypeSubagentEvent:
-			if rec.SubagentEvent != nil {
-				ts := rec.SubagentEvent.Timestamp
-				if ts.IsZero() {
-					ts = rec.TS
+			for _, ref := range rec.Consumed {
+				if _, ok := consumedSeen[ref]; ok {
+					continue
 				}
-				if ts.After(lastMsgTS) {
-					lastMsgTS = ts
-				}
-				rec.SubagentEvent.Timestamp = ts
-				ss.SubagentEvents = append(ss.SubagentEvents, *rec.SubagentEvent)
+				consumedSeen[ref] = struct{}{}
+				ss.Consumed = append(ss.Consumed, ref)
 			}
+
+		default:
+			return nil, fmt.Errorf("session %s line %d: unknown record type %q", id, lineNo, rec.Type)
 		}
 	}
-
-	if lastMsgTS.After(ss.Meta.UpdatedAt) {
-		ss.Meta.UpdatedAt = lastMsgTS
+	if !seenMeta {
+		return nil, fmt.Errorf("session %s: missing schema %d meta record", id, SessionSchemaVersion)
 	}
 	if ss.Meta.UpdatedAt.IsZero() {
 		ss.Meta.UpdatedAt = ss.Meta.CreatedAt
@@ -510,46 +501,24 @@ func (s *Store) ListSessions() ([]SessionMeta, error) {
 		}
 		return nil, fmt.Errorf("read sessions dir: %w", err)
 	}
-
 	out := make([]SessionMeta, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 			continue
 		}
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".jsonl") {
-			continue
-		}
-		id := strings.TrimSuffix(name, ".jsonl")
+		id := strings.TrimSuffix(entry.Name(), ".jsonl")
 		if !isValidSessionID(id) {
 			continue
 		}
-		p := filepath.Join(s.SessionsDir(), name)
+		p := filepath.Join(s.SessionsDir(), entry.Name())
 		mu := s.sessionLock(id)
 		mu.Lock()
 		ss, loadErr := loadSessionFile(id, p)
 		mu.Unlock()
 		if loadErr != nil {
-			log.Printf("warning: skipping unreadable session %s: %v", id, loadErr)
-			continue
+			return nil, fmt.Errorf("load session %s: %w", id, loadErr)
 		}
 		out = append(out, ss.Meta)
 	}
 	return out, nil
-}
-
-func (s *Store) DeleteSession(id string) error {
-	p, err := s.sessionPath(id)
-	if err != nil {
-		return err
-	}
-	mu := s.sessionLock(id)
-	mu.Lock()
-	defer mu.Unlock()
-
-	err = os.Remove(p)
-	if err == nil || errors.Is(err, os.ErrNotExist) {
-		s.deleteSessionLock(id, mu)
-	}
-	return err
 }

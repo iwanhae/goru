@@ -5,6 +5,7 @@ import (
 
 	"goru/internal/agent"
 	"goru/internal/store"
+	"goru/internal/tool"
 )
 
 type (
@@ -81,12 +82,40 @@ type SessionDetail struct {
 	ParentID             string       `json:"parent_id,omitempty"`
 	Agent                string       `json:"agent,omitempty"`
 	Status               string       `json:"status,omitempty"`
+	ActiveTurn           *TurnView    `json:"active_turn,omitempty"`
+	QueuedTurns          []TurnView   `json:"queued_turns,omitempty"`
+	LastTurn             *TurnView    `json:"last_turn,omitempty"`
 	ContextWindow        int          `json:"context_window"`
 	ContextWindowDefault bool         `json:"context_window_default,omitempty"`
 	CreatedAt            time.Time    `json:"created_at"`
 	UpdatedAt            time.Time    `json:"updated_at"`
 	Messages             []Message    `json:"messages"`
 	Compactions          []Compaction `json:"compactions"`
+}
+
+type TurnView struct {
+	ID        string                     `json:"id"`
+	Kind      string                     `json:"kind"`
+	State     string                     `json:"state"`
+	Input     string                     `json:"input,omitempty"`
+	Step      int                        `json:"step,omitempty"`
+	MaxSteps  int                        `json:"max_steps,omitempty"`
+	Activity  string                     `json:"activity,omitempty"`
+	Latest    string                     `json:"latest,omitempty"`
+	InFlight  *tool.SubagentToolInFlight `json:"in_flight,omitempty"`
+	Trace     []tool.SubagentTraceEntry  `json:"trace,omitempty"`
+	Error     string                     `json:"error,omitempty"`
+	StartedAt time.Time                  `json:"started_at,omitempty"`
+	EndedAt   time.Time                  `json:"ended_at,omitempty"`
+}
+
+type SessionEvent struct {
+	Type       string         `json:"type"`
+	Session    *SessionDetail `json:"session,omitempty"`
+	Turn       *TurnView      `json:"turn,omitempty"`
+	Messages   []Message      `json:"messages,omitempty"`
+	Compaction *Compaction    `json:"compaction,omitempty"`
+	Event      *Event         `json:"event,omitempty"`
 }
 
 type PatchSessionInput struct {

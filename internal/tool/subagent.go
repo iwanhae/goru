@@ -84,18 +84,18 @@ type SubagentQueuedState struct {
 }
 
 type SubagentToolInFlight struct {
-	Tool      string
-	Arguments string
-	StartedAt time.Time
+	Tool      string    `json:"tool"`
+	Arguments string    `json:"arguments,omitempty"`
+	StartedAt time.Time `json:"started_at,omitempty"`
 }
 
 type SubagentTraceEntry struct {
-	Step       int
-	Tool       string
-	Arguments  string
-	Outcome    string
-	DurationMs int64
-	Snippet    string
+	Step       int    `json:"step,omitempty"`
+	Tool       string `json:"tool"`
+	Arguments  string `json:"arguments,omitempty"`
+	Outcome    string `json:"outcome,omitempty"`
+	DurationMs int64  `json:"duration_ms,omitempty"`
+	Snippet    string `json:"snippet,omitempty"`
 }
 
 type SubagentRunningState struct {
@@ -146,6 +146,7 @@ type SubagentInspection struct {
 	Running  *SubagentRunningState
 	Idle     *SubagentIdleState
 	Output   *SubagentOutputSlice
+	Consumed []ResultRef
 }
 
 type WaitSubagentMode string
@@ -173,6 +174,11 @@ type WaitSubagentsResult struct {
 	Mode     WaitSubagentMode
 	TimedOut bool
 	Items    []SubagentWaitItem
+}
+
+type ResultRef struct {
+	ChildID string
+	TurnID  string
 }
 
 type SubagentService interface {

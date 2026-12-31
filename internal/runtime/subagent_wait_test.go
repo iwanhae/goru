@@ -24,10 +24,17 @@ func TestWaitSubagentsAnyAndAllModesWithDeduplication(t *testing.T) {
 
 	releaseA := make(chan struct{})
 	releaseB := make(chan struct{})
+	parentStarted := make(chan struct{})
+	parentGate := newReleaseGate(t)
 	parentResumed := make(chan struct{}, 1)
 
 	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
 		if req.SessionID == parent.ID {
+			if lastUserContent(req) == "hold parent" {
+				close(parentStarted)
+				parentGate.wait()
+				return respond(ctx, textReply("parent done", llm.Usage{}), onDelta)
+			}
 			select {
 			case parentResumed <- struct{}{}:
 			default:
@@ -36,28 +43,23 @@ func TestWaitSubagentsAnyAndAllModesWithDeduplication(t *testing.T) {
 		}
 		prompt := lastUserContent(req)
 		if strings.Contains(prompt, "task-A") {
-			<-releaseA
-			return respond(ctx, textReply("result from A", llm.Usage{}), onDelta)
+			select {
+			case <-releaseA:
+				return respond(ctx, textReply("result from A", llm.Usage{}), onDelta)
+			case <-ctx.Done():
+				return llm.ChatResponse{}, ctx.Err()
+			}
 		}
-		<-releaseB
-		return respond(ctx, textReply("result from B", llm.Usage{}), onDelta)
+		select {
+		case <-releaseB:
+			return respond(ctx, textReply("result from B", llm.Usage{}), onDelta)
+		case <-ctx.Done():
+			return llm.ChatResponse{}, ctx.Err()
+		}
 	})
 
-	parentSess, err := h.rt.lookup(parent.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := beginRun(parentSess, func() {}); err != nil {
-		t.Fatal(err)
-	}
-	parentReleased := false
-	defer func() {
-		if !parentReleased {
-			releaseRun(parentSess)
-			h.rt.sessionIdle(parent.ID)
-		}
-	}()
-
+	held := startChat(h, parent.ID, "hold parent")
+	awaitSignal(t, parentStarted)
 	childA := scheduleSubagent(t, h, parent.ID, "Task A", "run task-A")
 	childB := scheduleSubagent(t, h, parent.ID, "Task B", "run task-B")
 	awaitChildStatus(t, h, parent.ID, childA, tool.SubagentRunning)
@@ -96,19 +98,8 @@ func TestWaitSubagentsAnyAndAllModesWithDeduplication(t *testing.T) {
 	if anyRes.Items[1].Settled {
 		t.Fatalf("childB should still be running: %+v", anyRes.Items[1])
 	}
-
-	storedA, err := h.rt.store.LoadSession(childA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	deliveredA := false
-	for _, ev := range storedA.SubagentEvents {
-		if ev.Type == store.SubagentEventDelivered {
-			deliveredA = true
-		}
-	}
-	if !deliveredA {
-		t.Fatalf("expected delivered event for childA after wait, got %+v", storedA.SubagentEvents)
+	if len(anyRes.Items[0].Inspection.Consumed) != 1 || anyRes.Items[0].Inspection.Consumed[0].ChildID != childA {
+		t.Fatalf("settled child result must carry its consumption ref, got %+v", anyRes.Items[0].Inspection.Consumed)
 	}
 
 	allCh := make(chan tool.WaitSubagentsResult, 1)
@@ -141,13 +132,32 @@ func TestWaitSubagentsAnyAndAllModesWithDeduplication(t *testing.T) {
 		t.Fatalf("childB output mismatch: %+v", allRes.Items[1])
 	}
 
-	releaseRun(parentSess)
-	parentReleased = true
-	h.rt.sessionIdle(parent.ID)
+	var refs []store.ResultRef
+	for _, item := range allRes.Items {
+		for _, ref := range item.Inspection.Consumed {
+			refs = append(refs, store.ResultRef{ChildID: ref.ChildID, TurnID: ref.TurnID})
+		}
+	}
+	h.rt.mu.Lock()
+	parentSess, err := h.rt.lookupLoadedLocked(parent.ID)
+	if err != nil {
+		h.rt.mu.Unlock()
+		t.Fatal(err)
+	}
+	if err := h.rt.appendCommitLocked(parentSess, store.Commit{Consumed: refs}); err != nil {
+		h.rt.mu.Unlock()
+		t.Fatal(err)
+	}
+	h.rt.mu.Unlock()
+	parentGate.release()
+	outcome := await(t, "held parent chat", held)
+	if outcome.err != nil {
+		t.Fatalf("held parent chat failed: %v", outcome.err)
+	}
 
 	select {
 	case <-parentResumed:
-		t.Fatal("parent_resume must not run after wait consumed all notifications")
+		t.Fatal("parent must not resume after wait results are consumed")
 	case <-time.After(150 * time.Millisecond):
 	}
 	if entries := sessionNotificationEntries(t, h, parent.ID); len(entries) != 0 {

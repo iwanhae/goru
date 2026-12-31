@@ -97,11 +97,11 @@ func TestRunFillsTheIDOfAToolCallTheProviderOmits(t *testing.T) {
 			var eventIDs []string
 			steps := &stepRecorder{}
 			if _, err := ag.Run(context.Background(), RunRequest{
-				Provider:       provider,
-				Model:          "test",
-				Registry:       reg,
-				History:        MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
-				OnStepMessages: steps.onStep,
+				Provider:  provider,
+				Model:     "test",
+				Registry:  reg,
+				History:   MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
+				OnMessage: steps.onMessage,
 			}, func(ev Event) {
 				if ev.Type == EventToolCall {
 					eventIDs = append(eventIDs, ev.ToolCallID)
@@ -109,7 +109,7 @@ func TestRunFillsTheIDOfAToolCallTheProviderOmits(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if got, want := toolCallIDs(steps.batches[0][0].Message), "call_2,call_1_2"; got != want {
+			if got, want := toolCallIDs(steps.records[0].Message), "call_2,call_1_2"; got != want {
 				t.Fatalf("the provider's id must be kept and the omitted one filled per step, got %q want %q", got, want)
 			}
 			if got, want := strings.Join(eventIDs, ","), "call_2,call_1_2"; got != want {

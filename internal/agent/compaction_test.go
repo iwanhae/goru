@@ -336,11 +336,11 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 		var trigger string
 		steps := &stepRecorder{}
 		_, err := ag.Run(context.Background(), RunRequest{
-			Provider:       chat,
-			Model:          "m",
-			Registry:       reg,
-			History:        MessagesHistory(history...),
-			OnStepMessages: steps.onStep,
+			Provider:  chat,
+			Model:     "m",
+			Registry:  reg,
+			History:   MessagesHistory(history...),
+			OnMessage: steps.onMessage,
 			Compaction: &CompactionRunConfig{
 				Enabled:          true,
 				Provider:         compactor,

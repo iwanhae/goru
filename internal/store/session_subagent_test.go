@@ -30,7 +30,7 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 	if err := st.AppendTurn(id, meta, entries...); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,turn"; got != want {
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit"; got != want {
 		t.Fatalf("a multi-entry turn with meta must write one turn record, got %q", got)
 	}
 	loaded, err := st.LoadSession(id)
@@ -56,7 +56,7 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,turn,messages"; got != want {
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit,commit"; got != want {
 		t.Fatalf("a multi-entry turn without meta must write one messages record, got %q", got)
 	}
 	loaded, err = st.LoadSession(id)
@@ -121,7 +121,7 @@ func TestAppendTurnMultiEntryEncodingFailureLeavesNoPartialWrite(t *testing.T) {
 		MessageEntry{Kind: "notification", Message: llm.Message{Role: llm.RoleUser, Content: "notice"}},
 		MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "bad"}, Timestamp: unencodable},
 	)
-	if err == nil || !strings.Contains(err.Error(), "marshal session record") {
+	if err == nil || !strings.Contains(err.Error(), "marshal session commit") {
 		t.Fatalf("expected an encoding failure to reject the whole turn, got %v", err)
 	}
 	if got := readTranscript(t, p); !bytes.Equal(got, before) {
@@ -136,7 +136,7 @@ func TestAppendTurnMultiEntryEncodingFailureLeavesNoPartialWrite(t *testing.T) {
 	}
 }
 
-func TestSubagentResultAndLifecycleEventsRoundTrip(t *testing.T) {
+func TestSubagentResultAndTurnCommitRoundTrip(t *testing.T) {
 	st, p := newSessionStore(t, "cafe1234")
 	res := &SubagentResult{
 		TaskID:      "child01",
@@ -157,16 +157,22 @@ func TestSubagentResultAndLifecycleEventsRoundTrip(t *testing.T) {
 	if strings.Contains(raw, `"role":"user"`) {
 		t.Fatalf("structured subagent_result must not serialize role=user: %s", raw)
 	}
-
-	if err := st.AppendSubagentEvents("cafe1234",
-		SubagentEvent{Type: SubagentEventQueued, RunID: "run_1", Message: "do work"},
-		SubagentEvent{Type: SubagentEventStarted, RunID: "run_1"},
-		SubagentEvent{Type: SubagentEventFinished, RunID: "run_1", Status: SubagentStatusCompleted, Content: "done", OutputBytes: 4},
-		SubagentEvent{Type: SubagentEventDelivered, RunID: "run_1"},
-	); err != nil {
+	queued := TurnRecord{ID: "turn_1", Kind: TurnChild, State: TurnQueued, Input: "do work"}
+	if err := st.AppendCommit("cafe1234", Commit{Turn: &queued}); err != nil {
 		t.Fatal(err)
 	}
-
+	running := queued
+	running.State = TurnRunning
+	if err := st.AppendCommit("cafe1234", Commit{Turn: &running}); err != nil {
+		t.Fatal(err)
+	}
+	ref := ResultRef{ChildID: "child01", TurnID: "turn_1"}
+	completed := running
+	completed.State = TurnCompleted
+	completed.ResultEntry = 0
+	if err := st.AppendCommit("cafe1234", Commit{Turn: &completed, Consumed: []ResultRef{ref}}); err != nil {
+		t.Fatal(err)
+	}
 	loaded, err := st.LoadSession("cafe1234")
 	if err != nil {
 		t.Fatal(err)
@@ -174,17 +180,13 @@ func TestSubagentResultAndLifecycleEventsRoundTrip(t *testing.T) {
 	if len(loaded.Messages) != 1 || loaded.Messages[0].Role != "" || loaded.Messages[0].SubagentResult == nil {
 		t.Fatalf("structured subagent_result did not round-trip: %+v", loaded.Messages)
 	}
-	gotRes := loaded.Messages[0].SubagentResult
-	if *gotRes != *res {
-		t.Fatalf("subagent_result mismatch: got %+v want %+v", *gotRes, *res)
+	if *loaded.Messages[0].SubagentResult != *res {
+		t.Fatalf("subagent_result mismatch: got %+v want %+v", *loaded.Messages[0].SubagentResult, *res)
 	}
-	if len(loaded.SubagentEvents) != 4 {
-		t.Fatalf("expected 4 lifecycle events, got %+v", loaded.SubagentEvents)
+	if len(loaded.Turns) != 1 || loaded.Turns[0].ID != "turn_1" || loaded.Turns[0].State != TurnCompleted || loaded.Turns[0].ResultEntry != 0 {
+		t.Fatalf("latest turn state mismatch: %+v", loaded.Turns)
 	}
-	if loaded.SubagentEvents[0].Type != SubagentEventQueued || loaded.SubagentEvents[0].Message != "do work" ||
-		loaded.SubagentEvents[1].Type != SubagentEventStarted ||
-		loaded.SubagentEvents[2].Type != SubagentEventFinished || loaded.SubagentEvents[2].Status != SubagentStatusCompleted ||
-		loaded.SubagentEvents[3].Type != SubagentEventDelivered {
-		t.Fatalf("unexpected lifecycle event sequence: %+v", loaded.SubagentEvents)
+	if len(loaded.Consumed) != 1 || loaded.Consumed[0] != ref {
+		t.Fatalf("consumed refs mismatch: %+v", loaded.Consumed)
 	}
 }

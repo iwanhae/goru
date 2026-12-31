@@ -393,20 +393,9 @@ func TestSubagentParentBusyRequeuesNotificationWithoutSpin(t *testing.T) {
 	awaitSignal(t, parentStarted)
 	childID := scheduleSubagent(t, h, parent.ID, "busy task", "child work")
 	awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
-	waitForCondition(t, "parent resume job to wait for busy parent", func() bool {
-		s := h.rt.scheduler
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		for _, job := range s.queue {
-			if job.kind == jobParentResume && job.target == parent.ID && job.waiting {
-				return true
-			}
-		}
-		return false
-	})
 	time.Sleep(150 * time.Millisecond)
 	if got := p.requestCount(); got != 2 {
-		t.Fatalf("waiting resume job must not spin provider calls, got %d", got)
+		t.Fatalf("a busy parent must not start a resume or spin provider calls, got %d", got)
 	}
 	parentGate.release()
 	outcome := await(t, "held parent chat", held)
@@ -470,78 +459,70 @@ func TestSubagentUserTurnConsumesPendingNotificationsAtomically(t *testing.T) {
 	cfg := subagentTestConfig(1)
 	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
 	p := h.providers["p"]
-	started := make(chan string, 10)
-	gateB := make(chan struct{})
-	gateC := make(chan struct{})
 	var mu sync.Mutex
-	resumeCalls := 0
 	parentCalls := 0
+	resumeCalls := 0
 	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
 		last := lastUserContent(req)
-		if strings.HasPrefix(last, "<subagent-result") {
+		if req.SessionID != "placeholder" && strings.HasPrefix(last, "<subagent-result") {
 			mu.Lock()
 			resumeCalls++
 			mu.Unlock()
 			return respond(ctx, textReply("unexpected resume", llm.Usage{}), onDelta)
 		}
-		if last == "user prompt" {
-			mu.Lock()
-			parentCalls++
-			mu.Unlock()
-			return respond(ctx, textReply("parent reply", llm.Usage{}), onDelta)
-		}
-		started <- last
-		switch last {
-		case "first":
-			select {
-			case <-gateB:
-				return respond(ctx, textReply("first result", llm.Usage{}), onDelta)
-			case <-ctx.Done():
-				return llm.ChatResponse{}, ctx.Err()
-			}
-		case "queued-hold":
-			select {
-			case <-gateC:
-				return respond(ctx, textReply("queued result", llm.Usage{}), onDelta)
-			case <-ctx.Done():
-				return llm.ChatResponse{}, ctx.Err()
-			}
-		default:
-			return llm.ChatResponse{}, errors.New("unexpected prompt " + last)
-		}
+		mu.Lock()
+		parentCalls++
+		mu.Unlock()
+		return respond(ctx, textReply("parent reply", llm.Usage{}), onDelta)
 	})
 	parent := h.createSession(t, "local")
-	scheduleSubagent(t, h, parent.ID, "first task", "first")
-	select {
-	case got := <-started:
-		if got != "first" {
-			t.Fatalf("expected first child prompt, got %q", got)
-		}
-	case <-time.After(awaitTimeout):
-		t.Fatal("timed out waiting for first child")
+	now := time.Now().UTC()
+	childID := "feedbeef01020304"
+	if err := h.rt.store.CreateSession(store.SessionMeta{
+		ID: childID, Title: "pending result", Workdir: h.workdir, Model: "local", Shell: "auto",
+		ParentID: parent.ID, Depth: 1, Agent: store.GeneralSubagentName, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
 	}
-	holdChild := scheduleSubagent(t, h, parent.ID, "hold task", "queued-hold")
-	close(gateB)
-	select {
-	case got := <-started:
-		if got != "queued-hold" {
-			t.Fatalf("expected queued-hold child to start ahead of resume, got %q", got)
-		}
-	case <-time.After(awaitTimeout):
-		t.Fatal("timed out waiting for queued-hold child")
+	if err := h.rt.store.AppendCommit(childID, store.Commit{
+		Turn: &store.TurnRecord{ID: "turn_child", Kind: store.TurnChild, State: store.TurnCompleted, ResultEntry: 1, StartedAt: now, EndedAt: now},
+		Messages: []store.MessageEntry{
+			{Message: llm.Message{Role: llm.RoleUser, Content: "first"}, Timestamp: now},
+			{Message: llm.Message{Role: llm.RoleAssistant, Content: "first result"}, Timestamp: now},
+		},
+	}); err != nil {
+		t.Fatal(err)
 	}
-	waitForCondition(t, "pending parent resume job", func() bool {
-		s := h.rt.scheduler
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		job := s.resumeJobs[parent.ID]
-		return job != nil && !job.running
-	})
+	h.rt.mu.Lock()
+	h.rt.sessions[childID] = &session{meta: h.rt.sessions[parent.ID].meta, loaded: false}
+	h.rt.sessions[childID].meta = store.SessionMeta{
+		ID: childID, Title: "pending result", Workdir: h.workdir, Model: "local", Shell: "auto",
+		ParentID: parent.ID, Depth: 1, Agent: store.GeneralSubagentName, CreatedAt: now, UpdatedAt: now,
+	}
+	h.rt.mu.Unlock()
+
 	linesBefore := countLines(t, h.sessionPath(parent.ID))
 	h.chat(t, parent.ID, "user prompt")
 	linesAfter := countLines(t, h.sessionPath(parent.ID))
-	if linesAfter != linesBefore+2 {
-		t.Fatalf("notification and user message must persist in one atomic turn record, lines %d -> %d", linesBefore, linesAfter)
+	if linesAfter <= linesBefore {
+		t.Fatal("expected the user turn to be persisted")
+	}
+	raw, readErr := os.ReadFile(h.sessionPath(parent.ID))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	atomic := 0
+	notifLines := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if strings.Contains(line, store.MessageKindSubagentResult) {
+			notifLines++
+			if strings.Contains(line, "user prompt") && strings.Contains(line, `"type":"commit"`) {
+				atomic++
+			}
+		}
+	}
+	if notifLines != 1 || atomic != 1 {
+		t.Fatalf("notification and user message must persist in one commit record: notifLines=%d atomic=%d raw=%s", notifLines, atomic, raw)
 	}
 	detail, err := h.rt.GetSession(parent.ID)
 	if err != nil {
@@ -574,20 +555,12 @@ func TestSubagentUserTurnConsumesPendingNotificationsAtomically(t *testing.T) {
 	if !strings.Contains(messageContents(userRequest), "first result") || !strings.HasSuffix(messageContents(userRequest), "user:user prompt") {
 		t.Fatalf("unexpected chat history order: %s", messageContents(userRequest))
 	}
-	if stopped, err := h.rt.StopSubagent(context.Background(), parent.ID, holdChild); err != nil || !stopped {
-		t.Fatalf("stop held child: stopped=%v err=%v", stopped, err)
-	}
-	awaitChildStatus(t, h, parent.ID, holdChild, tool.SubagentIdle)
-	time.Sleep(150 * time.Millisecond)
 	mu.Lock()
-	gotResumes := resumeCalls
-	gotParentCalls := parentCalls
-	mu.Unlock()
-	if gotResumes != 0 || gotParentCalls != 1 {
-		t.Fatalf("retired resume must not run and parent chat must run once: resumes=%d parentCalls=%d", gotResumes, gotParentCalls)
+	defer mu.Unlock()
+	if resumeCalls != 0 || parentCalls != 1 {
+		t.Fatalf("pending notification must be consumed by the user turn once: resumes=%d parentCalls=%d", resumeCalls, parentCalls)
 	}
-	entries := sessionNotificationEntries(t, h, parent.ID)
-	if len(entries) != 1 {
+	if entries := sessionNotificationEntries(t, h, parent.ID); len(entries) != 1 {
 		t.Fatalf("expected exactly one persisted notification, got %d", len(entries))
 	}
 }
@@ -779,9 +752,18 @@ func TestSubagentServiceRejectsBlockedSessions(t *testing.T) {
 	childID := scheduleSubagent(t, h, parent.ID, "blocked child", "work")
 	awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
 	h.rt.mu.Lock()
-	h.rt.blocked[childID] = true
+	child, err := h.rt.lookupLocked(childID)
+	if err != nil {
+		h.rt.mu.Unlock()
+		t.Fatal(err)
+	}
+	child.deleting = true
 	h.rt.mu.Unlock()
-	defer h.rt.unblockSessions([]string{childID})
+	defer func() {
+		h.rt.mu.Lock()
+		child.deleting = false
+		h.rt.mu.Unlock()
+	}()
 	if err := h.rt.SendSubagentMessage(context.Background(), parent.ID, childID, "more"); !errors.Is(err, tool.ErrSubagentNotFound) {
 		t.Fatalf("send to blocked child must be rejected, got %v", err)
 	}
@@ -961,11 +943,13 @@ func TestSubagentRestartRecovery(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := h.rt.store.AppendSubagentEvents(childID,
-			store.SubagentEvent{Type: store.SubagentEventQueued, RunID: "run_done", Message: "work", Timestamp: now},
-			store.SubagentEvent{Type: store.SubagentEventStarted, RunID: "run_done", Timestamp: now},
-			store.SubagentEvent{Type: store.SubagentEventFinished, RunID: "run_done", Status: store.SubagentStatusCompleted, Content: "recovered answer", OutputBytes: len("recovered answer"), Timestamp: now},
-		); err != nil {
+		if err := h.rt.store.AppendCommit(childID, store.Commit{
+			Turn: &store.TurnRecord{ID: "run_done", Kind: store.TurnChild, State: store.TurnCompleted, ResultEntry: 1, StartedAt: now, EndedAt: now},
+			Messages: []store.MessageEntry{
+				{Message: llm.Message{Role: llm.RoleUser, Content: "work"}, Timestamp: now},
+				{Message: llm.Message{Role: llm.RoleAssistant, Content: "recovered answer"}, Timestamp: now},
+			},
+		}); err != nil {
 			t.Fatal(err)
 		}
 		h.rt.Close()
@@ -1024,11 +1008,12 @@ func TestSubagentRestartRecovery(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := h.rt.store.AppendSubagentEvents(childID,
-			store.SubagentEvent{Type: store.SubagentEventQueued, RunID: "run_q1", Message: "first queued", Timestamp: now},
-			store.SubagentEvent{Type: store.SubagentEventQueued, RunID: "run_q2", Message: "second queued", Timestamp: now.Add(time.Millisecond)},
-		); err != nil {
-			t.Fatal(err)
+		for i, item := range []struct{ id, input string }{{"run_q1", "first queued"}, {"run_q2", "second queued"}} {
+			if err := h.rt.store.AppendCommit(childID, store.Commit{
+				Turn: &store.TurnRecord{ID: item.id, Kind: store.TurnChild, State: store.TurnQueued, Input: item.input, QueuedAt: now.Add(time.Duration(i) * time.Millisecond)},
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		h.rt.Close()
 

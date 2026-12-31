@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Minimize2 } from 'lucide-react';
-import { DEFAULT_CONTEXT_WINDOW, formatTokensCompact } from '../state/timeline';
+import { DEFAULT_CONTEXT_WINDOW, formatTokensCompact } from '../state/contextMetrics';
 import { usePopoverDismiss } from './usePopoverDismiss';
 
 const CONTEXT_PRESETS = [32000, 64000, 128000, 200000, 1000000];

@@ -26,7 +26,7 @@ func NewWaitTool() Tool {
 func (t *waitTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "task_wait",
-		Description: "Wait for one or more direct child subagents to settle without polling. Returns settled subagent results immediately when the wait condition is met, or a live progress snapshot with timed_out: true when timeout_seconds expires. Results returned here are consumed so they are not duplicated later. Use task_inspect to paginate large outputs.",
+		Description: "Wait for one or more direct child subagents to settle without polling. Returns settled subagent results immediately when the wait condition is met, or a live progress snapshot with timed_out: true when timeout_seconds expires. A settled result returned when the wait condition is met is consumed so it is not delivered again later. A timeout snapshot reports metadata and previews only and does not consume final results; use task_inspect with include_output=true or wait again to consume them. Use task_inspect to paginate large outputs.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -111,7 +111,11 @@ func (t *waitTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		}
 		return Result{Output: err.Error(), IsError: true}
 	}
-	return Result{Output: formatWaitResult(waitRes, timeoutSec)}
+	var consumed []ResultRef
+	for _, item := range waitRes.Items {
+		consumed = append(consumed, item.Inspection.Consumed...)
+	}
+	return Result{Output: formatWaitResult(waitRes, timeoutSec), Consumed: consumed}
 }
 
 func formatWaitResult(res WaitSubagentsResult, timeoutSec int) string {

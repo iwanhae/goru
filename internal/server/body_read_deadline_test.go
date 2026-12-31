@@ -2,7 +2,6 @@ package server
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -99,30 +98,6 @@ func assertConnectionReleased(t *testing.T, conn net.Conn, reader *bufio.Reader,
 	if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
 		t.Fatalf("the connection was not released within %v after the response: %v", tolerance, err)
 	}
-}
-
-func rawChatRequest(message string) string {
-	return "POST /api/sessions/abc/chat HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " + strconv.Itoa(len(message)) + "\r\n\r\n" + message
-}
-
-func readSSEEvent(t *testing.T, conn net.Conn, stream *bufio.Reader, tolerance time.Duration) runtime.Event {
-	t.Helper()
-	setReadDeadline(t, conn, tolerance)
-	line, err := stream.ReadString('\n')
-	if err != nil {
-		t.Fatalf("no event within %v, every event must be flushed as soon as it is sent: %v", tolerance, err)
-	}
-	if blank, err := stream.ReadString('\n'); err != nil || blank != "\n" {
-		t.Fatalf("expected the empty line that ends the event, got %q: %v", blank, err)
-	}
-	if !strings.HasPrefix(line, "data: ") {
-		t.Fatalf("expected an SSE data line, got %q", line)
-	}
-	var ev runtime.Event
-	if err := json.Unmarshal([]byte(strings.TrimSuffix(strings.TrimPrefix(line, "data: "), "\n")), &ev); err != nil {
-		t.Fatalf("decode event %q: %v", line, err)
-	}
-	return ev
 }
 
 func TestStalledRequestBodyIsAnsweredWithinReadTimeoutAndConnectionReleased(t *testing.T) {
@@ -281,57 +256,77 @@ func TestRejectedCompleteBodyKeepsTheKeepAliveConnectionUsable(t *testing.T) {
 	}
 }
 
-func TestChatStreamLongerThanReadTimeoutIsNotCut(t *testing.T) {
+func TestSessionEventsStreamLongerThanReadTimeoutIsNotCut(t *testing.T) {
 	const readTimeout = shortReadTimeout
 	const tolerance = 10 * readTimeout
 	const steps = 3
-	var events []runtime.Event
+	var events []runtime.SessionEvent
 	for step := 1; step <= steps; step++ {
-		events = append(events, runtime.Event{Type: "step_start", Step: step})
+		ev := runtime.Event{Type: "step_start", Step: step}
+		events = append(events, runtime.SessionEvent{Type: "agent", Event: &ev})
 	}
-	events = append(events, runtime.Event{Type: "done"})
-
 	release := make(chan struct{})
+	ch := make(chan runtime.SessionEvent)
 	svc := &fakeService{list: []runtime.SessionSummary{}}
-	svc.chatFn = func(_ context.Context, onStart func(), onEvent func(runtime.Event)) error {
-		onStart()
-		for _, ev := range events {
-			select {
-			case <-release:
-			case <-t.Context().Done():
-				return t.Context().Err()
-			}
-			onEvent(ev)
-		}
-		return nil
+	svc.subscribeFn = func(id string) (*runtime.SessionSubscription, error) {
+		return &runtime.SessionSubscription{Snapshot: runtime.SessionDetail{ID: id}, EventsCh: ch}, nil
 	}
 	ts := newTestServerWithReadTimeout(t, svc, readTimeout)
 	conn := dialTestServer(t, ts.Listener.Addr().String())
 	reader := bufio.NewReader(conn)
 
-	writeRequest(t, conn, rawChatRequest(`{"message":"hello"}`))
+	writeRequest(t, conn, "GET /api/sessions/abc/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
 	head := readResponseHead(t, conn, reader, tolerance)
 	if head.StatusCode != http.StatusOK || !strings.HasPrefix(head.Header.Get("Content-Type"), "text/event-stream") || head.Close {
-		t.Fatalf("the stream headers must be flushed while the run is still waiting to send its first event, got %d %q close=%v", head.StatusCode, head.Header.Get("Content-Type"), head.Close)
+		t.Fatalf("the stream headers must be flushed while waiting for events, got %d %q close=%v", head.StatusCode, head.Header.Get("Content-Type"), head.Close)
 	}
-
+	go func() {
+		for _, ev := range events {
+			<-release
+			ch <- ev
+		}
+		close(ch)
+	}()
 	stream := bufio.NewReader(head.Body)
+	setReadDeadline(t, conn, tolerance)
+	if _, err := stream.ReadString('\n'); err != nil {
+		t.Fatalf("read snapshot event: %v", err)
+	}
+	if _, err := stream.ReadString('\n'); err != nil {
+		t.Fatalf("read snapshot blank line: %v", err)
+	}
+	readEvent := func() runtime.SessionEvent {
+		t.Helper()
+		setReadDeadline(t, conn, tolerance)
+		line, err := stream.ReadString('\n')
+		if err != nil {
+			t.Fatalf("no event within %v: %v", tolerance, err)
+		}
+		if _, err := stream.ReadString('\n'); err != nil {
+			t.Fatalf("read event terminator: %v", err)
+		}
+		var ev runtime.SessionEvent
+		if err := json.Unmarshal([]byte(strings.TrimSuffix(strings.TrimPrefix(line, "data: "), "\n")), &ev); err != nil {
+			t.Fatalf("decode event %q: %v", line, err)
+		}
+		return ev
+	}
 	start := time.Now()
-	for i, want := range events {
+	for i := range events {
 		if i > 0 {
 			time.Sleep(readTimeout)
 		}
 		release <- struct{}{}
-		if got := readSSEEvent(t, conn, stream, tolerance); got.Type != want.Type || got.Step != want.Step {
-			t.Fatalf("event %d must be flushed as soon as it is sent, before the next one is released, got %+v, want %+v", i, got, want)
+		got := readEvent()
+		if got.Type != "agent" || got.Event == nil || got.Event.Step != i+1 {
+			t.Fatalf("event %d must be flushed as soon as it is sent, got %+v", i, got)
 		}
 	}
-	if elapsed := time.Since(start); elapsed < steps*readTimeout {
+	if elapsed := time.Since(start); elapsed < (steps-1)*readTimeout {
 		t.Fatalf("the stream must outlive the %v read timeout, it ended after %v", readTimeout, elapsed)
 	}
-	setReadDeadline(t, conn, tolerance)
-	if trailing, err := io.ReadAll(stream); err != nil || len(trailing) > 0 {
-		t.Fatalf("the stream must end cleanly after done, got trailing %q: %v", trailing, err)
+	if _, err := io.ReadAll(stream); err != nil {
+		t.Fatalf("stream must end cleanly: %v", err)
 	}
 	_ = head.Body.Close()
 

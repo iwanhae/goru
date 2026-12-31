@@ -111,13 +111,11 @@ func (r *Runtime) settingsSnapshot(cfg store.Config, revision uint64) SettingsSn
 }
 
 func (r *Runtime) sessionModels() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	models := make([]string, 0, len(r.sessions))
 	for _, sess := range r.sessions {
-		sess.mu.Lock()
 		models = append(models, sess.meta.Model)
-		sess.mu.Unlock()
 	}
 	return models
 }

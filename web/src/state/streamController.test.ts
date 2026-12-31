@@ -1,846 +1,514 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createStreamController, type SendChatContext, type StreamController } from './streamController.ts';
-import type {
-  AgentEvent,
-  CompactionEntry,
-  ContextWindowUpdate,
-  SessionDetail,
-  TimelineState,
-} from './types.ts';
+import { createStreamController, type SendChatContext, type StreamControllerDeps } from './streamController.ts';
+import { createInitialTimelineState } from './timeline.ts';
+import type { SessionDetail, SessionEvent, TimelineState, TurnView } from './types.ts';
 
-const INTERRUPTED_TOOL_NOTE = '[Stream ended before the tool reported a result]';
-const NOTHING_TO_COMPACT = 'Nothing to compact yet: send a message first.';
+const SESSION: SessionDetail = {
+  id: 's1',
+  title: 'Session',
+  shell: 'auto',
+  context_window: 128000,
+  context_window_default: true,
+  created_at: '2026-01-01T00:00:00.000Z',
+  updated_at: '2026-01-01T00:00:00.000Z',
+  messages: [],
+  compactions: [],
+};
 
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (reason: unknown) => void;
+const RUNNING_TURN: TurnView = {
+  id: 'turn-1',
+  kind: 'chat',
+  state: 'running',
+  step: 1,
+  max_steps: 5,
+  started_at: '2026-01-01T00:00:00.000Z',
+};
+
+function createHarness(overrides: Partial<StreamControllerDeps> = {}) {
+  let listener: ((event: SessionEvent) => void) | null = null;
+  let closeCount = 0;
+  const subscriptions: Array<{ sessionId: string; emit: (event: SessionEvent) => void; closed: boolean }> = [];
+  const states: TimelineState[] = [];
+  let current = createInitialTimelineState();
+  let streaming = false;
+  const chats: Array<[string, string]> = [];
+  const compacts: Array<[string, string | undefined]> = [];
+  const cancels: string[] = [];
+  let nextTurn: TurnView = RUNNING_TURN;
+  let chatError: Error | null = null;
+  let compactError: Error | null = null;
+  let cancelError: Error | null = null;
+  const deps: StreamControllerDeps = {
+    startChat(sessionId, message) {
+      chats.push([sessionId, message]);
+      if (chatError) return Promise.reject(chatError);
+      return Promise.resolve(nextTurn);
+    },
+    startCompact(sessionId, instructions) {
+      compacts.push([sessionId, instructions]);
+      if (compactError) return Promise.reject(compactError);
+      return Promise.resolve({ ...nextTurn, kind: 'compact' });
+    },
+    cancelSession(sessionId) {
+      cancels.push(sessionId);
+      if (cancelError) return Promise.reject(cancelError);
+      return Promise.resolve(true);
+    },
+    subscribeSession(sessionId, onEvent) {
+      listener = onEvent;
+      const entry = { sessionId, emit: onEvent, closed: false };
+      subscriptions.push(entry);
+      return () => {
+        entry.closed = true;
+        closeCount += 1;
+        if (listener === onEvent) listener = null;
+      };
+    },
+    commit(state) {
+      current = state;
+      states.push(state);
+    },
+    setStreaming(next) {
+      streaming = next;
+    },
+    now: () => 1000,
+    ...overrides,
+  };
+  const controller = createStreamController(deps);
+  const emit = (event: SessionEvent) => {
+    assert.ok(listener, 'expected an active session subscription');
+    listener(event);
+  };
+  return {
+    controller,
+    emit,
+    subscriptions,
+    chats,
+    compacts,
+    cancels,
+    get current() {
+      return current;
+    },
+    get states() {
+      return states;
+    },
+    get streaming() {
+      return streaming;
+    },
+    get closeCount() {
+      return closeCount;
+    },
+    setNextTurn(turn: TurnView) {
+      nextTurn = turn;
+    },
+    setChatError(err: Error | null) {
+      chatError = err;
+    },
+    setCompactError(err: Error | null) {
+      compactError = err;
+    },
+    setCancelError(err: Error | null) {
+      cancelError = err;
+    },
+  };
 }
 
-function deferred<T>(): Deferred<T> {
-  let settle: (value: T) => void = () => undefined;
-  let fail: (reason: unknown) => void = () => undefined;
-  const promise = new Promise<T>((resolve, reject) => {
-    settle = resolve;
-    fail = reject;
-  });
-  return { promise, resolve: (value) => settle(value), reject: (reason) => fail(reason) };
+function context(overrides: Partial<SendChatContext> = {}): SendChatContext & { completions: number; contextUpdates: unknown[] } {
+  const ctx = {
+    sessionId: 's1',
+    maxSteps: 5,
+    ensureSession: () => Promise.resolve('s1'),
+    onContextWindow: (update: unknown) => ctx.contextUpdates.push(update),
+    onComplete: () => {
+      ctx.completions += 1;
+      return Promise.resolve();
+    },
+    completions: 0,
+    contextUpdates: [] as unknown[],
+    ...overrides,
+  };
+  return ctx;
 }
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-interface Turn extends SendChatContext {
-  completions: number;
-  beforeSends: number;
-  windows: ContextWindowUpdate[];
-}
-
-function turn(overrides: Partial<SendChatContext> = {}): Turn {
-  const ctx: Turn = {
-    sessionId: 's1',
-    maxSteps: 8,
-    ensureSession: async () => 's1',
-    onBeforeSend: () => {
-      ctx.beforeSends += 1;
-    },
-    onContextWindow: (update) => {
-      ctx.windows.push(update);
-    },
-    onComplete: async () => {
-      ctx.completions += 1;
-    },
-    completions: 0,
-    beforeSends: 0,
-    windows: [],
-  };
-  return Object.assign(ctx, overrides);
-}
-
-interface ChatRequest {
-  sessionId: string;
-  message: string;
-  signal: AbortSignal | undefined;
-  timelineAtCall: TimelineState;
-  emit: (event: AgentEvent) => void;
-  end: () => void;
-  fail: (reason: unknown) => void;
-}
-
-interface CompactRequest {
-  sessionId: string;
-  instructions: string | undefined;
-  signal: AbortSignal | undefined;
-  entry: Deferred<CompactionEntry>;
-}
-
-interface CancelRequest {
-  sessionId: string;
-  answer: Deferred<boolean>;
-}
-
-interface Harness {
-  controller: StreamController;
-  states: TimelineState[];
-  streaming: boolean[];
-  chat: ChatRequest[];
-  compactions: CompactRequest[];
-  cancels: CancelRequest[];
-  clock: { now: number };
-}
-
-function harness(): Harness {
-  const states: TimelineState[] = [];
-  const streaming: boolean[] = [];
-  const chat: ChatRequest[] = [];
-  const compactions: CompactRequest[] = [];
-  const cancels: CancelRequest[] = [];
-  const clock = { now: 1000 };
-  const controller = createStreamController({
-    streamChat(sessionId, message, onEvent, signal) {
-      const request = deferred<void>();
-      chat.push({
-        sessionId,
-        message,
-        signal,
-        timelineAtCall: states[states.length - 1],
-        emit: onEvent,
-        end: () => request.resolve(),
-        fail: (reason) => request.reject(reason),
-      });
-      return request.promise;
-    },
-    compactSession(sessionId, instructions, signal) {
-      const entry = deferred<CompactionEntry>();
-      signal?.addEventListener(
-        'abort',
-        () => entry.reject(new Error('The user aborted a request.')),
-        { once: true },
-      );
-      compactions.push({ sessionId, instructions, signal, entry });
-      return entry.promise;
-    },
-    cancelSession(sessionId) {
-      const answer = deferred<boolean>();
-      cancels.push({ sessionId, answer });
-      return answer.promise;
-    },
-    commit: (state) => states.push(state),
-    setStreaming: (value) => streaming.push(value),
-    now: () => clock.now,
+test('loadSession restores the snapshot, subscribes, and applies active turn state', async () => {
+  const h = createHarness();
+  h.controller.loadSession({ ...SESSION, active_turn: RUNNING_TURN });
+  assert.equal(h.closeCount, 0);
+  assert.equal(h.streaming, true);
+  assert.equal(h.current.runStatus?.step, 1);
+  h.emit({
+    type: 'snapshot',
+    session: { ...SESSION, active_turn: RUNNING_TURN },
   });
-  return { controller, states, streaming, chat, compactions, cancels, clock };
-}
-
-const COMPACTION: CompactionEntry = {
-  id: 'c1',
-  trigger: 'manual',
-  first_kept_index: 1,
-  at_message_index: 2,
-  tokens_before: 42000,
-  summary: 'summary text',
-};
-
-const detail = (id: string): SessionDetail => ({
-  id,
-  title: '',
-  shell: 'auto',
-  created_at: '',
-  updated_at: '',
-  context_window: 128000,
-  messages: [{ role: 'user', content: `earlier in ${id}` }],
+  assert.equal(h.streaming, true);
+  h.emit({ type: 'turn', turn: { ...RUNNING_TURN, state: 'completed' } });
+  assert.equal(h.streaming, false);
+  assert.equal(h.current.runStatus, null);
 });
 
-const last = (h: Harness): TimelineState => h.states[h.states.length - 1];
-
-const errorTexts = (state: TimelineState): string[] =>
-  state.items.flatMap((item) => (item.kind === 'error' ? [item.text] : []));
-
-const kinds = (state: TimelineState): string[] => state.items.map((item) => item.kind);
-
-const assertFinished = (h: Harness, ctx: Turn): void => {
-  const state = last(h);
-  assert.equal(state.runStatus, null, 'the run status is cleared');
-  assert.equal(state.activeThinkingId, null, 'no thinking block stays open');
-  assert.equal(state.activeAssistantId, null, 'no answer stays open');
-  assert.equal(
-    state.items.some((item) => item.kind === 'tool' && item.status === 'running'),
-    false,
-    'no tool stays running',
-  );
-  assert.deepEqual(h.streaming.slice(-2), [true, false], 'streaming is published on and then off');
-  assert.equal(ctx.completions, 1, 'the turn completes exactly once');
-};
-
-async function failedUnderStop(h: Harness, stops: number): Promise<{ ctx: Turn; stops: Promise<void>[] }> {
-  const ctx = turn();
-  const run = h.controller.send('hello', ctx);
-  const request = h.chat[0];
-  request.emit({ type: 'reasoning_delta', text: 'plan' });
-  const pending = Array.from({ length: stops }, () => h.controller.cancel('s1'));
-  assert.deepEqual(
-    h.cancels.map((cancel) => cancel.sessionId),
-    Array.from({ length: stops }, () => 's1'),
-    'every Stop posts to the session of the running turn',
-  );
-  h.clock.now = 1600;
-  request.fail(new Error('HTTP 500: upstream failed'));
-  await run;
-  assert.deepEqual(errorTexts(last(h)), [], 'the failure stays swallowed while the Stop is pending');
-  assert.deepEqual(kinds(last(h)), ['user', 'thinking']);
-  const thinking = last(h).items[1];
-  assert.ok(thinking.kind === 'thinking' && !thinking.active && thinking.endedAt === 1600, 'closed at the time of the failure');
-  assertFinished(h, ctx);
-  return { ctx, stops: pending };
-}
-
-test('send appends the user message before the request, applies the events in order, reports the context window, and finishes once', async () => {
-  const h = harness();
-  const ctx = turn();
-  const run = h.controller.send('hello', ctx);
-  assert.deepEqual(h.streaming, [true]);
-  assert.equal(h.chat.length, 1);
-  const request = h.chat[0];
-  assert.equal(request.sessionId, 's1');
-  assert.equal(request.message, 'hello');
-  assert.ok(request.signal);
-  assert.equal(request.signal.aborted, false);
-  assert.deepEqual(request.timelineAtCall.items, [{ id: 'user-1', kind: 'user', text: 'hello' }]);
-  assert.deepEqual(request.timelineAtCall.runStatus, { step: 1, maxSteps: 8, phase: 'model', startedAt: 1000 });
-  assert.equal(ctx.beforeSends, 1);
-
-  h.clock.now = 1001;
-  request.emit({ type: 'step_start', step: 1, max_steps: 8 });
-  h.clock.now = 1002;
-  request.emit({ type: 'assistant_delta', text: 'Hi' });
-  request.emit({ type: 'usage', context_tokens: 4321, context_window: 64000 });
-  request.emit({ type: 'done' });
-  h.clock.now = 1003;
-  request.end();
-  await run;
-
-  assert.deepEqual(ctx.windows, [{ contextWindow: 64000, isDefault: false }]);
-  assert.equal(last(h).contextTokens, 4321);
-  assert.deepEqual(kinds(last(h)), ['user', 'assistant']);
-  const answer = last(h).items[1];
-  assert.ok(answer.kind === 'assistant' && answer.text === 'Hi' && !answer.streaming);
-  assertFinished(h, ctx);
-});
-
-test('a send or a compaction that arrives while a run is streaming is ignored', async () => {
-  const h = harness();
-  const ctx = turn();
-  const run = h.controller.send('first', ctx);
-  const commits = h.states.length;
-  const second = h.controller.send('second', ctx);
-  const compaction = h.controller.compact(undefined, ctx);
+test('send waits for the session snapshot before starting the turn and applies server turn inputs and events', async () => {
+  const h = createHarness();
+  const ctx = context();
+  const promise = h.controller.send('hello', ctx);
   await flush();
-  assert.equal(h.chat.length, 1, 'a send while streaming starts no request');
-  assert.equal(h.compactions.length, 0, 'a compaction while streaming starts no request');
-  assert.equal(h.states.length, commits, 'an ignored send commits nothing');
-  assert.deepEqual(h.streaming, [true]);
-  assert.equal(ctx.beforeSends, 1);
-  await Promise.all([second, compaction]);
-  h.chat[0].emit({ type: 'done' });
-  h.chat[0].end();
-  await run;
-  assertFinished(h, ctx);
-});
-
-test('/compact compacts with the trimmed instructions and finishes; without a session it is refused before any request', async () => {
-  const bare = harness();
-  await bare.controller.send('/compact', turn({ sessionId: null }));
-  assert.deepEqual(errorTexts(last(bare)), [NOTHING_TO_COMPACT]);
-  const direct = bare.controller.compact('focus', turn({ sessionId: null }));
+  assert.deepEqual(h.chats, [], 'chat must wait for the stream snapshot');
+  h.emit({ type: 'snapshot', session: SESSION });
   await flush();
-  assert.equal(bare.compactions.length, 0, 'a compaction needs a session');
-  assert.equal(bare.chat.length, 0);
-  assert.deepEqual(bare.streaming, []);
-  await direct;
-  assert.equal(bare.states.length, 1, 'only the error card was committed');
-
-  const h = harness();
-  const ctx = turn();
-  const run = h.controller.send('/Compact   focus on tests  ', ctx);
-  assert.equal(h.compactions.length, 1);
-  assert.equal(h.compactions[0].sessionId, 's1');
-  assert.equal(h.compactions[0].instructions, 'focus on tests');
-  assert.ok(h.compactions[0].signal);
-  assert.deepEqual(last(h).runStatus, { step: 1, maxSteps: 0, phase: 'compact', startedAt: 1000 });
-  assert.equal(ctx.beforeSends, 0, 'a compaction is not a message');
-
-  h.compactions[0].entry.resolve(COMPACTION);
-  await run;
-  assert.deepEqual(last(h).items, [
-    {
-      id: 'cmp-c1-1',
-      kind: 'compaction',
-      trigger: 'manual',
-      tokensBefore: 42000,
-      summary: 'summary text',
-      readFiles: undefined,
-      modifiedFiles: undefined,
-    },
-  ]);
-  assert.equal(last(h).contextTokens, 0);
-  assertFinished(h, ctx);
-});
-
-test('a failed manual compaction reports exactly one error card and finishes once', async () => {
-  const h = harness();
-  const ctx = turn();
-  const run = h.controller.compact('focus', ctx);
-  h.compactions[0].entry.reject(new Error('HTTP 500: compaction failed'));
-  await run;
-  assert.deepEqual(errorTexts(last(h)), ['HTTP 500: compaction failed']);
-  assert.equal(last(h).contextTokens, 0, 'a failed compaction resets nothing');
-  assertFinished(h, ctx);
-});
-
-test('a failed request closes the open blocks with the current time, reports exactly one error card, and finishes once', async () => {
-  const h = harness();
-  const ctx = turn();
-  const run = h.controller.send('hello', ctx);
-  const request = h.chat[0];
-  request.emit({ type: 'reasoning_delta', text: 'plan' });
-  h.clock.now = 1100;
-  request.emit({ type: 'tool_call', tool_call_id: 'c1', tool_name: 'bash', arguments: '{}' });
-  request.emit({ type: 'tool_output_delta', tool_call_id: 'c1', output: 'partial' });
-  h.clock.now = 1500;
-  request.fail(new Error('HTTP 500: upstream failed'));
-  await run;
-  const state = last(h);
-  assert.deepEqual(errorTexts(state), ['HTTP 500: upstream failed']);
-  assert.deepEqual(kinds(state), ['user', 'thinking', 'tool', 'error']);
-  const thinking = state.items[1];
-  const tool = state.items[2];
-  assert.ok(thinking.kind === 'thinking' && !thinking.active && thinking.endedAt === 1100, 'closed when the tool was called');
-  assert.ok(tool.kind === 'tool');
-  assert.equal(tool.status, 'error');
-  assert.equal(tool.output, `partial\n${INTERRUPTED_TOOL_NOTE}`);
-  assertFinished(h, ctx);
-});
-
-test('a failure that arrives while a Stop is pending stays silent once the Stop is accepted', async () => {
-  const h = harness();
-  const { stops } = await failedUnderStop(h, 1);
-  const before = last(h);
-  h.cancels[0].answer.resolve(true);
-  await stops[0];
-  assert.equal(last(h), before, 'an accepted Stop commits nothing');
-  assert.deepEqual(errorTexts(last(h)), []);
-  assert.equal(h.chat[0].signal?.aborted, false, 'a chat run is stopped by the server, not by aborting its request');
-});
-
-test('a failure that arrives while a Stop is pending is reported once the Stop is rejected', async () => {
-  const h = harness();
-  const { stops } = await failedUnderStop(h, 1);
-  const before = last(h);
-  h.cancels[0].answer.reject(new Error('HTTP 500: cancel failed'));
-  await stops[0];
-  assert.deepEqual(errorTexts(last(h)), ['HTTP 500: upstream failed']);
-  assert.deepEqual(last(h).items.slice(0, -1), before.items, 'only the card is appended');
-  assert.equal(last(h).runStatus, null);
-});
-
-test('a failure that arrives while two Stops are pending stays swallowed until every Stop settles', async () => {
-  const h = harness();
-  const { stops } = await failedUnderStop(h, 2);
-  h.cancels[0].answer.reject(new Error('HTTP 500: cancel failed'));
-  await stops[0];
-  assert.deepEqual(errorTexts(last(h)), [], 'one rejection while another Stop is pending keeps the card swallowed');
-  h.cancels[1].answer.reject(new Error('HTTP 500: cancel failed'));
-  await stops[1];
-  assert.deepEqual(errorTexts(last(h)), ['HTTP 500: upstream failed'], 'the last rejection releases the card once');
-  assert.equal(h.chat[0].signal?.aborted, false);
-
-  const accepted = harness();
-  const { stops: acceptedStops } = await failedUnderStop(accepted, 2);
-  accepted.cancels[0].answer.reject(new Error('HTTP 500: cancel failed'));
-  await acceptedStops[0];
-  assert.deepEqual(errorTexts(last(accepted)), []);
-  accepted.cancels[1].answer.resolve(true);
-  await acceptedStops[1];
-  assert.deepEqual(errorTexts(last(accepted)), [], 'an accepted Stop suppresses the swallowed failure');
-  assert.equal(accepted.chat[0].signal?.aborted, false);
-});
-
-test('a Stop the server reports as not cancelled aborts the active request locally without recording it as accepted', async () => {
-  const chat = harness();
-  const chatCtx = turn();
-  const chatRun = chat.controller.send('hello', chatCtx);
-  const chatStop = chat.controller.cancel('s1');
-  chat.cancels[0].answer.resolve(false);
-  await chatStop;
-  assert.equal(chat.chat[0].signal?.aborted, true, 'the chat request signal is aborted');
-  chat.chat[0].fail(new Error('The user aborted a request.'));
-  await chatRun;
-  assert.deepEqual(errorTexts(last(chat)), [], 'the user-initiated abort shows no error card');
-  assertFinished(chat, chatCtx);
-
-  const compacting = harness();
-  const compactCtx = turn();
-  const compactRun = compacting.controller.compact('focus', compactCtx);
-  const compactStop = compacting.controller.cancel('s1');
-  compacting.cancels[0].answer.resolve(false);
-  await compactStop;
-  assert.equal(compacting.compactions[0].signal?.aborted, true, 'the compaction request signal is aborted');
-  await compactRun;
-  assert.deepEqual(errorTexts(last(compacting)), [], 'the aborted compaction shows no error card');
-  assertFinished(compacting, compactCtx);
-});
-
-test('a Stop pressed after the run finished makes no request and commits nothing', async () => {
-  const runs: Array<[string, (h: Harness, ctx: Turn) => Promise<void>, (h: Harness) => void]> = [
-    [
-      'after done',
-      (h, ctx) => h.controller.send('hello', ctx),
-      (h) => {
-        h.chat[0].emit({ type: 'done' });
-        h.chat[0].end();
-      },
-    ],
-    [
-      'after a failure',
-      (h, ctx) => h.controller.send('hello', ctx),
-      (h) => h.chat[0].fail(new Error('HTTP 500: upstream failed')),
-    ],
-    [
-      'after a compaction',
-      (h, ctx) => h.controller.compact(undefined, ctx),
-      (h) => h.compactions[0].entry.resolve(COMPACTION),
-    ],
-  ];
-  for (const [name, start, finish] of runs) {
-    const h = harness();
-    const ctx = turn();
-    const run = start(h, ctx);
-    finish(h);
-    await run;
-    assertFinished(h, ctx);
-    const commits = h.states.length;
-    const late = h.controller.cancel('s1');
-    await flush();
-    assert.equal(h.cancels.length, 0, `${name}: nothing is posted`);
-    assert.equal(h.states.length, commits, `${name}: nothing is committed`);
-    assert.deepEqual(h.streaming, [true, false], `${name}: streaming is untouched`);
-    await late;
-  }
-});
-
-test('a second Stop while the first is pending posts again, and a rejected duplicate after an accepted Stop changes nothing', async () => {
-  const h = harness();
-  const ctx = turn();
-  const run = h.controller.send('hello', ctx);
-  h.chat[0].emit({ type: 'assistant_delta', text: 'Hel' });
-  const first = h.controller.cancel('s1');
-  const second = h.controller.cancel('s1');
-  assert.deepEqual(
-    h.cancels.map((cancel) => cancel.sessionId),
-    ['s1', 's1'],
-  );
-  h.cancels[0].answer.resolve(true);
-  await first;
-  assert.equal(h.chat[0].signal?.aborted, false, 'a chat request is left to the server');
-  h.cancels[1].answer.reject(new Error('HTTP 409: run already active'));
-  await second;
-  assert.deepEqual(errorTexts(last(h)), []);
-
-  h.chat[0].emit({ type: 'assistant_delta', text: 'lo' });
-  h.chat[0].fail(new Error('run: context canceled'));
-  await run;
-  assert.deepEqual(errorTexts(last(h)), [], "the cancellation's own error stays silent");
-  const answer = last(h).items[1];
-  assert.ok(answer.kind === 'assistant' && answer.text === 'Hello' && !answer.streaming);
-  assertFinished(h, ctx);
-});
-
-test('an old Stop that is accepted after a new run started aborts the old request only and leaves the new run alone', async () => {
-  const h = harness();
-  const compacting = h.controller.compact(undefined, turn());
-  const stop = h.controller.cancel('s1');
-  h.compactions[0].entry.reject(new Error('HTTP 500: compaction failed'));
-  await compacting;
-  assert.deepEqual(errorTexts(last(h)), [], 'the compaction failure is swallowed while the Stop is pending');
-
-  const ctx = turn();
-  const run = h.controller.send('next', ctx);
-  const before = last(h);
-  h.cancels[0].answer.resolve(true);
-  await stop;
-  assert.equal(last(h), before, 'the accepted Stop commits nothing onto the new run');
-  assert.equal(h.chat[0].signal?.aborted, false, 'the new run keeps its request');
-  assert.equal(h.compactions[0].signal?.aborted, true, 'the old compaction request is the one aborted');
-
-  h.chat[0].fail(new Error('HTTP 500: upstream failed'));
-  await run;
-  assert.deepEqual(errorTexts(last(h)), ['HTTP 500: upstream failed'], 'the new run reports its own failure');
-  assertFinished(h, ctx);
-});
-
-test('a rejected Stop drops the failure it swallowed once the user moved on: a newer run, a compaction, another session, or a reset', async () => {
-  const moves: Array<[string, (h: Harness, ctx: Turn) => Promise<void>]> = [
-    [
-      'a newer run',
-      async (h, ctx) => {
-        const run = h.controller.send('second', ctx);
-        h.chat[1].emit({ type: 'done' });
-        h.chat[1].end();
-        await run;
-      },
-    ],
-    [
-      'a manual compaction',
-      async (h, ctx) => {
-        const run = h.controller.compact(undefined, ctx);
-        h.compactions[0].entry.resolve(COMPACTION);
-        await run;
-      },
-    ],
-    ['another session', async (h) => h.controller.loadSession(detail('b'))],
-    ['a reset', async (h) => h.controller.reset()],
-  ];
-  for (const [name, moveOn] of moves) {
-    const h = harness();
-    const run = h.controller.send('first', turn());
-    const stop = h.controller.cancel('s1');
-    h.chat[0].emit({ type: 'reasoning_delta', text: 'plan' });
-    h.chat[0].fail(new Error('HTTP 500: upstream failed'));
-    await run;
-    assert.deepEqual(errorTexts(last(h)), []);
-
-    await moveOn(h, turn());
-    const before = last(h);
-    const commits = h.states.length;
-    h.cancels[0].answer.reject(new Error('HTTP 500: cancel failed'));
-    await stop;
-    assert.equal(last(h), before, `${name}: the swallowed failure is not released into it`);
-    assert.deepEqual(errorTexts(last(h)), [], `${name}: no card lands on it`);
-    assert.equal(h.states.length, commits, `${name}: the rejection commits nothing`);
-  }
-});
-
-test('a rejected Stop drops the swallowed failure while a newer run is still streaming', async () => {
-  const starts: Array<[string, (h: Harness, ctx: Turn) => void, (h: Harness) => void]> = [
-    [
-      'a newer message',
-      (h, ctx) => {
-        h.controller.send('second', ctx);
-      },
-      (h) => {
-        h.chat[1].emit({ type: 'done' });
-        h.chat[1].end();
-      },
-    ],
-    [
-      'a manual compaction',
-      (h, ctx) => {
-        h.controller.compact(undefined, ctx);
-      },
-      (h) => h.compactions[0].entry.resolve(COMPACTION),
-    ],
-  ];
-  for (const [name, start, finish] of starts) {
-    const h = harness();
-    const run = h.controller.send('first', turn());
-    const stop = h.controller.cancel('s1');
-    h.chat[0].emit({ type: 'reasoning_delta', text: 'plan' });
-    h.chat[0].fail(new Error('HTTP 500: upstream failed'));
-    await run;
-    assert.deepEqual(errorTexts(last(h)), []);
-
-    start(h, turn());
-    if (h.chat.length > 1) h.chat[1].emit({ type: 'reasoning_delta', text: 'new plan' });
-    const before = last(h);
-    assert.deepEqual(h.streaming, [true, false, true], `${name}: the newer run is streaming`);
-    h.cancels[0].answer.reject(new Error('HTTP 500: cancel failed'));
-    await stop;
-    assert.equal(last(h), before, `${name}: the card is not appended to the newer run`);
-    assert.deepEqual(errorTexts(last(h)), []);
-
-    finish(h);
-    await flush();
-    assert.deepEqual(errorTexts(last(h)), []);
-    assert.deepEqual(h.streaming, [true, false, true, false]);
-  }
-});
-
-test('after loadSession or reset, late events, failures, and compaction results from an old stream are dropped while streaming ends and completion runs', async () => {
-  const moves: Array<[string, (h: Harness) => void]> = [
-    ['loadSession', (h) => h.controller.loadSession(detail('b'))],
-    ['reset', (h) => h.controller.reset()],
-  ];
-  for (const [name, moveOn] of moves) {
-    const h = harness();
-    const ctx = turn();
-    const run = h.controller.send('first', ctx);
-    const request = h.chat[0];
-    request.emit({ type: 'reasoning_delta', text: 'plan' });
-    moveOn(h);
-    const loaded = last(h);
-    const commits = h.states.length;
-    request.emit({ type: 'assistant_delta', text: 'late' });
-    request.emit({ type: 'usage', context_tokens: 99, context_window: 64000 });
-    request.emit({ type: 'error', error: 'late error' });
-    request.emit({ type: 'done' });
-    request.fail(new Error('HTTP 500: upstream failed'));
-    await run;
-    assert.equal(last(h), loaded, `${name}: the new timeline is untouched`);
-    assert.equal(h.states.length, commits, `${name}: nothing is committed`);
-    assert.deepEqual(errorTexts(last(h)), []);
-    assert.deepEqual(ctx.windows, []);
-    assertFinished(h, ctx);
-  }
-  for (const [name, moveOn] of moves) {
-    const h = harness();
-    const ctx = turn();
-    const run = h.controller.compact('focus', ctx);
-    moveOn(h);
-    const loaded = last(h);
-    const commits = h.states.length;
-    h.compactions[0].entry.resolve(COMPACTION);
-    await run;
-    assert.equal(last(h), loaded, `${name}: a stale compaction card is dropped`);
-    assert.equal(h.states.length, commits, `${name}: nothing is committed`);
-    assertFinished(h, ctx);
-  }
-});
-
-test('an accepted Stop aborts a manual compaction locally but leaves a chat request to the server', async () => {
-  const compacting = harness();
-  const compactCtx = turn();
-  const compaction = compacting.controller.compact('focus', compactCtx);
-  const compactStop = compacting.controller.cancel('s1');
-  compacting.cancels[0].answer.resolve(true);
-  await compactStop;
-  assert.equal(compacting.compactions[0].signal?.aborted, true, 'the compaction request is aborted');
-  await compaction;
-  assert.deepEqual(compacting.compactions[0].instructions, 'focus');
-  assert.deepEqual(last(compacting).items, [], 'the aborted compaction appends no card');
-  assertFinished(compacting, compactCtx);
-
-  const h = harness();
-  const ctx = turn();
-  const run = h.controller.send('hello', ctx);
-  const stop = h.controller.cancel('s1');
-  h.cancels[0].answer.resolve(true);
-  await stop;
-  assert.equal(h.chat[0].signal?.aborted, false, 'the chat request is not aborted');
-  h.chat[0].emit({ type: 'assistant_delta', text: 'partial' });
-  h.chat[0].fail(new Error('run: context canceled'));
-  await run;
-  assert.deepEqual(errorTexts(last(h)), []);
-  const answer = last(h).items[1];
-  assert.ok(answer.kind === 'assistant' && answer.text === 'partial' && !answer.streaming);
-  assertFinished(h, ctx);
-});
-
-test('once a terminal event was applied, later events and a transport break of the same request change nothing', async () => {
-  const terminals: Array<[AgentEvent, string[]]> = [
-    [{ type: 'error', error: 'upstream failed' }, ['upstream failed']],
-    [{ type: 'done' }, []],
-  ];
-  for (const [terminal, expected] of terminals) {
-    const h = harness();
-    const ctx = turn();
-    const run = h.controller.send('hello', ctx);
-    const request = h.chat[0];
-    request.emit({ type: 'assistant_delta', text: 'part' });
-    request.emit(terminal);
-    assert.deepEqual(errorTexts(last(h)), expected);
-    assert.equal(last(h).activeAssistantId, null);
-
-    request.emit({ type: 'assistant_delta', text: 'late' });
-    request.emit({ type: 'usage', context_tokens: 99, context_window: 64000 });
-    request.emit({ type: 'error', error: 'late error' });
-    h.clock.now = 2000;
-    request.fail(new Error('Stream closed before the run finished'));
-    await run;
-    assert.deepEqual(errorTexts(last(h)), expected, 'no second card');
-    const answer = last(h).items[1];
-    assert.ok(answer.kind === 'assistant' && answer.text === 'part', 'the late delta is ignored');
-    assert.equal(last(h).contextTokens, 0, 'the late usage is ignored');
-    assert.deepEqual(ctx.windows, [], 'the late context window is not reported');
-    assertFinished(h, ctx);
-  }
-});
-
-test('when a terminal error event and a transport break both arrive under a pending Stop, a rejected Stop releases the first failure only', async () => {
-  const h = harness();
-  const ctx = turn();
-  const run = h.controller.send('hello', ctx);
-  const stop = h.controller.cancel('s1');
-  h.chat[0].emit({ type: 'error', error: 'The user aborted a request.' });
-  h.chat[0].fail(new Error('Stream closed before the run finished'));
-  await run;
-  assert.deepEqual(errorTexts(last(h)), []);
-  h.cancels[0].answer.reject(new Error('HTTP 500: cancel failed'));
-  await stop;
-  assert.deepEqual(errorTexts(last(h)), ['The user aborted a request.']);
-});
-
-test('a Stop pressed while the session for a new message is still being created cancels the send before any request', async () => {
-  const h = harness();
-  const session = deferred<string>();
-  const ctx = turn({ sessionId: null, ensureSession: () => session.promise });
-  const run = h.controller.send('hello', ctx);
-  assert.deepEqual(h.streaming, [true]);
-  assert.equal(h.chat.length, 0);
-  assert.equal(h.states.length, 0, 'nothing is committed before the session exists');
-
-  const local = h.controller.cancel(null);
-  await flush();
-  assert.equal(h.cancels.length, 0, 'nothing reached the server, so nothing is posted');
-  await local;
-  session.resolve('s1');
-  await flush();
-  assert.equal(h.chat.length, 0, 'no request is made');
-  await run;
-  assert.equal(ctx.beforeSends, 0);
-  assert.ok(h.states.every((state) => state.items.length === 0), 'nothing is appended');
-  assert.equal(last(h).runStatus, null);
-  assert.deepEqual(h.streaming, [true, false], 'streaming ends');
-  assert.equal(ctx.completions, 1, 'the turn completes so the created session is listed');
-});
-
-test('a Stop posted while the session is being created is honoured once the creation answers, even before the Stop is answered', async () => {
-  const h = harness();
-  const session = deferred<string>();
-  const ctx = turn({ sessionId: null, ensureSession: () => session.promise });
-  const run = h.controller.send('hello', ctx);
-  const stop = h.controller.cancel('s1');
-  assert.equal(h.cancels.length, 1);
-  session.resolve('s1');
-  await flush();
-  assert.equal(h.chat.length, 0, 'no request is made while the Stop is unanswered');
-  await run;
-  assert.deepEqual(last(h).items, []);
-  assert.deepEqual(h.streaming, [true, false]);
+  assert.deepEqual(h.chats, [['s1', 'hello']]);
+  h.emit({
+    type: 'turn',
+    turn: RUNNING_TURN,
+    messages: [{ role: 'user', content: 'hello' }],
+  });
+  assert.equal(h.streaming, true);
+  assert.equal(h.current.items.length, 1);
+  if (h.current.items[0].kind === 'user') assert.equal(h.current.items[0].text, 'hello');
+  h.emit({ type: 'agent', event: { type: 'step_start', step: 1, max_steps: 5 } });
+  h.emit({ type: 'agent', event: { type: 'assistant_delta', text: 'hi' } });
+  h.emit({ type: 'agent', event: { type: 'done' } });
+  h.emit({ type: 'turn', turn: { ...RUNNING_TURN, state: 'completed' } });
+  await promise;
+  assert.equal(h.streaming, false);
   assert.equal(ctx.completions, 1);
-
-  h.cancels[0].answer.reject(new Error('HTTP 500: cancel failed'));
-  await stop;
-  assert.deepEqual(last(h).items, [], 'the rejected Stop has nothing to release');
-  assert.equal(last(h).runStatus, null);
+  assert.equal(h.current.runStatus, null);
+  assert.ok(h.current.items.some((item) => item.kind === 'assistant' && item.text === 'hi'));
 });
 
-test('without a Stop the send proceeds to the session that ensureSession created, and a failed creation reports its error', async () => {
-  const h = harness();
-  const proceeding = turn({ sessionId: null, ensureSession: async () => 'created' });
-  const run = h.controller.send('hello', proceeding);
-  await flush();
-  assert.equal(h.chat[0].sessionId, 'created');
-  h.chat[0].emit({ type: 'done' });
-  h.chat[0].end();
-  await run;
-  assertFinished(h, proceeding);
-
-  const failing = turn({
-    sessionId: null,
-    ensureSession: async () => {
-      throw new Error('HTTP 500: disk full');
-    },
-  });
-  const failed = h.controller.send('hello', failing);
-  await flush();
-  assert.deepEqual(errorTexts(last(h)), ['HTTP 500: disk full']);
-  assert.equal(h.chat.length, 1, 'no request follows a failed creation');
-  await failed;
-  assert.equal(failing.beforeSends, 0, 'the message is never sent');
-  assert.equal(failing.completions, 0, 'a send that never started completes no turn');
-  assert.deepEqual(h.streaming.slice(-2), [true, false]);
-  const commits = h.states.length;
-  const late = h.controller.cancel('created');
-  await flush();
-  assert.equal(h.cancels.length, 0, 'no run is left for a later Stop');
-  assert.equal(h.states.length, commits);
-  await late;
-});
-
-test('syncSession replaces the loaded session timeline when idle and ignores active streams, other sessions, and reset controllers', async () => {
-  const h = harness();
-  h.controller.loadSession(detail('a'));
-  const commitsBeforeSync = h.states.length;
-  h.controller.syncSession({
-    ...detail('a'),
-    status: 'running',
+test('a background continuation turn is visible without a local send', async () => {
+  const h = createHarness();
+  h.controller.loadSession(SESSION);
+  h.emit({ type: 'snapshot', session: SESSION });
+  assert.equal(h.streaming, false);
+  h.emit({
+    type: 'turn',
+    turn: { id: 'turn-bg', kind: 'continue', state: 'running' },
     messages: [
-      { role: 'user', content: 'earlier in a' },
       {
         kind: 'subagent_result',
-        subagent_result: {
-          task_id: 'c1',
-          agent: 'general',
-          title: 'Child',
-          status: 'completed',
-          content: 'Done',
-          output_bytes: 4,
-        },
+        subagent_result: { task_id: 'child', status: 'completed', content: 'done' },
       },
     ],
   });
-  assert.equal(h.states.length, commitsBeforeSync + 1);
-  assert.deepEqual(
-    last(h).items.map((item) => item.kind),
-    ['user', 'notification'],
-  );
-  assert.deepEqual(h.streaming, []);
-
-  const ctx = turn();
-  const run = h.controller.send('more', ctx);
-  const duringStream = h.states.length;
-  h.controller.syncSession(detail('a'));
-  assert.equal(h.states.length, duringStream, 'a local stream owns the timeline');
-  h.chat[0].emit({ type: 'done' });
-  h.chat[0].end();
-  await run;
-
-  h.controller.loadSession(detail('b'));
-  const loadedB = last(h);
-  h.controller.syncSession(detail('a'));
-  assert.equal(last(h), loadedB, 'another session is ignored');
-
-  h.controller.reset();
-  const resetState = last(h);
-  h.controller.syncSession(detail('a'));
-  assert.equal(last(h), resetState, 'a reset controller has no loaded session');
-
-  h.controller.loadSession(detail('b'));
-  h.controller.syncSession({
-    ...detail('b'),
-    messages: [{ role: 'user', content: 'synced b' }],
-  });
-  assert.deepEqual(last(h).items, [{ id: 'user-r-1', kind: 'user', text: 'synced b' }]);
-
-  const created = harness();
-  const createdRun = created.controller.send(
-    'hello',
-    turn({ sessionId: null, ensureSession: async () => 'created' }),
-  );
-  await flush();
-  created.chat[0].emit({ type: 'done' });
-  created.chat[0].end();
-  await createdRun;
-  created.controller.syncSession({
-    ...detail('created'),
-    messages: [{ role: 'user', content: 'from poll' }],
-  });
-  assert.deepEqual(last(created).items, [{ id: 'user-r-1', kind: 'user', text: 'from poll' }]);
+  assert.equal(h.streaming, true);
+  assert.equal(h.current.items[0].kind, 'notification');
+  h.emit({ type: 'turn', turn: { id: 'turn-bg', kind: 'continue', state: 'completed' } });
+  assert.equal(h.streaming, false);
 });
 
-test('loadSession and reset replace the timeline, and dispose aborts the active request and drops its late failure', async () => {
-  const h = harness();
-  h.controller.loadSession(detail('b'));
-  assert.deepEqual(last(h).items, [{ id: 'user-r-1', kind: 'user', text: 'earlier in b' }]);
-  const ctx = turn();
-  const run = h.controller.send('hello', ctx);
-  assert.deepEqual(kinds(last(h)), ['user', 'user']);
+test('cancel calls the explicit endpoint and reports failures without changing stream state', async () => {
+  const h = createHarness();
+  h.controller.loadSession({ ...SESSION, active_turn: RUNNING_TURN });
+  await h.controller.cancel('s1');
+  assert.deepEqual(h.cancels, ['s1']);
+  h.setCancelError(new Error('HTTP 500: boom'));
+  await h.controller.cancel('s1');
+  assert.ok(h.current.items.some((item) => item.kind === 'error' && item.text === 'HTTP 500: boom'));
+});
+
+test('/compact starts a compact turn and terminal events settle the timeline', async () => {
+  const h = createHarness();
+  h.controller.loadSession(SESSION);
+  const promise = h.controller.send('/compact focus', context());
+  h.emit({ type: 'snapshot', session: SESSION });
+  await flush();
+  assert.deepEqual(h.compacts, [['s1', 'focus']]);
+  h.emit({ type: 'turn', turn: { id: 'turn-1', kind: 'compact', state: 'running' } });
+  h.emit({ type: 'agent', event: { type: 'compaction_end', compaction: { id: 'cmp', trigger: 'manual', first_kept_index: 0, at_message_index: 0, tokens_before: 10, summary: 's' } } });
+  h.emit({ type: 'turn', turn: { id: 'turn-1', kind: 'compact', state: 'completed' } });
+  await promise;
+  assert.ok(h.current.items.some((item) => item.kind === 'compaction'));
+  assert.equal(h.current.contextTokens, 0);
+});
+
+test('/compact without a session or while streaming is refused without a request', async () => {
+  const h = createHarness();
+  await h.controller.send('/compact', context({ sessionId: null }));
+  assert.deepEqual(h.compacts, []);
+  assert.ok(h.current.items.some((item) => item.kind === 'error'));
+  h.controller.loadSession({ ...SESSION, active_turn: RUNNING_TURN });
+  await h.controller.send('/compact focus', context());
+  assert.deepEqual(h.compacts, []);
+});
+
+test('startChat failure reports one error card and leaves streaming idle', async () => {
+  const h = createHarness();
+  h.controller.loadSession(SESSION);
+  h.setChatError(new Error('HTTP 409: run already active'));
+  const promise = h.controller.send('hello', context());
+  h.emit({ type: 'snapshot', session: SESSION });
+  await promise;
+  assert.equal(h.streaming, false);
+  const errors = h.current.items.filter((item) => item.kind === 'error');
+  assert.equal(errors.length, 1);
+  if (errors[0].kind === 'error') assert.equal(errors[0].text, 'HTTP 409: run already active');
+});
+
+test('reconnect snapshot with no active turn settles a pending send and drops stale session events', async () => {
+  const h = createHarness();
+  const ctx = context();
+  const promise = h.controller.send('hello', ctx);
+  h.emit({ type: 'snapshot', session: SESSION });
+  await flush();
+  h.emit({ type: 'snapshot', session: { ...SESSION, active_turn: undefined, messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'done' }] } });
+  await promise;
+  assert.equal(ctx.completions, 1);
+  assert.equal(h.streaming, false);
+  h.controller.loadSession({ ...SESSION, id: 's2' });
+  h.emit({ type: 'snapshot', session: { ...SESSION, id: 's2' } });
+  assert.equal(h.current.items.length, 0);
+});
+
+test('reset closes the subscription and restores an idle empty timeline', () => {
+  const h = createHarness();
+  h.controller.loadSession({ ...SESSION, active_turn: RUNNING_TURN });
   h.controller.reset();
-  assert.deepEqual(last(h).items, []);
-  h.controller.dispose();
-  assert.equal(h.chat[0].signal?.aborted, true);
-  h.chat[0].fail(new Error('The user aborted a request.'));
-  await run;
-  assert.deepEqual(errorTexts(last(h)), [], 'a disposed request does not report its failure');
-  assert.deepEqual(last(h).items, [], 'the reset timeline stays unchanged');
+  assert.equal(h.closeCount, 1);
+  assert.equal(h.streaming, false);
+  assert.deepEqual(h.current.items, []);
+});
+
+
+test('switching sessions closes the old subscription and ignores its events', () => {
+  const h = createHarness();
+  h.controller.loadSession(SESSION);
+  h.emit({ type: 'snapshot', session: SESSION });
+  h.controller.loadSession({ ...SESSION, id: 's2' });
+  assert.equal(h.subscriptions.length, 2);
+  assert.equal(h.subscriptions[0].closed, true);
+  assert.equal(h.subscriptions[1].sessionId, 's2');
+  assert.equal(h.closeCount, 1);
+  h.emit({ type: 'snapshot', session: { ...SESSION, id: 's2' } });
+  const oldListener = h.subscriptions[0].emit;
+  oldListener({ type: 'turn', turn: { ...RUNNING_TURN, id: 'old-turn' }, messages: [{ role: 'user', content: 'stale' }] });
+  assert.equal(h.current.items.length, 0);
+  assert.equal(h.streaming, false);
+});
+
+test('records events reconcile streamed assistant text and synthetic tool results without duplicates', async () => {
+  const h = createHarness();
+  const ctx = context();
+  h.controller.loadSession(SESSION);
+  h.emit({ type: 'snapshot', session: SESSION });
+  const promise = h.controller.send('hello', ctx);
+  await flush();
+  h.emit({ type: 'turn', turn: RUNNING_TURN, messages: [{ role: 'user', content: 'hello' }] });
+  h.emit({ type: 'agent', event: { type: 'step_start', step: 1, max_steps: 5 } });
+  h.emit({ type: 'agent', event: { type: 'assistant_delta', text: 'partial' } });
+  h.emit({
+    type: 'records',
+    messages: [
+      {
+        role: 'assistant',
+        content: 'full answer',
+        tool_calls: [{ id: 'c1', name: 'shell', arguments: '{}' }],
+        usage: { total_tokens: 321 },
+      },
+    ],
+  });
+  assert.equal(h.current.contextTokens, 321);
+  const assistants = h.current.items.filter((item) => item.kind === 'assistant');
+  assert.equal(assistants.length, 1);
+  if (assistants[0].kind === 'assistant') {
+    assert.equal(assistants[0].text, 'full answer');
+    assert.equal(assistants[0].streaming, false);
+  }
+  h.emit({ type: 'agent', event: { type: 'tool_call', tool_call_id: 'c1', tool_name: 'shell', arguments: '{}' } });
+  assert.equal(h.current.items.filter((item) => item.kind === 'tool').length, 1);
+  h.emit({
+    type: 'records',
+    messages: [{ role: 'tool', tool_call_id: 'c1', tool_name: 'shell', content: '[cancelled before it ran]', is_error: true }],
+  });
+  const tools = h.current.items.filter((item) => item.kind === 'tool');
+  assert.equal(tools.length, 1);
+  if (tools[0].kind === 'tool') {
+    assert.equal(tools[0].status, 'error');
+    assert.equal(tools[0].output, '[cancelled before it ran]');
+  }
+  h.emit({ type: 'turn', turn: { ...RUNNING_TURN, state: 'completed' } });
+  await promise;
+});
+
+test('reconnect snapshot with a different active turn settles the waiter once and shows the new turn', async () => {
+  const h = createHarness();
+  const ctx = context();
+  const promise = h.controller.send('hello', ctx);
+  h.emit({ type: 'snapshot', session: SESSION });
+  await flush();
+  h.emit({ type: 'turn', turn: RUNNING_TURN, messages: [{ role: 'user', content: 'hello' }] });
+  const nextTurn: TurnView = { id: 'turn-2', kind: 'continue', state: 'running', started_at: '2026-01-01T00:00:05.000Z' };
+  h.emit({
+    type: 'snapshot',
+    session: {
+      ...SESSION,
+      active_turn: nextTurn,
+      messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'done' }],
+    },
+  });
+  await promise;
+  assert.equal(ctx.completions, 1);
+  assert.equal(h.streaming, true);
+  h.emit({ type: 'turn', turn: { ...nextTurn, state: 'completed' } });
+  assert.equal(h.streaming, false);
+});
+
+test('reconnect snapshot with no active turn before the chat POST resolves does not settle the waiter early', async () => {
+  const chat: { resolve: ((turn: TurnView) => void) | null } = { resolve: null };
+  const h = createHarness({
+    startChat() {
+      return new Promise<TurnView>((resolve) => {
+        chat.resolve = resolve;
+      });
+    },
+  });
+  const ctx = context();
+  h.controller.loadSession(SESSION);
+  h.emit({ type: 'snapshot', session: SESSION });
+  const promise = h.controller.send('hello', ctx);
+  await flush();
+  assert.ok(chat.resolve);
+  h.emit({ type: 'snapshot', session: { ...SESSION, active_turn: undefined, messages: [] } });
+  await flush();
+  assert.equal(ctx.completions, 0);
+  chat.resolve({ ...RUNNING_TURN });
+  await flush();
+  h.emit({ type: 'turn', turn: RUNNING_TURN, messages: [{ role: 'user', content: 'hello' }] });
+  h.emit({ type: 'turn', turn: { ...RUNNING_TURN, state: 'completed' } });
+  await promise;
+  assert.equal(ctx.completions, 1);
+});
+
+test('snapshot shows queued turns and replayable failure errors, and terminal errors are not duplicated after an agent error event', async () => {
+  const h = createHarness();
+  const queued: TurnView = { id: 'queued-1', kind: 'child', state: 'queued', input: 'wait' };
+  h.controller.loadSession({ ...SESSION, queued_turns: [queued] });
+  assert.equal(h.streaming, true);
+  h.emit({
+    type: 'snapshot',
+    session: {
+      ...SESSION,
+      last_turn: { id: 't-f', kind: 'chat', state: 'failed', error: 'build request: nope' },
+    },
+  });
+  assert.ok(h.current.items.some((item) => item.kind === 'error' && item.text === 'build request: nope'));
+  h.emit({ type: 'snapshot', session: SESSION });
+  const ctx = context();
+  const promise = h.controller.send('hello', ctx);
+  await flush();
+  h.emit({ type: 'turn', turn: RUNNING_TURN, messages: [{ role: 'user', content: 'hello' }] });
+  h.emit({ type: 'agent', event: { type: 'error', error: 'provider failed' } });
+  h.emit({ type: 'turn', turn: { ...RUNNING_TURN, state: 'failed', error: 'run agent: provider failed' } });
+  await promise;
+  const errors = h.current.items.filter((item) => item.kind === 'error');
+  assert.equal(errors.length, 1);
+  if (errors[0].kind === 'error') assert.equal(errors[0].text, 'provider failed');
+});
+
+
+test('loadSession and syncSession preserve replayable terminal errors', () => {
+  const h = createHarness();
+  const failed = {
+    ...SESSION,
+    last_turn: { id: 't-f', kind: 'chat', state: 'failed' as const, error: 'build request: nope' },
+  };
+  h.controller.loadSession(failed);
+  assert.ok(h.current.items.some((item) => item.kind === 'error' && item.text === 'build request: nope'));
+  h.emit({ type: 'snapshot', session: SESSION });
+  assert.equal(h.current.items.some((item) => item.kind === 'error'), false);
+  h.controller.syncSession(failed);
+  assert.ok(h.current.items.some((item) => item.kind === 'error' && item.text === 'build request: nope'));
+});
+
+test('POST failure while a live turn is active keeps server-derived streaming state', async () => {
+  const chat: { reject: ((err: Error) => void) | null } = { reject: null };
+  const h = createHarness({
+    startChat() {
+      return new Promise<TurnView>((_resolve, reject) => {
+        chat.reject = reject;
+      });
+    },
+  });
+  h.controller.loadSession(SESSION);
+  h.emit({ type: 'snapshot', session: SESSION });
+  const ctx = context();
+  const promise = h.controller.send('hello', ctx);
+  await flush();
+  assert.ok(chat.reject);
+  h.emit({
+    type: 'snapshot',
+    session: { ...SESSION, active_turn: { ...RUNNING_TURN, id: 'other-turn' } },
+  });
+  chat.reject(new Error('HTTP 409: busy'));
+  await promise;
+  assert.equal(h.streaming, true);
+  assert.ok(h.current.items.some((item) => item.kind === 'error' && item.text.includes('HTTP 409')));
+});
+
+test('a second submit while the first POST is in flight is ignored', async () => {
+  let calls = 0;
+  const chat: { resolve: ((turn: TurnView) => void) | null } = { resolve: null };
+  const h = createHarness({
+    startChat() {
+      calls += 1;
+      return new Promise<TurnView>((resolve) => {
+        chat.resolve = resolve;
+      });
+    },
+  });
+  h.controller.loadSession(SESSION);
+  h.emit({ type: 'snapshot', session: SESSION });
+  const first = h.controller.send('one', context());
+  const second = h.controller.send('two', context());
+  await flush();
+  assert.equal(calls, 1);
+  assert.ok(chat.resolve);
+  chat.resolve(RUNNING_TURN);
+  await flush();
+  h.emit({ type: 'turn', turn: RUNNING_TURN, messages: [{ role: 'user', content: 'one' }] });
+  h.emit({ type: 'turn', turn: { ...RUNNING_TURN, state: 'completed' } });
+  await Promise.all([first, second]);
+});
+
+test('switching sessions while a POST is in flight settles the old waiter', async () => {
+  const chat: { resolve: ((turn: TurnView) => void) | null } = { resolve: null };
+  const h = createHarness({
+    startChat() {
+      return new Promise<TurnView>((resolve) => {
+        chat.resolve = resolve;
+      });
+    },
+  });
+  h.controller.loadSession(SESSION);
+  h.emit({ type: 'snapshot', session: SESSION });
+  const ctx = context();
+  const promise = h.controller.send('hello', ctx);
+  await flush();
+  h.controller.loadSession({ ...SESSION, id: 's2' });
+  await promise;
+  assert.equal(ctx.completions, 1);
+  h.emit({ type: 'snapshot', session: { ...SESSION, id: 's2' } });
+  chat.resolve?.(RUNNING_TURN);
+  await flush();
+  assert.equal(h.current.items.length, 0);
+});
+
+test('active and queued turns coexist until both settle', async () => {
+  const h = createHarness();
+  const active: TurnView = { ...RUNNING_TURN, id: 't1' };
+  const queued: TurnView = { id: 't2', kind: 'child', state: 'queued', input: 'later' };
+  h.controller.loadSession({ ...SESSION, active_turn: active, queued_turns: [queued] });
+  assert.equal(h.streaming, true);
+  h.emit({ type: 'snapshot', session: { ...SESSION, active_turn: active, queued_turns: [queued] } });
+  h.emit({ type: 'turn', turn: queued });
+  assert.equal(h.streaming, true);
+  h.emit({ type: 'turn', turn: { ...active, state: 'completed' } });
+  assert.equal(h.streaming, true);
+  assert.equal(h.current.runStatus?.phase, 'model');
+  h.emit({ type: 'turn', turn: { ...queued, state: 'running' } });
+  assert.equal(h.streaming, true);
+  h.emit({ type: 'turn', turn: { ...queued, state: 'canceled' } });
+  assert.equal(h.streaming, false);
+  assert.equal(h.current.runStatus, null);
 });

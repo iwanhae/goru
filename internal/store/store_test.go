@@ -391,7 +391,7 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = f.WriteString(`{"type":"message","message":{"role":"assistant","con`)
+	_, _ = f.WriteString(`{"type":"commit","message":{"role":"assistant","con`)
 	_ = f.Close()
 
 	loaded, err := st.LoadSession("aaaa1111")
@@ -501,7 +501,7 @@ func TestSessionCompactionRoundTrip(t *testing.T) {
 	}
 }
 
-func TestLoadSessionStopsAtTornRecordInTheMiddle(t *testing.T) {
+func TestLoadSessionRejectsCorruptCompleteRecord(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -511,7 +511,6 @@ func TestLoadSessionStopsAtTornRecordInTheMiddle(t *testing.T) {
 	}
 	if err := st.AppendMessages("cccc3333",
 		MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}},
-		MessageEntry{Message: llm.Message{Role: llm.RoleAssistant, Content: "second"}},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -520,26 +519,12 @@ func TestLoadSessionStopsAtTornRecordInTheMiddle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = f.WriteString(`{"type":"message","message":{"role":"user","content":"tor`)
-	_, _ = f.WriteString(`{"type":"message","message":{"role":"user","content":"after"}}` + "\n")
+	_, _ = f.WriteString(`{"type":"commit","messages":[{"role":"user","content":"tor` + "\n")
 	_ = f.Close()
-
-	loaded, err := st.LoadSession("cccc3333")
-	if err != nil {
-		t.Fatalf("expected records before the torn line to load, got %v", err)
-	}
-	if loaded.Meta.Title != "torn" || len(loaded.Messages) != 2 || loaded.Messages[1].Content != "second" {
-		t.Fatalf("unexpected recovered session: %+v", loaded)
-	}
-	list, err := st.ListSessions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(list) != 1 || list[0].ID != "cccc3333" {
-		t.Fatalf("expected the session to stay listed, got %+v", list)
+	if _, err := st.LoadSession("cccc3333"); err == nil {
+		t.Fatal("a corrupt complete record must fail load explicitly")
 	}
 }
-
 func TestConfigManagerUpdateReturnsConflictForExternalEdits(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
@@ -1033,15 +1018,15 @@ func TestAppendTurnWritesOneAtomicRecordAndRejectsUnknownSessions(t *testing.T) 
 	if err := st.AppendTurn("aaaa1111", &SessionMeta{Title: "derived"}, entry); err != nil {
 		t.Fatalf("AppendTurn with meta: %v", err)
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,turn"; got != want {
-		t.Fatalf("expected the create meta plus one combined turn record, got %q", got)
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit"; got != want {
+		t.Fatalf("expected the create meta plus one commit record, got %q", got)
 	}
 
 	if err := st.AppendTurn("aaaa1111", nil, MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "second"}}); err != nil {
 		t.Fatalf("AppendTurn without meta: %v", err)
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,turn,messages"; got != want {
-		t.Fatalf("expected a turn without meta to append one messages record, got %q", got)
+	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit,commit"; got != want {
+		t.Fatalf("expected a turn without meta to append one commit record, got %q", got)
 	}
 
 	loaded, err := st.LoadSession("aaaa1111")
@@ -1114,7 +1099,7 @@ func TestAppendTurnWritesTheMetaAndTheMessageAllOrNothing(t *testing.T) {
 			before := readTranscript(t, p)
 
 			err = st.AppendTurn("aaaa1111", tc.meta, tc.entry)
-			if err == nil || !strings.Contains(err.Error(), "marshal session record") {
+			if err == nil || !strings.Contains(err.Error(), "marshal session commit") {
 				t.Fatalf("expected the encoding failure to fail the turn, got %v", err)
 			}
 			if got := readTranscript(t, p); !bytes.Equal(got, before) {
@@ -1334,7 +1319,7 @@ func TestAppendRecordsKeepsATornTailFromFusingWithNewRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = f.WriteString(`{"type":"message","message":{"role":"assistant","con`)
+	_, _ = f.WriteString(`{"type":"commit","message":{"role":"assistant","con`)
 	_ = f.Close()
 
 	if err := st.AppendMessages("dddd4444", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "after the tear"}}); err != nil {

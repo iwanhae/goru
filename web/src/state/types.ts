@@ -131,6 +131,30 @@ export interface StoredMessage {
   ts?: string;
 }
 
+export type TurnState = 'queued' | 'running' | 'completed' | 'failed' | 'canceled' | 'interrupted';
+
+export interface TurnToolInFlight {
+  tool?: string;
+  arguments?: string;
+  started_at?: string;
+}
+
+export interface TurnView {
+  id: string;
+  kind: string;
+  state: TurnState;
+  input?: string;
+  step?: number;
+  max_steps?: number;
+  activity?: string;
+  latest?: string;
+  in_flight?: TurnToolInFlight;
+  trace?: unknown[];
+  error?: string;
+  started_at?: string;
+  ended_at?: string;
+}
+
 export interface SessionDetail {
   id: string;
   title: string;
@@ -144,9 +168,18 @@ export interface SessionDetail {
   parent_id?: string;
   agent?: string;
   status?: SessionStatus;
+  active_turn?: TurnView;
+  queued_turns?: TurnView[];
+  last_turn?: TurnView;
   messages: StoredMessage[];
   compactions?: CompactionEntry[];
 }
+
+export type SessionEvent =
+  | { type: 'snapshot'; session: SessionDetail }
+  | { type: 'turn'; turn: TurnView; messages?: StoredMessage[] }
+  | { type: 'agent'; turn?: TurnView; event: AgentEvent }
+  | { type: 'records'; messages?: StoredMessage[]; compaction?: CompactionEntry };
 
 interface StepFields {
   step?: number;

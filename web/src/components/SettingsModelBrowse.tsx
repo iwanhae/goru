@@ -1,6 +1,6 @@
 import { RefreshCw } from 'lucide-react';
 import type { DiscoveredModel } from '../state/types';
-import { formatTokensCompact } from '../state/timeline';
+import { formatTokensCompact } from '../state/contextMetrics';
 
 export type DiscoverEntry =
   | { status: 'loading' }

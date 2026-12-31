@@ -59,8 +59,10 @@ type fakeService struct {
 	cancelErr       error
 	compact         runtime.Compaction
 	compactErr      error
+	compactTurn     runtime.TurnView
 	chatErr         error
-	chatFn          func(ctx context.Context, onStart func(), onEvent func(runtime.Event)) error
+	chatTurn        runtime.TurnView
+	subscribeFn     func(id string) (*runtime.SessionSubscription, error)
 	oauthStart      runtime.OAuthLoginStart
 	oauthStartErr   error
 	oauthStatus     runtime.OAuthLoginStatus
@@ -222,20 +224,29 @@ func (f *fakeService) DeleteSession(id string) error {
 	return f.deleteErr
 }
 
-func (f *fakeService) Chat(ctx context.Context, id, message string, onStart func(), onEvent func(runtime.Event)) error {
+func (f *fakeService) StartChat(id, message string) (runtime.TurnView, error) {
 	f.record(recordedCall{path: "chat", id: id, message: message})
 	if f.chatErr != nil {
-		return f.chatErr
+		return runtime.TurnView{}, f.chatErr
 	}
-	if f.chatFn != nil {
-		return f.chatFn(ctx, onStart, onEvent)
-	}
-	return nil
+	return f.chatTurn, nil
 }
 
-func (f *fakeService) CompactSession(_ context.Context, id, instructions string) (runtime.Compaction, error) {
+func (f *fakeService) StartCompact(id, instructions string) (runtime.TurnView, error) {
 	f.record(recordedCall{path: "compact", id: id, instructions: instructions})
-	return f.compact, f.compactErr
+	if f.compactErr != nil {
+		return runtime.TurnView{}, f.compactErr
+	}
+	return f.compactTurn, nil
+}
+
+func (f *fakeService) SubscribeSession(id string) (*runtime.SessionSubscription, error) {
+	f.record(recordedCall{path: "events", id: id})
+	if f.subscribeFn != nil {
+		return f.subscribeFn(id)
+	}
+	ch := make(chan runtime.SessionEvent)
+	return &runtime.SessionSubscription{Snapshot: runtime.SessionDetail{ID: id}, EventsCh: ch}, nil
 }
 
 func (f *fakeService) CancelSession(id string) (bool, error) {
@@ -312,34 +323,6 @@ func executeRequest(t *testing.T, ts *httptest.Server, req *http.Request) testRe
 func doRequest(t *testing.T, ts *httptest.Server, method, path, body string) testResponse {
 	t.Helper()
 	return executeRequest(t, ts, newTestRequest(t, ts, method, path, body))
-}
-
-func doChatStream(t *testing.T, ts *httptest.Server, path, body string) (testResponse, []string) {
-	t.Helper()
-	resp, err := ts.Client().Do(newTestRequest(t, ts, http.MethodPost, path, body))
-	if err != nil {
-		t.Fatalf("execute chat stream %s: %v", path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	return testResponse{Status: resp.StatusCode, Header: resp.Header.Clone()}, sseEventTypes(t, resp.Body)
-}
-
-func sseEventTypes(t *testing.T, body io.Reader) []string {
-	t.Helper()
-	var types []string
-	scanner := bufio.NewScanner(body)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
-			continue
-		}
-		var ev runtime.Event
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
-			t.Fatalf("decode event %q: %v", line, err)
-		}
-		types = append(types, ev.Type)
-	}
-	return types
 }
 
 func TestNewRejectsNilService(t *testing.T) {
@@ -521,10 +504,11 @@ func TestSessionRoutesDelegateToService(t *testing.T) {
 			ContextWindow: 128000, ContextWindowDefault: true,
 			CreatedAt: now, UpdatedAt: now, Messages: []runtime.Message{}, Compactions: []runtime.Compaction{},
 		},
-		get:       runtime.SessionDetail{ID: "sess1", Title: "Detail", Shell: "auto", Messages: []runtime.Message{decodeMessage(t, `{"role":"user","content":"hi"}`)}, Compactions: []runtime.Compaction{}},
-		patch:     runtime.SessionSummary{ID: "sess1", Title: "Renamed", Model: "alt", Shell: "sh", CreatedAt: now, UpdatedAt: now},
-		cancelled: true,
-		compact:   runtime.Compaction{ID: "cmp1", Trigger: "manual", Summary: "summary", Timestamp: now},
+		get:         runtime.SessionDetail{ID: "sess1", Title: "Detail", Shell: "auto", Messages: []runtime.Message{decodeMessage(t, `{"role":"user","content":"hi"}`)}, Compactions: []runtime.Compaction{}},
+		patch:       runtime.SessionSummary{ID: "sess1", Title: "Renamed", Model: "alt", Shell: "sh", CreatedAt: now, UpdatedAt: now},
+		cancelled:   true,
+		compact:     runtime.Compaction{ID: "cmp1", Trigger: "manual", Summary: "summary", Timestamp: now},
+		compactTurn: runtime.TurnView{ID: "turn-1", Kind: "compact", State: "running"},
 	}
 	ts := newTestServer(t, svc)
 
@@ -604,7 +588,7 @@ func TestSessionRoutesDelegateToService(t *testing.T) {
 	}
 
 	resp = doRequest(t, ts, http.MethodPost, "/api/sessions/sess1/compact", "")
-	if resp.Status != http.StatusOK || !strings.Contains(resp.Body, `"trigger":"manual"`) {
+	if resp.Status != http.StatusAccepted || !strings.Contains(resp.Body, `"id":"turn-1"`) {
 		t.Fatalf("POST compact (empty body) status=%d body=%s", resp.Status, resp.Body)
 	}
 	if last := svc.lastCall(); last.path != "compact" || last.id != "sess1" || last.instructions != "" {
@@ -612,7 +596,7 @@ func TestSessionRoutesDelegateToService(t *testing.T) {
 	}
 
 	resp = doRequest(t, ts, http.MethodPost, "/api/sessions/sess1/compact", `{"instructions":"focus"}`)
-	if resp.Status != http.StatusOK {
+	if resp.Status != http.StatusAccepted {
 		t.Fatalf("POST compact status=%d", resp.Status)
 	}
 	if last := svc.lastCall(); last.instructions != "focus" {
@@ -676,108 +660,127 @@ func TestErrorStatusMapping(t *testing.T) {
 	}
 }
 
-func TestChatStreamsServiceEvents(t *testing.T) {
-	svc := &fakeService{}
-	svc.chatFn = func(ctx context.Context, onStart func(), onEvent func(runtime.Event)) error {
-		if ctx == nil || ctx.Err() != nil {
-			t.Errorf("expected live request context, got %v", ctx)
+func sseSessionEvents(t *testing.T, body io.Reader) []runtime.SessionEvent {
+	t.Helper()
+	var events []runtime.SessionEvent
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
 		}
-		onStart()
-		onEvent(runtime.Event{Type: "step_start", Step: 1})
-		onEvent(runtime.Event{Type: "done"})
-		return nil
+		var ev runtime.SessionEvent
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
+			t.Fatalf("decode session event %q: %v", line, err)
+		}
+		events = append(events, ev)
 	}
-	ts := newTestServer(t, svc)
+	return events
+}
 
-	resp, types := doChatStream(t, ts, "/api/sessions/abc/chat", `{"message":"hello"}`)
-	if resp.Status != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		t.Fatalf("expected 200 text/event-stream, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
-	}
-	if strings.Join(types, ",") != "step_start,done" {
-		t.Fatalf("unexpected SSE events: %v", types)
-	}
-	if resp.Header.Get("Cache-Control") != "no-cache" || resp.Header.Get("Connection") != "keep-alive" {
-		t.Fatalf("expected the functional SSE headers Cache-Control: no-cache and Connection: keep-alive, got %v", resp.Header)
+func TestChatSubmitReturnsAcceptedTurn(t *testing.T) {
+	svc := &fakeService{chatTurn: runtime.TurnView{ID: "turn-1", Kind: "chat", State: "running"}}
+	ts := newTestServer(t, svc)
+	resp := doRequest(t, ts, http.MethodPost, "/api/sessions/abc/chat", `{"message":"hello"}`)
+	if resp.Status != http.StatusAccepted || !strings.Contains(resp.Body, `"id":"turn-1"`) {
+		t.Fatalf("expected 202 turn view, got %d %q", resp.Status, resp.Body)
 	}
 	if last := svc.lastCall(); last.path != "chat" || last.id != "abc" || last.message != "hello" {
 		t.Fatalf("unexpected chat call: %+v", last)
 	}
 }
 
-func TestChatRunIsCancelledWhenTheClientDisconnects(t *testing.T) {
-	const tolerance = 10 * shortReadTimeout
-	entered := make(chan struct{}, 1)
-	observed := make(chan error, 1)
-	svc := &fakeService{}
-	svc.chatFn = func(ctx context.Context, onStart func(), _ func(runtime.Event)) error {
-		onStart()
-		entered <- struct{}{}
-		select {
-		case <-ctx.Done():
-		case <-t.Context().Done():
-		}
-		observed <- ctx.Err()
-		return ctx.Err()
-	}
-	ts := newTestServer(t, svc)
-	conn := dialTestServer(t, ts.Listener.Addr().String())
-
-	writeRequest(t, conn, rawChatRequest(`{"message":"hello"}`))
-	select {
-	case <-entered:
-	case <-time.After(tolerance):
-		t.Fatalf("the run did not start within %v", tolerance)
-	}
-	_ = conn.Close()
-
-	select {
-	case err := <-observed:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("the run must see the request context cancelled once the client disconnects, got %v", err)
-		}
-	case <-time.After(tolerance):
-		t.Fatalf("the request context was not cancelled within %v after the client disconnected: the request context must reach the run", tolerance)
-	}
-	if last := svc.lastCall(); last.path != "chat" || last.id != "abc" {
-		t.Fatalf("unexpected chat call: %+v", last)
-	}
-}
-
-func TestChatReportsPreStreamErrorsAndKeepsStartedStreams(t *testing.T) {
-	svc := &fakeService{}
-	svc.chatFn = func(_ context.Context, onStart func(), _ func(runtime.Event)) error {
-		return fmt.Errorf("%w: %q", runtime.ErrSessionRunning, "abc")
-	}
+func TestChatSubmitErrorsUseNormalStatusMapping(t *testing.T) {
+	svc := &fakeService{chatErr: fmt.Errorf("%w: %q", runtime.ErrSessionRunning, "abc")}
 	ts := newTestServer(t, svc)
 	resp := doRequest(t, ts, http.MethodPost, "/api/sessions/abc/chat", `{"message":"hello"}`)
 	if resp.Status != http.StatusConflict || strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
-		t.Fatalf("expected 409 before stream start, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
+		t.Fatalf("expected 409 plain error, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
 	}
-	if !strings.Contains(resp.Body, "already running") {
-		t.Fatalf("expected service error text, got %q", resp.Body)
-	}
-
-	svc.chatErr = nil
-	svc.chatFn = func(_ context.Context, onStart func(), onEvent func(runtime.Event)) error {
-		return fmt.Errorf("%w: message is required", runtime.ErrInvalidInput)
-	}
+	svc.chatErr = fmt.Errorf("%w: message is required", runtime.ErrInvalidInput)
 	resp = doRequest(t, ts, http.MethodPost, "/api/sessions/abc/chat", `{"message":"   "}`)
 	if resp.Status != http.StatusBadRequest || strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
-		t.Fatalf("expected 400 plain-text error for a blank message, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
+		t.Fatalf("expected 400 plain error, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
 	}
+}
 
-	svc.chatErr = nil
-	svc.chatFn = func(_ context.Context, onStart func(), onEvent func(runtime.Event)) error {
-		onStart()
-		onEvent(runtime.Event{Type: "error", Error: "boom"})
-		return errors.New("boom")
+func TestSessionEventsStreamSnapshotThenLiveEvents(t *testing.T) {
+	events := make(chan runtime.SessionEvent, 2)
+	closed := make(chan struct{}, 1)
+	svc := &fakeService{}
+	svc.subscribeFn = func(id string) (*runtime.SessionSubscription, error) {
+		return &runtime.SessionSubscription{
+			Snapshot: runtime.SessionDetail{ID: id, Status: "running"},
+			EventsCh: events,
+			OnClose:  func() { closed <- struct{}{} },
+		}, nil
 	}
-	resp, types := doChatStream(t, ts, "/api/sessions/abc/chat", `{"message":"hello"}`)
+	events <- runtime.SessionEvent{Type: "agent", Event: &runtime.Event{Type: "step_start", Step: 1}}
+	events <- runtime.SessionEvent{Type: "turn", Turn: &runtime.TurnView{ID: "turn-1", State: "completed"}}
+	close(events)
+	ts := newTestServer(t, svc)
+	resp := doRequest(t, ts, http.MethodGet, "/api/sessions/abc/events", "")
 	if resp.Status != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		t.Fatalf("started stream must stay 200 SSE, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
+		t.Fatalf("expected 200 text/event-stream, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
 	}
-	if strings.Join(types, ",") != "error" {
-		t.Fatalf("unexpected SSE events: %v", types)
+	if resp.Header.Get("Cache-Control") != "no-cache" || resp.Header.Get("Connection") != "keep-alive" {
+		t.Fatalf("expected SSE headers, got %v", resp.Header)
+	}
+	parsed := sseSessionEvents(t, strings.NewReader(resp.Body))
+	if len(parsed) != 3 || parsed[0].Type != "snapshot" || parsed[0].Session == nil || parsed[0].Session.ID != "abc" {
+		t.Fatalf("first event must be the session snapshot, got %+v", parsed)
+	}
+	if parsed[1].Type != "agent" || parsed[1].Event == nil || parsed[1].Event.Type != "step_start" {
+		t.Fatalf("unexpected first live event: %+v", parsed[1])
+	}
+	if parsed[2].Type != "turn" || parsed[2].Turn == nil || parsed[2].Turn.State != "completed" {
+		t.Fatalf("unexpected second live event: %+v", parsed[2])
+	}
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("subscription must be closed when the handler returns")
+	}
+	if last := svc.lastCall(); last.path != "events" || last.id != "abc" {
+		t.Fatalf("unexpected events call: %+v", last)
+	}
+}
+
+func TestSessionEventsDisconnectOnlyClosesSubscription(t *testing.T) {
+	const tolerance = 10 * shortReadTimeout
+	closed := make(chan struct{}, 1)
+	svc := &fakeService{}
+	svc.subscribeFn = func(id string) (*runtime.SessionSubscription, error) {
+		return &runtime.SessionSubscription{
+			Snapshot: runtime.SessionDetail{ID: id},
+			EventsCh: make(chan runtime.SessionEvent),
+			OnClose:  func() { closed <- struct{}{} },
+		}, nil
+	}
+	ts := newTestServer(t, svc)
+	conn := dialTestServer(t, ts.Listener.Addr().String())
+	reader := bufio.NewReader(conn)
+	writeRequest(t, conn, "GET /api/sessions/abc/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+	head := readResponseHead(t, conn, reader, tolerance)
+	if head.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 stream, got %d", head.StatusCode)
+	}
+	_ = head.Body.Close()
+	_ = conn.Close()
+	select {
+	case <-closed:
+	case <-time.After(tolerance):
+		t.Fatal("closing the client stream must close the runtime subscription")
+	}
+	for _, call := range func() []recordedCall {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		return append([]recordedCall(nil), svc.calls...)
+	}() {
+		if call.path == "cancel" || call.path == "chat" {
+			t.Fatalf("disconnect must not cancel or start a run: %+v", call)
+		}
 	}
 }
 
@@ -909,7 +912,7 @@ func TestErrorResponsesCarryNoSecurityHeaders(t *testing.T) {
 	t.Run("streaming unsupported", func(t *testing.T) {
 		svc := &fakeService{}
 		recorder := httptest.NewRecorder()
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/sessions/abc/chat", strings.NewReader(`{"message":"hello"}`))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/sessions/abc/events", nil)
 		staticServer(svc, fstest.MapFS{}).routes().ServeHTTP(nonFlushingWriter{recorder}, req)
 		resp := testResponse{Status: recorder.Code, Header: recorder.Header(), Body: recorder.Body.String()}
 		assertPlainErrorResponse(t, resp, http.StatusInternalServerError, "streaming unsupported\n")

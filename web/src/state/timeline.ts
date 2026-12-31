@@ -9,7 +9,6 @@ import type {
   AgentEvent,
   ClosedThinkingItem,
   CompactionEntry,
-  ContextWindowUpdate,
   ReduceEventOptions,
   ReduceEventResult,
   RunStatus,
@@ -18,8 +17,10 @@ import type {
   TimelineState,
   ToolItem,
 } from './types.ts';
+import { deriveContextWindow } from './contextMetrics.ts';
 
 const LIVE_OUTPUT_TAIL_CHARS = 50 * 1024;
+const INTERRUPTED_TOOL_NOTE = '[Stream ended before the tool reported a result]';
 
 function allocId(nextSeq: number, prefix: string): [string, number] {
   return [`${prefix}-${nextSeq}`, nextSeq + 1];
@@ -71,7 +72,6 @@ export function runStatusFor(
   };
   return toolName === undefined ? status : { ...status, toolName };
 }
-
 export function createInitialTimelineState(): TimelineState {
   return {
     items: [],
@@ -88,10 +88,19 @@ export function createTimelineFromSession(
   messages: StoredMessage[],
   compactions: CompactionEntry[] = [],
   now: number = Date.now(),
+  running = false,
 ): TimelineState {
+  const items = messagesToTimeline(messages, compactions, now, running);
+  const toolItemIdByCallId: Record<string, string> = {};
+  for (const item of items) {
+    if (item.kind === 'tool' && item.toolCallId && item.status === 'running') {
+      toolItemIdByCallId[item.toolCallId] = item.id;
+    }
+  }
   return {
     ...createInitialTimelineState(),
-    items: messagesToTimeline(messages, compactions, now),
+    items,
+    toolItemIdByCallId,
     contextTokens: extractLatestUsageTokens(messages, compactions),
   };
 }
@@ -115,6 +124,14 @@ function appendCompactionEntry(
   state: TimelineState,
   entry: CompactionEntry,
 ): TimelineState {
+  if (
+    entry.id &&
+    state.items.some(
+      (it) => it.kind === 'compaction' && it.id.startsWith(`cmp-${entry.id}-`),
+    )
+  ) {
+    return state;
+  }
   const [id, nextSeq] = allocId(state.nextSeq, `cmp-${entry.id || 'x'}`);
   return {
     ...state,
@@ -139,21 +156,6 @@ export function failureText(error: string | undefined): string {
 export function setRunStatus(state: TimelineState, runStatus: RunStatus | null): TimelineState {
   return { ...state, runStatus };
 }
-
-export const DEFAULT_CONTEXT_WINDOW: ContextWindowUpdate = { contextWindow: 128000, isDefault: true };
-
-interface ContextWindowSource {
-  context_window: number;
-  context_window_default?: boolean;
-}
-
-export function deriveContextWindow(source: ContextWindowSource | undefined): ContextWindowUpdate {
-  return source
-    ? { contextWindow: source.context_window, isDefault: Boolean(source.context_window_default) }
-    : DEFAULT_CONTEXT_WINDOW;
-}
-
-const INTERRUPTED_TOOL_NOTE = '[Stream ended before the tool reported a result]';
 
 export function finalizeStream(state: TimelineState, now: number = Date.now()): TimelineState {
   const { activeThinkingId, activeAssistantId } = state;
@@ -266,8 +268,23 @@ export function reduceAgentEvent(
       const [callId, seqAfterCall] = event.tool_call_id
         ? [event.tool_call_id, base.nextSeq]
         : allocId(base.nextSeq, 'call');
-      const [itemId, nextSeq] = allocId(seqAfterCall, 'tool');
       const toolName = event.tool_name || 'tool';
+      const existingId = getToolItemId(base.toolItemIdByCallId, callId);
+      if (existingId) {
+        return {
+          state: {
+            ...base,
+            items: updateToolItem(base.items, existingId, (it) => ({
+              ...it,
+              toolName,
+              arguments: event.arguments || it.arguments,
+              status: 'running',
+            })),
+            runStatus: runStatusFor(base.runStatus, 'tool', now, defaultMaxSteps, toolName),
+          },
+        };
+      }
+      const [itemId, nextSeq] = allocId(seqAfterCall, 'tool');
       return {
         state: {
           ...base,
@@ -362,6 +379,7 @@ export function reduceAgentEvent(
 
     case 'compaction_end': {
       let next = event.compaction ? appendCompactionEntry(state, event.compaction) : state;
+      if (event.compaction) next = { ...next, contextTokens: 0 };
       if (next.runStatus) {
         next = { ...next, runStatus: { ...next.runStatus, phase: 'model', toolName: undefined } };
       }
@@ -379,16 +397,4 @@ export function reduceAgentEvent(
     default:
       return unhandledEvent(event);
   }
-}
-
-export function formatTokensCompact(n: number): string {
-  if (n >= 999_950) {
-    const val = Math.round(n / 100_000) / 10;
-    return `${Number.isInteger(val) ? val : val.toFixed(1)}M`;
-  }
-  if (n >= 1000) {
-    const val = Math.round(n / 100) / 10;
-    return `${Number.isInteger(val) ? val : val.toFixed(1)}k`;
-  }
-  return String(n);
 }

@@ -16,7 +16,7 @@ import { useTheme } from './hooks/useTheme';
 import { useWorkspace } from './hooks/useWorkspace';
 import { errorMessage } from './state/errors';
 import { readSidebarWidth, writeSidebarWidth } from './state/storage';
-import { deriveContextWindow } from './state/timeline';
+import { deriveContextWindow } from './state/contextMetrics';
 import { isMobileViewport, mergeSessionSummary, reportedWorkspaceAlert, sessionListRefreshFailed, toggleGlobalExpand } from './state/workspace';
 import type { GlobalExpandState, SessionDetail, WorkspaceAlert } from './state/types';
 

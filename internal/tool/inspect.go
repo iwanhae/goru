@@ -24,7 +24,7 @@ func NewInspectTool() Tool {
 func (t *inspectTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "task_inspect",
-		Description: "Show details for one subagent by task_id: identity, status, queue position when queued, current step, in-flight tool, and recent tool trace when running, or last activity, trace, and error when idle. Set include_output=true (or output_offset/output_limit) to retrieve the subagent's full final response with byte-range pagination. Use task_list to find task IDs and task_wait to wait for completion.",
+		Description: "Show details for one subagent by task_id: identity, status, queue position when queued, current step, in-flight tool, and recent tool trace when running, or last activity, trace, and error when idle. Set include_output=true (or output_offset/output_limit) to retrieve the subagent's full final response with byte-range pagination. Setting include_output=true shows and consumes a finished subagent's final result when the returned slice contains bytes so it is not delivered again later; further pages remain readable, and metadata-only inspection does not consume the result. Use task_list to find task IDs and task_wait to wait for completion.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -101,7 +101,7 @@ func (t *inspectTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	if inspection.Output != nil {
 		lines = append(lines, formatSubagentOutputLines(inspection.ID, inspection.Output)...)
 	}
-	return Result{Output: strings.Join(lines, "\n")}
+	return Result{Output: strings.Join(lines, "\n"), Consumed: inspection.Consumed}
 }
 
 func formatSubagentInspectionLines(inspection SubagentInspection) []string {

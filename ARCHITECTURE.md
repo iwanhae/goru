@@ -12,9 +12,9 @@ Dependencies point downward. Backend:
 
 - `main.go` — composition root.
 - `internal/server` — HTTP/SSE transport and embedded web assets.
-- `internal/runtime` — orchestration, session registry, subagent scheduler, session shell selection, and model catalog.
+- `internal/runtime` — turn engine, session registry, subagent delivery, model catalog, and settings.
 - `internal/agent` — ReAct loop, system prompt assembly, and context compaction.
-- `internal/store` — config and per-session JSONL persistence.
+- `internal/store` — config and per-session commit-log persistence.
 - `internal/llm` — provider interface and OpenAI-compatible client, the only provider HTTP client.
 - `internal/tool` — built-in tools and subagent management tools.
 - `internal/version` — product version and User-Agent (overridden via ldflags).
@@ -26,7 +26,7 @@ Frontend:
 
 `state ← api/client.ts ← hooks ← App.tsx` and `state ← components ← App.tsx`
 
-- `state/` — pure TypeScript: types, timeline reducers, stream controller, and workspace helpers.
+- `state/` — pure TypeScript: types, timeline reducers, session stream controller, and workspace helpers.
 - `api/client.ts` — the only `fetch` location.
 - `state/storage.ts` — the only browser storage, location, and history access.
 - `hooks/` — bind state to React.
@@ -36,26 +36,30 @@ The frontend layer graph is registered in `LAYERS`/`ALLOWED_LAYER_IMPORTS` (`web
 
 ## Data flows
 
-### Chat turn
+### Session log and turns
 
-1. The HTTP request reaches the server, which validates it and calls `runtime.Service.Chat`.
-2. Runtime resolves the session's shell runner, reserves the session, persists the user turn through the store, and opens the SSE stream.
-3. The agent loops over provider streams (`internal/llm`) and tool execution (`internal/tool`), reporting events through callbacks. The agent puts the run's shell runner in the prompt and injects it into tool context; the shell tool executes commands through it.
-4. Runtime persists step and compaction results through the store before updating in-memory state.
-5. Events flow back through the server as SSE and end with one terminal event.
-6. Cancellation propagates through the request context to the agent and tools.
+Each session is an append-only commit log: meta, messages, compactions, turn states, and consumed child-result refs are written in atomic commits. The session log is the source of truth; the runtime keeps only live execution state (cancel funcs, step/activity/trace) in memory.
 
-### Background subagents
+Every unit of work is a turn: `chat`, `compact`, `child`, or `continue`. A session has at most one active turn. Root chat and compact submissions require an idle session and return immediately with the accepted turn; child turns are queued per child and dispatched under the global subagent concurrency limit. Turn contexts derive from the runtime lifetime, never from an HTTP request.
 
-1. The parent agent calls `task_create`; runtime creates a child session (`parent_id`, `agent`) and enqueues a child turn on a process-global FIFO scheduler bounded by `agent.subagents.concurrency`. Child tool registries include management tools only while the child remains below `agent.subagents.max_depth`.
-2. Child turns run the same agent loop with fresh history, a filtered registry, a subagent prompt role, and configured model and step limits; runtime tracks bounded live activity and execution trace and persists child steps to the child session.
-3. A mailbox message queues the next child turn. When a child settles, runtime appends a `subagent_result` notification to the parent inbox and enqueues one `parent_resume` job; `task_wait` or a user chat turn consumes pending notifications atomically and retires that job when empty.
-4. Interactive chat turns run immediately outside the queue. Cancel and delete cascade to descendant sessions; child lifecycle events (`queued`, `started`, `finished`, `delivered`) are persisted in child JSONL and recovered on startup.
+The owning turn goroutine persists the assistant tool call before executing tools and each tool result as soon as it completes. Cancellation and failure close unanswered tool calls in the same terminal commit.
+
+### Subagents and delivery
+
+`task_create` creates a child session with a queued turn; `task_send` queues another child turn. When a child settles, its terminal turns are the result: failed or interrupted turns plus its final completed turn. A parent consumes results by persisting the result content to its chat turn or tool result in the same commit that records the consumed refs.
+
+`task_inspect` and `task_wait` return consumption refs for any final result content they render, including previews and timeout snapshots; the agent persists those refs with the tool result message. When a parent is idle with unconsumed child results, the engine starts a visible `continue` turn that persists the result inputs and consumed refs atomically. Cancel cascades through descendants, cancels active and queued turns, and dismisses pending results so no continuation starts after cancellation.
+
+### Transport and UI
+
+`POST /api/sessions/{id}/chat` and `/compact` return 202 with the accepted turn. `GET /api/sessions/{id}/events` sends a session snapshot first, then live turn, agent, and record events; closing the stream only unsubscribes. `POST /api/sessions/{id}/cancel` is the explicit cancellation path. Slow subscribers are disconnected and recover by reloading a snapshot.
+
+The web stream controller subscribes to the active session, waits for the snapshot before submitting a turn, applies turn inputs and agent events, and derives running, locked, and stop state from server turn state rather than local stream flags.
+
+### Recovery
+
+Startup strictly loads every session log (schema mismatch or unknown records fail explicitly). Running turns are closed as `interrupted` with synthetic tool results for unanswered calls; queued child turns remain queued; and unconsumed child results restart idle parent continuations. Recovery is journal replay, not scheduler-state reconstruction.
 
 ### Persistence
 
-`config.json` is loaded, validated, defaulted, and reloaded by the store; runtime reads it for server and model settings. Runtime owns the in-memory session and appends transcript records through the store to `sessions/<id>.jsonl`. The web bundle is built into `internal/server/web/dist`, then embedded and served by `internal/server`.
-
-### Frontend
-
-`api/client.ts` fetches API responses and streams; the stream controller and timeline reducers turn them into state, which flows through hooks into components.
+`config.json` is loaded, validated, defaulted, and reloaded by the store; runtime reads it for server and model settings. Runtime appends session commits through the store to `sessions/<id>.jsonl`. The web bundle is built into `internal/server/web/dist`, then embedded and served by `internal/server`.
