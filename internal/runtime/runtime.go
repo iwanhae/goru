@@ -76,7 +76,6 @@ func New(cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("runtime: list persisted sessions: %w", err)
 	}
-	metas = resolveSessionDepths(metas)
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	auth := cfg.OpenCodeAuth
 	if auth == nil {

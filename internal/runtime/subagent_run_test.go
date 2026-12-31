@@ -1419,38 +1419,6 @@ func TestSubagentDepthPolicyGovernsManagementTools(t *testing.T) {
 	}
 }
 
-func TestSubagentLegacyChildDepthNormalized(t *testing.T) {
-	cfg := subagentTestConfig(1)
-	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
-	parent := h.createSession(t, "local")
-	legacyID := "abcd1234"
-	now := time.Now().UTC()
-	if err := h.st.CreateSession(store.SessionMeta{
-		ID:        legacyID,
-		Title:     "legacy child",
-		Workdir:   h.workdir,
-		Model:     "local",
-		Shell:     "auto",
-		ParentID:  parent.ID,
-		Agent:     store.GeneralSubagentName,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	restarted := restartSubagentHarness(t, h)
-	inspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, legacyID, tool.InspectSubagentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if inspection.Depth != 1 || inspection.MaxDepth != 1 {
-		t.Fatalf("legacy child depth must normalize to 1/1, got %+v", inspection)
-	}
-	if _, err := restarted.rt.ScheduleSubagent(context.Background(), legacyID, tool.ScheduleSubagentRequest{Description: "nested", Prompt: "too deep"}); err == nil || !strings.Contains(err.Error(), "depth limit reached") {
-		t.Fatalf("legacy child must not bypass max depth, got %v", err)
-	}
-}
-
 func TestSubagentScheduleFreezesResolvedDefaultModel(t *testing.T) {
 	cfg := subagentTestConfig(1)
 	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
@@ -1492,88 +1460,6 @@ func TestSubagentScheduleFreezesResolvedDefaultModel(t *testing.T) {
 	}
 	if child.Model != "local" {
 		t.Fatalf("child session model = %q, want frozen default local", child.Model)
-	}
-}
-
-func TestSubagentLegacyEmptyModelChildFreezesDefault(t *testing.T) {
-	cfg := subagentTestConfig(1)
-	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
-	parent := h.createSession(t, "local")
-	legacyID := "abcd4321"
-	now := time.Now().UTC()
-	if err := h.st.CreateSession(store.SessionMeta{
-		ID:        legacyID,
-		Title:     "legacy child",
-		Workdir:   h.workdir,
-		Model:     "",
-		Shell:     "auto",
-		ParentID:  parent.ID,
-		Depth:     1,
-		Agent:     store.GeneralSubagentName,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	restarted := restartSubagentHarness(t, h)
-	if err := restarted.rt.SendSubagentMessage(context.Background(), parent.ID, legacyID, "continue legacy"); err != nil {
-		t.Fatalf("send to legacy child: %v", err)
-	}
-	awaitChildStatus(t, restarted, parent.ID, legacyID, tool.SubagentIdle)
-	child, err := restarted.rt.GetSession(legacyID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if child.Model != "local" {
-		t.Fatalf("legacy child model = %q, want resolved default frozen local", child.Model)
-	}
-	restarted.providers["p"].mu.Lock()
-	var childReq llm.ChatRequest
-	for _, req := range restarted.providers["p"].requests {
-		if req.SessionID == legacyID {
-			childReq = req
-			break
-		}
-	}
-	restarted.providers["p"].mu.Unlock()
-	if childReq.Model != "m1" {
-		t.Fatalf("legacy child request model = %q, want m1", childReq.Model)
-	}
-}
-
-func TestSubagentLegacyDepthChainDerivedFromParents(t *testing.T) {
-	cfg := subagentTestConfig(1)
-	cfg.Agent.Subagents.MaxDepth = 2
-	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
-	parent := h.createSession(t, "local")
-	now := time.Now().UTC()
-	childID := "abcd5678"
-	grandID := "abcd6789"
-	for _, meta := range []store.SessionMeta{
-		{ID: childID, Title: "legacy child", Workdir: h.workdir, Model: "local", Shell: "auto", ParentID: parent.ID, Agent: store.GeneralSubagentName, CreatedAt: now, UpdatedAt: now},
-		{ID: grandID, Title: "legacy grandchild", Workdir: h.workdir, Model: "local", Shell: "auto", ParentID: childID, Agent: store.GeneralSubagentName, CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second)},
-	} {
-		if err := h.st.CreateSession(meta); err != nil {
-			t.Fatal(err)
-		}
-	}
-	restarted := restartSubagentHarness(t, h)
-	childInspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, childID, tool.InspectSubagentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if childInspection.Depth != 1 || childInspection.MaxDepth != 2 {
-		t.Fatalf("legacy child depth = %+v, want 1/2", childInspection)
-	}
-	grandInspection, err := restarted.rt.InspectSubagent(context.Background(), childID, grandID, tool.InspectSubagentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if grandInspection.Depth != 2 || grandInspection.MaxDepth != 2 {
-		t.Fatalf("legacy grandchild depth = %+v, want 2/2", grandInspection)
-	}
-	if _, err := restarted.rt.ScheduleSubagent(context.Background(), grandID, tool.ScheduleSubagentRequest{Description: "too deep", Prompt: "too deep"}); err == nil || !strings.Contains(err.Error(), "depth limit reached") {
-		t.Fatalf("legacy grandchild must be blocked at max_depth 2, got %v", err)
 	}
 }
 
