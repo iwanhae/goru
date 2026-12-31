@@ -84,6 +84,20 @@ type AgentConfig struct {
 	SystemPrompt       string           `json:"system_prompt,omitempty"`
 	AppendSystemPrompt string           `json:"append_system_prompt,omitempty"`
 	Compaction         CompactionConfig `json:"compaction,omitempty"`
+	Subagents          SubagentsConfig  `json:"subagents,omitempty"`
+}
+
+type SubagentsConfig struct {
+	Concurrency int                       `json:"concurrency,omitempty"`
+	Agents      map[string]SubagentConfig `json:"agents,omitempty"`
+}
+
+type SubagentConfig struct {
+	Description string   `json:"description,omitempty"`
+	Prompt      string   `json:"prompt,omitempty"`
+	Tools       []string `json:"tools,omitempty"`
+	Model       string   `json:"model,omitempty"`
+	MaxSteps    *int     `json:"max_steps,omitempty"`
 }
 
 type ProviderConfig struct {
@@ -240,6 +254,9 @@ func normalizeAndValidate(cfg *Config) error {
 		if err := validateModelRef("agent.compaction.model", cm); err != nil {
 			return err
 		}
+	}
+	if err := normalizeSubagents(cfg, validateModelRef); err != nil {
+		return err
 	}
 
 	return nil
@@ -506,5 +523,6 @@ func cloneConfig(in Config) Config {
 	}
 	out.Providers = maps.Clone(in.Providers)
 	out.Models = maps.Clone(in.Models)
+	out.Agent.Subagents = cloneSubagents(in.Agent.Subagents)
 	return out
 }

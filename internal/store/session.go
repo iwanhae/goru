@@ -22,12 +22,15 @@ type SessionMeta struct {
 	Workdir   string    `json:"workdir,omitempty"`
 	Model     string    `json:"model,omitempty"`
 	Shell     string    `json:"shell,omitempty"`
+	ParentID  string    `json:"parent_id,omitempty"`
+	Agent     string    `json:"agent,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type MessageEntry struct {
 	llm.Message
+	Kind       string     `json:"kind,omitempty"`
 	IsError    bool       `json:"is_error,omitempty"`
 	DurationMs int64      `json:"duration_ms,omitempty"`
 	Usage      *llm.Usage `json:"usage,omitempty"`
@@ -273,16 +276,23 @@ func turnRecord(id string, meta SessionMeta, entry MessageEntry, now time.Time) 
 	}, nil
 }
 
-func (s *Store) AppendTurn(id string, meta *SessionMeta, entry MessageEntry) error {
+func (s *Store) AppendTurn(id string, meta *SessionMeta, entries ...MessageEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
 	now := time.Now().UTC()
 	if meta != nil {
-		rec, err := turnRecord(id, *meta, entry, now)
+		rec, err := turnRecord(id, *meta, entries[0], now)
 		if err != nil {
 			return err
 		}
-		return s.appendRecords(id, rec)
+		records := []jsonlRecord{rec}
+		if len(entries) > 1 {
+			records = append(records, messagesRecord(entries[1:], now))
+		}
+		return s.appendRecords(id, records...)
 	}
-	return s.appendRecords(id, messagesRecord([]MessageEntry{entry}, now))
+	return s.appendRecords(id, messagesRecord(entries, now))
 }
 
 func (s *Store) AppendCompaction(id string, entry CompactionEntry) error {

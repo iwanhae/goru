@@ -289,7 +289,7 @@ func TestConfigManagerHotReload(t *testing.T) {
 	updated := `{
   "version": 1,
   "server": {"addr": ":8080"},
-  "agent": {"default_model": "fast", "max_steps": 12},
+  "agent": {"default_model": "fast", "max_steps": 12, "subagents": {"concurrency": 3, "agents": {"reviewer": {"description": "Reviews code", "prompt": "Review carefully.", "tools": ["read", "rg"], "model": "fast", "max_steps": 4}}}},
   "providers": {"ollama": {"type": "openai", "base_url": "http://localhost:11434/v1"}},
   "models": {"fast": {"provider": "ollama", "model": "gemma4:cloud", "name": "Gemma 4"}}
 }`
@@ -302,6 +302,10 @@ func TestConfigManagerHotReload(t *testing.T) {
 	}
 	if got.Agent.DefaultModel != "fast" || got.Agent.MaxSteps != 12 {
 		t.Fatalf("unexpected reloaded config: %+v", got.Agent)
+	}
+	reviewer, ok := got.Agent.Subagents.Agents["reviewer"]
+	if got.Agent.Subagents.Concurrency != 3 || !ok || reviewer.Description != "Reviews code" || reviewer.Prompt != "Review carefully." || !slices.Equal(reviewer.Tools, []string{"read", "rg"}) || reviewer.Model != "fast" || reviewer.MaxSteps == nil || *reviewer.MaxSteps != 4 {
+		t.Fatalf("unexpected reloaded subagents config: %+v", got.Agent.Subagents)
 	}
 
 	invalid := []struct {
@@ -316,6 +320,13 @@ func TestConfigManagerHotReload(t *testing.T) {
   "providers": {"ollama": {"type": "openai", "base_url": "http://localhost:11434/v1"}},
   "models": {"fast": {"provider": "ollama", "model": "gemma4:cloud", "name": "Gemma 4"}},
   "tools": {"shell": {"default_timeout_sec": -5}}
+}`},
+		{name: "subagent management tool", file: `{
+  "version": 1,
+  "server": {"addr": ":8080"},
+  "agent": {"default_model": "fast", "max_steps": 12, "subagents": {"agents": {"reviewer": {"description": "Reviews code", "prompt": "Review carefully.", "tools": ["task"]}}}},
+  "providers": {"ollama": {"type": "openai", "base_url": "http://localhost:11434/v1"}},
+  "models": {"fast": {"provider": "ollama", "model": "gemma4:cloud", "name": "Gemma 4"}}
 }`},
 	}
 	for i, tc := range invalid {

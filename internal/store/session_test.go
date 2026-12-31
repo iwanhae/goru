@@ -274,6 +274,12 @@ func TestLoadSessionReadsLegacySingleMessageRecords(t *testing.T) {
 	if !loaded.Meta.UpdatedAt.Equal(time.Date(2026, 1, 1, 0, 0, 7, 0, time.UTC)) {
 		t.Fatalf("updated_at must follow the latest message: %v", loaded.Meta.UpdatedAt)
 	}
+	if loaded.Meta.ParentID != "" || loaded.Meta.Agent != "" {
+		t.Fatalf("legacy meta without parent_id or agent must load empty fields: %+v", loaded.Meta)
+	}
+	if loaded.Messages[0].Kind != "" {
+		t.Fatalf("legacy messages without kind must load an empty kind: %+v", loaded.Messages[0])
+	}
 }
 
 func TestRepairDropsATornTailLongerThanTheScanWindow(t *testing.T) {
