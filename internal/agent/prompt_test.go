@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"goru/internal/llm"
 )
 
 func writeTestFile(t *testing.T, path, content string) {
@@ -19,14 +21,25 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
+func testToolSpecs(names ...string) []llm.ToolSpec {
+	specs := make([]llm.ToolSpec, 0, len(names))
+	for _, name := range names {
+		specs = append(specs, llm.ToolSpec{Name: name, Description: "description for " + name})
+	}
+	return specs
+}
+
 func TestBuildSystemPromptDefaultWithAndWithoutRG(t *testing.T) {
 	withoutRG := buildSystemPrompt(promptOptions{
 		Workdir: "/tmp/proj",
 		Model:   "test-model",
-		Tools:   []string{"read", "write", "edit", "shell"},
+		Tools:   testToolSpecs("read", "write", "edit", "shell"),
 	})
 	if !strings.Contains(withoutRG, "<tools>") || !strings.Contains(withoutRG, "<guidelines>") {
 		t.Fatalf("expected <tools> and <guidelines> sections, got:\n%s", withoutRG)
+	}
+	if !strings.Contains(withoutRG, "- read: description for read") {
+		t.Fatalf("expected tool descriptions from specs, got:\n%s", withoutRG)
 	}
 	if !strings.Contains(withoutRG, "Use shell to list and search files") {
 		t.Fatalf("expected shell search fallback guideline without rg, got:\n%s", withoutRG)
@@ -53,7 +66,7 @@ func TestBuildSystemPromptDefaultWithAndWithoutRG(t *testing.T) {
 
 	withRG := buildSystemPrompt(promptOptions{
 		Workdir: "/tmp/proj",
-		Tools:   []string{"read", "write", "edit", "shell", "rg"},
+		Tools:   testToolSpecs("read", "write", "edit", "shell", "rg"),
 	})
 	if !strings.Contains(withRG, "Use rg to search file contents") {
 		t.Fatalf("expected rg guideline when rg is registered, got:\n%s", withRG)
@@ -63,7 +76,7 @@ func TestBuildSystemPromptDefaultWithAndWithoutRG(t *testing.T) {
 		Workdir: "/tmp/proj",
 		Model:   "test-model",
 		Shell:   "powershell (pwsh -NoProfile -NonInteractive -Command)",
-		Tools:   []string{"read", "write", "edit", "shell"},
+		Tools:   testToolSpecs("read", "write", "edit", "shell"),
 	})
 	if !strings.Contains(withShell, "Shell: powershell (pwsh -NoProfile -NonInteractive -Command)") {
 		t.Fatalf("expected Shell environment line, got:\n%s", withShell)
@@ -80,7 +93,7 @@ func TestBuildSystemPromptOverridesAndAddendum(t *testing.T) {
 
 	p1 := buildSystemPrompt(promptOptions{
 		HomeDir:            home,
-		Tools:              []string{"read", "shell"},
+		Tools:              testToolSpecs("read", "shell"),
 		AppendSystemPrompt: "from config append",
 	})
 	if !strings.HasPrefix(p1, "from SYSTEM.md") {
@@ -96,7 +109,7 @@ func TestBuildSystemPromptOverridesAndAddendum(t *testing.T) {
 	p2 := buildSystemPrompt(promptOptions{
 		HomeDir:            home,
 		CustomSystemPrompt: "from config system_prompt",
-		Tools:              []string{"read"},
+		Tools:              testToolSpecs("read"),
 	})
 	if !strings.HasPrefix(p2, "from config system_prompt") {
 		t.Fatalf("expected config system_prompt to override SYSTEM.md, got:\n%s", p2)
@@ -126,7 +139,7 @@ func TestBuildSystemPromptDiscoveryGitBoundaryAndPrecedence(t *testing.T) {
 	got := buildSystemPrompt(promptOptions{
 		HomeDir: goruHome,
 		Workdir: subDir,
-		Tools:   []string{"read"},
+		Tools:   testToolSpecs("read"),
 	})
 
 	if strings.Contains(got, "OUTSIDE_GIT_RULE") {

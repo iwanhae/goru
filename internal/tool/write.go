@@ -47,8 +47,8 @@ type writeArgs struct {
 
 func (t *writeTool) Execute(_ context.Context, raw json.RawMessage) Result {
 	var args writeArgs
-	if err := json.Unmarshal(raw, &args); err != nil {
-		return Result{Output: fmt.Sprintf("invalid arguments: %v", err), IsError: true}
+	if res := decodeArgs(raw, &args); res != nil {
+		return *res
 	}
 	if strings.TrimSpace(args.Path) == "" {
 		return Result{Output: "path is required", IsError: true}

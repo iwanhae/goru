@@ -7,8 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
+
+	"goru/internal/llm"
 )
 
 const (
@@ -19,20 +20,12 @@ const (
 
 var instructionCandidates = []string{"AGENTS.md", "CLAUDE.md"}
 
-var toolDescriptions = map[string]string{
-	"read":  "Read file contents with optional line offset and limit.",
-	"write": "Create a new file or overwrite an existing file.",
-	"edit":  "Make targeted string replacements in an existing file.",
-	"shell": "Execute shell commands in the working directory.",
-	"rg":    "Search file contents fast using ripgrep.",
-}
-
 type promptOptions struct {
 	Workdir            string
 	HomeDir            string
 	Model              string
 	Shell              string
-	Tools              []string
+	Tools              []llm.ToolSpec
 	CustomSystemPrompt string
 	AppendSystemPrompt string
 }
@@ -116,38 +109,38 @@ func wrapSection(tag, body string) string {
 	return fmt.Sprintf("<%s>\n%s\n</%s>", tag, body, tag)
 }
 
-func buildToolsSection(tools []string) string {
+func buildToolsSection(tools []llm.ToolSpec) string {
 	if len(tools) == 0 {
 		return ""
 	}
 	lines := make([]string, 0, len(tools))
-	for _, name := range tools {
-		if desc, ok := toolDescriptions[name]; ok {
-			lines = append(lines, fmt.Sprintf("- %s: %s", name, desc))
-		} else {
-			lines = append(lines, fmt.Sprintf("- %s", name))
-		}
+	for _, tool := range tools {
+		lines = append(lines, fmt.Sprintf("- %s: %s", tool.Name, tool.Description))
 	}
 	return strings.Join(lines, "\n")
 }
 
-func buildGuidelinesSection(tools []string, shell string) string {
+func buildGuidelinesSection(tools []llm.ToolSpec, shell string) string {
+	names := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		names[tool.Name] = true
+	}
 	var rules []string
-	if slices.Contains(tools, "read") {
+	if names["read"] {
 		rules = append(rules, "Use read to inspect files instead of shell commands like cat, head, tail, or sed.")
 	}
-	if slices.Contains(tools, "rg") {
+	if names["rg"] {
 		rules = append(rules, "Use rg to search file contents and locate patterns instead of shell grep or find.")
-	} else if slices.Contains(tools, "shell") {
+	} else if names["shell"] {
 		rules = append(rules, "Use shell to list and search files when dedicated search tools are unavailable.")
 	}
-	if slices.Contains(tools, "edit") {
+	if names["edit"] {
 		rules = append(rules, "Use edit for targeted modifications to existing files; read a file before editing it.")
 	}
-	if slices.Contains(tools, "write") {
+	if names["write"] {
 		rules = append(rules, "Use write for creating new files or complete rewrites.")
 	}
-	if slices.Contains(tools, "shell") {
+	if names["shell"] {
 		rules = append(rules, "Use shell for running builds, tests, git, and shell commands.")
 	}
 	if shell = strings.TrimSpace(shell); shell != "" {

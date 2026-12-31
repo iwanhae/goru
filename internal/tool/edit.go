@@ -56,14 +56,14 @@ type editArgs struct {
 
 func (t *editTool) Execute(_ context.Context, raw json.RawMessage) Result {
 	var args editArgs
-	if err := json.Unmarshal(raw, &args); err != nil {
-		return Result{Output: fmt.Sprintf("invalid arguments: %v", err), IsError: true}
+	if res := decodeArgs(raw, &args); res != nil {
+		return *res
 	}
 	if strings.TrimSpace(args.Path) == "" {
 		return Result{Output: "path is required", IsError: true}
 	}
 	if args.OldText == "" {
-		return Result{Output: "old_text must be non-empty", IsError: true}
+		return Result{Output: "old_text is required", IsError: true}
 	}
 
 	resolved := resolvePath(t.workdir, args.Path)
@@ -88,7 +88,7 @@ func (t *editTool) Execute(_ context.Context, raw json.RawMessage) Result {
 	content := string(data)
 	count := strings.Count(content, args.OldText)
 	if count == 0 {
-		return Result{Output: fmt.Sprintf("old_text not found in %s", resolved), IsError: true}
+		return Result{Output: fmt.Sprintf("old_text not found in %s; read the file and copy the exact text", resolved), IsError: true}
 	}
 	if count > 1 && !args.ReplaceAll {
 		return Result{

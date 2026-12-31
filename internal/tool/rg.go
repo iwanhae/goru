@@ -111,8 +111,8 @@ type rgArgs struct {
 
 func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	var args rgArgs
-	if err := json.Unmarshal(raw, &args); err != nil {
-		return Result{Output: fmt.Sprintf("invalid arguments: %v", err), IsError: true}
+	if res := decodeArgs(raw, &args); res != nil {
+		return *res
 	}
 	if args.Pattern == "" {
 		return Result{Output: "pattern is required", IsError: true}
@@ -173,7 +173,7 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 			return Result{Output: formatPartial() + "\n" + note, IsError: true}
 		}
 		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
-			return Result{Output: formatPartial() + "\n" + fmt.Sprintf("rg timed out after %s", rgTimeout), IsError: true}
+			return Result{Output: formatPartial() + "\n" + fmt.Sprintf("rg timed out after %s; narrow the search with a path or glob", rgTimeout), IsError: true}
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {

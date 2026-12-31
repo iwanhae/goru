@@ -306,8 +306,8 @@ func (b *syncBuffer) totalLines() int {
 
 func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 	var args shellArgs
-	if err := json.Unmarshal(raw, &args); err != nil {
-		return Result{Output: fmt.Sprintf("invalid arguments: %v", err), IsError: true}
+	if res := decodeArgs(raw, &args); res != nil {
+		return *res
 	}
 	if strings.TrimSpace(args.Command) == "" {
 		return Result{Output: "command is required", IsError: true}

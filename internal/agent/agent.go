@@ -179,7 +179,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 		HomeDir:            a.homeDir,
 		Model:              model,
 		Shell:              shell,
-		Tools:              a.registry.Names(),
+		Tools:              a.registry.Specs(),
 		CustomSystemPrompt: strings.TrimSpace(req.SystemPrompt),
 		AppendSystemPrompt: strings.TrimSpace(req.AppendSystemPrompt),
 	})

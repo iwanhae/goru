@@ -92,8 +92,29 @@ func TestReadTool(t *testing.T) {
 func TestRegistryUnknownToolReturnsError(t *testing.T) {
 	reg := NewRegistry(NewReadTool(t.TempDir()))
 	res := reg.Execute(context.Background(), "nonexistent_tool", json.RawMessage(`{"x":1}`))
-	if !res.IsError || !strings.Contains(res.Output, `unknown tool: "nonexistent_tool"`) {
-		t.Fatalf("expected an unknown-tool error result, got %+v", res)
+	if !res.IsError || !strings.Contains(res.Output, `unknown tool "nonexistent_tool"`) || !strings.Contains(res.Output, "available tools: read") {
+		t.Fatalf("expected an unknown-tool error with available tools, got %+v", res)
+	}
+}
+
+func TestToolArgumentValidation(t *testing.T) {
+	rt := NewReadTool(t.TempDir())
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"malformed JSON", `{"path":`, "invalid arguments: malformed JSON at byte "},
+		{"wrong type", `{"path":"a.txt","offset":"two"}`, "invalid arguments: offset must be an integer"},
+		{"unknown field", `{"path":"a.txt","bogus":true}`, `invalid arguments: unknown field "bogus" (allowed: path, offset, limit)`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := rt.Execute(context.Background(), json.RawMessage(tc.raw))
+			if !res.IsError || !strings.Contains(res.Output, tc.want) {
+				t.Fatalf("expected %q, got %+v", tc.want, res)
+			}
+		})
 	}
 }
 

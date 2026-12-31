@@ -1,11 +1,15 @@
 package tool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -102,8 +106,12 @@ func (r *Registry) Specs() []llm.ToolSpec {
 func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage) Result {
 	t, ok := r.tools[name]
 	if !ok {
+		available := strings.Join(r.order, ", ")
+		if available == "" {
+			available = "none"
+		}
 		return Result{
-			Output:  fmt.Sprintf("unknown tool: %q", name),
+			Output:  fmt.Sprintf("unknown tool %q; available tools: %s", name, available),
 			IsError: true,
 		}
 	}
@@ -111,6 +119,90 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 		args = json.RawMessage(`{}`)
 	}
 	return t.Execute(ctx, args)
+}
+
+func decodeArgs(raw json.RawMessage, dst any) *Result {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return &Result{Output: fmt.Sprintf("invalid arguments: malformed JSON at byte %d", len(raw)), IsError: true}
+		}
+		return invalidArgsResult(dst, err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return &Result{Output: "invalid arguments: malformed JSON", IsError: true}
+	}
+	return nil
+}
+
+func invalidArgsResult(dst any, err error) *Result {
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return &Result{Output: fmt.Sprintf("invalid arguments: malformed JSON at byte %d", syntaxErr.Offset), IsError: true}
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		if typeErr.Field == "" {
+			return &Result{Output: "invalid arguments: expected a JSON object", IsError: true}
+		}
+		return &Result{Output: fmt.Sprintf("invalid arguments: %s must be %s", typeErr.Field, jsonTypeName(typeErr.Type)), IsError: true}
+	}
+	const unknownPrefix = `json: unknown field "`
+	if rest, ok := strings.CutPrefix(err.Error(), unknownPrefix); ok {
+		name, _, _ := strings.Cut(rest, `"`)
+		allowed := strings.Join(jsonFieldNames(dst), ", ")
+		return &Result{Output: fmt.Sprintf("invalid arguments: unknown field %q (allowed: %s)", name, allowed), IsError: true}
+	}
+	if errors.Is(err, io.EOF) {
+		return &Result{Output: "invalid arguments: malformed JSON", IsError: true}
+	}
+	return &Result{Output: fmt.Sprintf("invalid arguments: %v", err), IsError: true}
+}
+
+func jsonTypeName(t reflect.Type) string {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil {
+		return "valid"
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return "a string"
+	case reflect.Bool:
+		return "a boolean"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "an integer"
+	case reflect.Float32, reflect.Float64:
+		return "a number"
+	case reflect.Slice, reflect.Array:
+		return "an array"
+	case reflect.Map, reflect.Struct:
+		return "an object"
+	default:
+		return t.String()
+	}
+}
+
+func jsonFieldNames(dst any) []string {
+	t := reflect.TypeOf(dst)
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct {
+		return nil
+	}
+	names := make([]string, 0, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 func resolvePath(workdir, p string) string {
