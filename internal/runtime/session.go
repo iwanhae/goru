@@ -41,13 +41,6 @@ func normalizeSessionShell(shell string) string {
 	return trimmed
 }
 
-func (r *Runtime) effectiveWorkdir(workdir string) string {
-	if trimmed := strings.TrimSpace(workdir); trimmed != "" {
-		return trimmed
-	}
-	return r.workdir
-}
-
 func sessionSummaryFromMeta(meta store.SessionMeta) SessionSummary {
 	meta.Shell = normalizeSessionShell(meta.Shell)
 	return SessionSummary{
@@ -277,12 +270,15 @@ func (r *Runtime) CancelSession(id string) (bool, error) {
 	sess.mu.Lock()
 	cancel, running := sess.cancel, sess.running
 	sess.mu.Unlock()
-	jobCancels := r.cancelSubagentWork(ids)
+	jobCancels, eventErr := r.cancelSubagentWork(ids)
 	if cancel != nil {
 		cancel()
 	}
 	for _, jobCancel := range jobCancels {
 		jobCancel()
+	}
+	if eventErr != nil {
+		return false, eventErr
 	}
 	return running, nil
 }

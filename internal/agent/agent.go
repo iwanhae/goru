@@ -56,20 +56,15 @@ type Event struct {
 }
 
 type Config struct {
-	Workdir string
 	HomeDir string
 }
 
 type Agent struct {
-	workdir string
 	homeDir string
 }
 
 func New(cfg Config) (*Agent, error) {
-	return &Agent{
-		workdir: cfg.Workdir,
-		homeDir: cfg.HomeDir,
-	}, nil
+	return &Agent{homeDir: cfg.HomeDir}, nil
 }
 
 type SubagentRole struct {
@@ -135,6 +130,9 @@ func ValidateRunRequest(req RunRequest) error {
 	if req.Subagent != nil && strings.TrimSpace(req.Subagent.Name) == "" {
 		return fmt.Errorf("agent: subagent name is required")
 	}
+	if req.Subagent != nil && req.MaxDepth < 1 {
+		return fmt.Errorf("agent: max_depth must be positive for subagent runs")
+	}
 	if req.MaxSteps < 0 {
 		return fmt.Errorf("agent: max_steps must be non-negative")
 	}
@@ -195,9 +193,6 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 	model := strings.TrimSpace(req.Model)
 	maxSteps := req.MaxSteps
 	workdir := strings.TrimSpace(req.Workdir)
-	if workdir == "" {
-		workdir = a.workdir
-	}
 	shell := ""
 	if req.Shell != nil {
 		info := req.Shell.Info()

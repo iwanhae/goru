@@ -103,8 +103,14 @@ func (r *Runtime) WaitSubagents(ctx context.Context, callerSessionID string, req
 			}
 			s.mu.Unlock()
 
-			r.markNotificationsDelivered(consumed)
-			r.populateWaitOutputs(targets, items)
+			if err := r.populateWaitOutputs(targets, items); err != nil {
+				r.restoreChatNotifications(callerSessionID, consumed)
+				return tool.WaitSubagentsResult{}, err
+			}
+			if err := r.markNotificationsDelivered(consumed); err != nil {
+				r.restoreChatNotifications(callerSessionID, consumed)
+				return tool.WaitSubagentsResult{}, err
+			}
 			return tool.WaitSubagentsResult{
 				Mode:     mode,
 				TimedOut: false,
@@ -155,13 +161,13 @@ func (s *subagentScheduler) consumeParentNotificationsLocked(parentID string, se
 	return consumed
 }
 
-func (r *Runtime) populateWaitOutputs(targets []waitTarget, items []tool.SubagentWaitItem) {
+func (r *Runtime) populateWaitOutputs(targets []waitTarget, items []tool.SubagentWaitItem) error {
 	for i, target := range targets {
 		if !items[i].Settled {
 			continue
 		}
 		if err := r.load(target.sess); err != nil {
-			continue
+			return fmt.Errorf("load subagent %s: %w", target.id, err)
 		}
 		target.sess.mu.Lock()
 		entries := slices.Clone(target.sess.entries)
@@ -182,6 +188,7 @@ func (r *Runtime) populateWaitOutputs(targets []waitTarget, items []tool.Subagen
 			}
 		}
 	}
+	return nil
 }
 
 func (r *Runtime) buildWaitTimeoutResult(callerSessionID string, mode tool.WaitSubagentMode, targets []waitTarget, concurrency, maxDepth int) (tool.WaitSubagentsResult, error) {

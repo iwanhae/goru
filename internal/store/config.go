@@ -135,6 +135,9 @@ type ShellToolConfig struct {
 func DefaultConfig() Config {
 	return Config{
 		Version: configVersion,
+		Agent: AgentConfig{
+			Subagents: SubagentsConfig{MaxDepth: defaultSubagentMaxDepth},
+		},
 		Providers: map[string]ProviderConfig{
 			"ollama": {BaseURL: defaultOllamaBaseURL, AutoDiscover: true},
 		},

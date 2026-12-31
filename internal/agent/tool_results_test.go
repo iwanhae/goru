@@ -50,7 +50,7 @@ func TestRunCancelDuringFirstOfTwoToolCallsAnswersEveryCall(t *testing.T) {
 		},
 	}
 	reg := tool.NewRegistry(block, tool.NewWriteTool(writeDir))
-	ag := mustNewAgent(t, Config{Workdir: writeDir})
+	ag := mustNewAgent(t, Config{})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

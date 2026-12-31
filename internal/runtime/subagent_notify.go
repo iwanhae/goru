@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -23,9 +24,9 @@ func notificationEntries(notifications []pendingNotification, now time.Time) []s
 	return entries
 }
 
-func (r *Runtime) markNotificationsDelivered(notifications []pendingNotification) {
+func (r *Runtime) markNotificationsDelivered(notifications []pendingNotification) error {
 	if len(notifications) == 0 {
-		return
+		return nil
 	}
 	now := time.Now().UTC()
 	byChild := make(map[string][]store.SubagentEvent)
@@ -40,8 +41,11 @@ func (r *Runtime) markNotificationsDelivered(notifications []pendingNotification
 		})
 	}
 	for childID, events := range byChild {
-		_ = r.store.AppendSubagentEvents(childID, events...)
+		if err := r.store.AppendSubagentEvents(childID, events...); err != nil {
+			return fmt.Errorf("persist delivered subagent events for %s: %w", childID, err)
+		}
 	}
+	return nil
 }
 
 func (s *subagentScheduler) ensureChildLocked(meta store.SessionMeta) *childState {

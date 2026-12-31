@@ -1483,17 +1483,6 @@ func TestSubagentScheduleRejectsMissingInheritedWorkdir(t *testing.T) {
 	}
 }
 
-func TestSubagentQueuePositionSkipsWaitingJobs(t *testing.T) {
-	s := newSubagentScheduler()
-	waiting := &subagentJob{kind: jobChildTurn, waiting: true}
-	target := &subagentJob{kind: jobChildTurn}
-	s.queue = []*subagentJob{waiting, target}
-	position, ahead, found := s.queuePositionLocked(target)
-	if !found || position != 1 || ahead != 0 {
-		t.Fatalf("waiting job must not count ahead: position=%d ahead=%d found=%v", position, ahead, found)
-	}
-}
-
 func TestSubagentChildDelegatesThroughTaskTool(t *testing.T) {
 	cfg := subagentTestConfig(2)
 	cfg.Agent.Subagents.MaxDepth = 2

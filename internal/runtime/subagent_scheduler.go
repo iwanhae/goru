@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -71,10 +73,12 @@ type childState struct {
 	lastActivity time.Time
 }
 
-func newRunID() string {
+func newRunID() (string, error) {
 	var b [8]byte
-	_, _ = rand.Read(b[:])
-	return "run_" + hex.EncodeToString(b[:])
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "run_" + hex.EncodeToString(b[:]), nil
 }
 
 type subagentScheduler struct {
@@ -209,7 +213,10 @@ func (r *Runtime) startScheduledJobs(starts []scheduledStart) {
 	for _, start := range starts {
 		go func(start scheduledStart) {
 			defer s.wg.Done()
-			r.runScheduledJob(start.ctx, start.cancel, start.job)
+			if err := r.runScheduledJob(start.ctx, start.cancel, start.job); err != nil {
+				log.Printf("warning: scheduled subagent job: %v", err)
+				return
+			}
 		}(start)
 	}
 }
@@ -301,12 +308,14 @@ func (s *subagentScheduler) removeQueuedLocked(job *subagentJob) bool {
 	return false
 }
 
-func (r *Runtime) runScheduledJob(ctx context.Context, cancel context.CancelFunc, job *subagentJob) {
+func (r *Runtime) runScheduledJob(ctx context.Context, cancel context.CancelFunc, job *subagentJob) error {
 	switch job.kind {
 	case jobChildTurn:
-		r.runChildJob(ctx, cancel, job)
+		return r.runChildJob(ctx, cancel, job)
 	case jobParentResume:
-		r.runParentResumeJob(ctx, cancel, job)
+		return r.runParentResumeJob(ctx, cancel, job)
+	default:
+		return fmt.Errorf("unknown subagent job kind %d", job.kind)
 	}
 }
 
@@ -329,7 +338,7 @@ func (r *Runtime) waitChildJob(job *subagentJob) {
 	s.mu.Unlock()
 }
 
-func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
+func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) error {
 	s := r.scheduler
 	s.mu.Lock()
 	s.active--
@@ -339,13 +348,13 @@ func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
 	if s.closed {
 		s.signalLocked()
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	state := s.children[job.target]
 	if state == nil || state.job != job {
 		s.signalLocked()
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	if job.canceled || outcome.canceled {
 		state.job = nil
@@ -354,7 +363,7 @@ func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
 		s.notifyStateChangedLocked()
 		s.signalLocked()
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	now := time.Now().UTC()
 	state.lastActivity = now
@@ -434,8 +443,11 @@ func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
 			Timestamp: now,
 		})
 	}
+	var persistErr error
 	if job.runID != "" {
-		_ = r.store.AppendSubagentEvents(job.target, eventsToPersist...)
+		if err := r.store.AppendSubagentEvents(job.target, eventsToPersist...); err != nil {
+			persistErr = fmt.Errorf("persist subagent finish events for %s: %w", job.target, err)
+		}
 	}
 
 	if hasMailbox {
@@ -461,6 +473,7 @@ func (r *Runtime) finishChildJob(job *subagentJob, outcome childTurnOutcome) {
 	s.notifyStateChangedLocked()
 	s.signalLocked()
 	s.mu.Unlock()
+	return persistErr
 }
 
 func (r *Runtime) applyChildEvent(job *subagentJob, ev agent.Event) {

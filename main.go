@@ -71,7 +71,6 @@ func run() error {
 		return err
 	}
 	ag, err := agent.New(agent.Config{
-		Workdir: absWorkdir,
 		HomeDir: st.HomeDir(),
 	})
 	if err != nil {
