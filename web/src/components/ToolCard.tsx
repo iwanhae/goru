@@ -1,12 +1,17 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { diffLines } from 'diff';
 import {
+  Bot,
   ChevronRight,
   Code2,
+  Eye,
   FileDiff,
   FilePlus,
   FileText,
+  List,
   Search,
+  Send,
+  Square,
   Terminal,
   Wrench,
 } from 'lucide-react';
@@ -30,6 +35,16 @@ function getToolIcon(toolName: string) {
       return Terminal;
     case 'rg':
       return Search;
+    case 'task':
+      return Bot;
+    case 'send':
+      return Send;
+    case 'stop':
+      return Square;
+    case 'list':
+      return List;
+    case 'inspect':
+      return Eye;
     default:
       return Wrench;
   }
@@ -93,6 +108,28 @@ function formatSummary(toolName: string, args: Record<string, unknown> | null): 
       const pattern = typeof args.pattern === 'string' ? args.pattern : '';
       const p = typeof args.path === 'string' && args.path.trim() ? ` in ${args.path}` : '';
       return pattern ? `rg "${truncate(pattern, 48)}"${p}` : `rg${p}`;
+    }
+    case 'task': {
+      const description = typeof args.description === 'string' ? args.description.trim() : '';
+      const agent = typeof args.subagent_type === 'string' ? args.subagent_type.trim() : '';
+      const kind = agent ? `${agent}: ` : '';
+      return description ? `task: ${kind}${truncate(description, 56)}` : `task: ${kind || 'subagent'}`;
+    }
+    case 'send': {
+      const taskId = typeof args.task_id === 'string' ? args.task_id : '';
+      const message = typeof args.message === 'string' ? args.message.trim().split(/\r?\n/)[0] || '' : '';
+      const detail = message ? `: ${truncate(message, 48)}` : '';
+      return taskId ? `send ${taskId}${detail}` : 'send';
+    }
+    case 'stop': {
+      const taskId = typeof args.task_id === 'string' ? args.task_id : '';
+      return taskId ? `stop ${taskId}` : 'stop';
+    }
+    case 'list':
+      return 'list subagents';
+    case 'inspect': {
+      const taskId = typeof args.task_id === 'string' ? args.task_id : '';
+      return taskId ? `inspect ${taskId}` : 'inspect';
     }
     default:
       return toolName;

@@ -5,12 +5,15 @@ import { Composer } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
 import { ErrorBanner } from './components/ErrorBanner';
 import { SessionSidebar } from './components/SessionSidebar';
+import { SubagentHeader } from './components/SubagentHeader';
 import { useChatStream } from './hooks/useChatStream';
 import { useProviderQuotas } from './hooks/useProviderQuotas';
+import { useSessionActivity } from './hooks/useSessionActivity';
 import { useTheme } from './hooks/useTheme';
 import { useWorkspace } from './hooks/useWorkspace';
 import { errorMessage } from './state/errors';
 import { readSidebarWidth, writeSidebarWidth } from './state/storage';
+import { deriveContextWindow } from './state/timeline';
 import {
   isMobileViewport,
   reportedWorkspaceAlert,
@@ -104,6 +107,29 @@ export default function App() {
   } = workspace;
 
   const locked = streaming || busy;
+  const activeSummary = sessions.find((session) => session.id === sessionId);
+  const subagentNotice = activeSummary?.parent_id
+    ? 'Subagent session; resume via send from the parent.'
+    : undefined;
+
+  useSessionActivity({
+    sessions,
+    activeId: sessionId,
+    streaming,
+    refreshSessions,
+    onActiveDetail: (detail) => {
+      chat.syncSession(detail);
+      applyContextWindow(deriveContextWindow(detail));
+    },
+  });
+
+  const openSessionById = useCallback(
+    (id: string) => {
+      if (locked) return;
+      runAndReport(openSession(id), showWorkspaceAlert);
+    },
+    [locked, openSession, showWorkspaceAlert],
+  );
 
   useEffect(() => {
     if (locked || !composerFocusRef.current) return;
@@ -212,7 +238,7 @@ export default function App() {
         items: sessions,
         activeId: sessionId,
         disabled: locked,
-        onSelect: (id: string) => runAndReport(openSession(id), showWorkspaceAlert),
+        onSelect: openSessionById,
         onCreate: () =>
           runAndReport(startNewSession(config?.default_model || undefined), showWorkspaceAlert),
         onRename: renameSession,
@@ -233,7 +259,7 @@ export default function App() {
       deleteSession,
       handleSidebarWidthChange,
       locked,
-      openSession,
+      openSessionById,
       renameSession,
       sessionId,
       sessions,
@@ -292,6 +318,7 @@ export default function App() {
       streaming={streaming}
       disabled={busy}
       runStatus={runStatus}
+      notice={subagentNotice}
     />
   );
 
@@ -326,6 +353,14 @@ export default function App() {
           />
         )}
 
+        {activeSummary?.parent_id && (
+          <SubagentHeader
+            session={activeSummary}
+            onOpenParent={openSessionById}
+            disabled={locked}
+          />
+        )}
+
         {items.length === 0 ? (
           <EmptyState>{renderComposer('centered')}</EmptyState>
         ) : (
@@ -336,6 +371,7 @@ export default function App() {
               runStatus={runStatus}
               globalExpand={globalExpand}
               resetScrollKey={resetScrollKey}
+              onOpenSession={openSessionById}
             />
 
             <div className="composer-dock">

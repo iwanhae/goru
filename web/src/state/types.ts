@@ -60,6 +60,8 @@ export type ConfigLoad =
   | { status: 'ready'; config: Config }
   | { status: 'failed'; error: string };
 
+export type SessionStatus = 'queued' | 'running' | 'idle';
+
 export interface SessionSummary {
   id: string;
   title: string;
@@ -68,6 +70,9 @@ export interface SessionSummary {
   shell: string;
   created_at: string;
   updated_at: string;
+  parent_id?: string;
+  agent?: string;
+  status?: SessionStatus;
 }
 
 export type SessionListRefresh =
@@ -105,6 +110,7 @@ export interface StoredMessage {
   tool_calls?: StoredToolCall[];
   tool_call_id?: string;
   tool_name?: string;
+  kind?: string;
   is_error?: boolean;
   duration_ms?: number;
   usage?: Usage;
@@ -121,6 +127,9 @@ export interface SessionDetail {
   context_window_default?: boolean;
   created_at: string;
   updated_at: string;
+  parent_id?: string;
+  agent?: string;
+  status?: SessionStatus;
   messages: StoredMessage[];
   compactions?: CompactionEntry[];
 }
@@ -219,13 +228,24 @@ interface ErrorItem {
   text: string;
 }
 
+export interface NotificationItem {
+  id: string;
+  kind: 'notification';
+  text: string;
+  childId?: string;
+  agent?: string;
+  title?: string;
+  isError: boolean;
+}
+
 export type TimelineItem =
   | UserItem
   | ThinkingItem
   | AssistantItem
   | ToolItem
   | CompactionItem
-  | ErrorItem;
+  | ErrorItem
+  | NotificationItem;
 
 export interface RunStatus {
   step: number;

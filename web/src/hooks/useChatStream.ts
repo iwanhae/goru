@@ -16,7 +16,7 @@ export function useChatStream() {
 
   useEffect(() => () => controller.dispose(), [controller]);
 
-  const { loadSession, reset, send, cancel } = controller;
+  const { loadSession, syncSession, reset, send, cancel } = controller;
 
   return {
     items: timeline.items,
@@ -24,6 +24,7 @@ export function useChatStream() {
     contextTokens: timeline.contextTokens,
     streaming,
     loadSession,
+    syncSession,
     reset,
     send,
     cancel,

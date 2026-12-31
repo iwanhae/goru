@@ -39,6 +39,7 @@ interface ComposerProps {
   streaming: boolean;
   disabled: boolean;
   runStatus: RunStatus | null;
+  notice?: string;
 }
 
 export function Composer({
@@ -51,6 +52,7 @@ export function Composer({
   streaming,
   disabled,
   runStatus,
+  notice,
 }: ComposerProps) {
   const [openPopover, setOpenPopover] = useState<PopoverName | null>(null);
 
@@ -59,7 +61,7 @@ export function Composer({
   const setPopoverOpen = (name: PopoverName) => (next: boolean) =>
     setOpenPopover((prev) => (next ? name : prev === name ? null : prev));
 
-  const locked = streaming || disabled;
+  const locked = streaming || disabled || Boolean(notice);
 
   const handleFormSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -82,6 +84,11 @@ export function Composer({
   return (
     <div className="composer-shell">
       {runStatus && <StatusBar status={runStatus} />}
+      {notice && (
+        <div className="composer-notice" role="status">
+          {notice}
+        </div>
+      )}
 
       <form className="composer-island" onSubmit={handleFormSubmit}>
         <textarea
@@ -91,7 +98,9 @@ export function Composer({
           value={draft.input}
           disabled={locked}
           aria-label="Message"
-          placeholder="Ask goru to inspect, edit, or run something..."
+          placeholder={
+            notice ? 'Read-only subagent session' : 'Ask goru to inspect, edit, or run something...'
+          }
           onChange={(e) => {
             draft.onInputChange(e.target.value);
             sizeTextarea(e.target);

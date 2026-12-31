@@ -67,8 +67,8 @@ export function fetchProviderQuotas(
   return requestJson<ProviderQuota[]>(url, 'failed to load provider quotas', { signal });
 }
 
-export function listSessions(): Promise<SessionSummary[]> {
-  return requestJson<SessionSummary[]>('/api/sessions', 'failed to load sessions');
+export function listSessions(signal?: AbortSignal): Promise<SessionSummary[]> {
+  return requestJson<SessionSummary[]>('/api/sessions', 'failed to load sessions', { signal });
 }
 
 export function createSession(model?: string): Promise<SessionDetail> {
@@ -78,8 +78,8 @@ export function createSession(model?: string): Promise<SessionDetail> {
   });
 }
 
-export function getSession(sessionId: string): Promise<SessionDetail> {
-  return requestJson<SessionDetail>(sessionUrl(sessionId), 'failed to load session');
+export function getSession(sessionId: string, signal?: AbortSignal): Promise<SessionDetail> {
+  return requestJson<SessionDetail>(sessionUrl(sessionId), 'failed to load session', { signal });
 }
 
 export function patchSession(sessionId: string, patch: SessionPatch): Promise<SessionSummary> {

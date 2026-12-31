@@ -1,6 +1,24 @@
-import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Monitor, Moon, PanelLeftClose, Pencil, Plus, Sun, Trash2 } from 'lucide-react';
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import {
+  ChevronRight,
+  Monitor,
+  Moon,
+  PanelLeftClose,
+  Pencil,
+  Plus,
+  Sun,
+  Trash2,
+} from 'lucide-react';
+import { SessionStatusBadge } from './SessionStatusBadge';
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../state/storage';
+import { ancestorIds, buildSessionTree, visibleSessionNodes } from '../state/sessionTree';
 import type { SessionSummary, ThemeMode } from '../state/types';
 import { renameCommit } from '../state/workspace';
 
@@ -59,6 +77,7 @@ export const SessionSidebar = memo(function SessionSidebar({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [dragging, setDragging] = useState(false);
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
 
   const editInputRef = useRef<HTMLInputElement | null>(null);
   const editingIdRef = useRef<string | null>(null);
@@ -67,6 +86,23 @@ export const SessionSidebar = memo(function SessionSidebar({
   const dragStartRef = useRef<{ x: number; startWidth: number } | null>(null);
   const onWidthChangeRef = useRef(layout.onWidthChange);
   onWidthChangeRef.current = layout.onWidthChange;
+
+  const tree = useMemo(() => buildSessionTree(sessions.items), [sessions.items]);
+  const visibleNodes = useMemo(
+    () => visibleSessionNodes(tree, collapsed),
+    [tree, collapsed],
+  );
+
+  useEffect(() => {
+    if (!sessions.activeId) return;
+    const ancestors = ancestorIds(tree, sessions.activeId);
+    if (!ancestors.some((id) => collapsed.has(id))) return;
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      for (const id of ancestors) next.delete(id);
+      return next;
+    });
+  }, [sessions.activeId, tree, collapsed]);
 
   useEffect(() => {
     if (editingId) {
@@ -130,6 +166,15 @@ export const SessionSidebar = memo(function SessionSidebar({
     if (outcome.status === 'committed') await sessions.onRename(sess.id, outcome.title);
   };
 
+  const toggleCollapsed = (id: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const handleResizeStart = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     dragStartRef.current = { x: e.clientX, startWidth: layout.width };
@@ -172,89 +217,119 @@ export const SessionSidebar = memo(function SessionSidebar({
         <div className="sidebar-section-label">Recent</div>
 
         <div className="session-list">
-          {sessions.items.length === 0 ? (
+          {visibleNodes.length === 0 ? (
             <div className="session-empty">No saved sessions</div>
           ) : (
-            sessions.items.map((sess) => {
+            visibleNodes.map((node) => {
+              const sess = node.session;
               const active = sess.id === sessions.activeId;
               const isEditing = sess.id === editingId;
               const displayTitle = sess.title || NEW_SESSION_TITLE;
+              const hasChildren = node.children.length > 0;
+              const expanded = !collapsed.has(sess.id);
+              const toggleLabel = `${expanded ? 'Collapse' : 'Expand'} child sessions for ${displayTitle}`;
               return (
                 <div
                   key={sess.id}
-                  className={`session-item${active ? ' active' : ''}${sessions.disabled ? ' disabled' : ''}`}
+                  className="session-tree-row"
+                  style={{ paddingLeft: `${node.depth * 14}px` }}
                 >
-                  {isEditing ? (
-                    <input
-                      ref={editInputRef}
-                      type="text"
-                      className="session-rename-input"
-                      value={editingTitle}
-                      onChange={(e) => setEditingTitle(e.target.value)}
-                      onBlur={() => {
-                        void commitRename(sess, false);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void commitRename(sess, true);
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          finishRename(true);
-                        }
-                      }}
-                      aria-label="Rename session"
-                    />
-                  ) : (
-                    <>
+                  {node.depth > 0 && <span className="session-tree-rail" aria-hidden="true" />}
+                  <div
+                    className={`session-item${active ? ' active' : ''}${sessions.disabled ? ' disabled' : ''}`}
+                  >
+                    {hasChildren ? (
                       <button
-                        ref={(el) => {
-                          if (el) {
-                            titleButtons.set(sess.id, el);
-                          } else {
-                            titleButtons.delete(sess.id);
-                          }
-                        }}
                         type="button"
-                        className="row-btn session-title-btn"
-                        title={displayTitle}
-                        aria-current={active ? 'true' : undefined}
-                        disabled={sessions.disabled}
-                        onClick={() => {
-                          if (!active) {
-                            sessions.onSelect(sess.id);
+                        className={`session-expand-btn${expanded ? ' open' : ''}`}
+                        aria-expanded={expanded}
+                        aria-label={toggleLabel}
+                        title={toggleLabel}
+                        onClick={() => toggleCollapsed(sess.id)}
+                      >
+                        <ChevronRight size={13} aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <span className="session-expand-spacer" aria-hidden="true" />
+                    )}
+                    {isEditing ? (
+                      <input
+                        ref={editInputRef}
+                        type="text"
+                        className="session-rename-input"
+                        value={editingTitle}
+                        onChange={(e) => setEditingTitle(e.target.value)}
+                        onBlur={() => {
+                          void commitRename(sess, false);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void commitRename(sess, true);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            finishRename(true);
                           }
                         }}
-                        onDoubleClick={() => beginRename(sess)}
-                      >
-                        <span className="session-title ellipsis">{displayTitle}</span>
-                      </button>
-                      <div className="session-item-actions">
+                        aria-label="Rename session"
+                      />
+                    ) : (
+                      <>
                         <button
+                          ref={(el) => {
+                            if (el) {
+                              titleButtons.set(sess.id, el);
+                            } else {
+                              titleButtons.delete(sess.id);
+                            }
+                          }}
                           type="button"
-                          className="session-action-btn"
-                          title="Rename session"
-                          aria-label="Rename session"
+                          className="row-btn session-title-btn"
+                          title={displayTitle}
+                          aria-current={active ? 'true' : undefined}
                           disabled={sessions.disabled}
-                          onClick={() => beginRename(sess)}
+                          onClick={() => {
+                            if (!active) {
+                              sessions.onSelect(sess.id);
+                            }
+                          }}
+                          onDoubleClick={() => beginRename(sess)}
                         >
-                          <Pencil size={13} />
+                          <span className="session-title ellipsis">{displayTitle}</span>
+                          {sess.agent && (
+                            <span className="session-agent-tag" title={`Agent: ${sess.agent}`}>
+                              {sess.agent}
+                            </span>
+                          )}
                         </button>
-                        <button
-                          type="button"
-                          className="session-action-btn danger"
-                          title="Delete session"
-                          aria-label="Delete session"
-                          disabled={sessions.disabled}
-                          onClick={() => sessions.onDelete(sess.id)}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </>
-                  )}
+                        <SessionStatusBadge status={node.status} />
+                        <div className="session-item-actions">
+                          <button
+                            type="button"
+                            className="session-action-btn"
+                            title="Rename session"
+                            aria-label="Rename session"
+                            disabled={sessions.disabled}
+                            onClick={() => beginRename(sess)}
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="session-action-btn danger"
+                            title="Delete session"
+                            aria-label="Delete session"
+                            disabled={sessions.disabled}
+                            onClick={() => sessions.onDelete(sess.id)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
               );
             })

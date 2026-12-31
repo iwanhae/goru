@@ -10,6 +10,42 @@ import type {
 } from './types.ts';
 
 const TOOL_NEVER_RAN_NOTE = '[Interrupted before the tool ran]';
+const SUBAGENT_RESULT_WRAPPER = /^\s*<subagent-result\b([^>]*)>([\s\S]*?)<\/subagent-result>\s*$/;
+const SUBAGENT_RESULT_OPEN = /^\s*<subagent-result\b([^>]*)>/;
+const TAG_ATTRIBUTE = /([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+const ATTRIBUTE_ENTITIES: Record<string, string> = {
+  '&quot;': '"',
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&apos;': "'",
+  '&#39;': "'",
+};
+
+function decodeAttribute(value: string): string {
+  return value.replace(/&(?:quot|amp|lt|gt|apos|#39);/g, (entity) => ATTRIBUTE_ENTITIES[entity] ?? entity);
+}
+
+function parseAttributes(raw: string): Record<string, string> {
+  const attributes: Record<string, string> = {};
+  for (const match of raw.matchAll(TAG_ATTRIBUTE)) {
+    attributes[match[1]] = decodeAttribute(match[2] ?? match[3] ?? '');
+  }
+  return attributes;
+}
+
+function parseSubagentResult(content: string): { attributes: Record<string, string>; text: string } {
+  const wrapper = SUBAGENT_RESULT_WRAPPER.exec(content);
+  if (wrapper) {
+    return { attributes: parseAttributes(wrapper[1]), text: wrapper[2].trim() };
+  }
+  const open = SUBAGENT_RESULT_OPEN.exec(content);
+  if (!open) {
+    return { attributes: {}, text: content.trim() };
+  }
+  const rest = content.slice(open[0].length).replace(/<\/subagent-result>\s*$/, '');
+  return { attributes: parseAttributes(open[1]), text: rest.trim() };
+}
 
 function timestampOf(msg: StoredMessage): number | null {
   if (!msg.ts) return null;
@@ -119,6 +155,20 @@ export function messagesToTimeline(
     const msg = messages[i];
     const stampedAt = stamps[i] ?? now;
     if (msg.role !== 'tool') toolByCallId = new Map();
+
+    if (msg.kind === 'subagent_result') {
+      const parsed = parseSubagentResult(msg.content ?? '');
+      items.push({
+        id: makeRestoreId('notif'),
+        kind: 'notification',
+        text: parsed.text,
+        childId: parsed.attributes.task_id || undefined,
+        agent: parsed.attributes.agent || undefined,
+        title: parsed.attributes.title || undefined,
+        isError: msg.is_error === true,
+      });
+      continue;
+    }
 
     if (msg.role === 'user') {
       items.push({ id: makeRestoreId('user'), kind: 'user', text: msg.content ?? '' });

@@ -757,6 +757,72 @@ test('without a Stop the send proceeds to the session that ensureSession created
   await late;
 });
 
+test('syncSession replaces the loaded session timeline when idle and ignores active streams, other sessions, and reset controllers', async () => {
+  const h = harness();
+  h.controller.loadSession(detail('a'));
+  const commitsBeforeSync = h.states.length;
+  h.controller.syncSession({
+    ...detail('a'),
+    status: 'running',
+    messages: [
+      { role: 'user', content: 'earlier in a' },
+      {
+        role: 'user',
+        kind: 'subagent_result',
+        content:
+          '<subagent-result task_id="c1" agent="general" title="Child">\nDone\n</subagent-result>',
+      },
+    ],
+  });
+  assert.equal(h.states.length, commitsBeforeSync + 1);
+  assert.deepEqual(
+    last(h).items.map((item) => item.kind),
+    ['user', 'notification'],
+  );
+  assert.deepEqual(h.streaming, []);
+
+  const ctx = turn();
+  const run = h.controller.send('more', ctx);
+  const duringStream = h.states.length;
+  h.controller.syncSession(detail('a'));
+  assert.equal(h.states.length, duringStream, 'a local stream owns the timeline');
+  h.chat[0].emit({ type: 'done' });
+  h.chat[0].end();
+  await run;
+
+  h.controller.loadSession(detail('b'));
+  const loadedB = last(h);
+  h.controller.syncSession(detail('a'));
+  assert.equal(last(h), loadedB, 'another session is ignored');
+
+  h.controller.reset();
+  const resetState = last(h);
+  h.controller.syncSession(detail('a'));
+  assert.equal(last(h), resetState, 'a reset controller has no loaded session');
+
+  h.controller.loadSession(detail('b'));
+  h.controller.syncSession({
+    ...detail('b'),
+    messages: [{ role: 'user', content: 'synced b' }],
+  });
+  assert.deepEqual(last(h).items, [{ id: 'user-r-1', kind: 'user', text: 'synced b' }]);
+
+  const created = harness();
+  const createdRun = created.controller.send(
+    'hello',
+    turn({ sessionId: null, ensureSession: async () => 'created' }),
+  );
+  await flush();
+  created.chat[0].emit({ type: 'done' });
+  created.chat[0].end();
+  await createdRun;
+  created.controller.syncSession({
+    ...detail('created'),
+    messages: [{ role: 'user', content: 'from poll' }],
+  });
+  assert.deepEqual(last(created).items, [{ id: 'user-r-1', kind: 'user', text: 'from poll' }]);
+});
+
 test('loadSession and reset replace the timeline, and dispose aborts the active request and drops its late failure', async () => {
   const h = harness();
   h.controller.loadSession(detail('b'));

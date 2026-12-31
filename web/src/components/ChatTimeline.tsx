@@ -3,6 +3,7 @@ import { ArrowDown } from 'lucide-react';
 import { CompactionCard } from './CompactionCard';
 import { CopyButton } from './CopyButton';
 import { MarkdownView } from './MarkdownView';
+import { SubagentResultCard } from './SubagentResultCard';
 import { ThinkingCard } from './ThinkingCard';
 import { ToolCard } from './ToolCard';
 import type { GlobalExpandState, RunStatus, TimelineItem } from '../state/types';
@@ -14,6 +15,7 @@ interface ChatTimelineProps {
   runStatus: RunStatus | null;
   globalExpand: GlobalExpandState;
   resetScrollKey: number;
+  onOpenSession?: (id: string) => void;
 }
 
 export function ChatTimeline({
@@ -21,6 +23,7 @@ export function ChatTimeline({
   runStatus,
   globalExpand,
   resetScrollKey,
+  onOpenSession,
 }: ChatTimelineProps) {
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const chatRef = useRef<HTMLElement | null>(null);
@@ -105,6 +108,10 @@ export function ChatTimeline({
                 return <ToolCard key={item.id} item={item} globalExpand={globalExpand} />;
               case 'compaction':
                 return <CompactionCard key={item.id} item={item} />;
+              case 'notification':
+                return (
+                  <SubagentResultCard key={item.id} item={item} onOpenChild={onOpenSession} />
+                );
               case 'error':
                 return (
                   <div key={item.id} className="alert msg-error" role="alert">

@@ -1,0 +1,49 @@
+import { Bot, ChevronRight, CircleAlert } from 'lucide-react';
+import { MarkdownView } from './MarkdownView';
+import type { NotificationItem } from '../state/types';
+
+interface SubagentResultCardProps {
+  item: NotificationItem;
+  onOpenChild?: (id: string) => void;
+}
+
+export function SubagentResultCard({ item, onOpenChild }: SubagentResultCardProps) {
+  const childId = item.childId;
+  const agent = item.agent || 'Subagent';
+  const title = item.title || 'Subagent result';
+  const body = item.text || (item.isError ? 'The subagent failed without output.' : 'The subagent returned no output.');
+  const outcome = item.isError ? 'failed' : 'result';
+  return (
+    <article className={`subagent-card${item.isError ? ' error' : ''}`} aria-label={`Subagent ${outcome} from ${agent}`}>
+      <header className="subagent-card-head">
+        <span className="subagent-agent-badge">
+          <Bot size={13} aria-hidden="true" />
+          <span>{agent}</span>
+        </span>
+        <span className="subagent-card-title ellipsis" title={title}>
+          {title}
+        </span>
+        {item.isError && (
+          <span className="subagent-card-failed">
+            <CircleAlert size={13} aria-hidden="true" />
+            <span>Failed</span>
+          </span>
+        )}
+        {onOpenChild && childId && (
+          <button
+            type="button"
+            className="subagent-card-open"
+            title="Open subagent session"
+            onClick={() => onOpenChild(childId)}
+          >
+            <span>Open session</span>
+            <ChevronRight size={13} aria-hidden="true" />
+          </button>
+        )}
+      </header>
+      <div className="subagent-card-body">
+        <MarkdownView content={body} />
+      </div>
+    </article>
+  );
+}

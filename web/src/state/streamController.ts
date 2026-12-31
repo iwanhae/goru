@@ -54,6 +54,7 @@ export interface StreamController {
   compact(instructions: string | undefined, ctx: SendChatContext): Promise<void>;
   cancel(sessionId: string | null): Promise<void>;
   loadSession(detail: SessionDetail): void;
+  syncSession(detail: SessionDetail): void;
   reset(): void;
   dispose(): void;
 }
@@ -75,6 +76,7 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
   let streaming = false;
   let active: ActiveStream | null = null;
   let runToken = 0;
+  let loadedSessionId: string | null = null;
 
   const commit = (next: TimelineState) => {
     if (next === timeline) return;
@@ -183,6 +185,7 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
       return;
     }
 
+    loadedSessionId = sid;
     ctx.onBeforeSend?.();
     update((prev) => appendUserMessage(prev, text, ctx.maxSteps, now()));
     try {
@@ -230,11 +233,19 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
 
   const loadSession = (detail: SessionDetail) => {
     runToken += 1;
+    loadedSessionId = detail.id;
+    commit(createTimelineFromSession(detail.messages || [], detail.compactions || []));
+  };
+
+  const syncSession = (detail: SessionDetail) => {
+    if (streaming || detail.id !== loadedSessionId) return;
+    runToken += 1;
     commit(createTimelineFromSession(detail.messages || [], detail.compactions || []));
   };
 
   const reset = () => {
     runToken += 1;
+    loadedSessionId = null;
     commit(createInitialTimelineState());
   };
 
@@ -242,8 +253,9 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
     const stream = active;
     active = null;
     runToken += 1;
+    loadedSessionId = null;
     stream?.controller.abort();
   };
 
-  return { send, compact, cancel, loadSession, reset, dispose };
+  return { send, compact, cancel, loadSession, syncSession, reset, dispose };
 }

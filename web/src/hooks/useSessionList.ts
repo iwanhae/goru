@@ -8,16 +8,19 @@ export function useSessionList() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [requests] = useState(createRequestSequence);
 
-  const refreshSessions = useCallback(async (): Promise<SessionListRefresh> => {
-    const ticket = requests.next();
-    try {
-      const list = await listSessions();
-      await applyIfNewest(requests, ticket, list, setSessions);
-      return { ok: true, sessions: list };
-    } catch (err) {
-      return { ok: false, reason: errorMessage(err) };
-    }
-  }, [requests]);
+  const refreshSessions = useCallback(
+    async (signal?: AbortSignal): Promise<SessionListRefresh> => {
+      const ticket = requests.next();
+      try {
+        const list = await listSessions(signal);
+        await applyIfNewest(requests, ticket, list, setSessions);
+        return { ok: true, sessions: list };
+      } catch (err) {
+        return { ok: false, reason: errorMessage(err) };
+      }
+    },
+    [requests],
+  );
 
   return { sessions, refreshSessions };
 }
