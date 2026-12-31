@@ -210,11 +210,70 @@ func (c *modelCatalog) discover(ctx context.Context, cfg store.Config, gen uint6
 	cancel()
 	if err != nil {
 		message := sanitizeProviderError(err, pcfg.BaseURL)
+		message = redactKey(message, store.ResolveAPIKey(pcfg.APIKey))
 		log.Printf("warning: model auto-discovery failed for provider %q (%s): %s", provName, publicBaseURL(pcfg.BaseURL), message)
 		return nil, &DiscoveryError{Provider: provName, Error: message}
 	}
 	c.storeModels(gen, provName, pcfg, fetched)
 	return fetched, nil
+}
+
+type redactedProviderError struct {
+	msg string
+	err error
+}
+
+func (e *redactedProviderError) Error() string {
+	return e.msg
+}
+
+func (e *redactedProviderError) Unwrap() error {
+	return e.err
+}
+
+func redactRunKeys(cfg store.Config, modelKey string) []string {
+	keys := make([]string, 0, 2)
+	addKey := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return
+		}
+		resolved, resolveErr := store.ResolveModelRef(cfg, ref)
+		if resolveErr != nil {
+			return
+		}
+		pcfg, ok := cfg.Providers[resolved.Provider]
+		if !ok {
+			return
+		}
+		if key := store.ResolveAPIKey(pcfg.APIKey); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	addKey(modelKey)
+	addKey(cfg.Agent.Compaction.Model)
+	return keys
+}
+
+func redactRunText(cfg store.Config, modelKey, text string) string {
+	if text == "" {
+		return text
+	}
+	for _, key := range redactRunKeys(cfg, modelKey) {
+		text = strings.ReplaceAll(text, key, "***")
+	}
+	return text
+}
+
+func redactRunError(cfg store.Config, modelKey string, err error) error {
+	if err == nil {
+		return nil
+	}
+	text := redactRunText(cfg, modelKey, err.Error())
+	if text == err.Error() {
+		return err
+	}
+	return &redactedProviderError{msg: text, err: err}
 }
 
 func sanitizeProviderError(err error, baseURL string) string {
@@ -334,7 +393,9 @@ func (c *modelCatalog) resolve(ctx context.Context, cfg store.Config, gen uint64
 }
 
 func (c *modelCatalog) contextWindow(cfg store.Config, key string) (int, bool) {
-	key = strings.TrimSpace(key)
+	if _, exists := cfg.Models[key]; !exists {
+		key = strings.TrimSpace(key)
+	}
 	if mc, ok := cfg.Models[key]; ok && mc.ContextWindow > 0 {
 		return mc.ContextWindow, false
 	}

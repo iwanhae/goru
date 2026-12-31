@@ -5,22 +5,19 @@ import { Composer } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
 import { ErrorBanner } from './components/ErrorBanner';
 import { SessionSidebar } from './components/SessionSidebar';
+import { SettingsDialog } from './components/SettingsDialog';
 import { SubagentHeader } from './components/SubagentHeader';
+import { useAppHotkeys } from './hooks/useAppHotkeys';
 import { useChatStream } from './hooks/useChatStream';
 import { useProviderQuotas } from './hooks/useProviderQuotas';
 import { useSessionActivity } from './hooks/useSessionActivity';
+import { useSettingsDialog } from './hooks/useSettingsDialog';
 import { useTheme } from './hooks/useTheme';
 import { useWorkspace } from './hooks/useWorkspace';
 import { errorMessage } from './state/errors';
 import { readSidebarWidth, writeSidebarWidth } from './state/storage';
 import { deriveContextWindow } from './state/timeline';
-import {
-  isMobileViewport,
-  mergeSessionSummary,
-  reportedWorkspaceAlert,
-  sessionListRefreshFailed,
-  toggleGlobalExpand,
-} from './state/workspace';
+import { isMobileViewport, mergeSessionSummary, reportedWorkspaceAlert, sessionListRefreshFailed, toggleGlobalExpand } from './state/workspace';
 import type { GlobalExpandState, SessionDetail, WorkspaceAlert } from './state/types';
 
 function runAndReport(action: Promise<unknown>, onError: (message: string) => void): void {
@@ -28,15 +25,10 @@ function runAndReport(action: Promise<unknown>, onError: (message: string) => vo
 }
 
 export default function App() {
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(
-    () => !isMobileViewport(window.innerWidth),
-  );
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => !isMobileViewport(window.innerWidth));
   const [sidebarWidth, setSidebarWidth] = useState<number>(readSidebarWidth);
   const [input, setInput] = useState('');
-  const [globalExpand, setGlobalExpand] = useState<GlobalExpandState>({
-    version: 0,
-    open: false,
-  });
+  const [globalExpand, setGlobalExpand] = useState<GlobalExpandState>({ version: 0, open: false });
   const [resetScrollKey, setResetScrollKey] = useState(0);
   const [workspaceAlert, setWorkspaceAlert] = useState<WorkspaceAlert | null>(null);
   const [activeDetail, setActiveDetail] = useState<SessionDetail | null>(null);
@@ -52,8 +44,7 @@ export default function App() {
   const { streaming, items, runStatus, contextTokens } = chat;
 
   const showWorkspaceAlert = useCallback(
-    (message: string) =>
-      setWorkspaceAlert((current) => reportedWorkspaceAlert(current, message)),
+    (message: string) => setWorkspaceAlert((current) => reportedWorkspaceAlert(current, message)),
     [],
   );
   const dismissWorkspaceAlert = useCallback(() => {
@@ -138,6 +129,25 @@ export default function App() {
     [locked, openSession, showWorkspaceAlert],
   );
 
+  const {
+    open: settingsOpen,
+    section: settingsSection,
+    settings,
+    openSettings,
+    closeSettings,
+  } = useSettingsDialog({
+    onChanged: (kind) => {
+      if (kind === 'provider') {
+        void workspace.refreshConfig({ refreshModels: true });
+        void refreshProviderQuotas(true);
+      } else if (kind === 'model') {
+        void workspace.refreshConfig({ refreshModels: true });
+      } else if (kind === 'agent') {
+        void workspace.refreshConfig({ refreshModels: false });
+      }
+    },
+  });
+
   useEffect(() => {
     if (locked || !composerFocusRef.current) return;
     composerFocusRef.current = false;
@@ -186,30 +196,14 @@ export default function App() {
 
   const toggleAllTools = useCallback(() => setGlobalExpand(toggleGlobalExpand), []);
 
-  const keyCancelRef = useRef({ streaming, sessionId, cancel: chat.cancel });
-  keyCancelRef.current = { streaming, sessionId, cancel: chat.cancel };
-
-  useEffect(() => {
-    const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape' && keyCancelRef.current.streaming) {
-        e.preventDefault();
-        void keyCancelRef.current.cancel(keyCancelRef.current.sessionId);
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
-        const key = e.key.toLowerCase();
-        if (key === 'o') {
-          e.preventDefault();
-          setGlobalExpand(toggleGlobalExpand);
-        } else if (key === 'b') {
-          e.preventDefault();
-          setSidebarOpen((prev) => !prev);
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  useAppHotkeys({
+    streaming,
+    sessionId,
+    cancel: chat.cancel,
+    settingsOpen,
+    onToggleTools: () => setGlobalExpand(toggleGlobalExpand),
+    onToggleSidebar: () => setSidebarOpen((prev) => !prev),
+  });
 
   const sendContext = () => ({
     sessionId,
@@ -259,6 +253,7 @@ export default function App() {
         mode: themeMode,
         onCycle: cycleTheme,
       },
+      onOpenSettings: () => openSettings('providers'),
     }),
     [
       config,
@@ -267,6 +262,7 @@ export default function App() {
       handleSidebarWidthChange,
       locked,
       openSessionById,
+      openSettings,
       renameSession,
       sessionId,
       sessions,
@@ -326,12 +322,23 @@ export default function App() {
       disabled={busy}
       runStatus={runStatus}
       notice={subagentNotice}
+      onOpenSettings={() => openSettings('providers')}
     />
   );
 
   return (
     <div className="app">
       <SessionSidebar {...sidebarProps} />
+      {settingsOpen && (
+        <SettingsDialog
+          initialSection={settingsSection}
+          settings={settings}
+          canMutate={!streaming}
+          discoveryErrors={discoveryErrors}
+          modelOptions={modelOptions}
+          onClose={closeSettings}
+        />
+      )}
 
       <div className="main-column">
         {!sidebarOpen && (

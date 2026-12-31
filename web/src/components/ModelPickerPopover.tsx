@@ -27,6 +27,7 @@ interface ModelPickerPopoverProps {
   placement: 'above' | 'below';
   disabled: boolean;
   model: ModelPickerProps;
+  onOpenSettings: () => void;
 }
 
 export function ModelPickerPopover({
@@ -35,11 +36,17 @@ export function ModelPickerPopover({
   placement,
   disabled,
   model,
+  onOpenSettings,
 }: ModelPickerPopoverProps) {
   const [query, setQuery] = useState('');
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const close = usePopoverDismiss({ open, anchorRef, triggerRef, onOpenChange });
+  const openSettings = () => {
+    close();
+    onOpenSettings();
+  };
+  const noModels = model.models.length === 0;
 
   const activeModelOption = useMemo(
     () => model.models.find((m) => m.id === model.activeModel),
@@ -150,52 +157,85 @@ export function ModelPickerPopover({
             </div>
           )}
 
-          <div className="model-popover-list" role="listbox">
-            {filteredModels.length === 0 ? (
-              <div className="popover-empty">
-                {model.models.length === 0 ? 'No models found' : 'No matching models'}
-              </div>
-            ) : (
-              groupedModels.map(([provider, group]) => (
-                <div key={provider}>
-                  {groupedModels.length > 1 && (
-                    <div className="model-group-label">{provider}</div>
-                  )}
-                  {group.map((m) => {
-                    const selected = m.id === model.activeModel;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        className={`row-btn model-option-btn${selected ? ' selected' : ''}`}
-                        onClick={() => {
-                          model.onChange(m.id);
-                          close();
-                        }}
-                      >
-                        <span className="model-option-main">
-                          <span className="model-option-name ellipsis">{m.name}</span>
-                          {m.name !== m.id && (
-                            <span className="model-option-id ellipsis">{m.id}</span>
-                          )}
-                        </span>
-                        {m.context_window > 0 && (
-                          <span className="model-option-ctx">
-                            {formatTokensCompact(m.context_window)}
+          {noModels && model.discoveryErrors.length === 0 && (
+            <div className="model-popover-onboarding">
+              <p className="model-popover-onboarding-text">
+                No models available. Add or configure a provider in Settings.
+              </p>
+              <button
+                type="button"
+                className="settings-btn settings-btn-secondary"
+                onClick={openSettings}
+              >
+                Open provider settings
+              </button>
+            </div>
+          )}
+          {noModels && model.discoveryErrors.length > 0 && (
+            <div className="model-popover-onboarding">
+              <button
+                type="button"
+                className="settings-btn settings-btn-secondary"
+                onClick={openSettings}
+              >
+                Fix provider settings
+              </button>
+            </div>
+          )}
+          {!noModels && model.discoveryErrors.length > 0 && (
+            <div className="model-popover-actions">
+              <button type="button" className="settings-link-btn" onClick={openSettings}>
+                Manage providers
+              </button>
+            </div>
+          )}
+
+          {!noModels && (
+            <div className="model-popover-list" role="listbox">
+              {filteredModels.length === 0 ? (
+                <div className="popover-empty">No matching models</div>
+              ) : (
+                groupedModels.map(([provider, group]) => (
+                  <div key={provider}>
+                    {groupedModels.length > 1 && (
+                      <div className="model-group-label">{provider}</div>
+                    )}
+                    {group.map((m) => {
+                      const selected = m.id === model.activeModel;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          className={`row-btn model-option-btn${selected ? ' selected' : ''}`}
+                          onClick={() => {
+                            model.onChange(m.id);
+                            close();
+                          }}
+                        >
+                          <span className="model-option-main">
+                            <span className="model-option-name ellipsis">{m.name}</span>
+                            {m.name !== m.id && (
+                              <span className="model-option-id ellipsis">{m.id}</span>
+                            )}
                           </span>
-                        )}
-                        <span className="model-option-check">
-                          {selected && <Check size={14} />}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))
-            )}
-          </div>
+                          {m.context_window > 0 && (
+                            <span className="model-option-ctx">
+                              {formatTokensCompact(m.context_window)}
+                            </span>
+                          )}
+                          <span className="model-option-check">
+                            {selected && <Check size={14} />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

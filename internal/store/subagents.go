@@ -83,7 +83,7 @@ func EffectiveSubagents(cfg Config) []EffectiveSubagent {
 	return out
 }
 
-func normalizeSubagents(cfg *Config, validateModelRef func(field, ref string) error) error {
+func normalizeSubagents(cfg *Config) error {
 	sub := &cfg.Agent.Subagents
 	if sub.Concurrency < 0 {
 		return fmt.Errorf("agent.subagents.concurrency must be >= 0")
@@ -126,8 +126,8 @@ func normalizeSubagents(cfg *Config, validateModelRef func(field, ref string) er
 		}
 		ac.Model = strings.TrimSpace(ac.Model)
 		if ac.Model != "" {
-			if err := validateModelRef(base+".model", ac.Model); err != nil {
-				return err
+			if _, err := ResolveModelRef(*cfg, ac.Model); err != nil {
+				return fmt.Errorf("%s.model: %w", base, err)
 			}
 		}
 		sub.Agents[name] = ac

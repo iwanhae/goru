@@ -220,6 +220,7 @@
   cursor: default;
 }
 
+.sidebar-settings-btn,
 .sidebar-theme-btn {
   gap: 10px;
   width: 100%;
@@ -232,6 +233,7 @@
   transition: background-color 150ms ease, color 150ms ease;
 }
 
+.sidebar-settings-btn:hover:where(:not(:disabled)),
 .sidebar-theme-btn:hover:where(:not(:disabled)) {
   color: var(--fg-primary);
 }

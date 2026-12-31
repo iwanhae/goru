@@ -1,17 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  SettingsApiError,
   cancelSession,
   compactSession,
+  createModelAlias,
+  createProvider,
   createSession,
+  deleteModelAlias,
+  deleteProvider,
   deleteSession,
+  discoverProvider,
   fetchConfig,
   fetchProviderQuotas,
+  fetchSettings,
   getSession,
   listSessions,
   patchSession,
   streamChat,
+  testProvider,
+  updateAgentSettings,
+  updateModelAlias,
   updateModelContextWindow,
+  updateProvider,
+  updateServerSettings,
+  updateToolsSettings,
 } from './client.ts';
 import type { AgentEvent, Config } from '../state/types.ts';
 
@@ -130,7 +143,6 @@ test('non-2xx responses surface the trimmed server error text for every endpoint
     await assert.rejects(deleteSession('abc'), expected);
     await assert.rejects(cancelSession('abc'), expected);
     await assert.rejects(compactSession('abc'), expected);
-    await assert.rejects(updateModelContextWindow('fast', 64000), expected);
     await assert.rejects(fetchProviderQuotas(), expected);
   });
 
@@ -167,7 +179,6 @@ test('requests with a body send JSON while bodyless requests send no content typ
       await cancelSession('a b');
       await compactSession('abc', 'focus on tests');
       await compactSession('abc');
-      await updateModelContextWindow('fast', 64000);
       await deleteSession('a b');
 
       assert.deepEqual(
@@ -200,12 +211,6 @@ test('requests with a body send JSON while bodyless requests send no content typ
             '{"instructions":"focus on tests"}',
           ],
           ['/api/sessions/abc/compact', 'POST', { 'Content-Type': 'application/json' }, '{}'],
-          [
-            '/api/config/models',
-            'PATCH',
-            { 'Content-Type': 'application/json' },
-            '{"model":"fast","context_window":64000}',
-          ],
           ['/api/sessions/a%20b', 'DELETE', undefined, undefined],
         ],
       );
@@ -312,6 +317,217 @@ test('streamChat rejects a stream that closes without a terminal event and malfo
     () => chunkedResponse(['data: {"type":"done"}\n\ndata: {nope}\n\n']),
     async () => {
       await assert.rejects(collectEvents(), { message: 'Malformed server event: {nope}' });
+    },
+  );
+});
+
+test('settings requests use no-store GET and encode delete revisions', async () => {
+  await withFetch(
+    () => jsonResponse(200, { revision: 1 }),
+    async (calls) => {
+      await fetchSettings();
+      await deleteProvider('my provider', 4);
+      await deleteModelAlias('a/b', 9);
+      assert.deepEqual(
+        calls.map((call) => [call.url, call.init?.method, call.init?.cache]),
+        [
+          ['/api/settings', 'GET', 'no-store'],
+          ['/api/settings/providers/my%20provider?base_revision=4', 'DELETE', undefined],
+          ['/api/settings/models/a%2Fb?base_revision=9', 'DELETE', undefined],
+        ],
+      );
+    },
+  );
+});
+
+test('settings JSON errors map to SettingsApiError while non-JSON errors keep the HTTP text', async () => {
+  await withFetch(
+    () =>
+      new Response(
+        JSON.stringify({
+          code: 'in_use',
+          message: 'provider is referenced',
+          field: 'name',
+          used_by: ['models.fast'],
+        }),
+        { status: 409 },
+      ),
+    async () => {
+      const failure = await createProvider({
+        base_revision: 1,
+        name: 'p',
+        type: 'openai',
+        base_url: 'https://x.test/v1',
+        auto_discover: true,
+        header_timeout_sec: 0,
+        chunk_idle_timeout_sec: 0,
+        api_key: { action: 'clear' },
+      }).catch((err: unknown) => err);
+      assert.ok(failure instanceof SettingsApiError);
+      assert.equal(failure.code, 'in_use');
+      assert.equal(failure.message, 'provider is referenced');
+      assert.equal(failure.field, 'name');
+      assert.deepEqual(failure.usedBy, ['models.fast']);
+    },
+  );
+  await withFetch(
+    () => new Response('disk full\n', { status: 500 }),
+    async () => {
+      await assert.rejects(fetchSettings(), { message: 'HTTP 500: disk full' });
+    },
+  );
+});
+
+test('every settings endpoint uses the expected method, encoded URL, headers, and body', async () => {
+  const json = { 'Content-Type': 'application/json' };
+  await withFetch(
+    () => jsonResponse(200, { revision: 1 }),
+    async (calls) => {
+      await fetchSettings();
+      await createProvider({
+        base_revision: 1,
+        name: 'p',
+        type: 'openai',
+        base_url: 'https://x.test/v1',
+        auto_discover: true,
+        header_timeout_sec: 0,
+        chunk_idle_timeout_sec: 0,
+        api_key: { action: 'clear' },
+      });
+      await updateProvider('a b', {
+        base_revision: 2,
+        type: 'openai',
+        base_url: 'https://x.test/v1',
+        auto_discover: false,
+        header_timeout_sec: 0,
+        chunk_idle_timeout_sec: 0,
+        api_key: { action: 'keep' },
+      });
+      await deleteProvider('a b', 3);
+      await testProvider({
+        name: 'p',
+        type: 'openai',
+        base_url: 'https://x.test/v1',
+        auto_discover: true,
+        header_timeout_sec: 0,
+        chunk_idle_timeout_sec: 0,
+        api_key: { action: 'set', value: 'k' },
+      });
+      await discoverProvider('a b');
+      await createModelAlias({
+        base_revision: 4,
+        alias: 'fast',
+        provider: 'p',
+        model: 'm',
+        name: '',
+        context_window: 0,
+      });
+      await updateModelAlias('a/b', {
+        base_revision: 5,
+        provider: 'p',
+        model: 'm',
+        name: 'N',
+        context_window: 64000,
+      });
+      await deleteModelAlias('a/b', 6);
+      await updateModelContextWindow('p/dynamic', 32000, 7);
+      await updateAgentSettings({
+        base_revision: 8,
+        default_model: '',
+        max_steps: 12,
+        system_prompt: 's',
+        append_system_prompt: 'a',
+        compaction: {
+          enabled: true,
+          reserve_tokens: 1,
+          keep_recent_tokens: 2,
+          model: '',
+        },
+      });
+      await updateToolsSettings({
+        base_revision: 9,
+        shell: { default_timeout_sec: 1, max_timeout_sec: 2, spill_retention_days: 3 },
+      });
+      await updateServerSettings({ base_revision: 10, addr: '127.0.0.1:8080' });
+
+      assert.deepEqual(
+        calls.map((call) => [
+          call.url,
+          call.init?.method,
+          call.init?.headers,
+          call.init?.body,
+          call.init?.cache,
+        ]),
+        [
+          ['/api/settings', 'GET', undefined, undefined, 'no-store'],
+          [
+            '/api/settings/providers',
+            'POST',
+            json,
+            '{"base_revision":1,"name":"p","type":"openai","base_url":"https://x.test/v1","auto_discover":true,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"clear"}}',
+            undefined,
+          ],
+          [
+            '/api/settings/providers/a%20b',
+            'PATCH',
+            json,
+            '{"base_revision":2,"type":"openai","base_url":"https://x.test/v1","auto_discover":false,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"keep"}}',
+            undefined,
+          ],
+          ['/api/settings/providers/a%20b?base_revision=3', 'DELETE', undefined, undefined, undefined],
+          [
+            '/api/settings/providers/test',
+            'POST',
+            json,
+            '{"name":"p","type":"openai","base_url":"https://x.test/v1","auto_discover":true,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"set","value":"k"}}',
+            undefined,
+          ],
+          ['/api/settings/providers/a%20b/discover', 'POST', undefined, undefined, undefined],
+          [
+            '/api/settings/models',
+            'POST',
+            json,
+            '{"base_revision":4,"alias":"fast","provider":"p","model":"m","name":"","context_window":0}',
+            undefined,
+          ],
+          [
+            '/api/settings/models/a%2Fb',
+            'PATCH',
+            json,
+            '{"base_revision":5,"provider":"p","model":"m","name":"N","context_window":64000}',
+            undefined,
+          ],
+          ['/api/settings/models/a%2Fb?base_revision=6', 'DELETE', undefined, undefined, undefined],
+          [
+            '/api/settings/model-context',
+            'PATCH',
+            json,
+            '{"base_revision":7,"model":"p/dynamic","context_window":32000}',
+            undefined,
+          ],
+          [
+            '/api/settings/agent',
+            'PATCH',
+            json,
+            '{"base_revision":8,"default_model":"","max_steps":12,"system_prompt":"s","append_system_prompt":"a","compaction":{"enabled":true,"reserve_tokens":1,"keep_recent_tokens":2,"model":""}}',
+            undefined,
+          ],
+          [
+            '/api/settings/tools',
+            'PATCH',
+            json,
+            '{"base_revision":9,"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":3}}',
+            undefined,
+          ],
+          [
+            '/api/settings/server',
+            'PATCH',
+            json,
+            '{"base_revision":10,"addr":"127.0.0.1:8080"}',
+            undefined,
+          ],
+        ],
+      );
     },
   );
 });

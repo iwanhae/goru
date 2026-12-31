@@ -150,6 +150,48 @@ func fieldJSONTag(tag *ast.BasicLit) (string, bool) {
 	return name, false
 }
 
+func isSafeAPIKeyEnvelope(ctx fileContext, expr ast.Expr) bool {
+	star := false
+	if pointer, ok := expr.(*ast.StarExpr); ok {
+		star = true
+		expr = pointer.X
+	}
+	switch ctx.layer {
+	case "runtime":
+		ident, ok := expr.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		if star {
+			return ident.Name == "SecretWrite"
+		}
+		return ident.Name == "ApiKeyView"
+	case "server":
+		scope := importScopeFor(ctx.imports, ctx.modulePath+"/internal/runtime")
+		switch typed := expr.(type) {
+		case *ast.SelectorExpr:
+			if !scope.qualifies(typed.X) {
+				return false
+			}
+			if star {
+				return typed.Sel.Name == "SecretWrite"
+			}
+			return typed.Sel.Name == "ApiKeyView"
+		case *ast.Ident:
+			if !scope.dot {
+				return false
+			}
+			if star {
+				return typed.Name == "SecretWrite"
+			}
+			return typed.Name == "ApiKeyView"
+		}
+		return false
+	default:
+		return false
+	}
+}
+
 func checkAPIKeyField(ctx fileContext, field *ast.Field) []Violation {
 	jsonTag, malformed := fieldJSONTag(field.Tag)
 	if malformed {
@@ -161,6 +203,9 @@ func checkAPIKeyField(ctx fileContext, field *ast.Field) []Violation {
 		return nil
 	}
 	if name := strings.Split(jsonTag, ",")[0]; jsonTag != "" && isAPIKeyName(name) {
+		if name == "api_key" && isSafeAPIKeyEnvelope(ctx, field.Type) {
+			return nil
+		}
 		return []Violation{ctx.violation(field.Tag.Pos(), leakRule,
 			fmt.Sprintf("struct JSON tag %q in internal/%s exposes api_key", jsonTag, ctx.layer),
 			leakFieldFix)}

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   applyIfNewest,
+  contextWindowFromConfig,
   createModelPickQueue,
   createRequestSequence,
   effectiveSessionModel,
@@ -30,7 +31,7 @@ import {
   type RenameCommit,
   type RenameTarget,
 } from './workspace.ts';
-import type { ConfigLoad, SessionSummary } from './types.ts';
+import type { Config, ConfigLoad, SessionSummary } from './types.ts';
 
 const ACTIVATION_SUPERSEDED =
   'The active session changed while a new one was being created. Send the message again.';
@@ -760,4 +761,36 @@ test('renameCommit commits only the session being edited, and only a title that 
   for (const [name, editingId, editingTitle, sess, expected] of cases) {
     assert.deepEqual(renameCommit(editingId, editingTitle, sess), expected, name);
   }
+});
+
+test('contextWindowFromConfig follows the effective model and ignores unknown options', () => {
+  const config: Config = {
+    default_model: 'fast',
+    workdir: '/tmp',
+    tools: [],
+    shells: [],
+    default_shell: 'bash',
+    max_steps: 1,
+    models: [
+      { id: 'fast', name: 'Fast', provider: 'p', model: 'm', context_window: 64000 },
+      {
+        id: 'p/direct',
+        name: 'Direct',
+        provider: 'p',
+        model: 'direct',
+        context_window: 128000,
+        context_window_default: true,
+      },
+    ],
+  };
+  assert.deepEqual(contextWindowFromConfig(config, ''), {
+    contextWindow: 64000,
+    isDefault: false,
+  });
+  assert.deepEqual(contextWindowFromConfig(config, 'p/direct'), {
+    contextWindow: 128000,
+    isDefault: true,
+  });
+  assert.equal(contextWindowFromConfig(config, 'missing'), null);
+  assert.equal(contextWindowFromConfig(null, 'fast'), null);
 });

@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -714,9 +715,7 @@ func TestUsageBaselineIgnoresUsageMeasuredBeforeCompaction(t *testing.T) {
 func TestUsageEventCarriesSessionContextWindow(t *testing.T) {
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	h.providers["p"].setQueue(textReply("ok", llm.Usage{TotalTokens: 9}))
-	if _, err := h.rt.UpdateModelContextWindow("local", 64000); err != nil {
-		t.Fatalf("update context window: %v", err)
-	}
+	h.updateModelAliasContext(t, "local", 64000)
 	detail := h.createSession(t, "local")
 	if detail.ContextWindow != 64000 || detail.ContextWindowDefault {
 		t.Fatalf("expected patched context window on session detail, got %+v", detail)
@@ -750,9 +749,7 @@ func TestPatchedContextWindowTriggersAutoCompactionForExistingSession(t *testing
 	if hasEventType(first, agent.EventCompactionStart) {
 		t.Fatalf("first turn must not compact: %v", eventTypes(first))
 	}
-	if _, err := h.rt.UpdateModelContextWindow("local", 1000); err != nil {
-		t.Fatalf("update context window: %v", err)
-	}
+	h.updateModelAliasContext(t, "local", 1000)
 
 	second := h.chat(t, detail.ID, "turn 2 "+strings.Repeat("v", 300))
 	found := false
@@ -953,4 +950,159 @@ func TestManualCompactionWorksWhileAutoCompactionIsDisabled(t *testing.T) {
 	if err != nil || len(stored.Compactions) != 1 || stored.Compactions[0].Trigger != "manual" {
 		t.Fatalf("expected only the manual compaction persisted, got %+v err=%v", stored.Compactions, err)
 	}
+}
+
+func TestRedactRunErrorHelper(t *testing.T) {
+	cfg := testConfig()
+	pcfg := cfg.Providers["p"]
+	pcfg.APIKey = "abc"
+	cfg.Providers["p"] = pcfg
+	sentinel := errors.New("sentinel")
+	plain := errors.New("plain failure")
+	if got := redactRunError(cfg, "local", plain); !errors.Is(got, plain) || strings.Contains(got.Error(), "***") {
+		t.Fatalf("error without key must be returned unchanged, got %v", got)
+	}
+	noKeyCfg := testConfig()
+	leaked := errors.New("key abc rejected")
+	if got := redactRunError(noKeyCfg, "local", leaked); !errors.Is(got, leaked) || strings.Contains(got.Error(), "***") {
+		t.Fatalf("configuration without key must be a no-op, got %v", got)
+	}
+	wrapped := fmt.Errorf("upstream abc rejected: %w", sentinel)
+	redacted := redactRunError(cfg, "local", wrapped)
+	if redacted.Error() == wrapped.Error() || strings.Contains(redacted.Error(), "abc") || !strings.Contains(redacted.Error(), "***") {
+		t.Fatalf("unexpected redacted error: %v", redacted)
+	}
+	if !errors.Is(redacted, sentinel) || !errors.Is(redacted, wrapped) {
+		t.Fatalf("redaction must preserve unwrapping: %v", redacted)
+	}
+	if got := redactRunText(cfg, "local", "abc failed"); got != "*** failed" {
+		t.Fatalf("redactRunText = %q", got)
+	}
+	if got := redactRunText(noKeyCfg, "local", "abc failed"); got != "abc failed" {
+		t.Fatalf("redactRunText without key = %q", got)
+	}
+}
+
+func TestChatRedactsShortKeyInErrorEventAndReturnedError(t *testing.T) {
+	cfg := testConfig()
+	pcfg := cfg.Providers["p"]
+	pcfg.APIKey = "abc"
+	cfg.Providers["p"] = pcfg
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	sentinel := errors.New("provider sentinel")
+	h.providers["p"].setHandler(func(context.Context, int, llm.ChatRequest, func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		return llm.ChatResponse{}, fmt.Errorf("provider rejected key abc: %w", sentinel)
+	})
+	detail := h.createSession(t, "local")
+	var events []Event
+	err := h.rt.Chat(context.Background(), detail.ID, "hello", func() {}, func(ev Event) {
+		events = append(events, ev)
+	})
+	if err == nil || strings.Contains(err.Error(), "abc") || !strings.Contains(err.Error(), "***") || !errors.Is(err, sentinel) {
+		t.Fatalf("returned chat error must be redacted and preserve unwrap, got %v", err)
+	}
+	foundErrorEvent := false
+	for _, ev := range events {
+		if ev.Type == agent.EventError {
+			foundErrorEvent = true
+			if strings.Contains(ev.Error, "abc") || !strings.Contains(ev.Error, "***") {
+				t.Fatalf("emitted error event leaked or missed redaction: %+v", ev)
+			}
+		}
+	}
+	if !foundErrorEvent {
+		t.Fatalf("expected an error event, got %v", eventTypes(events))
+	}
+}
+
+func TestChatRedactsShortKeyInErrorToolOutput(t *testing.T) {
+	cfg := testConfig()
+	pcfg := cfg.Providers["p"]
+	pcfg.APIKey = "abc"
+	cfg.Providers["p"] = pcfg
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	h.providers["p"].setQueue(
+		toolReply("tc1", "read", `{"path":"abc"}`, llm.Usage{}),
+		textReply("done", llm.Usage{}),
+	)
+	detail := h.createSession(t, "local")
+	var events []Event
+	if err := h.rt.Chat(context.Background(), detail.ID, "hello", func() {}, func(ev Event) {
+		events = append(events, ev)
+	}); err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	found := false
+	for _, ev := range events {
+		if ev.Type != agent.EventToolResult {
+			continue
+		}
+		found = true
+		if !ev.IsError || !strings.Contains(ev.Output, "***") || strings.Contains(ev.Output, "abc") {
+			t.Fatalf("error tool output must be redacted, got %+v", ev)
+		}
+	}
+	if !found {
+		t.Fatalf("expected a tool result event, got %v", eventTypes(events))
+	}
+}
+
+func TestCompactSessionRedactsShortKeys(t *testing.T) {
+	seedEntries := func(t *testing.T, h *harness, id string) {
+		t.Helper()
+		sess, err := h.rt.lookup(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess.mu.Lock()
+		sess.entries = measuredTranscript()
+		sess.mu.Unlock()
+	}
+
+	t.Run("chat model key", func(t *testing.T) {
+		cfg := testConfig()
+		pcfg := cfg.Providers["p"]
+		pcfg.APIKey = "abc"
+		cfg.Providers["p"] = pcfg
+		h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+		sentinel := errors.New("compact sentinel")
+		h.providers["p"].setHandler(func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if !isCompactionRequest(req) {
+				return llm.ChatResponse{}, errors.New("unexpected chat call")
+			}
+			return llm.ChatResponse{}, fmt.Errorf("compaction rejected key abc: %w", sentinel)
+		})
+		detail := h.createSession(t, "local")
+		seedEntries(t, h, detail.ID)
+		_, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+		if err == nil || strings.Contains(err.Error(), "abc") || !strings.Contains(err.Error(), "***") || !errors.Is(err, sentinel) {
+			t.Fatalf("compaction error must be redacted and preserve unwrap, got %v", err)
+		}
+	})
+
+	t.Run("dedicated compaction model key", func(t *testing.T) {
+		cfg := testConfig()
+		pcfg := cfg.Providers["p"]
+		pcfg.APIKey = "abc"
+		cfg.Providers["p"] = pcfg
+		cfg.Providers["cmp"] = store.ProviderConfig{Type: "openai", BaseURL: "http://cmp/v1", APIKey: "xyz"}
+		cfg.Models["small"] = store.ModelConfig{Provider: "cmp", Model: "s1"}
+		cfg.Agent.Compaction.Model = "small"
+		chat := &scriptedProvider{}
+		compactor := &scriptedProvider{}
+		sentinel := errors.New("compact sentinel")
+		compactor.setHandler(func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if !isCompactionRequest(req) {
+				return llm.ChatResponse{}, errors.New("unexpected chat call")
+			}
+			return llm.ChatResponse{}, fmt.Errorf("chat key abc and compaction key xyz rejected: %w", sentinel)
+		})
+		h := newHarness(t, cfg, map[string]*scriptedProvider{"p": chat, "cmp": compactor})
+		detail := h.createSession(t, "local")
+		seedEntries(t, h, detail.ID)
+		_, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+		if err == nil || strings.Contains(err.Error(), "abc") || strings.Contains(err.Error(), "xyz") || !strings.Contains(err.Error(), "***") || !errors.Is(err, sentinel) {
+			t.Fatalf("dedicated compaction error must redact both keys and preserve unwrap, got %v", err)
+		}
+	})
 }

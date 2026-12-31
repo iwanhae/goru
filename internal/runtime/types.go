@@ -60,12 +60,6 @@ type ModelOption struct {
 	Discovered           bool   `json:"discovered,omitempty"`
 }
 
-type ModelContextUpdate struct {
-	Model                string `json:"model"`
-	ContextWindow        int    `json:"context_window"`
-	ContextWindowDefault bool   `json:"context_window_default"`
-}
-
 type ConfigSnapshot struct {
 	DefaultModel    string           `json:"default_model"`
 	Workdir         string           `json:"workdir"`

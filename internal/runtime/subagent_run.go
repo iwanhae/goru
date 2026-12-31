@@ -60,12 +60,12 @@ func (r *Runtime) childTurnBody(ctx context.Context, childSess *session, job *su
 	childSess.mu.Unlock()
 
 	cfg, gen := r.config.CurrentWithGeneration()
-	req, err := r.childRunRequest(ctx, cfg, gen, meta)
+	req, modelKey, err := r.childRunRequest(ctx, cfg, gen, meta)
 	if err != nil {
 		if ctx.Err() != nil {
 			return childTurnOutcome{canceled: true}
 		}
-		return childTurnOutcome{failed: true, errText: err.Error()}
+		return childTurnOutcome{failed: true, errText: redactRunText(cfg, modelKey, err.Error())}
 	}
 	req.OnStepMessages = func(records []agent.MessageRecord) error {
 		return r.appendStepMessages(childSess, records)
@@ -90,13 +90,19 @@ func (r *Runtime) childTurnBody(ctx context.Context, childSess *session, job *su
 		return childTurnOutcome{failed: true, errText: err.Error()}
 	}
 	result, err := r.agent.Run(ctx, req, func(ev agent.Event) {
+		if ev.Error != "" {
+			ev.Error = redactRunText(cfg, modelKey, ev.Error)
+		}
+		if ev.IsError && ev.Output != "" {
+			ev.Output = redactRunText(cfg, modelKey, ev.Output)
+		}
 		r.applyChildEvent(job, ev)
 	})
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 			return childTurnOutcome{canceled: true}
 		}
-		return childTurnOutcome{failed: true, errText: fmt.Sprintf("run agent: %v", err)}
+		return childTurnOutcome{failed: true, errText: fmt.Sprintf("run agent: %v", redactRunError(cfg, modelKey, err))}
 	}
 	content := result.Message.Content
 	if strings.TrimSpace(content) == "" {
@@ -105,7 +111,7 @@ func (r *Runtime) childTurnBody(ctx context.Context, childSess *session, job *su
 	return childTurnOutcome{content: content}
 }
 
-func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uint64, meta store.SessionMeta) (agent.RunRequest, error) {
+func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uint64, meta store.SessionMeta) (agent.RunRequest, string, error) {
 	var eff store.EffectiveSubagent
 	found := false
 	for _, candidate := range store.EffectiveSubagents(cfg) {
@@ -116,19 +122,19 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 		}
 	}
 	if !found {
-		return agent.RunRequest{}, fmt.Errorf("subagent type %q is not configured", meta.Agent)
+		return agent.RunRequest{}, "", fmt.Errorf("subagent type %q is not configured", meta.Agent)
 	}
 	shellRunner, err := r.shells.Resolve(meta.Shell)
 	if err != nil {
-		return agent.RunRequest{}, fmt.Errorf("resolve shell: %w", err)
+		return agent.RunRequest{}, "", fmt.Errorf("resolve shell: %w", err)
 	}
 	toolNames, err := r.subagentToolNames(eff)
 	if err != nil {
-		return agent.RunRequest{}, err
+		return agent.RunRequest{}, "", err
 	}
 	registry, err := childToolRegistry(r.registry, toolNames)
 	if err != nil {
-		return agent.RunRequest{}, fmt.Errorf("subagent %q: %w", meta.Agent, err)
+		return agent.RunRequest{}, "", fmt.Errorf("subagent %q: %w", meta.Agent, err)
 	}
 	modelKey := strings.TrimSpace(eff.Model)
 	if modelKey == "" {
@@ -143,13 +149,13 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 	}
 	rm, err := r.catalog.resolve(ctx, cfg, gen, modelKey)
 	if err != nil {
-		return agent.RunRequest{}, fmt.Errorf("resolve model: %w", err)
+		return agent.RunRequest{}, modelKey, fmt.Errorf("resolve model: %w", err)
 	}
 	maxSteps := cfg.Agent.MaxSteps
 	if eff.MaxSteps != nil {
 		maxSteps = *eff.MaxSteps
 	}
-	return r.newRunRequest(ctx, cfg, gen, rm, runRequestOptions{
+	req, err := r.newRunRequest(ctx, cfg, gen, rm, runRequestOptions{
 		sessionID: meta.ID,
 		shell:     shellRunner,
 		registry:  registry,
@@ -160,6 +166,7 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 		},
 		service: nil,
 	})
+	return req, modelKey, err
 }
 
 func (r *Runtime) subagentToolNames(eff store.EffectiveSubagent) ([]string, error) {
@@ -260,7 +267,7 @@ func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelF
 	cfg, gen := r.config.CurrentWithGeneration()
 	var req agent.RunRequest
 	if meta.ParentID != "" || meta.Agent != "" {
-		req, err = r.childRunRequest(ctx, cfg, gen, meta)
+		req, _, err = r.childRunRequest(ctx, cfg, gen, meta)
 	} else {
 		var shellRunner runner.Runner
 		shellRunner, err = r.shells.Resolve(meta.Shell)

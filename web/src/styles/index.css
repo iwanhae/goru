@@ -8,4 +8,7 @@
 @import url('./composer.css');
 @import url('./popovers.css');
 @import url('./subagents.css');
+@import url('./settings.css');
+@import url('./settings-rows.css');
+@import url('./settings-forms.css');
 @import url('./responsive.css');

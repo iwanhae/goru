@@ -5,7 +5,6 @@ import {
   fetchConfig,
   getSession,
   patchSession,
-  updateModelContextWindow,
 } from '../api/client';
 import { errorMessage } from '../state/errors';
 import {
@@ -18,12 +17,12 @@ import { DEFAULT_CONTEXT_WINDOW, deriveContextWindow } from '../state/timeline';
 import {
   activeModelTargetFor,
   applyIfNewest,
+  contextWindowFromConfig,
   createRequestSequence,
   effectiveSessionModel,
   ensureActivation,
   initErrorMessage,
   isMobileViewport,
-  isSameSessionModel,
   pickInitialSession,
   replacementLoadFailed,
   runActivation,
@@ -40,6 +39,7 @@ import type {
   SessionSummary,
   UseWorkspaceCallbacks,
 } from '../state/types';
+import { useContextWindowSave } from './useContextWindowSave';
 import { useSessionList } from './useSessionList';
 import { useSessionModel } from './useSessionModel';
 import { useSessionShell } from './useSessionShell';
@@ -51,11 +51,9 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [refreshingModels, setRefreshingModels] = useState<boolean>(false);
   const [ctxWindow, applyContextWindow] = useState<ContextWindowUpdate>(DEFAULT_CONTEXT_WINDOW);
-  const [savingCtxWindow, setSavingCtxWindow] = useState<boolean>(false);
   const [pending, setPending] = useState(0);
   const [activations] = useState(createRequestSequence);
   const [configRequests] = useState(createRequestSequence);
-  const savingCtxWindowRef = useRef(false);
   const refreshingModelsRef = useRef(0);
   const config = configLoad.status === 'ready' ? configLoad.config : null;
   const busy = pending > 0 || configLoad.status === 'pending';
@@ -131,6 +129,14 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     () => activeModelTargetFor(sessionIdRef.current, sessionModelRef.current, config),
     [config, sessionModelRef],
   );
+
+  const { savingCtxWindow, saveContextWindow } = useContextWindowSave({
+    configRequests,
+    activeModelTarget,
+    applyContextWindow,
+    applyConfig: (nextConfig) => setConfigLoad({ status: 'ready', config: nextConfig }),
+    onError: (message) => callbacksRef.current.onWorkspaceError(message),
+  });
 
   const closeMobileSidebar = useCallback(() => {
     if (isMobileViewport(window.innerWidth)) {
@@ -270,52 +276,37 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     [activations, beginWork, clearActiveSession, endWork, refreshSessions, replaceActiveSession, sessions],
   );
 
-  const refreshModels = useCallback(async () => {
-    const ticket = configRequests.next();
-    refreshingModelsRef.current += 1;
-    setRefreshingModels(true);
-    try {
-      const nextConfig = await fetchConfig(true);
-      await applyIfNewest(configRequests, ticket, nextConfig, (config) =>
-        setConfigLoad({ status: 'ready', config }),
-      );
-    } catch (err) {
-      if (configRequests.isCurrent(ticket)) {
-        callbacksRef.current.onWorkspaceError(errorMessage(err));
-      }
-    } finally {
-      refreshingModelsRef.current = Math.max(0, refreshingModelsRef.current - 1);
-      if (refreshingModelsRef.current === 0) setRefreshingModels(false);
-    }
-  }, [configRequests]);
-
-  const saveContextWindow = useCallback(
-    async (value: number) => {
-      const target = activeModelTarget();
-      if (savingCtxWindowRef.current) return;
-      if (!target.model) {
-        callbacksRef.current.onWorkspaceError('Select a model before setting the context window.');
-        return;
-      }
-      if (!Number.isFinite(value) || value <= 0) return;
-      savingCtxWindowRef.current = true;
+  const refreshConfig = useCallback(
+    async ({ refreshModels: force = false }: { refreshModels?: boolean } = {}) => {
       const ticket = configRequests.next();
-      setSavingCtxWindow(true);
+      if (force) {
+        refreshingModelsRef.current += 1;
+        setRefreshingModels(true);
+      }
       try {
-        const updated = await updateModelContextWindow(target.model, Math.round(value));
-        if (isSameSessionModel(target, activeModelTarget())) applyContextWindow(deriveContextWindow(updated));
-        const nextConfig = await fetchConfig();
-        await applyIfNewest(configRequests, ticket, nextConfig, (config) =>
-          setConfigLoad({ status: 'ready', config }),
-        );
+        const nextConfig = await fetchConfig(force);
+        await applyIfNewest(configRequests, ticket, nextConfig, (config) => {
+          setConfigLoad({ status: 'ready', config });
+          const contextUpdate = contextWindowFromConfig(config, sessionModelRef.current);
+          if (contextUpdate) applyContextWindow(contextUpdate);
+        });
       } catch (err) {
-        if (configRequests.isCurrent(ticket)) callbacksRef.current.onWorkspaceError(errorMessage(err));
+        if (configRequests.isCurrent(ticket)) {
+          callbacksRef.current.onWorkspaceError(errorMessage(err));
+        }
       } finally {
-        savingCtxWindowRef.current = false;
-        setSavingCtxWindow(false);
+        if (force) {
+          refreshingModelsRef.current = Math.max(0, refreshingModelsRef.current - 1);
+          if (refreshingModelsRef.current === 0) setRefreshingModels(false);
+        }
       }
     },
-    [activeModelTarget, applyContextWindow, configRequests],
+    [configRequests, sessionModelRef, applyContextWindow],
+  );
+
+  const refreshModels = useCallback(
+    () => refreshConfig({ refreshModels: true }),
+    [refreshConfig],
   );
 
   openSessionRef.current = openSession;
@@ -383,6 +374,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     ensureSession,
     renameSession,
     deleteSession,
+    refreshConfig,
     refreshModels,
     changeModel,
     changeShell,

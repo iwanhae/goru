@@ -1,10 +1,22 @@
 import type {
   AgentEvent,
+  AgentUpdateBody,
   CompactionEntry,
   Config,
+  ModelCreateBody,
+  ModelUpdateBody,
+  ProviderCreateBody,
   ProviderQuota,
+  ProviderTestBody,
+  ProviderTestResult,
+  ProviderUpdateBody,
+  ServerUpdateBody,
   SessionDetail,
   SessionSummary,
+  SettingsErrorBody,
+  SettingsErrorCode,
+  SettingsSnapshot,
+  ToolsUpdateBody,
 } from '../state/types';
 
 type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -14,12 +26,6 @@ interface RequestOptions {
   body?: unknown;
   signal?: AbortSignal;
   toleratedStatus?: number;
-}
-
-interface ModelContextWindow {
-  model: string;
-  context_window: number;
-  context_window_default: boolean;
 }
 
 interface SessionPatch {
@@ -121,15 +127,144 @@ export function compactSession(
   );
 }
 
+const SETTINGS_ERROR_CODES: SettingsErrorCode[] = [
+  'revision_conflict',
+  'in_use',
+  'validation_failed',
+  'not_found',
+];
+
+export class SettingsApiError extends Error {
+  readonly code: SettingsErrorCode;
+  readonly field?: string;
+  readonly usedBy?: string[];
+
+  constructor(body: SettingsErrorBody) {
+    super(body.message);
+    this.name = 'SettingsApiError';
+    this.code = body.code;
+    this.field = body.field;
+    this.usedBy = body.used_by;
+  }
+}
+
+function isSettingsErrorBody(value: unknown): value is SettingsErrorBody {
+  if (!value || typeof value !== 'object') return false;
+  const body = value as Record<string, unknown>;
+  const validCode =
+    typeof body.code === 'string' &&
+    SETTINGS_ERROR_CODES.includes(body.code as SettingsErrorCode);
+  const validField = body.field === undefined || typeof body.field === 'string';
+  const validUsedBy =
+    body.used_by === undefined ||
+    (Array.isArray(body.used_by) && body.used_by.every((item) => typeof item === 'string'));
+  return validCode && validField && validUsedBy && typeof body.message === 'string';
+}
+
+async function settingsRequest<T>(
+  url: string,
+  failure: string,
+  method: HttpMethod = 'GET',
+  body?: unknown,
+): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: method === 'GET' ? 'no-store' : undefined,
+  });
+  if (res.ok) return res.json() as Promise<T>;
+  const text = (await res.text()).trim();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = null;
+  }
+  if (isSettingsErrorBody(parsed)) throw new SettingsApiError(parsed);
+  throw new Error(`HTTP ${res.status}: ${text || failure}`);
+}
+
+export function fetchSettings(): Promise<SettingsSnapshot> {
+  return settingsRequest<SettingsSnapshot>('/api/settings', 'failed to load settings');
+}
+
+export function createProvider(body: ProviderCreateBody): Promise<SettingsSnapshot> {
+  return settingsRequest('/api/settings/providers', 'failed to create provider', 'POST', body);
+}
+
+export function updateProvider(name: string, body: ProviderUpdateBody): Promise<SettingsSnapshot> {
+  return settingsRequest(
+    `/api/settings/providers/${encodeURIComponent(name)}`,
+    'failed to update provider',
+    'PATCH',
+    body,
+  );
+}
+
+export function deleteProvider(name: string, baseRevision: number): Promise<SettingsSnapshot> {
+  return settingsRequest(
+    `/api/settings/providers/${encodeURIComponent(name)}?base_revision=${baseRevision}`,
+    'failed to delete provider',
+    'DELETE',
+  );
+}
+
+export function testProvider(body: ProviderTestBody): Promise<ProviderTestResult> {
+  return settingsRequest('/api/settings/providers/test', 'failed to test provider', 'POST', body);
+}
+
+export function discoverProvider(name: string): Promise<ProviderTestResult> {
+  return settingsRequest(
+    `/api/settings/providers/${encodeURIComponent(name)}/discover`,
+    'failed to discover models',
+    'POST',
+  );
+}
+
+export function createModelAlias(body: ModelCreateBody): Promise<SettingsSnapshot> {
+  return settingsRequest('/api/settings/models', 'failed to create model alias', 'POST', body);
+}
+
+export function updateModelAlias(alias: string, body: ModelUpdateBody): Promise<SettingsSnapshot> {
+  return settingsRequest(
+    `/api/settings/models/${encodeURIComponent(alias)}`,
+    'failed to update model alias',
+    'PATCH',
+    body,
+  );
+}
+
+export function deleteModelAlias(alias: string, baseRevision: number): Promise<SettingsSnapshot> {
+  return settingsRequest(
+    `/api/settings/models/${encodeURIComponent(alias)}?base_revision=${baseRevision}`,
+    'failed to delete model alias',
+    'DELETE',
+  );
+}
+
 export function updateModelContextWindow(
   model: string,
   contextWindow: number,
-): Promise<ModelContextWindow> {
-  return requestJson<ModelContextWindow>(
-    '/api/config/models',
-    'failed to update model config',
-    { method: 'PATCH', body: { model, context_window: contextWindow } },
-  );
+  baseRevision: number,
+): Promise<SettingsSnapshot> {
+  return settingsRequest('/api/settings/model-context', 'failed to update model context window', 'PATCH', {
+    base_revision: baseRevision,
+    model,
+    context_window: contextWindow,
+  });
+}
+
+export function updateAgentSettings(body: AgentUpdateBody): Promise<SettingsSnapshot> {
+  return settingsRequest('/api/settings/agent', 'failed to update agent settings', 'PATCH', body);
+}
+
+export function updateToolsSettings(body: ToolsUpdateBody): Promise<SettingsSnapshot> {
+  return settingsRequest('/api/settings/tools', 'failed to update tools settings', 'PATCH', body);
+}
+
+export function updateServerSettings(body: ServerUpdateBody): Promise<SettingsSnapshot> {
+  return settingsRequest('/api/settings/server', 'failed to update server settings', 'PATCH', body);
 }
 
 export async function streamChat(

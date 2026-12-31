@@ -726,6 +726,56 @@ func TestNoAPIKeyJSONLeak(t *testing.T) {
 		requireRules(t, vs, nil)
 	})
 
+	t.Run("safe api key envelope types are allowed", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod": "module goru\n\ngo 1.26\n",
+			"internal/runtime/r.go": strings.Join([]string{
+				"package runtime",
+				"type ApiKeyView struct { Configured bool `json:\"configured\"` }",
+				"type SecretWrite struct { action string; value string }",
+				"type ProviderSettings struct { APIKey ApiKeyView `json:\"api_key\"` }",
+				"type ProviderCreateRequest struct { APIKey *SecretWrite `json:\"api_key,omitempty\"` }",
+			}, "\n"),
+			"internal/server/s.go": strings.Join([]string{
+				"package server",
+				"import rt \"goru/internal/runtime\"",
+				"type View struct { APIKey rt.ApiKeyView `json:\"api_key\"` }",
+				"type Req struct { APIKey *rt.SecretWrite `json:\"api_key\"` }",
+			}, "\n"),
+		})
+		requireRules(t, vs, nil)
+	})
+
+	t.Run("unsafe api key envelope shapes are rejected", func(t *testing.T) {
+		vs := lintFixture(t, map[string]string{
+			"go.mod": "module goru\n\ngo 1.26\n",
+			"internal/runtime/bad.go": strings.Join([]string{
+				"package runtime",
+				"type ApiKeyView struct { Configured bool `json:\"configured\"` }",
+				"type SecretWrite struct { action string }",
+				"type WrongValue struct { APIKey string `json:\"api_key\"` }",
+				"type WrongPtr struct { APIKey *ApiKeyView `json:\"api_key\"` }",
+				"type WrongSecret struct { APIKey SecretWrite `json:\"api_key\"` }",
+				"type Untagged struct { APIKey ApiKeyView }",
+				"type Renamed struct { APIKey ApiKeyView `json:\"key\"` }",
+				"func f() { _ = map[string]any{\"api_key\": ApiKeyView{}} }",
+			}, "\n"),
+			"internal/server/bad.go": strings.Join([]string{
+				"package server",
+				"import (",
+				"\trt \"goru/internal/runtime\"",
+				"\tother \"image\"",
+				")",
+				"type WrongValue struct { APIKey string `json:\"api_key\"` }",
+				"type WrongPtr struct { APIKey *rt.ApiKeyView `json:\"api_key\"` }",
+				"type WrongSecret struct { APIKey rt.SecretWrite `json:\"api_key\"` }",
+				"type WrongPkg struct { APIKey other.ApiKeyView `json:\"api_key\"` }",
+				"var _ = map[string]any{\"api_key\": rt.ApiKeyView{}}",
+			}, "\n"),
+		})
+		requireRules(t, vs, repeatRule("security/no-apikey-json-leak", 11))
+	})
+
 	t.Run("forbidden struct tags and map literals in server and runtime", func(t *testing.T) {
 		vs := lintFixture(t, map[string]string{
 			"go.mod": "module goru\n\ngo 1.26\n",
