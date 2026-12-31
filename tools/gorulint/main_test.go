@@ -2062,13 +2062,13 @@ func TestCLIRunOrderingSkippedDirsAndErrors(t *testing.T) {
 	t.Run("node_modules and vendor are skipped only under web/ and .git everywhere unless root target", func(t *testing.T) {
 		root := t.TempDir()
 		writeFixture(t, root, map[string]string{
-			"go.mod":                       "module goru\n\ngo 1.26\n",
-			"main.go":                      "package main\nfunc main() {}\n",
-			".git/bad.go":                  "package bad\n// ignored\n",
-			"web/vendor/bad.go":            "package bad\n// ignored\n",
-			"web/node_modules/bad.go":      "package bad\n// ignored\n",
-			"web/deep/node_modules/bad.go": "package bad\n// ignored\n",
-			"webx/node_modules/bad.go":     "package bad\n// not under web/\n",
+			"go.mod":                                  "module goru\n\ngo 1.26\n",
+			"main.go":                                 "package main\nfunc main() {}\n",
+			".git/bad.go":                             "package bad\n// ignored\n",
+			"web/vendor/bad.go":                       "package bad\n// ignored\n",
+			"web/node_modules/bad.go":                 "package bad\n// ignored\n",
+			"web/deep/node_modules/bad.go":            "package bad\n// ignored\n",
+			"webx/node_modules/bad.go":                "package bad\n// not under web/\n",
 			"internal/server/web/node_modules/bad.go": "package web\n// embedded assets\n",
 			"e2e/node_modules/x/x.go":                 "package x\n// go list ./e2e/... includes this package\n",
 			"shim/vendor/v/v.go":                      "package v\n// vendored source is committed like any other package\n",
