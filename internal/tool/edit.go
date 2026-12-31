@@ -76,7 +76,7 @@ func (t *editTool) Execute(_ context.Context, raw json.RawMessage) Result {
 	}
 	if info.Size() > maxReadFileBytes {
 		return Result{
-			Output:  fmt.Sprintf("%s is %d bytes, above the %d MiB limit of edit; use bash with sed or a script to change slices of it", resolved, info.Size(), maxReadFileBytes>>20),
+			Output:  fmt.Sprintf("%s is %d bytes, above the %d MiB limit of edit; use shell with sed or a script to change slices of it", resolved, info.Size(), maxReadFileBytes>>20),
 			IsError: true,
 		}
 	}

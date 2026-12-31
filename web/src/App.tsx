@@ -78,6 +78,9 @@ export default function App() {
     sessionId,
     activeModel,
     modelOptions,
+    sessionShell,
+    shellLabel,
+    shellOptions,
     discoveryErrors,
     refreshingModels,
     contextWindow,
@@ -89,6 +92,7 @@ export default function App() {
     applyContextWindow,
     refreshModels,
     changeModel,
+    changeShell,
     saveContextWindow,
     refreshSessions,
     openSession,
@@ -255,6 +259,13 @@ export default function App() {
         onChange: (id) => void changeModel(id),
         onRefresh: () => void refreshModels(),
         discoveryErrors,
+      }}
+      shell={{
+        options: shellOptions,
+        value: sessionShell,
+        label: shellLabel,
+        disabled: !sessionId,
+        onChange: changeShell,
       }}
       context={{
         tokens: contextTokens,

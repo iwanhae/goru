@@ -17,7 +17,7 @@ function componentSources(): Array<[relPath: string, sourceFile: ts.SourceFile]>
   return files
     .sort()
     .map((file) => [
-      path.relative(srcDir, file),
+      path.relative(srcDir, file).split(path.sep).join('/'),
       ts.createSourceFile(
         file,
         readFileSync(file, 'utf8'),

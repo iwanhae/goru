@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -38,7 +39,7 @@ func TestTier1_Server_FirstRunAutoCreatesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected auto-created config.json: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected config.json mode 0600, got %o", info.Mode().Perm())
 	}
 
@@ -100,16 +101,18 @@ func TestTier1_Server_StartupFailsFastOnCorruptOrInvalidConfig(t *testing.T) {
 	})
 }
 
-func TestTier1_Server_ShutdownTerminatesRunningBashJobs(t *testing.T) {
+func TestTier1_Server_ShutdownTerminatesRunningShellJobs(t *testing.T) {
 	mock := newMockOpenAI(t)
 	started := make(chan struct{})
+	jobCommand := fmt.Sprintf("%s; touch job.started; sleep 45 & %s; wait", shellCurrentPIDRedirect("job.shell.pid"), shellLastBackgroundPIDRedirect("job.child.pid"))
 	mock.Enqueue(
-		mockToolResp("job", "bash", `{"command":"echo $$ > job.shell.pid; touch job.started; sleep 45 & echo $! > job.child.pid; wait","timeout":60}`, &UsageDTO{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}),
+		mockToolResp("job", "shell", fmt.Sprintf(`{"command":"%s","timeout":60}`, jobCommand), &UsageDTO{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}),
 		MockResponse{ContentChunks: []string{"never finishes"}, StartedCh: started, BlockUntilCanceled: true},
 	)
 	workdir := t.TempDir()
 	ts := startServer(t, ServerOptions{Workdir: workdir, Config: defaultMockConfig(mock.BaseURL())})
 	sess, _ := ts.CreateSession(t, "")
+	ts.requirePOSIXSessionShell(t, sess.ID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -117,17 +120,23 @@ func TestTier1_Server_ShutdownTerminatesRunningBashJobs(t *testing.T) {
 	waitForFile(t, filepath.Join(workdir, "job.started"), 5*time.Second)
 	shellPID := waitForPIDFile(t, filepath.Join(workdir, "job.shell.pid"), 5*time.Second)
 	childPID := waitForPIDFile(t, filepath.Join(workdir, "job.child.pid"), 5*time.Second)
+	if !processAlive(shellPID) {
+		t.Fatalf("shell PID file contains %d, which is not a live process", shellPID)
+	}
+	if !processAlive(childPID) {
+		t.Fatalf("child PID file contains %d, which is not a live process", childPID)
+	}
 
 	if code := ts.Stop(t); code != 0 {
-		t.Fatalf("expected a clean shutdown while a bash job runs, got exit code %d:\n%s", code, ts.Logs())
+		t.Fatalf("expected a clean shutdown while a shell job runs, got exit code %d:\n%s", code, ts.Logs())
 	}
 	select {
 	case <-stream.Done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("client stream stayed open after the server shut down")
 	}
-	waitForProcessGone(t, "bash shell", shellPID, 5*time.Second)
-	waitForProcessGone(t, "bash child", childPID, 5*time.Second)
+	waitForProcessGone(t, "shell process", shellPID, 5*time.Second)
+	waitForProcessGone(t, "shell child", childPID, 5*time.Second)
 }
 
 func TestTier1_Server_OmitsRGToolWhenAbsentFromPATH(t *testing.T) {
@@ -150,7 +159,7 @@ func TestTier1_Server_OmitsRGToolWhenAbsentFromPATH(t *testing.T) {
 	if slices.Contains(cfg.Tools, "rg") {
 		t.Fatalf("rg must be omitted when absent from PATH, got %v", cfg.Tools)
 	}
-	for _, want := range []string{"read", "write", "edit", "bash"} {
+	for _, want := range []string{"read", "write", "edit", "shell"} {
 		if !slices.Contains(cfg.Tools, want) {
 			t.Fatalf("expected core tool %q registered, got %v", want, cfg.Tools)
 		}

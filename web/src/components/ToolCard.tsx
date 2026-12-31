@@ -26,7 +26,7 @@ function getToolIcon(toolName: string) {
       return FilePlus;
     case 'edit':
       return FileDiff;
-    case 'bash':
+    case 'shell':
       return Terminal;
     case 'rg':
       return Search;
@@ -84,10 +84,10 @@ function formatSummary(toolName: string, args: Record<string, unknown> | null): 
       const all = args.replace_all === true ? ' (all)' : '';
       return p ? `edit ${p}${all}` : `edit${all}`;
     }
-    case 'bash': {
+    case 'shell': {
       const cmd = typeof args.command === 'string' ? args.command.trim() : '';
       const firstLine = cmd.split(/\r?\n/)[0] || '';
-      return firstLine ? `bash: ${truncate(firstLine, 72)}` : 'bash';
+      return firstLine ? `shell: ${truncate(firstLine, 72)}` : 'shell';
     }
     case 'rg': {
       const pattern = typeof args.pattern === 'string' ? args.pattern : '';

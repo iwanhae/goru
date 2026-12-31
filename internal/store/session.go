@@ -21,6 +21,7 @@ type SessionMeta struct {
 	Title     string    `json:"title"`
 	Workdir   string    `json:"workdir,omitempty"`
 	Model     string    `json:"model,omitempty"`
+	Shell     string    `json:"shell,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -155,13 +156,17 @@ func (s *Store) appendRecords(id string, records ...jsonlRecord) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(p, os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open session file %s: %w", p, err)
 	}
 	if err := repairTornTail(f); err != nil {
 		_ = f.Close()
 		return err
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("seek session file %s: %w", p, err)
 	}
 	if _, err := f.Write(buf.Bytes()); err != nil {
 		_ = f.Close()

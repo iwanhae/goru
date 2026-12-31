@@ -1969,7 +1969,7 @@ func TestArchitectureDoc(t *testing.T) {
 			t.Fatalf("mkdir doc: %v", err)
 		}
 		_, err := lintTargets([]string{root})
-		if err == nil || !strings.HasSuffix(err.Error(), "ARCHITECTURE.md: is a directory") {
+		if !unreadableArchitectureDocError(err) {
 			t.Fatalf("expected a hard error for an unreadable doc, got %v", err)
 		}
 	})
@@ -2062,13 +2062,13 @@ func TestCLIRunOrderingSkippedDirsAndErrors(t *testing.T) {
 	t.Run("node_modules and vendor are skipped only under web/ and .git everywhere unless root target", func(t *testing.T) {
 		root := t.TempDir()
 		writeFixture(t, root, map[string]string{
-			"go.mod":                       "module goru\n\ngo 1.26\n",
-			"main.go":                      "package main\nfunc main() {}\n",
-			".git/bad.go":                  "package bad\n// ignored\n",
-			"web/vendor/bad.go":            "package bad\n// ignored\n",
-			"web/node_modules/bad.go":      "package bad\n// ignored\n",
-			"web/deep/node_modules/bad.go": "package bad\n// ignored\n",
-			"webx/node_modules/bad.go":     "package bad\n// not under web/\n",
+			"go.mod":                                  "module goru\n\ngo 1.26\n",
+			"main.go":                                 "package main\nfunc main() {}\n",
+			".git/bad.go":                             "package bad\n// ignored\n",
+			"web/vendor/bad.go":                       "package bad\n// ignored\n",
+			"web/node_modules/bad.go":                 "package bad\n// ignored\n",
+			"web/deep/node_modules/bad.go":            "package bad\n// ignored\n",
+			"webx/node_modules/bad.go":                "package bad\n// not under web/\n",
 			"internal/server/web/node_modules/bad.go": "package web\n// embedded assets\n",
 			"e2e/node_modules/x/x.go":                 "package x\n// go list ./e2e/... includes this package\n",
 			"shim/vendor/v/v.go":                      "package v\n// vendored source is committed like any other package\n",
@@ -2077,13 +2077,14 @@ func TestCLIRunOrderingSkippedDirsAndErrors(t *testing.T) {
 		if code := run([]string{root}, &stdout, &stderr); code != 1 || strings.Count(stdout.String(), "style/no-comments") != 4 {
 			t.Fatalf("expected every non-web source to be linted, got code %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}
+		rootSlash := filepath.ToSlash(root)
 		for _, want := range []string{"/webx/node_modules/bad.go:", "/internal/server/web/node_modules/bad.go:", "/e2e/node_modules/x/x.go:", "/shim/vendor/v/v.go:"} {
-			if !strings.Contains(stdout.String(), root+want) {
+			if !strings.Contains(stdout.String(), rootSlash+want) {
 				t.Errorf("expected %s to be linted, got:\n%s", want, stdout.String())
 			}
 		}
 		for _, skipped := range []string{"/.git/bad.go:", "/web/vendor/bad.go:", "/web/node_modules/bad.go:", "/web/deep/node_modules/bad.go:"} {
-			if strings.Contains(stdout.String(), root+skipped) {
+			if strings.Contains(stdout.String(), rootSlash+skipped) {
 				t.Errorf("expected %s to be skipped, got:\n%s", skipped, stdout.String())
 			}
 		}
@@ -2191,9 +2192,7 @@ func TestCLIRunOrderingSkippedDirsAndErrors(t *testing.T) {
 			"a.go":   "package main\n\n// probe comment\n\nfunc main() {}\n",
 		})
 		link := filepath.Join(t.TempDir(), "probe.go")
-		if err := os.Symlink(filepath.Join(real, "a.go"), link); err != nil {
-			t.Fatalf("symlink the fixture file: %v", err)
-		}
+		symlinkOrSkip(t, filepath.Join(real, "a.go"), link)
 		var stdout, stderr bytes.Buffer
 		code := run([]string{link}, &stdout, &stderr)
 		if code != 1 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "/a.go:3:1: [style/no-comments]") {
@@ -2232,14 +2231,22 @@ var symlinkedProbeSources = map[string]string{
 	"internal/runtime/zz_probe.go": "package runtime\n\n// probe comment\n\nconst probe = 1\n",
 }
 
+func symlinkOrSkip(t *testing.T, oldname, newname string) {
+	t.Helper()
+	if err := os.Symlink(oldname, newname); err != nil {
+		if symlinkNeedsPrivileges(err) {
+			t.Skipf("symlinks require privileges unavailable on this host: %v", err)
+		}
+		t.Fatalf("symlink %s -> %s: %v", oldname, newname, err)
+	}
+}
+
 func symlinkedFixture(t *testing.T, sources map[string]string) string {
 	t.Helper()
 	real := t.TempDir()
 	writeFixture(t, real, sources)
 	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatalf("symlink the fixture root: %v", err)
-	}
+	symlinkOrSkip(t, real, link)
 	return link
 }
 

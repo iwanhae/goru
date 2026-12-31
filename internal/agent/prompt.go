@@ -23,7 +23,7 @@ var toolDescriptions = map[string]string{
 	"read":  "Read file contents with optional line offset and limit.",
 	"write": "Create a new file or overwrite an existing file.",
 	"edit":  "Make targeted string replacements in an existing file.",
-	"bash":  "Execute shell commands in the working directory.",
+	"shell": "Execute shell commands in the working directory.",
 	"rg":    "Search file contents fast using ripgrep.",
 }
 
@@ -31,6 +31,7 @@ type promptOptions struct {
 	Workdir            string
 	HomeDir            string
 	Model              string
+	Shell              string
 	Tools              []string
 	CustomSystemPrompt string
 	AppendSystemPrompt string
@@ -58,7 +59,7 @@ func buildSystemPrompt(opts promptOptions) string {
 		if toolsSection := buildToolsSection(opts.Tools); toolsSection != "" {
 			sections = append(sections, wrapSection("tools", toolsSection))
 		}
-		if guidelines := buildGuidelinesSection(opts.Tools); guidelines != "" {
+		if guidelines := buildGuidelinesSection(opts.Tools, opts.Shell); guidelines != "" {
 			sections = append(sections, wrapSection("guidelines", guidelines))
 		}
 	}
@@ -103,6 +104,9 @@ func buildSystemPrompt(opts promptOptions) string {
 	if model := strings.TrimSpace(opts.Model); model != "" {
 		envLines = append(envLines, fmt.Sprintf("Model: %s", model))
 	}
+	if shell := strings.TrimSpace(opts.Shell); shell != "" {
+		envLines = append(envLines, fmt.Sprintf("Shell: %s", shell))
+	}
 	sections = append(sections, wrapSection("environment", strings.Join(envLines, "\n")))
 
 	return strings.Join(sections, "\n\n")
@@ -127,15 +131,15 @@ func buildToolsSection(tools []string) string {
 	return strings.Join(lines, "\n")
 }
 
-func buildGuidelinesSection(tools []string) string {
+func buildGuidelinesSection(tools []string, shell string) string {
 	var rules []string
 	if slices.Contains(tools, "read") {
-		rules = append(rules, "Use read to inspect files instead of bash commands like cat, head, tail, or sed.")
+		rules = append(rules, "Use read to inspect files instead of shell commands like cat, head, tail, or sed.")
 	}
 	if slices.Contains(tools, "rg") {
-		rules = append(rules, "Use rg to search file contents and locate patterns instead of bash grep or find.")
-	} else if slices.Contains(tools, "bash") {
-		rules = append(rules, "Use bash to list and search files when dedicated search tools are unavailable.")
+		rules = append(rules, "Use rg to search file contents and locate patterns instead of shell grep or find.")
+	} else if slices.Contains(tools, "shell") {
+		rules = append(rules, "Use shell to list and search files when dedicated search tools are unavailable.")
 	}
 	if slices.Contains(tools, "edit") {
 		rules = append(rules, "Use edit for targeted modifications to existing files; read a file before editing it.")
@@ -143,8 +147,11 @@ func buildGuidelinesSection(tools []string) string {
 	if slices.Contains(tools, "write") {
 		rules = append(rules, "Use write for creating new files or complete rewrites.")
 	}
-	if slices.Contains(tools, "bash") {
-		rules = append(rules, "Use bash for running builds, tests, git, and shell commands.")
+	if slices.Contains(tools, "shell") {
+		rules = append(rules, "Use shell for running builds, tests, git, and shell commands.")
+	}
+	if shell = strings.TrimSpace(shell); shell != "" {
+		rules = append(rules, fmt.Sprintf("The shell tool runs commands via %s; write commands using that shell's syntax.", shell))
 	}
 	rules = append(rules,
 		"Be concise and accurate in your responses.",

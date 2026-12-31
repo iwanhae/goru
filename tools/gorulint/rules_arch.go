@@ -20,11 +20,12 @@ type importBinding struct {
 
 var allowedLayerImports = map[string]map[string]bool{
 	"server":  {"runtime": true},
-	"runtime": {"agent": true, "store": true, "llm": true, "tool": true},
-	"agent":   {"llm": true, "tool": true},
+	"runtime": {"agent": true, "store": true, "llm": true, "tool": true, "runner": true},
+	"agent":   {"llm": true, "tool": true, "runner": true},
 	"store":   {"llm": true},
-	"tool":    {"llm": true},
+	"tool":    {"llm": true, "runner": true},
 	"llm":     {},
+	"runner":  {},
 }
 
 var coreHTTPLayers = map[string]bool{

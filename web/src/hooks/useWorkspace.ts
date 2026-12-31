@@ -16,6 +16,7 @@ import {
 } from '../state/storage';
 import { DEFAULT_CONTEXT_WINDOW, deriveContextWindow } from '../state/timeline';
 import {
+  activeModelTargetFor,
   applyIfNewest,
   createRequestSequence,
   effectiveSessionModel,
@@ -24,6 +25,7 @@ import {
   isMobileViewport,
   isSameSessionModel,
   pickInitialSession,
+  replacementLoadFailed,
   runActivation,
   sessionListRefreshFailed,
   settleDeletion,
@@ -35,19 +37,11 @@ import type {
   SessionDetail,
   SessionListRefresh,
   SessionSummary,
+  UseWorkspaceCallbacks,
 } from '../state/types';
 import { useSessionList } from './useSessionList';
 import { useSessionModel } from './useSessionModel';
-
-interface UseWorkspaceCallbacks {
-  onSessionLoaded: (detail: SessionDetail) => void;
-  onSessionReset: () => void;
-  onWorkspaceError: (message: string) => void;
-  onMobileCloseSidebar: () => void;
-}
-
-const replacementLoadFailed = (reason: string) =>
-  `The session was deleted, but the next session could not be opened (${reason}). Send a message to start a fresh session.`;
+import { useSessionShell } from './useSessionShell';
 
 export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   const [configLoad, setConfigLoad] = useState<ConfigLoad>({ status: 'pending' });
@@ -70,9 +64,6 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
 
   const sessionIdRef = useRef<string | null>(null);
   sessionIdRef.current = sessionId;
-
-  const configRef = useRef<Config | null>(null);
-  configRef.current = config;
 
   const initializedRef = useRef(false);
   const openSessionRef = useRef<(id: string) => Promise<void>>(async () => undefined);
@@ -108,17 +99,24 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     refreshSessions,
     onError: callbacks.onWorkspaceError,
   });
+  const { sessionShell, shellLabel, shellOptions, applyShell, changeShell } = useSessionShell({
+    sessionIdRef,
+    config,
+    refreshSessions,
+    onError: callbacks.onWorkspaceError,
+  });
 
   const applyDetail = useCallback(
     (detail: SessionDetail) => {
       sessionIdRef.current = detail.id;
       setSessionId(detail.id);
       applyModel(detail.model);
+      applyShell(detail.shell);
       applyContextWindow(deriveContextWindow(detail));
       persistActiveSessionId(detail.id);
       setSessionError(null);
     },
-    [applyContextWindow, applyModel],
+    [applyContextWindow, applyModel, applyShell],
   );
 
   const clearActiveSession = useCallback(() => {
@@ -129,11 +127,8 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   }, []);
 
   const activeModelTarget = useCallback(
-    () => ({
-      sessionId: sessionIdRef.current,
-      model: sessionModelRef.current || configRef.current?.default_model || '',
-    }),
-    [sessionModelRef],
+    () => activeModelTargetFor(sessionIdRef.current, sessionModelRef.current, config),
+    [config, sessionModelRef],
   );
 
   const closeMobileSidebar = useCallback(() => {
@@ -380,6 +375,9 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     sessionId,
     activeModel,
     modelOptions,
+    sessionShell,
+    shellLabel,
+    shellOptions,
     discoveryErrors: config?.discovery_errors ?? [],
     refreshingModels,
     contextWindow,
@@ -393,6 +391,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     deleteSession,
     refreshModels,
     changeModel,
+    changeShell,
     saveContextWindow,
     applyContextWindow,
   };

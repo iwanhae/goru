@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"goru/internal/llm"
+	"goru/internal/runner"
 	"goru/internal/tool"
 )
 
@@ -88,6 +89,7 @@ type MessageRecord struct {
 type RunRequest struct {
 	Provider             llm.Provider
 	Model                string
+	Shell                runner.Runner
 	History              []llm.Message
 	UsageBaseline        *UsageBaseline
 	MaxSteps             int
@@ -166,10 +168,16 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 
 	model := strings.TrimSpace(req.Model)
 	maxSteps := req.MaxSteps
+	shell := ""
+	if req.Shell != nil {
+		info := req.Shell.Info()
+		shell = fmt.Sprintf("%s (%s)", info.ID, info.CommandHint)
+	}
 	systemPrompt := buildSystemPrompt(promptOptions{
 		Workdir:            a.workdir,
 		HomeDir:            a.homeDir,
 		Model:              model,
+		Shell:              shell,
 		Tools:              a.registry.Names(),
 		CustomSystemPrompt: strings.TrimSpace(req.SystemPrompt),
 		AppendSystemPrompt: strings.TrimSpace(req.AppendSystemPrompt),
@@ -460,7 +468,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 
 			var liveBytes atomic.Int64
 			var livePaused atomic.Bool
-			toolCtx := tool.WithOutputCallback(ctx, func(chunk string) {
+			toolCtx := tool.WithRunner(tool.WithOutputCallback(ctx, func(chunk string) {
 				if livePaused.Load() {
 					return
 				}
@@ -473,7 +481,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) er
 					ToolName:   tc.Name,
 					Output:     chunk,
 				})
-			})
+			}), req.Shell)
 
 			start := time.Now()
 			res := a.registry.Execute(toolCtx, tc.Name, json.RawMessage(args))

@@ -68,6 +68,9 @@ func TestConfigSnapshotListsModelsAndCachesDiscoveryPerTTL(t *testing.T) {
 	if got := len(snapshot.Tools); got == 0 || snapshot.Tools[0] != "read" {
 		t.Fatalf("expected registry tools in snapshot, got %v", snapshot.Tools)
 	}
+	if got := strings.Join(snapshot.Shells, ","); got != "bash,sh" || snapshot.DefaultShell != "bash" {
+		t.Fatalf("expected shell catalog and default shell in snapshot, got shells=%v default=%q", snapshot.Shells, snapshot.DefaultShell)
+	}
 	if got, want := modelIDs(snapshot), "alt,fast,one/auto-a,one/auto-b"; strings.Join(got, ",") != want {
 		t.Fatalf("unexpected model order: %s", strings.Join(got, ","))
 	}
@@ -412,12 +415,13 @@ func TestSystemPromptTracksInstructionFileAndConfigHotReloadBetweenTurns(t *test
 }
 
 func TestUpdateModelContextWindowReportsIOFailuresAsInternal(t *testing.T) {
-	requireUnprivileged(t)
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
-	if err := os.Chmod(h.st.HomeDir(), 0o500); err != nil {
-		t.Fatalf("chmod config dir: %v", err)
+	if err := os.Remove(h.st.ConfigPath()); err != nil {
+		t.Fatalf("remove config file: %v", err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(h.st.HomeDir(), 0o700) })
+	if err := os.Mkdir(h.st.ConfigPath(), 0o700); err != nil {
+		t.Fatalf("replace config with directory: %v", err)
+	}
 
 	_, err := h.rt.UpdateModelContextWindow("local", 4096)
 	if err == nil || errors.Is(err, ErrInvalidModel) || errors.Is(err, ErrInvalidInput) {

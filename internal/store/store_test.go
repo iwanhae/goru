@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -22,7 +23,7 @@ func TestStoreOpenAndEnsureConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	for _, sub := range []string{st.HomeDir(), st.SessionsDir(), st.BashSpillDir()} {
+	for _, sub := range []string{st.HomeDir(), st.SessionsDir(), st.ShellSpillDir()} {
 		info, err := os.Stat(sub)
 		if err != nil || !info.IsDir() {
 			t.Fatalf("expected dir %s to exist: %v", sub, err)
@@ -47,7 +48,7 @@ func TestStoreOpenAndEnsureConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat config.json: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("config.json perm = %o, want 600", perm)
 	}
 
@@ -190,35 +191,35 @@ func TestNormalizeAndValidateErrors(t *testing.T) {
 	}
 }
 
-func TestNormalizeAndValidateFillsZeroBashNumbersWithDefaults(t *testing.T) {
+func TestNormalizeAndValidateFillsZeroShellNumbersWithDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	if err := normalizeAndValidate(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	want := BashToolConfig{DefaultTimeoutSec: defaultBashTimeoutSec, MaxTimeoutSec: defaultBashMaxTimeoutSec, SpillRetentionDays: defaultSpillRetentionDays}
-	if cfg.Tools.Bash != want {
-		t.Fatalf("zero or missing bash numbers must receive the defaults, got %+v", cfg.Tools.Bash)
+	want := ShellToolConfig{DefaultTimeoutSec: defaultShellTimeoutSec, MaxTimeoutSec: defaultShellMaxTimeoutSec, SpillRetentionDays: defaultSpillRetentionDays}
+	if cfg.Tools.Shell != want {
+		t.Fatalf("zero or missing shell numbers must receive the defaults, got %+v", cfg.Tools.Shell)
 	}
 
-	explicit := BashToolConfig{DefaultTimeoutSec: 30, MaxTimeoutSec: 45, SpillRetentionDays: 2}
+	explicit := ShellToolConfig{DefaultTimeoutSec: 30, MaxTimeoutSec: 45, SpillRetentionDays: 2}
 	cfg = DefaultConfig()
-	cfg.Tools.Bash = explicit
+	cfg.Tools.Shell = explicit
 	if err := normalizeAndValidate(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Tools.Bash != explicit {
-		t.Fatalf("positive bash numbers must be kept, got %+v", cfg.Tools.Bash)
+	if cfg.Tools.Shell != explicit {
+		t.Fatalf("positive shell numbers must be kept, got %+v", cfg.Tools.Shell)
 	}
 }
 
-func TestLoadConfigRejectsNegativeBashNumbers(t *testing.T) {
-	for field, bash := range map[string]BashToolConfig{
-		"tools.bash.default_timeout_sec":  {DefaultTimeoutSec: -5},
-		"tools.bash.max_timeout_sec":      {MaxTimeoutSec: -600},
-		"tools.bash.spill_retention_days": {SpillRetentionDays: -7},
+func TestLoadConfigRejectsNegativeShellNumbers(t *testing.T) {
+	for field, shell := range map[string]ShellToolConfig{
+		"tools.shell.default_timeout_sec":  {DefaultTimeoutSec: -5},
+		"tools.shell.max_timeout_sec":      {MaxTimeoutSec: -600},
+		"tools.shell.spill_retention_days": {SpillRetentionDays: -7},
 	} {
 		cfg := DefaultConfig()
-		cfg.Tools.Bash = bash
+		cfg.Tools.Shell = shell
 		raw, err := json.Marshal(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -288,7 +289,7 @@ func TestConfigManagerHotReload(t *testing.T) {
   "agent": {"default_model": "fast", "max_steps": 12},
   "providers": {"ollama": {"type": "openai", "base_url": "http://localhost:11434/v1"}},
   "models": {"fast": {"provider": "ollama", "model": "gemma4:cloud", "name": "Gemma 4"}},
-  "tools": {"bash": {"default_timeout_sec": -5}}
+  "tools": {"shell": {"default_timeout_sec": -5}}
 }`},
 	}
 	for i, tc := range invalid {
@@ -339,7 +340,7 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 	big := strings.Repeat("x", 120*1024)
 	if err := st.AppendMessages("aaaa1111",
 		MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "run"}, Timestamp: t1.Add(10 * time.Second)},
-		MessageEntry{Message: llm.Message{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "bash", Content: big}, IsError: true, DurationMs: 42, Timestamp: t1.Add(11 * time.Second)},
+		MessageEntry{Message: llm.Message{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "shell", Content: big}, IsError: true, DurationMs: 42, Timestamp: t1.Add(11 * time.Second)},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +569,7 @@ func TestConfigManagerUpdateModelContextWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat config.json: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected config.json mode 0600 after atomic rewrite, got %o", info.Mode().Perm())
 	}
 

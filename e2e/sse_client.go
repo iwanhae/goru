@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,7 @@ type SessionDetailResponse struct {
 	ID                   string                    `json:"id"`
 	Title                string                    `json:"title"`
 	Workdir              string                    `json:"workdir"`
+	Shell                string                    `json:"shell"`
 	Model                string                    `json:"model"`
 	ContextWindow        int                       `json:"context_window"`
 	ContextWindowDefault bool                      `json:"context_window_default"`
@@ -329,6 +331,35 @@ func (ts *TestServer) CreateSession(t *testing.T, model string) (SessionDetailRe
 		t.Fatalf("unmarshal create session: %v\nbody=%s", err, string(raw))
 	}
 	return sess, raw
+}
+
+func (ts *TestServer) requirePOSIXSessionShell(t *testing.T, sessionID string) string {
+	t.Helper()
+	status, _, raw := ts.DoRequest(t, http.MethodGet, "/api/config", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/config status=%d body=%s", status, string(raw))
+	}
+	var cfg struct {
+		Shells []string `json:"shells"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal config: %v", err)
+	}
+	shell := ""
+	for _, candidate := range []string{"bash", "sh"} {
+		if slices.Contains(cfg.Shells, candidate) {
+			shell = candidate
+			break
+		}
+	}
+	if shell == "" {
+		t.Fatalf("no POSIX shell available in config shells=%v", cfg.Shells)
+	}
+	status, _, raw = ts.DoJSON(t, http.MethodPatch, "/api/sessions/"+sessionID, map[string]string{"shell": shell})
+	if status != http.StatusOK {
+		t.Fatalf("PATCH /api/sessions/%s shell=%q status=%d body=%s", sessionID, shell, status, string(raw))
+	}
+	return shell
 }
 
 func (ts *TestServer) GetSession(t *testing.T, id string) (SessionDetailResponse, []byte) {

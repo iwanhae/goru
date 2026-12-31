@@ -3,11 +3,10 @@
 package e2e
 
 import (
-	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -31,11 +30,12 @@ func waitForPIDFile(t *testing.T, path string, timeout time.Duration) int {
 	for time.Now().Before(deadline) {
 		raw, err := os.ReadFile(path)
 		if err == nil {
-			pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
-			if parseErr == nil && pid > 0 {
+			trimmed := strings.TrimSpace(string(raw))
+			pid, parseErr := strconv.Atoi(trimmed)
+			if parseErr == nil && pid > 0 && allDigits(trimmed) {
 				return pid
 			}
-			lastErr = parseErr
+			lastErr = fmt.Errorf("PID file %s must contain digits only, got %q", path, trimmed)
 		} else {
 			lastErr = err
 		}
@@ -43,11 +43,6 @@ func waitForPIDFile(t *testing.T, path string, timeout time.Duration) int {
 	}
 	t.Fatalf("timed out waiting for PID file %s: %v", path, lastErr)
 	return 0
-}
-
-func processAlive(pid int) bool {
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 func waitForProcessGone(t *testing.T, label string, pid int, timeout time.Duration) {
@@ -60,4 +55,16 @@ func waitForProcessGone(t *testing.T, label string, pid int, timeout time.Durati
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("%s process %d is still alive after %v", label, pid, timeout)
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }

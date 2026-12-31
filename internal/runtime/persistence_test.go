@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,13 +30,19 @@ func makeReadOnly(t *testing.T, path string) {
 	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 }
 
-func makeSessionsDirUnwritable(t *testing.T, h *harness) {
+func makeSessionRemovalFail(t *testing.T, h *harness, id string) func() {
 	t.Helper()
-	requireUnprivileged(t)
-	if err := os.Chmod(h.st.SessionsDir(), 0o500); err != nil {
-		t.Fatalf("chmod sessions dir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(h.st.SessionsDir(), 0o700) })
+	release := injectSessionRemovalFailure(t, h, id)
+	var once sync.Once
+	restore := func() { once.Do(release) }
+	t.Cleanup(restore)
+	return restore
+}
+
+func makeSessionsDirUnreadable(t *testing.T, dir string) {
+	t.Helper()
+	release := injectSessionsDirUnreadable(t, dir)
+	t.Cleanup(release)
 }
 
 func countLines(t *testing.T, path string) int {
@@ -177,7 +184,7 @@ func TestChatFailsTheRunWhenStepMessagesCannotBePersisted(t *testing.T) {
 	})
 
 	res := h.chatRun(t, detail.ID, "hello")
-	if res.err == nil || !strings.Contains(res.err.Error(), "permission denied") {
+	if res.err == nil || !errors.Is(res.err, fs.ErrPermission) {
 		t.Fatalf("expected the persistence failure to fail the run, got %v", res.err)
 	}
 	events := res.events
@@ -251,7 +258,7 @@ func TestChatPrefixesAFailedAutoCompactionWriteOnce(t *testing.T) {
 	})
 
 	res := h.chatRun(t, detail.ID, "turn two")
-	if res.err == nil || !strings.Contains(res.err.Error(), "permission denied") {
+	if res.err == nil || !errors.Is(res.err, fs.ErrPermission) {
 		t.Fatalf("expected the compaction write failure to fail the turn, got %v", res.err)
 	}
 	if got, want := res.err.Error(), "run agent: auto compaction: persist compaction: "; !strings.HasPrefix(got, want) || strings.Count(got, "persist compaction") != 1 {
@@ -268,7 +275,7 @@ func TestChatPrefixesAFailedAutoCompactionWriteOnce(t *testing.T) {
 func TestDeleteSessionKeepsTheSessionWhenFileRemovalFails(t *testing.T) {
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	detail := h.createSession(t, "local")
-	makeSessionsDirUnwritable(t, h)
+	restore := makeSessionRemovalFail(t, h, detail.ID)
 
 	if err := h.rt.DeleteSession(detail.ID); err == nil || !strings.Contains(err.Error(), "delete session file") {
 		t.Fatalf("expected the file removal to fail, got %v", err)
@@ -280,9 +287,7 @@ func TestDeleteSessionKeepsTheSessionWhenFileRemovalFails(t *testing.T) {
 		t.Fatalf("expected the session to remain reachable: %v", err)
 	}
 
-	if err := os.Chmod(h.st.SessionsDir(), 0o700); err != nil {
-		t.Fatalf("restore sessions dir: %v", err)
-	}
+	restore()
 	if err := h.rt.DeleteSession(detail.ID); err != nil {
 		t.Fatalf("delete session after restoring permissions: %v", err)
 	}
@@ -292,7 +297,6 @@ func TestDeleteSessionKeepsTheSessionWhenFileRemovalFails(t *testing.T) {
 }
 
 func TestDeleteSessionFailureLeavesTheRunningTurnAlone(t *testing.T) {
-	requireUnprivileged(t)
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	detail := h.createSession(t, "")
 	release := newReleaseGate(t)
@@ -308,7 +312,7 @@ func TestDeleteSessionFailureLeavesTheRunningTurnAlone(t *testing.T) {
 	held := startChat(h, detail.ID, "keep me running")
 	awaitSignal(t, started)
 
-	makeSessionsDirUnwritable(t, h)
+	restore := makeSessionRemovalFail(t, h, detail.ID)
 	if err := h.rt.DeleteSession(detail.ID); err == nil || !strings.Contains(err.Error(), "delete session file") {
 		t.Fatalf("expected the file removal to fail, got %v", err)
 	}
@@ -332,9 +336,7 @@ func TestDeleteSessionFailureLeavesTheRunningTurnAlone(t *testing.T) {
 		t.Fatalf("expected the finished turn on disk and in memory: %+v err=%v", stored, err)
 	}
 
-	if err := os.Chmod(h.st.SessionsDir(), 0o700); err != nil {
-		t.Fatalf("restore sessions dir: %v", err)
-	}
+	restore()
 	if err := h.rt.DeleteSession(detail.ID); err != nil {
 		t.Fatalf("delete session after restoring permissions: %v", err)
 	}

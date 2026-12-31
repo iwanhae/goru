@@ -11,6 +11,7 @@ import (
 
 	"goru/internal/agent"
 	"goru/internal/llm"
+	"goru/internal/runner"
 	"goru/internal/store"
 )
 
@@ -24,6 +25,13 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 	}
 	if strings.TrimSpace(message) == "" {
 		return fmt.Errorf("%w: message is required", ErrInvalidInput)
+	}
+	sess.mu.Lock()
+	sessionShell := sess.meta.Shell
+	sess.mu.Unlock()
+	shellRunner, err := r.shells.Resolve(sessionShell)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -42,7 +50,7 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 	if err != nil {
 		return r.runStartError(runCtx, id, sess, err)
 	}
-	req, err := r.newRunRequest(runCtx, cfg, gen, rm)
+	req, err := r.newRunRequest(runCtx, cfg, gen, rm, shellRunner)
 	if err != nil {
 		return r.runStartError(runCtx, id, sess, err)
 	}
@@ -173,7 +181,7 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 	return store.CompactionEntry(res), nil
 }
 
-func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint64, rm resolvedModel) (agent.RunRequest, error) {
+func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint64, rm resolvedModel, shell runner.Runner) (agent.RunRequest, error) {
 	compactionModel, err := r.resolveCompactionModel(ctx, cfg, gen, rm)
 	if err != nil {
 		return agent.RunRequest{}, err
@@ -182,6 +190,7 @@ func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint6
 	return agent.RunRequest{
 		Provider:             rm.Provider,
 		Model:                rm.ModelID,
+		Shell:                shell,
 		MaxSteps:             cfg.Agent.MaxSteps,
 		SystemPrompt:         cfg.Agent.SystemPrompt,
 		AppendSystemPrompt:   cfg.Agent.AppendSystemPrompt,

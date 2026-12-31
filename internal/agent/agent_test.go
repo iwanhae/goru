@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
 	"goru/internal/llm"
+	"goru/internal/runner"
 	"goru/internal/tool"
 )
 
@@ -69,18 +71,44 @@ func unansweredToolCalls(messages []llm.Message) []string {
 	return unanswered
 }
 
-func newBashTool(t *testing.T, workdir, spillDir string) tool.Tool {
+type fakeRunner struct {
+	info     runner.Info
+	output   string
+	runs     int
+	commands []string
+}
+
+func (f *fakeRunner) Info() runner.Info {
+	return f.info
+}
+
+func (f *fakeRunner) Run(_ context.Context, req runner.Request) runner.Outcome {
+	f.runs++
+	f.commands = append(f.commands, req.Command)
+	if req.Stdout != nil {
+		for data := f.output; data != ""; {
+			n := min(len(data), 4096)
+			if _, err := io.WriteString(req.Stdout, data[:n]); err != nil {
+				return runner.Outcome{WaitErr: err}
+			}
+			data = data[n:]
+		}
+	}
+	return runner.Outcome{}
+}
+
+func newShellTool(t *testing.T, workdir, spillDir string) tool.Tool {
 	t.Helper()
-	bt, err := tool.NewBashToolWithOptions(tool.BashOptions{
+	shell, err := tool.NewShellToolWithOptions(tool.ShellOptions{
 		Workdir:           workdir,
 		SpillDir:          spillDir,
 		DefaultTimeoutSec: func() int { return 120 },
 		MaxTimeoutSec:     func() int { return 600 },
 	})
 	if err != nil {
-		t.Fatalf("NewBashToolWithOptions: %v", err)
+		t.Fatalf("NewShellToolWithOptions: %v", err)
 	}
-	return bt
+	return shell
 }
 
 func mustNewAgent(t *testing.T, cfg Config) *Agent {
@@ -234,16 +262,23 @@ func TestAgentMultiTurnWriteReadAndErrorRecovery(t *testing.T) {
 
 func TestAgentToolOutputDelta(t *testing.T) {
 	dir := t.TempDir()
-	reg := tool.NewRegistry(newBashTool(t, dir, ""))
+	reg := tool.NewRegistry(newShellTool(t, dir, ""))
+	fr := &fakeRunner{info: runner.Info{ID: "fake", CommandHint: "fake -c"}, output: "streaming-hello\n"}
 
 	p := &mockProvider{
-		fn: func(_ context.Context, call int, _ llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		fn: func(_ context.Context, call int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
 			if call == 1 {
+				if len(req.Messages) == 0 || !strings.Contains(req.Messages[0].Content, "Shell: fake (fake -c)") {
+					t.Fatalf("expected configured shell in system prompt, got: %+v", req.Messages)
+				}
+				if !strings.Contains(req.Messages[0].Content, "The shell tool runs commands via fake (fake -c); write commands using that shell's syntax.") {
+					t.Fatalf("expected shell syntax guideline in system prompt, got:\n%s", req.Messages[0].Content)
+				}
 				return llm.ChatResponse{Message: llm.Message{
 					Role: llm.RoleAssistant,
 					ToolCalls: []llm.ToolCall{{
 						ID:        "b1",
-						Name:      "bash",
+						Name:      "shell",
 						Arguments: `{"command":"echo streaming-hello"}`,
 					}},
 				}}, nil
@@ -264,6 +299,7 @@ func TestAgentToolOutputDelta(t *testing.T) {
 	err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
+		Shell:    fr,
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "run"}},
 	}, func(ev Event) {
 		if ev.Type == EventToolOutputDelta && ev.ToolCallID == "b1" {
@@ -276,6 +312,9 @@ func TestAgentToolOutputDelta(t *testing.T) {
 	}
 	if !sawDelta || !strings.Contains(streamed.String(), "streaming-hello") {
 		t.Fatalf("expected tool_output_delta with streaming-hello, got saw=%v out=%q", sawDelta, streamed.String())
+	}
+	if fr.runs != 1 || len(fr.commands) != 1 || fr.commands[0] != "echo streaming-hello" {
+		t.Fatalf("expected shell tool to run once through the request runner, got runs=%d commands=%v", fr.runs, fr.commands)
 	}
 }
 
@@ -844,13 +883,14 @@ func TestRunStepCallbacksAndEventOrder(t *testing.T) {
 
 func TestRunCapsLiveToolOutput(t *testing.T) {
 	dir := t.TempDir()
-	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(newBashTool(t, dir, dir)), Workdir: dir})
+	ag := mustNewAgent(t, Config{Registry: tool.NewRegistry(newShellTool(t, dir, dir)), Workdir: dir})
+	fr := &fakeRunner{info: runner.Info{ID: "fake", CommandHint: "fake -c"}, output: strings.Repeat("x", 1500000)}
 	p := &mockProvider{
 		fn: func(_ context.Context, call int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
 			if call == 1 {
 				return llm.ChatResponse{Message: llm.Message{
 					Role:      llm.RoleAssistant,
-					ToolCalls: []llm.ToolCall{{ID: "n1", Name: "bash", Arguments: `{"command":"yes | head -c 1500000"}`}},
+					ToolCalls: []llm.ToolCall{{ID: "n1", Name: "shell", Arguments: `{"command":"noise"}`}},
 				}}, nil
 			}
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}, nil
@@ -862,6 +902,7 @@ func TestRunCapsLiveToolOutput(t *testing.T) {
 	err := ag.Run(context.Background(), RunRequest{
 		Provider: p,
 		Model:    "test",
+		Shell:    fr,
 		History:  []llm.Message{{Role: llm.RoleUser, Content: "make noise"}},
 	}, func(ev Event) {
 		switch ev.Type {
@@ -876,6 +917,9 @@ func TestRunCapsLiveToolOutput(t *testing.T) {
 	}
 	if len(results) != 1 || results[0].IsError || !strings.Contains(results[0].Output, "Output truncated") {
 		t.Fatalf("the noisy command must finish with a truncated result, got %+v", results)
+	}
+	if fr.runs != 1 || len(fr.commands) != 1 || fr.commands[0] != "noise" {
+		t.Fatalf("expected the request runner to execute the noisy command, got runs=%d commands=%v", fr.runs, fr.commands)
 	}
 	total := 0
 	for _, d := range deltas {

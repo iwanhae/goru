@@ -43,6 +43,7 @@ internal/
   store/             # Config and per-session JSONL persistence
   llm/               # Provider interface and OpenAI-compatible client
   tool/              # Built-in tools
+  runner/            # Shell detection and command runners
 tools/gorulint/      # Custom Go linter for layers and repository rules
 e2e/                 # Opaque-box end-to-end suite
 web/src/

@@ -423,6 +423,7 @@ test('deriveContextWindow maps a server source, reports the default window witho
   const detail: SessionDetail = {
     id: 'a',
     title: '',
+    shell: 'auto',
     created_at: '',
     updated_at: '',
     messages: [],

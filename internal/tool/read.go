@@ -34,7 +34,7 @@ func (t *readTool) Spec() llm.ToolSpec {
 			"properties": map[string]any{
 				"path": map[string]any{
 					"type":        "string",
-					"description": fmt.Sprintf("Path to the file or directory (relative to workdir or absolute; ~ is supported). Files larger than %d MiB are rejected; use bash for those.", maxReadFileBytes>>20),
+					"description": fmt.Sprintf("Path to the file or directory (relative to workdir or absolute; ~ is supported). Files larger than %d MiB are rejected; use shell for those.", maxReadFileBytes>>20),
 				},
 				"offset": map[string]any{
 					"type":        "integer",
@@ -85,13 +85,13 @@ func (t *readTool) Execute(_ context.Context, raw json.RawMessage) Result {
 	}
 	if !info.Mode().IsRegular() {
 		return Result{
-			Output:  fmt.Sprintf("%s is not a regular file; read only loads regular files, use bash for devices, pipes, or sockets", resolved),
+			Output:  fmt.Sprintf("%s is not a regular file; read only loads regular files, use shell for devices, pipes, or sockets", resolved),
 			IsError: true,
 		}
 	}
 	if info.Size() > maxReadFileBytes {
 		return Result{
-			Output:  fmt.Sprintf("%s is %d bytes, above the %d MiB limit of read; use bash with head, tail, or sed to inspect slices of it", resolved, info.Size(), maxReadFileBytes>>20),
+			Output:  fmt.Sprintf("%s is %d bytes, above the %d MiB limit of read; use shell with head, tail, or sed to inspect slices of it", resolved, info.Size(), maxReadFileBytes>>20),
 			IsError: true,
 		}
 	}

@@ -18,9 +18,16 @@ export interface Config {
   workdir: string;
   home_dir?: string;
   tools: string[];
+  shells: string[];
+  default_shell: string;
   max_steps: number;
   models?: ModelOption[];
   discovery_errors?: DiscoveryError[];
+}
+
+export interface ShellOption {
+  value: string;
+  label: string;
 }
 
 export type ConfigLoad =
@@ -33,6 +40,7 @@ export interface SessionSummary {
   title: string;
   workdir?: string;
   model?: string;
+  shell: string;
   created_at: string;
   updated_at: string;
 }
@@ -83,6 +91,7 @@ export interface SessionDetail {
   title: string;
   workdir?: string;
   model?: string;
+  shell: string;
   context_window: number;
   context_window_default?: boolean;
   created_at: string;
@@ -216,6 +225,13 @@ export interface ContextWindowUpdate {
 export interface WorkspaceAlert {
   id: number;
   message: string;
+}
+
+export interface UseWorkspaceCallbacks {
+  onSessionLoaded: (detail: SessionDetail) => void;
+  onSessionReset: () => void;
+  onWorkspaceError: (message: string) => void;
+  onMobileCloseSidebar: () => void;
 }
 
 export interface TimelineState {

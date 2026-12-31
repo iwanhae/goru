@@ -8,35 +8,33 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"goru/internal/llm"
+	"goru/internal/runner"
 )
 
 const (
-	bashKillGrace          = 2 * time.Second
-	bashTailCapBytes       = defaultMaxBytes * 2
-	bashFlushInterval      = 100 * time.Millisecond
-	bashFlushThresholdByte = 4096
-	spillFilePrefix        = "goru-bash-"
-	spillFileSuffix        = ".log"
-	spillFilePattern       = spillFilePrefix + "*" + spillFileSuffix
+	shellTailCapBytes       = defaultMaxBytes * 2
+	shellFlushInterval      = 100 * time.Millisecond
+	shellFlushThresholdByte = 4096
+	spillFilePrefix         = "goru-shell-"
+	spillFileSuffix         = ".log"
+	spillFilePattern        = spillFilePrefix + "*" + spillFileSuffix
 )
 
-type BashOptions struct {
+type ShellOptions struct {
 	Workdir           string
 	SpillDir          string
 	DefaultTimeoutSec func() int
 	MaxTimeoutSec     func() int
 }
 
-type bashTool struct {
+type shellTool struct {
 	workdir           string
 	spillDir          string
 	defaultTimeoutSec func() int
@@ -53,7 +51,7 @@ func createSpillFile(dir string) (spillWriter, error) {
 	return os.CreateTemp(dir, spillFilePattern)
 }
 
-func PruneBashSpills(dir string, maxAge time.Duration) error {
+func PruneShellSpills(dir string, maxAge time.Duration) error {
 	if maxAge <= 0 {
 		return nil
 	}
@@ -62,7 +60,7 @@ func PruneBashSpills(dir string, maxAge time.Duration) error {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return fmt.Errorf("read bash spill dir: %w", err)
+		return fmt.Errorf("read shell spill dir: %w", err)
 	}
 
 	cutoff := time.Now().Add(-maxAge)
@@ -93,14 +91,14 @@ func PruneBashSpills(dir string, maxAge time.Duration) error {
 	return firstErr
 }
 
-func NewBashToolWithOptions(opts BashOptions) (Tool, error) {
+func NewShellToolWithOptions(opts ShellOptions) (Tool, error) {
 	if opts.DefaultTimeoutSec == nil {
-		return nil, fmt.Errorf("bash tool: default_timeout_sec getter is required")
+		return nil, fmt.Errorf("shell tool: default_timeout_sec getter is required")
 	}
 	if opts.MaxTimeoutSec == nil {
-		return nil, fmt.Errorf("bash tool: max_timeout_sec getter is required")
+		return nil, fmt.Errorf("shell tool: max_timeout_sec getter is required")
 	}
-	return &bashTool{
+	return &shellTool{
 		workdir:           opts.Workdir,
 		spillDir:          opts.SpillDir,
 		defaultTimeoutSec: opts.DefaultTimeoutSec,
@@ -109,15 +107,15 @@ func NewBashToolWithOptions(opts BashOptions) (Tool, error) {
 	}, nil
 }
 
-func (t *bashTool) timeouts() (defaultTimeoutSec, maxTimeoutSec int) {
+func (t *shellTool) timeouts() (defaultTimeoutSec, maxTimeoutSec int) {
 	return t.defaultTimeoutSec(), t.maxTimeoutSec()
 }
 
-func (t *bashTool) Spec() llm.ToolSpec {
+func (t *shellTool) Spec() llm.ToolSpec {
 	defaultTimeout, maxTimeout := t.timeouts()
 	return llm.ToolSpec{
-		Name:        "bash",
-		Description: fmt.Sprintf("Execute a shell command in the working directory via 'sh -c'. Returns combined stdout and stderr (tail-truncated to %d lines / %dKB; full output is saved to a temp file when truncated).", defaultMaxLines, defaultMaxBytes/1024),
+		Name:        "shell",
+		Description: fmt.Sprintf("Execute a shell command in the working directory. Returns combined stdout and stderr (tail-truncated to %d lines / %dKB; full output is saved to a temp file when truncated).", defaultMaxLines, defaultMaxBytes/1024),
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -135,7 +133,7 @@ func (t *bashTool) Spec() llm.ToolSpec {
 	}
 }
 
-type bashArgs struct {
+type shellArgs struct {
 	Command string `json:"command"`
 	Timeout *int   `json:"timeout"`
 }
@@ -181,13 +179,13 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 		}
 	}
 
-	if len(p) >= bashTailCapBytes {
-		b.tail = append(b.tail[:0], p[len(p)-bashTailCapBytes:]...)
+	if len(p) >= shellTailCapBytes {
+		b.tail = append(b.tail[:0], p[len(p)-shellTailCapBytes:]...)
 	} else {
 		b.tail = append(b.tail, p...)
-		if len(b.tail) > bashTailCapBytes {
-			trimmed := make([]byte, bashTailCapBytes)
-			copy(trimmed, b.tail[len(b.tail)-bashTailCapBytes:])
+		if len(b.tail) > shellTailCapBytes {
+			trimmed := make([]byte, shellTailCapBytes)
+			copy(trimmed, b.tail[len(b.tail)-shellTailCapBytes:])
 			b.tail = trimmed
 		}
 	}
@@ -197,7 +195,7 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.lastByte = p[len(p)-1]
 
 	b.pending = append(b.pending, p...)
-	shouldFlush := len(b.pending) >= bashFlushThresholdByte || time.Since(b.lastFlush) >= bashFlushInterval
+	shouldFlush := len(b.pending) >= shellFlushThresholdByte || time.Since(b.lastFlush) >= shellFlushInterval
 	b.mu.Unlock()
 
 	if shouldFlush {
@@ -306,13 +304,17 @@ func (b *syncBuffer) totalLines() int {
 	return b.newlineCount + 1
 }
 
-func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
-	var args bashArgs
+func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) Result {
+	var args shellArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return Result{Output: fmt.Sprintf("invalid arguments: %v", err), IsError: true}
 	}
 	if strings.TrimSpace(args.Command) == "" {
 		return Result{Output: "command is required", IsError: true}
+	}
+	r := runnerFromContext(ctx)
+	if r == nil {
+		return Result{Output: "shell runner is not configured", IsError: true}
 	}
 
 	timeoutSec, maxTimeoutSec := t.timeouts()
@@ -335,51 +337,32 @@ func (t *bashTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 		defer cancel()
 	}
 
-	cmd := exec.CommandContext(cmdCtx, "sh", "-c", args.Command)
-	cmd.Cancel = func() error { return os.ErrProcessDone }
-	cmd.WaitDelay = bashKillGrace
-	if t.workdir != "" {
-		cmd.Dir = t.workdir
-	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-
 	buf := newSyncBuffer(ctx, t.spillDir, t.newSpillFile)
-	cmd.Stdout = buf
-	cmd.Stderr = buf
+	req := runner.Request{Command: args.Command, Dir: t.workdir, Stdout: buf, Stderr: buf}
 
-	if err := cmd.Start(); err != nil {
-		return Result{Output: fmt.Sprintf("failed to start command: %v", err), IsError: true}
-	}
-
-	done := make(chan error, 1)
+	done := make(chan runner.Outcome, 1)
 	go func() {
-		done <- cmd.Wait()
+		done <- r.Run(cmdCtx, req)
 	}()
 
-	ticker := time.NewTicker(bashFlushInterval)
+	ticker := time.NewTicker(shellFlushInterval)
 	defer ticker.Stop()
 
-	var waitErr error
-	killed := false
+	var outcome runner.Outcome
 loop:
 	for {
 		select {
-		case waitErr = <-done:
+		case outcome = <-done:
 			break loop
 		case <-ticker.C:
 			buf.flush(false)
-		case <-cmdCtx.Done():
-			killed = true
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-			select {
-			case waitErr = <-done:
-			case <-time.After(bashKillGrace):
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				waitErr = <-done
-			}
-			break loop
 		}
 	}
+
+	if outcome.StartErr != nil {
+		return Result{Output: fmt.Sprintf("failed to start command: %v", outcome.StartErr), IsError: true}
+	}
+
 	buf.flush(true)
 	spillPath, spillErr := buf.close()
 
@@ -403,7 +386,7 @@ loop:
 		out = "(no output)"
 	}
 
-	if killed {
+	if outcome.Killed {
 		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
 			out += fmt.Sprintf("\n[Command timed out after %ds]", timeoutSec)
 		} else {
@@ -412,25 +395,25 @@ loop:
 		return Result{Output: out, IsError: true}
 	}
 
-	if errors.Is(waitErr, exec.ErrWaitDelay) {
+	if outcome.PipeHeld {
 		out += "\n[Background processes still hold the output pipe; output capture stopped]"
 		return Result{Output: out}
 	}
 
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			out += fmt.Sprintf("\n[Exit code: %d]", exitErr.ExitCode())
-		} else {
-			out += fmt.Sprintf("\n[Error: %v]", waitErr)
-		}
+	if outcome.WaitErr != nil {
+		out += fmt.Sprintf("\n[Error: %v]", outcome.WaitErr)
+		return Result{Output: out, IsError: true}
+	}
+
+	if outcome.ExitCode != 0 {
+		out += fmt.Sprintf("\n[Exit code: %d]", outcome.ExitCode)
 		return Result{Output: out, IsError: true}
 	}
 
 	return Result{Output: out}
 }
 
-func (t *bashTool) saveTail(tail string) (string, error) {
+func (t *shellTool) saveTail(tail string) (string, error) {
 	f, err := t.newSpillFile(t.spillDir)
 	if err != nil {
 		return "", err

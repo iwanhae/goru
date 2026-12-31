@@ -40,6 +40,8 @@ type ConfigSnapshot struct {
 	Workdir         string           `json:"workdir"`
 	HomeDir         string           `json:"home_dir"`
 	Tools           []string         `json:"tools"`
+	Shells          []string         `json:"shells"`
+	DefaultShell    string           `json:"default_shell"`
 	MaxSteps        int              `json:"max_steps"`
 	Models          []ModelOption    `json:"models"`
 	DiscoveryErrors []DiscoveryError `json:"discovery_errors,omitempty"`
@@ -50,6 +52,7 @@ type SessionDetail struct {
 	Title                string       `json:"title"`
 	Workdir              string       `json:"workdir,omitempty"`
 	Model                string       `json:"model,omitempty"`
+	Shell                string       `json:"shell"`
 	ContextWindow        int          `json:"context_window"`
 	ContextWindowDefault bool         `json:"context_window_default,omitempty"`
 	CreatedAt            time.Time    `json:"created_at"`
@@ -61,4 +64,5 @@ type SessionDetail struct {
 type PatchSessionInput struct {
 	Title *string `json:"title"`
 	Model *string `json:"model"`
+	Shell *string `json:"shell"`
 }
