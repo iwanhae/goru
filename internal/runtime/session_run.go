@@ -13,6 +13,7 @@ import (
 	"goru/internal/llm"
 	"goru/internal/runner"
 	"goru/internal/store"
+	"goru/internal/tool"
 )
 
 func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), onEvent func(Event)) error {
@@ -39,7 +40,10 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 	if err := beginRun(sess, cancel); err != nil {
 		return err
 	}
-	defer releaseRun(sess)
+	defer func() {
+		releaseRun(sess)
+		r.sessionIdle(id)
+	}()
 
 	cfg, gen := r.config.CurrentWithGeneration()
 	sess.mu.Lock()
@@ -50,7 +54,13 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 	if err != nil {
 		return r.runStartError(runCtx, id, sess, err)
 	}
-	req, err := r.newRunRequest(runCtx, cfg, gen, rm, id, shellRunner)
+	req, err := r.newRunRequest(runCtx, cfg, gen, rm, runRequestOptions{
+		sessionID: id,
+		shell:     shellRunner,
+		registry:  r.registry,
+		maxSteps:  cfg.Agent.MaxSteps,
+		service:   r,
+	})
 	if err != nil {
 		return r.runStartError(runCtx, id, sess, err)
 	}
@@ -61,10 +71,18 @@ func (r *Runtime) Chat(ctx context.Context, id, message string, onStart func(), 
 		return r.appendCompaction(sess, res)
 	}
 
+	notifications := r.claimParentNotificationsForChat(id)
+	now := time.Now().UTC()
+	entries := notificationEntries(notifications, now)
+	entries = append(entries, store.MessageEntry{
+		Message:   llm.Message{Role: llm.RoleUser, Content: message},
+		Timestamp: now,
+	})
 	sess.mu.Lock()
-	err = r.openTurnLocked(sess, message, &req)
+	err = r.openTurnLocked(sess, entries, message, &req)
 	sess.mu.Unlock()
 	if err != nil {
+		r.restoreChatNotifications(id, notifications)
 		return r.runStartError(runCtx, id, sess, err)
 	}
 
@@ -92,14 +110,9 @@ func (r *Runtime) runStartError(ctx context.Context, id string, sess *session, e
 	return err
 }
 
-func (r *Runtime) openTurnLocked(sess *session, message string, req *agent.RunRequest) error {
+func (r *Runtime) openTurnLocked(sess *session, entries []store.MessageEntry, titleSource string, req *agent.RunRequest) error {
 	now := time.Now().UTC()
-	userEntry := store.MessageEntry{
-		Message:   llm.Message{Role: llm.RoleUser, Content: message},
-		Timestamp: now,
-	}
-
-	pending := slices.Concat(sess.entries, []store.MessageEntry{userEntry})
+	pending := slices.Concat(sess.entries, entries)
 	raw, latest, baseIndex := activeWindow(pending, sess.compactions)
 	req.History = raw
 	req.BaseMessageIndex = baseIndex
@@ -112,12 +125,12 @@ func (r *Runtime) openTurnLocked(sess *session, message string, req *agent.RunRe
 	meta := sess.meta
 	meta.UpdatedAt = now
 	var titled *store.SessionMeta
-	if sess.meta.Title == "" {
-		meta.Title = deriveSessionTitle(message)
+	if meta.Title == "" && strings.TrimSpace(titleSource) != "" {
+		meta.Title = deriveSessionTitle(titleSource)
 		titled = &meta
 	}
 
-	if err := r.store.AppendTurn(sess.meta.ID, titled, userEntry); err != nil {
+	if err := r.store.AppendTurn(sess.meta.ID, titled, entries...); err != nil {
 		return fmt.Errorf("persist turn: %w", err)
 	}
 	sess.entries = pending
@@ -139,7 +152,10 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 	if err := beginRun(sess, cancel); err != nil {
 		return Compaction{}, err
 	}
-	defer releaseRun(sess)
+	defer func() {
+		releaseRun(sess)
+		r.sessionIdle(id)
+	}()
 
 	sess.mu.Lock()
 	sessionModel := sess.meta.Model
@@ -182,7 +198,16 @@ func (r *Runtime) CompactSession(ctx context.Context, id, instructions string) (
 	return store.CompactionEntry(res), nil
 }
 
-func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint64, rm resolvedModel, sessionID string, shell runner.Runner) (agent.RunRequest, error) {
+type runRequestOptions struct {
+	sessionID string
+	shell     runner.Runner
+	registry  *tool.Registry
+	maxSteps  int
+	subagent  *agent.SubagentRole
+	service   tool.SubagentService
+}
+
+func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint64, rm resolvedModel, opts runRequestOptions) (agent.RunRequest, error) {
 	compactionModel, err := r.resolveCompactionModel(ctx, cfg, gen, rm)
 	if err != nil {
 		return agent.RunRequest{}, err
@@ -191,14 +216,16 @@ func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint6
 	return agent.RunRequest{
 		Provider:             rm.Provider,
 		Model:                rm.ModelID,
-		SessionID:            sessionID,
-		Registry:             r.registry,
-		Shell:                shell,
-		MaxSteps:             cfg.Agent.MaxSteps,
+		SessionID:            opts.sessionID,
+		Registry:             opts.registry,
+		Shell:                opts.shell,
+		MaxSteps:             opts.maxSteps,
 		SystemPrompt:         cfg.Agent.SystemPrompt,
 		AppendSystemPrompt:   cfg.Agent.AppendSystemPrompt,
 		ContextWindow:        ctxWindow,
 		ContextWindowDefault: isDefault,
+		Subagent:             opts.subagent,
+		SubagentService:      opts.service,
 		Compaction: &agent.CompactionRunConfig{
 			Enabled:          cfg.Agent.Compaction.IsEnabled(),
 			ReserveTokens:    cfg.Agent.Compaction.ReserveTokens,

@@ -1,0 +1,283 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"goru/internal/agent"
+	"goru/internal/llm"
+	"goru/internal/store"
+	"goru/internal/tool"
+)
+
+type childTurnOutcome struct {
+	content  string
+	errText  string
+	failed   bool
+	canceled bool
+}
+
+func (r *Runtime) runChildJob(ctx context.Context, cancel context.CancelFunc, job *subagentJob) {
+	outcome, requeued := r.executeChildTurn(ctx, cancel, job)
+	cancel()
+	if requeued {
+		return
+	}
+	r.finishChildJob(job, outcome)
+}
+
+func (r *Runtime) executeChildTurn(ctx context.Context, cancel context.CancelFunc, job *subagentJob) (childTurnOutcome, bool) {
+	childSess, err := r.lookup(job.target)
+	if err != nil {
+		return childTurnOutcome{canceled: true}, false
+	}
+	if err := r.load(childSess); err != nil {
+		if ctx.Err() != nil {
+			return childTurnOutcome{canceled: true}, false
+		}
+		return childTurnOutcome{failed: true, errText: fmt.Sprintf("load child session: %v", err)}, false
+	}
+	if err := beginRun(childSess, cancel); err != nil {
+		if errors.Is(err, ErrSessionRunning) {
+			r.waitChildJob(job)
+			return childTurnOutcome{}, true
+		}
+		return childTurnOutcome{failed: true, errText: err.Error()}, false
+	}
+	outcome := r.childTurnBody(ctx, childSess, job)
+	releaseRun(childSess)
+	r.sessionIdle(job.target)
+	return outcome, false
+}
+
+func (r *Runtime) childTurnBody(ctx context.Context, childSess *session, job *subagentJob) childTurnOutcome {
+	childSess.mu.Lock()
+	meta := childSess.meta
+	childSess.mu.Unlock()
+
+	cfg, gen := r.config.CurrentWithGeneration()
+	var eff store.EffectiveSubagent
+	found := false
+	for _, candidate := range store.EffectiveSubagents(cfg) {
+		if candidate.Name == meta.Agent {
+			eff = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		return childTurnOutcome{failed: true, errText: fmt.Sprintf("subagent type %q is not configured", meta.Agent)}
+	}
+	if ctx.Err() != nil {
+		return childTurnOutcome{canceled: true}
+	}
+	shellRunner, err := r.shells.Resolve(meta.Shell)
+	if err != nil {
+		return childTurnOutcome{failed: true, errText: fmt.Sprintf("resolve shell: %v", err)}
+	}
+	registry, err := childToolRegistry(r.registry, eff.Tools)
+	if err != nil {
+		return childTurnOutcome{failed: true, errText: fmt.Sprintf("subagent %q: %v", meta.Agent, err)}
+	}
+	rm, err := r.catalog.resolve(ctx, cfg, gen, meta.Model)
+	if err != nil {
+		if ctx.Err() != nil {
+			return childTurnOutcome{canceled: true}
+		}
+		return childTurnOutcome{failed: true, errText: fmt.Sprintf("resolve model: %v", err)}
+	}
+	maxSteps := cfg.Agent.MaxSteps
+	if eff.MaxSteps != nil {
+		maxSteps = *eff.MaxSteps
+	}
+	req, err := r.newRunRequest(ctx, cfg, gen, rm, runRequestOptions{
+		sessionID: meta.ID,
+		shell:     shellRunner,
+		registry:  registry,
+		maxSteps:  maxSteps,
+		subagent: &agent.SubagentRole{
+			Name:         meta.Agent,
+			Instructions: eff.Prompt,
+		},
+		service: nil,
+	})
+	if err != nil {
+		return childTurnOutcome{failed: true, errText: err.Error()}
+	}
+	req.OnStepMessages = func(records []agent.MessageRecord) error {
+		return r.appendStepMessages(childSess, records)
+	}
+	req.OnCompaction = func(res agent.CompactionResult) error {
+		return r.appendCompaction(childSess, res)
+	}
+	entries := []store.MessageEntry{{
+		Message:   llm.Message{Role: llm.RoleUser, Content: job.message},
+		Timestamp: time.Now().UTC(),
+	}}
+	childSess.mu.Lock()
+	err = r.openTurnLocked(childSess, entries, job.message, &req)
+	childSess.mu.Unlock()
+	if err != nil {
+		if ctx.Err() != nil {
+			return childTurnOutcome{canceled: true}
+		}
+		return childTurnOutcome{failed: true, errText: err.Error()}
+	}
+	result, err := r.agent.Run(ctx, req, func(ev agent.Event) {
+		r.applyChildEvent(job, ev)
+	})
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			return childTurnOutcome{canceled: true}
+		}
+		return childTurnOutcome{failed: true, errText: fmt.Sprintf("run agent: %v", err)}
+	}
+	content := result.Message.Content
+	if strings.TrimSpace(content) == "" {
+		content = emptySubagentResponse
+	}
+	return childTurnOutcome{content: content}
+}
+
+func childToolRegistry(registry *tool.Registry, names []string) (*tool.Registry, error) {
+	if registry == nil {
+		return nil, errors.New("tool registry is required")
+	}
+	filtered := make([]string, 0, len(names))
+	for _, name := range names {
+		if tool.IsSubagentManagementTool(name) {
+			return nil, fmt.Errorf("management tool %q cannot be assigned to a subagent", name)
+		}
+		filtered = append(filtered, name)
+	}
+	return registry.Subset(filtered)
+}
+
+func (r *Runtime) runParentResumeJob(ctx context.Context, cancel context.CancelFunc, job *subagentJob) {
+	defer r.finishParentResumeJob(job)
+	defer cancel()
+	parentID := job.target
+	s := r.scheduler
+	s.mu.Lock()
+	if s.closed || job.canceled {
+		s.mu.Unlock()
+		return
+	}
+	if !r.sessionRegistered(parentID) {
+		s.inbox[parentID] = nil
+		if s.resumeJobs[parentID] == job {
+			delete(s.resumeJobs, parentID)
+		}
+		job.claimed = nil
+		s.mu.Unlock()
+		return
+	}
+	claimed := append([]pendingNotification(nil), s.inbox[parentID]...)
+	s.inbox[parentID] = nil
+	job.claimed = claimed
+	s.mu.Unlock()
+	if len(claimed) == 0 {
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	parentSess, err := r.lookup(parentID)
+	if err != nil {
+		r.restoreParentClaim(job, false)
+		return
+	}
+	if err := r.load(parentSess); err != nil {
+		r.restoreParentClaim(job, false)
+		return
+	}
+	if err := beginRun(parentSess, cancel); err != nil {
+		if errors.Is(err, ErrSessionRunning) {
+			r.restoreParentClaim(job, true)
+		} else {
+			r.restoreParentClaim(job, false)
+		}
+		return
+	}
+	defer func() {
+		releaseRun(parentSess)
+		r.sessionIdle(parentID)
+	}()
+	s.mu.Lock()
+	if s.closed || job.canceled || job.claimed == nil {
+		job.claimed = nil
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+
+	parentSess.mu.Lock()
+	meta := parentSess.meta
+	parentSess.mu.Unlock()
+	cfg, gen := r.config.CurrentWithGeneration()
+	shellRunner, err := r.shells.Resolve(meta.Shell)
+	if err != nil {
+		r.restoreParentClaim(job, false)
+		return
+	}
+	rm, err := r.catalog.resolve(ctx, cfg, gen, meta.Model)
+	if err != nil {
+		r.restoreParentClaim(job, false)
+		return
+	}
+	req, err := r.newRunRequest(ctx, cfg, gen, rm, runRequestOptions{
+		sessionID: parentID,
+		shell:     shellRunner,
+		registry:  r.registry,
+		maxSteps:  cfg.Agent.MaxSteps,
+		service:   r,
+	})
+	if err != nil {
+		r.restoreParentClaim(job, false)
+		return
+	}
+	req.OnStepMessages = func(records []agent.MessageRecord) error {
+		return r.appendStepMessages(parentSess, records)
+	}
+	req.OnCompaction = func(res agent.CompactionResult) error {
+		return r.appendCompaction(parentSess, res)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	entries := notificationEntries(claimed, time.Now().UTC())
+	parentSess.mu.Lock()
+	err = r.openTurnLocked(parentSess, entries, "", &req)
+	parentSess.mu.Unlock()
+	if err != nil {
+		r.restoreParentClaim(job, false)
+		return
+	}
+	r.releaseParentClaim(job)
+	_, _ = r.agent.Run(ctx, req, nil)
+}
+
+func (r *Runtime) finishParentResumeJob(job *subagentJob) {
+	s := r.scheduler
+	s.mu.Lock()
+	s.active--
+	job.running = false
+	job.cancel = nil
+	job.claimed = nil
+	if s.resumeJobs[job.target] == job {
+		delete(s.resumeJobs, job.target)
+	}
+	if s.closed {
+		s.signalLocked()
+		s.mu.Unlock()
+		return
+	}
+	if len(s.inbox[job.target]) > 0 && r.sessionRegistered(job.target) && !job.suppressResume {
+		s.ensureResumeLocked(r, job.target)
+	}
+	s.signalLocked()
+	s.mu.Unlock()
+}

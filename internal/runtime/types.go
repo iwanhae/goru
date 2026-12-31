@@ -8,11 +8,23 @@ import (
 )
 
 type (
-	Message        = store.MessageEntry
-	Compaction     = store.CompactionEntry
-	Event          = agent.Event
-	SessionSummary = store.SessionMeta
+	Message    = store.MessageEntry
+	Compaction = store.CompactionEntry
+	Event      = agent.Event
 )
+
+type SessionSummary struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	Workdir   string    `json:"workdir,omitempty"`
+	Model     string    `json:"model,omitempty"`
+	Shell     string    `json:"shell,omitempty"`
+	ParentID  string    `json:"parent_id,omitempty"`
+	Agent     string    `json:"agent,omitempty"`
+	Status    string    `json:"status,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
 
 type DiscoveryError struct {
 	Provider string `json:"provider"`
@@ -72,6 +84,9 @@ type SessionDetail struct {
 	Workdir              string       `json:"workdir,omitempty"`
 	Model                string       `json:"model,omitempty"`
 	Shell                string       `json:"shell"`
+	ParentID             string       `json:"parent_id,omitempty"`
+	Agent                string       `json:"agent,omitempty"`
+	Status               string       `json:"status,omitempty"`
 	ContextWindow        int          `json:"context_window"`
 	ContextWindowDefault bool         `json:"context_window_default,omitempty"`
 	CreatedAt            time.Time    `json:"created_at"`

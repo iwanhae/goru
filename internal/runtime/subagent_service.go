@@ -1,0 +1,422 @@
+package runtime
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"goru/internal/llm"
+	"goru/internal/store"
+	"goru/internal/tool"
+)
+
+func (r *Runtime) subagentsClosed() bool {
+	r.scheduler.mu.Lock()
+	closed := r.scheduler.closed
+	r.scheduler.mu.Unlock()
+	return closed
+}
+
+func subagentsUnavailableError() error {
+	return fmt.Errorf("%w: runtime is closed", tool.ErrSubagentsUnavailable)
+}
+
+func (r *Runtime) requireCallerSession(callerID string) (store.SessionMeta, error) {
+	caller, err := r.lookup(callerID)
+	if err != nil {
+		return store.SessionMeta{}, fmt.Errorf("%w: caller session %q", tool.ErrSubagentNotFound, callerID)
+	}
+	caller.mu.Lock()
+	meta := caller.meta
+	caller.mu.Unlock()
+	return meta, nil
+}
+
+func (r *Runtime) requireChildSession(callerID, taskID string) (*session, store.SessionMeta, error) {
+	target, err := r.lookup(taskID)
+	if err != nil {
+		return nil, store.SessionMeta{}, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
+	}
+	target.mu.Lock()
+	meta := target.meta
+	target.mu.Unlock()
+	if meta.ParentID != callerID {
+		return nil, store.SessionMeta{}, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
+	}
+	return target, meta, nil
+}
+
+func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, req tool.ScheduleSubagentRequest) (string, error) {
+	if r.subagentsClosed() {
+		return "", subagentsUnavailableError()
+	}
+	parentMeta, err := r.requireCallerSession(callerSessionID)
+	if err != nil {
+		return "", err
+	}
+	description := strings.TrimSpace(req.Description)
+	if description == "" {
+		return "", fmt.Errorf("%w: description is required", ErrInvalidInput)
+	}
+	if strings.TrimSpace(req.Prompt) == "" {
+		return "", fmt.Errorf("%w: prompt is required", ErrInvalidInput)
+	}
+	prompt := req.Prompt
+	cfg, gen := r.config.CurrentWithGeneration()
+	effective := store.EffectiveSubagents(cfg)
+	agentName := strings.TrimSpace(req.SubagentType)
+	if agentName == "" {
+		agentName = store.GeneralSubagentName
+	}
+	var selected store.EffectiveSubagent
+	found := false
+	available := make([]string, len(effective))
+	for i, candidate := range effective {
+		available[i] = candidate.Name
+		if candidate.Name == agentName {
+			selected = candidate
+			found = true
+		}
+	}
+	if !found {
+		return "", tool.UnknownSubagentTypeError{Type: agentName, Available: available}
+	}
+	modelKey := strings.TrimSpace(selected.Model)
+	if modelKey == "" {
+		modelKey = strings.TrimSpace(parentMeta.Model)
+	}
+	if _, err := r.catalog.resolve(ctx, cfg, gen, modelKey); err != nil {
+		return "", fmt.Errorf("resolve subagent model: %w", err)
+	}
+	if _, err := childToolRegistry(r.registry, selected.Tools); err != nil {
+		return "", fmt.Errorf("subagent %q: %w", selected.Name, err)
+	}
+	now := time.Now().UTC()
+	childMeta := store.SessionMeta{
+		ID:        newSessionID(),
+		Title:     description,
+		Workdir:   r.workdir,
+		Model:     modelKey,
+		Shell:     normalizeSessionShell(parentMeta.Shell),
+		ParentID:  callerSessionID,
+		Agent:     selected.Name,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	child := &session{
+		meta:        childMeta,
+		entries:     []store.MessageEntry{},
+		compactions: []store.CompactionEntry{},
+		loaded:      true,
+	}
+	if err := r.store.CreateSession(childMeta); err != nil {
+		return "", fmt.Errorf("persist session: %w", err)
+	}
+	if !r.registerChildSession(callerSessionID, child) {
+		_ = r.store.DeleteSession(childMeta.ID)
+		return "", fmt.Errorf("%w: caller session %q", tool.ErrSubagentNotFound, callerSessionID)
+	}
+	if err := r.startChildJob(childMeta, prompt); err != nil {
+		r.unregisterSession(childMeta.ID, child)
+		_ = r.store.DeleteSession(childMeta.ID)
+		return "", err
+	}
+	return childMeta.ID, nil
+}
+
+func (r *Runtime) registerChildSession(callerID string, child *session) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.sessions[callerID]; !ok {
+		return false
+	}
+	r.sessions[child.meta.ID] = child
+	return true
+}
+
+func (r *Runtime) unregisterSession(id string, sess *session) {
+	r.mu.Lock()
+	if r.sessions[id] == sess {
+		delete(r.sessions, id)
+	}
+	r.mu.Unlock()
+}
+
+func (r *Runtime) startChildJob(meta store.SessionMeta, message string) error {
+	s := r.scheduler
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return subagentsUnavailableError()
+	}
+	state := s.ensureChildLocked(meta)
+	job := &subagentJob{
+		kind:     jobChildTurn,
+		target:   meta.ID,
+		parent:   meta.ParentID,
+		message:  message,
+		queuedAt: time.Now().UTC(),
+	}
+	state.job = job
+	s.queue = append(s.queue, job)
+	s.signalLocked()
+	s.ensureStarted(r)
+	return nil
+}
+
+func (r *Runtime) SendSubagentMessage(ctx context.Context, callerSessionID, taskID, message string) error {
+	if r.subagentsClosed() {
+		return subagentsUnavailableError()
+	}
+	if _, err := r.requireCallerSession(callerSessionID); err != nil {
+		return err
+	}
+	_, meta, err := r.requireChildSession(callerSessionID, taskID)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(message) == "" {
+		return fmt.Errorf("%w: message is required", ErrInvalidInput)
+	}
+	s := r.scheduler
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return subagentsUnavailableError()
+	}
+	state := s.ensureChildLocked(meta)
+	if state.job != nil {
+		state.mailbox = append(state.mailbox, message)
+	} else {
+		job := &subagentJob{
+			kind:     jobChildTurn,
+			target:   meta.ID,
+			parent:   meta.ParentID,
+			message:  message,
+			queuedAt: time.Now().UTC(),
+		}
+		state.job = job
+		s.queue = append(s.queue, job)
+	}
+	s.signalLocked()
+	s.ensureStarted(r)
+	return nil
+}
+
+func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID string) (bool, error) {
+	if r.subagentsClosed() {
+		return false, subagentsUnavailableError()
+	}
+	if _, err := r.requireCallerSession(callerSessionID); err != nil {
+		return false, err
+	}
+	if _, _, err := r.requireChildSession(callerSessionID, taskID); err != nil {
+		return false, err
+	}
+	s := r.scheduler
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false, subagentsUnavailableError()
+	}
+	state := s.children[taskID]
+	if state == nil || state.job == nil {
+		s.mu.Unlock()
+		return false, nil
+	}
+	job := state.job
+	job.canceled = true
+	state.job = nil
+	state.mailbox = nil
+	state.lastActivity = time.Now().UTC()
+	var cancel context.CancelFunc
+	if job.running {
+		cancel = job.cancel
+	} else {
+		s.removeQueuedLocked(job)
+	}
+	s.signalLocked()
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return true, nil
+}
+
+func (r *Runtime) childMetas(callerID string) []store.SessionMeta {
+	r.mu.RLock()
+	out := make([]store.SessionMeta, 0)
+	for _, sess := range r.sessions {
+		sess.mu.Lock()
+		meta := sess.meta
+		sess.mu.Unlock()
+		if meta.ParentID == callerID {
+			out = append(out, meta)
+		}
+	}
+	r.mu.RUnlock()
+	slices.SortFunc(out, func(a, b store.SessionMeta) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+func (r *Runtime) ListSubagents(ctx context.Context, callerSessionID string) ([]tool.SubagentSummary, error) {
+	if r.subagentsClosed() {
+		return nil, subagentsUnavailableError()
+	}
+	if _, err := r.requireCallerSession(callerSessionID); err != nil {
+		return nil, err
+	}
+	metas := r.childMetas(callerSessionID)
+	summaries := make([]tool.SubagentSummary, 0, len(metas))
+	s := r.scheduler
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, subagentsUnavailableError()
+	}
+	for _, meta := range metas {
+		state := s.ensureChildLocked(meta)
+		status := tool.SubagentIdle
+		if state.job != nil {
+			if state.job.running {
+				status = tool.SubagentRunning
+			} else {
+				status = tool.SubagentQueued
+			}
+		}
+		summaries = append(summaries, tool.SubagentSummary{
+			ID:     meta.ID,
+			Agent:  meta.Agent,
+			Title:  meta.Title,
+			Status: status,
+		})
+	}
+	s.mu.Unlock()
+	return summaries, nil
+}
+
+func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID string) (tool.SubagentInspection, error) {
+	if r.subagentsClosed() {
+		return tool.SubagentInspection{}, subagentsUnavailableError()
+	}
+	if _, err := r.requireCallerSession(callerSessionID); err != nil {
+		return tool.SubagentInspection{}, err
+	}
+	target, meta, err := r.requireChildSession(callerSessionID, taskID)
+	if err != nil {
+		return tool.SubagentInspection{}, err
+	}
+	cfg, _ := r.config.CurrentWithGeneration()
+	concurrency := cfg.Agent.Subagents.Concurrency
+	s := r.scheduler
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return tool.SubagentInspection{}, subagentsUnavailableError()
+	}
+	state := s.ensureChildLocked(meta)
+	inspection := tool.SubagentInspection{
+		ID:    meta.ID,
+		Agent: meta.Agent,
+		Title: meta.Title,
+	}
+	var idleLast, idleError string
+	var idleActivity time.Time
+	needLoad := false
+	if state.job != nil {
+		job := state.job
+		if job.running {
+			inspection.Status = tool.SubagentRunning
+			inspection.Running = &tool.SubagentRunningState{
+				Step:            job.step,
+				MaxSteps:        job.maxSteps,
+				StartedAt:       job.startedAt,
+				Activity:        job.activity,
+				Latest:          job.latest,
+				PendingMessages: len(state.mailbox),
+			}
+		} else {
+			ahead := 0
+			for _, queued := range s.queue {
+				if queued == job {
+					break
+				}
+				if !queued.canceled {
+					ahead++
+				}
+			}
+			inspection.Status = tool.SubagentQueued
+			inspection.Queued = &tool.SubagentQueuedState{
+				Position:    ahead + 1,
+				Ahead:       ahead,
+				Running:     s.active,
+				Concurrency: concurrency,
+				Since:       job.queuedAt,
+			}
+		}
+	} else {
+		inspection.Status = tool.SubagentIdle
+		idleLast = state.last
+		idleError = state.lastError
+		idleActivity = state.lastActivity
+		needLoad = idleLast == ""
+	}
+	s.mu.Unlock()
+
+	metaUpdatedAt := meta.UpdatedAt
+	if needLoad {
+		if err := r.load(target); err != nil {
+			metaUpdatedAt = meta.UpdatedAt
+		} else {
+			target.mu.Lock()
+			entries := slices.Clone(target.entries)
+			metaUpdatedAt = target.meta.UpdatedAt
+			target.mu.Unlock()
+			loadedLast := lastAssistantContent(entries)
+			if loadedLast != "" {
+				loadedLast = trimTailUTF8(loadedLast, idleLastMaxBytes)
+			}
+			s.mu.Lock()
+			current := s.children[taskID]
+			if current != nil && current.job == nil && current.last == "" {
+				current.last = loadedLast
+			}
+			if current != nil {
+				idleLast = current.last
+				idleError = current.lastError
+				idleActivity = current.lastActivity
+			}
+			s.mu.Unlock()
+		}
+	}
+	if idleActivity.IsZero() {
+		idleActivity = metaUpdatedAt
+	}
+	if inspection.Status == tool.SubagentIdle {
+		inspection.Idle = &tool.SubagentIdleState{
+			LastActivity: idleActivity,
+			Last:         idleLast,
+			LastError:    idleError,
+		}
+	}
+	return inspection, nil
+}
+
+func lastAssistantContent(entries []store.MessageEntry) string {
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		if entry.Role != llm.RoleAssistant {
+			continue
+		}
+		if strings.TrimSpace(entry.Content) == "" {
+			continue
+		}
+		return entry.Content
+	}
+	return ""
+}

@@ -41,17 +41,45 @@ func normalizeSessionShell(shell string) string {
 	return trimmed
 }
 
+func sessionSummaryFromMeta(meta store.SessionMeta) SessionSummary {
+	meta.Shell = normalizeSessionShell(meta.Shell)
+	return SessionSummary{
+		ID:        meta.ID,
+		Title:     meta.Title,
+		Workdir:   meta.Workdir,
+		Model:     meta.Model,
+		Shell:     meta.Shell,
+		ParentID:  meta.ParentID,
+		Agent:     meta.Agent,
+		CreatedAt: meta.CreatedAt,
+		UpdatedAt: meta.UpdatedAt,
+	}
+}
+
 func (r *Runtime) ListSessions() []SessionSummary {
+	type listedSession struct {
+		summary SessionSummary
+		running bool
+	}
 	r.mu.RLock()
-	list := make([]SessionSummary, 0, len(r.sessions))
+	entries := make([]listedSession, 0, len(r.sessions))
 	for _, sess := range r.sessions {
 		sess.mu.Lock()
-		summary := sess.meta
-		summary.Shell = normalizeSessionShell(summary.Shell)
-		list = append(list, summary)
+		meta := sess.meta
+		running := sess.running
 		sess.mu.Unlock()
+		entries = append(entries, listedSession{
+			summary: sessionSummaryFromMeta(meta),
+			running: running,
+		})
 	}
 	r.mu.RUnlock()
+	list := make([]SessionSummary, len(entries))
+	for i, entry := range entries {
+		summary := entry.summary
+		summary.Status = r.sessionStatus(summary.ID, entry.running)
+		list[i] = summary
+	}
 	slices.SortFunc(list, func(a, b SessionSummary) int {
 		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), b.CreatedAt.Compare(a.CreatedAt))
 	})
@@ -94,8 +122,10 @@ func (r *Runtime) CreateSession(ctx context.Context, model string) (SessionDetai
 	r.mu.Unlock()
 
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
-	return r.sessionDetail(sess, cfg), nil
+	detail := r.sessionDetail(sess, cfg)
+	sess.mu.Unlock()
+	detail.Status = r.sessionStatus(sess.meta.ID, false)
+	return detail, nil
 }
 
 func (r *Runtime) GetSession(id string) (SessionDetail, error) {
@@ -108,8 +138,11 @@ func (r *Runtime) GetSession(id string) (SessionDetail, error) {
 	}
 	cfg, _ := r.config.CurrentWithGeneration()
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
-	return r.sessionDetail(sess, cfg), nil
+	detail := r.sessionDetail(sess, cfg)
+	running := sess.running
+	sess.mu.Unlock()
+	detail.Status = r.sessionStatus(id, running)
+	return detail, nil
 }
 
 func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessionInput) (SessionSummary, error) {
@@ -142,7 +175,6 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 	}
 
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
 	meta := sess.meta
 	if patch.Title != nil {
 		meta.Title = strings.TrimSpace(*patch.Title)
@@ -156,13 +188,18 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 	meta.Shell = normalizeSessionShell(meta.Shell)
 	meta.UpdatedAt = time.Now().UTC()
 	if err := r.store.UpdateSessionMeta(id, meta); err != nil {
+		sess.mu.Unlock()
 		if errors.Is(err, fs.ErrNotExist) {
 			return SessionSummary{}, sessionNotFound(id)
 		}
 		return SessionSummary{}, fmt.Errorf("persist session meta: %w", err)
 	}
 	sess.meta = meta
-	return meta, nil
+	running := sess.running
+	sess.mu.Unlock()
+	summary := sessionSummaryFromMeta(meta)
+	summary.Status = r.sessionStatus(id, running)
+	return summary, nil
 }
 
 func (r *Runtime) DeleteSession(id string) error {
@@ -170,20 +207,47 @@ func (r *Runtime) DeleteSession(id string) error {
 	if err != nil {
 		return err
 	}
+	descendants := r.descendantIDs(id)
+	r.mu.RLock()
+	targets := make(map[string]*session, len(descendants)+1)
+	targets[id] = sess
+	for _, childID := range descendants {
+		if child, ok := r.sessions[childID]; ok {
+			targets[childID] = child
+		}
+	}
+	r.mu.RUnlock()
+
 	if err := r.store.DeleteSession(id); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("delete session file: %w", err)
 	}
+	for _, childID := range descendants {
+		if err := r.store.DeleteSession(childID); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("delete session file: %w", err)
+		}
+	}
 
 	r.mu.Lock()
-	if r.sessions[id] == sess {
-		delete(r.sessions, id)
+	for targetID, target := range targets {
+		if r.sessions[targetID] == target {
+			delete(r.sessions, targetID)
+		}
 	}
 	r.mu.Unlock()
 
-	sess.mu.Lock()
-	cancel := sess.cancel
-	sess.mu.Unlock()
-	if cancel != nil {
+	ids := make([]string, 0, len(targets))
+	var cancellations []context.CancelFunc
+	for targetID, target := range targets {
+		ids = append(ids, targetID)
+		target.mu.Lock()
+		cancel := target.cancel
+		target.mu.Unlock()
+		if cancel != nil {
+			cancellations = append(cancellations, cancel)
+		}
+	}
+	cancellations = append(cancellations, r.purgeSubagentSessions(ids)...)
+	for _, cancel := range cancellations {
 		cancel()
 	}
 	return nil
@@ -197,8 +261,13 @@ func (r *Runtime) CancelSession(id string) (bool, error) {
 	sess.mu.Lock()
 	cancel, running := sess.cancel, sess.running
 	sess.mu.Unlock()
+	ids := append([]string{id}, r.descendantIDs(id)...)
+	jobCancels := r.cancelSubagentWork(ids)
 	if cancel != nil {
 		cancel()
+	}
+	for _, jobCancel := range jobCancels {
+		jobCancel()
 	}
 	return running, nil
 }
@@ -246,6 +315,8 @@ func (r *Runtime) sessionDetail(s *session, cfg store.Config) SessionDetail {
 		Workdir:              s.meta.Workdir,
 		Model:                s.meta.Model,
 		Shell:                normalizeSessionShell(s.meta.Shell),
+		ParentID:             s.meta.ParentID,
+		Agent:                s.meta.Agent,
 		ContextWindow:        ctxWindow,
 		ContextWindowDefault: isDefault,
 		CreatedAt:            s.meta.CreatedAt,

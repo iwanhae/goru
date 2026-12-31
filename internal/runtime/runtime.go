@@ -36,6 +36,11 @@ type Runtime struct {
 
 	mu       sync.RWMutex
 	sessions map[string]*session
+
+	bgCtx     context.Context
+	bgCancel  context.CancelFunc
+	closeOnce sync.Once
+	scheduler *subagentScheduler
 }
 
 func New(cfg Config) (*Runtime, error) {
@@ -60,23 +65,34 @@ func New(cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("runtime: list persisted sessions: %w", err)
 	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	rt := &Runtime{
-		agent:    cfg.Agent,
-		store:    cfg.Store,
-		config:   cfg.ConfigManager,
-		catalog:  newModelCatalog(cfg.ProviderFactory),
-		quotas:   newQuotaManager(),
-		registry: cfg.Registry,
-		shells:   cfg.Shells,
-		homeDir:  cfg.Store.HomeDir(),
-		workdir:  cfg.Workdir,
-		sessions: make(map[string]*session, len(metas)),
+		agent:     cfg.Agent,
+		store:     cfg.Store,
+		config:    cfg.ConfigManager,
+		catalog:   newModelCatalog(cfg.ProviderFactory),
+		quotas:    newQuotaManager(),
+		registry:  cfg.Registry,
+		shells:    cfg.Shells,
+		homeDir:   cfg.Store.HomeDir(),
+		workdir:   cfg.Workdir,
+		sessions:  make(map[string]*session, len(metas)),
+		bgCtx:     bgCtx,
+		bgCancel:  bgCancel,
+		scheduler: newSubagentScheduler(),
 	}
 	for _, meta := range metas {
 		meta.Shell = normalizeSessionShell(meta.Shell)
 		rt.sessions[meta.ID] = &session{meta: meta}
 	}
 	return rt, nil
+}
+
+func (r *Runtime) Close() {
+	r.closeOnce.Do(func() {
+		r.scheduler.close()
+		r.bgCancel()
+	})
 }
 
 func (r *Runtime) Config(ctx context.Context, forceRefresh bool) (ConfigSnapshot, error) {

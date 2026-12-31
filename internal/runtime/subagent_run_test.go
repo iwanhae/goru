@@ -1,0 +1,714 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"goru/internal/llm"
+	"goru/internal/store"
+	"goru/internal/tool"
+)
+
+func TestSubagentChildFreshContextFilteredToolsPromptAndUsage(t *testing.T) {
+	cfg := subagentTestConfig(2)
+	cfg.Agent.SystemPrompt = "PARENT_SYSTEM_PROMPT"
+	maxSteps := 7
+	cfg.Agent.Subagents.Agents = map[string]store.SubagentConfig{
+		"worker": {
+			Description: "worker agent",
+			Prompt:      "WORKER_INSTRUCTIONS",
+			Tools:       []string{"read", "write", "edit"},
+			Model:       "alt",
+			MaxSteps:    &maxSteps,
+		},
+	}
+	var extra []tool.Tool
+	for _, name := range store.SubagentManagementToolNames() {
+		extra = append(extra, &testStubTool{name: name})
+	}
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}}, extra...)
+	p := h.providers["p"]
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		last := lastUserContent(req)
+		switch {
+		case last == "parent secret":
+			return respond(ctx, textReply("parent reply secret", llm.Usage{TotalTokens: 11}), onDelta)
+		case last == "child task prompt":
+			tail := req.Messages[len(req.Messages)-1]
+			if tail.Role == llm.RoleTool {
+				return respond(ctx, textReply("child final answer", llm.Usage{TotalTokens: 42}), onDelta)
+			}
+			return respond(ctx, toolReply("tc-write", "write", `{"path":"child.txt","content":"child wrote"}`, llm.Usage{TotalTokens: 20}), onDelta)
+		case strings.HasPrefix(last, "<subagent-result"):
+			return respond(ctx, textReply("parent acknowledged", llm.Usage{TotalTokens: 3}), onDelta)
+		default:
+			return llm.ChatResponse{}, errors.New("unexpected prompt " + last)
+		}
+	})
+	parent := h.createSession(t, "local")
+	shellChoice := "sh"
+	if _, err := h.rt.PatchSession(context.Background(), parent.ID, PatchSessionInput{Shell: &shellChoice}); err != nil {
+		t.Fatalf("patch parent shell: %v", err)
+	}
+	h.chat(t, parent.ID, "parent secret")
+
+	childID, err := h.rt.ScheduleSubagent(context.Background(), parent.ID, tool.ScheduleSubagentRequest{
+		Description:  "worker task",
+		Prompt:       "child task prompt",
+		SubagentType: "worker",
+	})
+	if err != nil {
+		t.Fatalf("schedule worker: %v", err)
+	}
+	awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
+	waitForCondition(t, "parent resume acknowledgement", func() bool {
+		detail, err := h.rt.GetSession(parent.ID)
+		if err != nil {
+			return false
+		}
+		for i := range detail.Messages {
+			if detail.Messages[i].Content == "parent acknowledged" {
+				return true
+			}
+		}
+		return false
+	})
+
+	p.mu.Lock()
+	requests := append([]llm.ChatRequest(nil), p.requests...)
+	p.mu.Unlock()
+	var childRequests []llm.ChatRequest
+	var parentChatRequest llm.ChatRequest
+	var parentResumeRequest llm.ChatRequest
+	for _, req := range requests {
+		switch req.SessionID {
+		case childID:
+			childRequests = append(childRequests, req)
+		case parent.ID:
+			if strings.HasPrefix(lastUserContent(req), "<subagent-result") {
+				parentResumeRequest = req
+			} else if lastUserContent(req) == "parent secret" {
+				parentChatRequest = req
+			}
+		}
+	}
+	if len(childRequests) != 2 {
+		t.Fatalf("expected two child requests, got %d", len(childRequests))
+	}
+	first := childRequests[0]
+	if first.Model != "m2" {
+		t.Fatalf("child must use the configured subagent model alt/m2, got %q", first.Model)
+	}
+	if got := strings.Join(requestToolNames(first), ","); got != "read,write,edit" {
+		t.Fatalf("child registry must contain only configured base tools, got %s", got)
+	}
+	systemPrompt := chatRequestSystemPrompt(first)
+	for _, want := range []string{
+		`<subagent name="worker">`,
+		"You are a focused subagent working for a parent agent.",
+		"WORKER_INSTRUCTIONS",
+		"Shell: sh (sh -c)",
+	} {
+		if !strings.Contains(systemPrompt, want) {
+			t.Fatalf("child system prompt missing %q:\n%s", want, systemPrompt)
+		}
+	}
+	if strings.Contains(systemPrompt, "PARENT_SYSTEM_PROMPT") {
+		t.Fatalf("child system prompt must use subagent framing, not parent system prompt:\n%s", systemPrompt)
+	}
+	if got := requestRoles(first); got != "system,user" {
+		t.Fatalf("first child request must contain only system and task prompt, got %s", got)
+	}
+	if strings.Contains(messageContents(first), "parent secret") || strings.Contains(messageContents(first), "parent reply secret") {
+		t.Fatalf("child must never receive parent history: %s", messageContents(first))
+	}
+	for _, req := range childRequests {
+		names := requestToolNames(req)
+		for _, management := range store.SubagentManagementToolNames() {
+			for _, name := range names {
+				if name == management {
+					t.Fatalf("child request exposes management tool %q: %v", management, names)
+				}
+			}
+		}
+	}
+	parentNames := requestToolNames(parentChatRequest)
+	parentHasTask := false
+	for _, name := range parentNames {
+		if name == "task" {
+			parentHasTask = true
+		}
+	}
+	if !parentHasTask {
+		t.Fatalf("parent registry should include management tools, got %v", parentNames)
+	}
+	if parentResumeRequest.SessionID != parent.ID || !strings.Contains(lastUserContent(parentResumeRequest), "child final answer") {
+		t.Fatalf("parent resume request missing child result: %+v", parentResumeRequest)
+	}
+
+	child, err := h.rt.GetSession(childID)
+	if err != nil {
+		t.Fatalf("get child session: %v", err)
+	}
+	if child.ParentID != parent.ID || child.Agent != "worker" || child.Model != "alt" || child.Shell != "sh" || child.Status != string(tool.SubagentIdle) {
+		t.Fatalf("unexpected child session metadata: %+v", child)
+	}
+	if child.Title != "worker task" || storedRoles(child.Messages) != "user,assistant,tool,assistant" {
+		t.Fatalf("unexpected child transcript: title=%q roles=%s", child.Title, storedRoles(child.Messages))
+	}
+	finalChild := child.Messages[len(child.Messages)-1]
+	if finalChild.Content != "child final answer" || finalChild.Usage == nil || finalChild.Usage.TotalTokens != 42 {
+		t.Fatalf("child final assistant entry must carry child usage: %+v", finalChild)
+	}
+	content, err := os.ReadFile(filepath.Join(h.workdir, "child.txt"))
+	if err != nil || string(content) != "child wrote" {
+		t.Fatalf("child tool side effect missing: %q err=%v", content, err)
+	}
+
+	parentDetail, err := h.rt.GetSession(parent.ID)
+	if err != nil {
+		t.Fatalf("get parent: %v", err)
+	}
+	if storedRoles(parentDetail.Messages) != "user,assistant,user,assistant" {
+		t.Fatalf("unexpected parent roles after resume: %s", storedRoles(parentDetail.Messages))
+	}
+	notification := parentDetail.Messages[2]
+	if notification.Kind != subagentResultKind || notification.IsError || notification.Role != llm.RoleUser {
+		t.Fatalf("parent resume must persist a non-error subagent_result entry: %+v", notification)
+	}
+	for _, entry := range parentDetail.Messages {
+		if entry.Usage != nil && entry.Usage.TotalTokens == 42 {
+			t.Fatalf("child usage leaked into parent session: %+v", entry)
+		}
+	}
+}
+
+func TestSubagentNotificationTruncationAndSanitization(t *testing.T) {
+	cfg := subagentTestConfig(2)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	longResult := "HEAD-MARKER-" + strings.Repeat("가", 1500) + "-TAIL-MARKER"
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		last := lastUserContent(req)
+		if strings.HasPrefix(last, "<subagent-result") {
+			return respond(ctx, textReply("ok", llm.Usage{}), onDelta)
+		}
+		return respond(ctx, textReply(longResult, llm.Usage{}), onDelta)
+	})
+	parent := h.createSession(t, "local")
+	childID := scheduleSubagent(t, h, parent.ID, "bad \"quote\"\nline", "long task")
+	awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
+	waitForCondition(t, "parent notification entry", func() bool {
+		return len(sessionNotificationEntries(t, h, parent.ID)) == 1
+	})
+	entries := sessionNotificationEntries(t, h, parent.ID)
+	content := entries[0].Content
+	if !utf8.ValidString(content) {
+		t.Fatal("formatted notification must remain valid UTF-8")
+	}
+	header := strings.SplitN(content, "\n", 2)[0]
+	if !strings.Contains(header, `task_id="`+childID+`"`) || !strings.Contains(header, `agent="general"`) || !strings.Contains(header, `title="bad &quot;quote&quot; line"`) {
+		t.Fatalf("unexpected sanitized notification header: %s", header)
+	}
+	if strings.ContainsAny(header, "\r") || strings.Contains(header, `title="bad "quote"`) {
+		t.Fatalf("attributes must sanitize quotes and newlines: %s", header)
+	}
+	body := strings.TrimSuffix(strings.TrimPrefix(content, header+"\n"), "\n</subagent-result>")
+	if len(body) > notificationMaxBytes || !strings.Contains(body, "HEAD-MARKER-") || !strings.Contains(body, "-TAIL-MARKER") || !strings.Contains(body, "full transcript in session "+childID) {
+		t.Fatalf("truncated body must keep head, tail, and session note within bound: len=%d %s", len(body), body)
+	}
+	if !strings.HasPrefix(content, "<subagent-result ") || !strings.HasSuffix(content, "\n</subagent-result>") {
+		t.Fatalf("unexpected notification envelope: %s", content)
+	}
+}
+
+func TestSubagentFailureNotificationAndIdleError(t *testing.T) {
+	cfg := subagentTestConfig(2)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	failureText := "boom " + strings.Repeat("오류", 800)
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		last := lastUserContent(req)
+		if strings.HasPrefix(last, "<subagent-result") {
+			return respond(ctx, textReply("ok", llm.Usage{}), onDelta)
+		}
+		return llm.ChatResponse{}, errors.New(failureText)
+	})
+	parent := h.createSession(t, "local")
+	childID := scheduleSubagent(t, h, parent.ID, "failing task", "fail task")
+	idle := awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
+	if idle.Idle == nil || idle.Idle.LastError == "" || len(idle.Idle.LastError) > idleErrorMaxBytes || !utf8.ValidString(idle.Idle.LastError) {
+		t.Fatalf("unexpected failure idle error: %+v", idle.Idle)
+	}
+	waitForCondition(t, "failure notification", func() bool {
+		return len(sessionNotificationEntries(t, h, parent.ID)) == 1
+	})
+	entry := sessionNotificationEntries(t, h, parent.ID)[0]
+	if !entry.IsError || !utf8.ValidString(entry.Content) {
+		t.Fatalf("failure notification must be marked error and stay valid UTF-8: %+v", entry)
+	}
+	if !strings.Contains(entry.Content, `is_error="true"`) || !strings.Contains(entry.Content, "full transcript in session "+childID) || !strings.Contains(entry.Content, "boom") {
+		t.Fatalf("unexpected failure notification content: %s", entry.Content)
+	}
+}
+
+func TestSubagentParentBusyRequeuesNotificationWithoutSpin(t *testing.T) {
+	cfg := subagentTestConfig(1)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	parentStarted := make(chan struct{})
+	parentGate := newReleaseGate(t)
+	var mu sync.Mutex
+	resumeCalls := 0
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		last := lastUserContent(req)
+		switch {
+		case last == "hold-parent":
+			close(parentStarted)
+			parentGate.wait()
+			return respond(ctx, textReply("parent chat reply", llm.Usage{}), onDelta)
+		case last == "child work":
+			return respond(ctx, textReply("child result", llm.Usage{}), onDelta)
+		case strings.HasPrefix(last, "<subagent-result"):
+			mu.Lock()
+			resumeCalls++
+			mu.Unlock()
+			return respond(ctx, textReply("parent resume reply", llm.Usage{}), onDelta)
+		default:
+			return llm.ChatResponse{}, errors.New("unexpected prompt " + last)
+		}
+	})
+	parent := h.createSession(t, "local")
+	held := startChat(h, parent.ID, "hold-parent")
+	awaitSignal(t, parentStarted)
+	childID := scheduleSubagent(t, h, parent.ID, "busy task", "child work")
+	awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
+	waitForCondition(t, "parent resume job to wait for busy parent", func() bool {
+		s := h.rt.scheduler
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, job := range s.queue {
+			if job.kind == jobParentResume && job.target == parent.ID && job.waiting {
+				return true
+			}
+		}
+		return false
+	})
+	time.Sleep(150 * time.Millisecond)
+	if got := p.requestCount(); got != 2 {
+		t.Fatalf("waiting resume job must not spin provider calls, got %d", got)
+	}
+	parentGate.release()
+	outcome := await(t, "held parent chat", held)
+	if outcome.err != nil {
+		t.Fatalf("held parent chat failed: %v", outcome.err)
+	}
+	waitForCondition(t, "resumed parent turn", func() bool {
+		mu.Lock()
+		calls := resumeCalls
+		mu.Unlock()
+		if calls != 1 {
+			return false
+		}
+		detail, err := h.rt.GetSession(parent.ID)
+		if err != nil {
+			return false
+		}
+		for i := range detail.Messages {
+			if detail.Messages[i].Kind == subagentResultKind && detail.Messages[i].Content != "" && i+1 < len(detail.Messages) && detail.Messages[i+1].Content == "parent resume reply" {
+				return true
+			}
+		}
+		return false
+	})
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	calls := resumeCalls
+	mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected exactly one resumed parent turn, got %d", calls)
+	}
+	detail, err := h.rt.GetSession(parent.ID)
+	if err != nil {
+		t.Fatalf("get parent: %v", err)
+	}
+	if storedRoles(detail.Messages) != "user,assistant,user,assistant" {
+		t.Fatalf("unexpected parent transcript after resume: %s", storedRoles(detail.Messages))
+	}
+	notification := detail.Messages[2]
+	if notification.Kind != subagentResultKind || notification.IsError || !strings.Contains(notification.Content, "child result") {
+		t.Fatalf("unexpected persisted resume notification: %+v", notification)
+	}
+	var resumeRequest llm.ChatRequest
+	p.mu.Lock()
+	requests := append([]llm.ChatRequest(nil), p.requests...)
+	p.mu.Unlock()
+	for _, req := range requests {
+		if req.SessionID == parent.ID && strings.HasPrefix(lastUserContent(req), "<subagent-result") {
+			resumeRequest = req
+		}
+	}
+	if got := requestRoles(resumeRequest); got != "system,user,assistant,user" {
+		t.Fatalf("resume request must include parent history then notification, got roles %s", got)
+	}
+	if !strings.Contains(lastUserContent(resumeRequest), "child result") {
+		t.Fatalf("resume request last message must be the notification: %+v", resumeRequest)
+	}
+}
+
+func TestSubagentUserTurnConsumesPendingNotificationsAtomically(t *testing.T) {
+	cfg := subagentTestConfig(1)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	started := make(chan string, 10)
+	gateB := make(chan struct{})
+	gateC := make(chan struct{})
+	var mu sync.Mutex
+	resumeCalls := 0
+	parentCalls := 0
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		last := lastUserContent(req)
+		if strings.HasPrefix(last, "<subagent-result") {
+			mu.Lock()
+			resumeCalls++
+			mu.Unlock()
+			return respond(ctx, textReply("unexpected resume", llm.Usage{}), onDelta)
+		}
+		if last == "user prompt" {
+			mu.Lock()
+			parentCalls++
+			mu.Unlock()
+			return respond(ctx, textReply("parent reply", llm.Usage{}), onDelta)
+		}
+		started <- last
+		switch last {
+		case "first":
+			select {
+			case <-gateB:
+				return respond(ctx, textReply("first result", llm.Usage{}), onDelta)
+			case <-ctx.Done():
+				return llm.ChatResponse{}, ctx.Err()
+			}
+		case "queued-hold":
+			select {
+			case <-gateC:
+				return respond(ctx, textReply("queued result", llm.Usage{}), onDelta)
+			case <-ctx.Done():
+				return llm.ChatResponse{}, ctx.Err()
+			}
+		default:
+			return llm.ChatResponse{}, errors.New("unexpected prompt " + last)
+		}
+	})
+	parent := h.createSession(t, "local")
+	scheduleSubagent(t, h, parent.ID, "first task", "first")
+	select {
+	case got := <-started:
+		if got != "first" {
+			t.Fatalf("expected first child prompt, got %q", got)
+		}
+	case <-time.After(awaitTimeout):
+		t.Fatal("timed out waiting for first child")
+	}
+	holdChild := scheduleSubagent(t, h, parent.ID, "hold task", "queued-hold")
+	close(gateB)
+	select {
+	case got := <-started:
+		if got != "queued-hold" {
+			t.Fatalf("expected queued-hold child to start ahead of resume, got %q", got)
+		}
+	case <-time.After(awaitTimeout):
+		t.Fatal("timed out waiting for queued-hold child")
+	}
+	waitForCondition(t, "pending parent resume job", func() bool {
+		s := h.rt.scheduler
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		job := s.resumeJobs[parent.ID]
+		return job != nil && !job.running
+	})
+	linesBefore := countLines(t, h.sessionPath(parent.ID))
+	h.chat(t, parent.ID, "user prompt")
+	linesAfter := countLines(t, h.sessionPath(parent.ID))
+	if linesAfter != linesBefore+2 {
+		t.Fatalf("notification and user message must persist in one atomic turn record, lines %d -> %d", linesBefore, linesAfter)
+	}
+	detail, err := h.rt.GetSession(parent.ID)
+	if err != nil {
+		t.Fatalf("get parent: %v", err)
+	}
+	if detail.Title != "user prompt" {
+		t.Fatalf("title must derive from user message, not notification: %q", detail.Title)
+	}
+	if len(detail.Messages) != 3 {
+		t.Fatalf("expected notification, user message, and assistant reply, got %+v", detail.Messages)
+	}
+	if detail.Messages[0].Kind != subagentResultKind || !strings.Contains(detail.Messages[0].Content, "first result") {
+		t.Fatalf("expected leading subagent_result entry, got %+v", detail.Messages[0])
+	}
+	if detail.Messages[1].Kind != "" || detail.Messages[1].Content != "user prompt" {
+		t.Fatalf("expected user message after notification, got %+v", detail.Messages[1])
+	}
+	p.mu.Lock()
+	requests := append([]llm.ChatRequest(nil), p.requests...)
+	p.mu.Unlock()
+	var userRequest llm.ChatRequest
+	for _, req := range requests {
+		if req.SessionID == parent.ID && lastUserContent(req) == "user prompt" {
+			userRequest = req
+		}
+	}
+	if got, want := requestRoles(userRequest), "system,user,user"; got != want {
+		t.Fatalf("chat request must include notification then user message, got roles %s want %s", got, want)
+	}
+	if !strings.Contains(messageContents(userRequest), "first result") || !strings.HasSuffix(messageContents(userRequest), "user:user prompt") {
+		t.Fatalf("unexpected chat history order: %s", messageContents(userRequest))
+	}
+	if stopped, err := h.rt.StopSubagent(context.Background(), parent.ID, holdChild); err != nil || !stopped {
+		t.Fatalf("stop held child: stopped=%v err=%v", stopped, err)
+	}
+	awaitChildStatus(t, h, parent.ID, holdChild, tool.SubagentIdle)
+	time.Sleep(150 * time.Millisecond)
+	mu.Lock()
+	gotResumes := resumeCalls
+	gotParentCalls := parentCalls
+	mu.Unlock()
+	if gotResumes != 0 || gotParentCalls != 1 {
+		t.Fatalf("retired resume must not run and parent chat must run once: resumes=%d parentCalls=%d", gotResumes, gotParentCalls)
+	}
+	entries := sessionNotificationEntries(t, h, parent.ID)
+	if len(entries) != 1 {
+		t.Fatalf("expected exactly one persisted notification, got %d", len(entries))
+	}
+}
+
+func TestSubagentCancelSessionAndDeleteCascade(t *testing.T) {
+	t.Run("cancel session stops child jobs and drops inbox", func(t *testing.T) {
+		cfg := subagentTestConfig(1)
+		h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+		p := h.providers["p"]
+		started := make(chan string, 4)
+		cancelObserved := make(chan struct{}, 1)
+		var mu sync.Mutex
+		resumeCalls := 0
+		p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			last := lastUserContent(req)
+			if strings.HasPrefix(last, "<subagent-result") {
+				mu.Lock()
+				resumeCalls++
+				mu.Unlock()
+				return respond(ctx, textReply("unexpected", llm.Usage{}), onDelta)
+			}
+			started <- last
+			<-ctx.Done()
+			select {
+			case cancelObserved <- struct{}{}:
+			default:
+			}
+			return llm.ChatResponse{}, ctx.Err()
+		})
+		parent := h.createSession(t, "local")
+		first := scheduleSubagent(t, h, parent.ID, "first", "child-a")
+		second := scheduleSubagent(t, h, parent.ID, "second", "child-b")
+		select {
+		case got := <-started:
+			if got != "child-a" {
+				t.Fatalf("expected child-a to start, got %q", got)
+			}
+		case <-time.After(awaitTimeout):
+			t.Fatal("timed out waiting for child-a")
+		}
+		awaitChildStatus(t, h, parent.ID, second, tool.SubagentQueued)
+		cancelled, err := h.rt.CancelSession(parent.ID)
+		if err != nil || cancelled {
+			t.Fatalf("parent itself was idle, expected cancelled=false got %v err=%v", cancelled, err)
+		}
+		select {
+		case <-cancelObserved:
+		case <-time.After(awaitTimeout):
+			t.Fatal("cancelling parent session must cancel running child job")
+		}
+		awaitChildStatus(t, h, parent.ID, first, tool.SubagentIdle)
+		awaitChildStatus(t, h, parent.ID, second, tool.SubagentIdle)
+		time.Sleep(150 * time.Millisecond)
+		if got := p.requestCount(); got != 1 {
+			t.Fatalf("queued child must not run after parent cancel, provider calls=%d", got)
+		}
+		mu.Lock()
+		resumes := resumeCalls
+		mu.Unlock()
+		if resumes != 0 {
+			t.Fatalf("cancelled child jobs must not notify or resume parent, resumes=%d", resumes)
+		}
+	})
+
+	t.Run("delete session cascades descendants", func(t *testing.T) {
+		cfg := subagentTestConfig(2)
+		h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+		p := h.providers["p"]
+		started := make(chan string, 4)
+		observed := make(chan error, 4)
+		p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			last := lastUserContent(req)
+			started <- last
+			<-ctx.Done()
+			_, err := os.Stat(filepath.Join(h.st.SessionsDir(), req.SessionID+".jsonl"))
+			observed <- err
+			return llm.ChatResponse{}, ctx.Err()
+		})
+		parent := h.createSession(t, "local")
+		childID := scheduleSubagent(t, h, parent.ID, "child", "child-run")
+		select {
+		case got := <-started:
+			if got != "child-run" {
+				t.Fatalf("expected child-run to start, got %q", got)
+			}
+		case <-time.After(awaitTimeout):
+			t.Fatal("timed out waiting for child-run")
+		}
+		grandID, err := h.rt.ScheduleSubagent(context.Background(), childID, tool.ScheduleSubagentRequest{Description: "grandchild", Prompt: "grand-run"})
+		if err != nil {
+			t.Fatalf("schedule grandchild: %v", err)
+		}
+		select {
+		case got := <-started:
+			if got != "grand-run" {
+				t.Fatalf("expected grand-run to start, got %q", got)
+			}
+		case <-time.After(awaitTimeout):
+			t.Fatal("timed out waiting for grand-run")
+		}
+		if err := h.rt.DeleteSession(parent.ID); err != nil {
+			t.Fatalf("delete parent session: %v", err)
+		}
+		for range 2 {
+			select {
+			case err := <-observed:
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("child transcript must be removed before cancellation propagates, stat err=%v", err)
+				}
+			case <-time.After(awaitTimeout):
+				t.Fatal("timed out waiting for running descendants to observe cancellation")
+			}
+		}
+		for _, id := range []string{parent.ID, childID, grandID} {
+			if _, err := os.Stat(h.sessionPath(id)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected transcript of %s removed, stat err=%v", id, err)
+			}
+			if _, err := h.rt.GetSession(id); !errors.Is(err, ErrSessionNotFound) {
+				t.Fatalf("expected session %s not found after cascade delete, got %v", id, err)
+			}
+		}
+		if list := h.rt.ListSessions(); len(list) != 0 {
+			t.Fatalf("expected no sessions left after cascade delete, got %+v", list)
+		}
+	})
+}
+
+func TestSubagentRestartLeavesChildrenIdleAndInspectLoadsLast(t *testing.T) {
+	cfg := subagentTestConfig(2)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		last := lastUserContent(req)
+		switch {
+		case strings.HasPrefix(last, "<subagent-result"):
+			return respond(ctx, textReply("parent ack", llm.Usage{}), onDelta)
+		case strings.Contains(last, "follow up"):
+			return respond(ctx, textReply("follow up answer", llm.Usage{}), onDelta)
+		default:
+			return respond(ctx, textReply("persisted child answer", llm.Usage{}), onDelta)
+		}
+	})
+	parent := h.createSession(t, "local")
+	childID := scheduleSubagent(t, h, parent.ID, "restart task", "initial child")
+	awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
+	waitForCondition(t, "first parent resume", func() bool {
+		if len(sessionNotificationEntries(t, h, parent.ID)) != 1 {
+			return false
+		}
+		detail, err := h.rt.GetSession(parent.ID)
+		if err != nil || len(detail.Messages) < 2 {
+			return false
+		}
+		return detail.Messages[len(detail.Messages)-1].Content == "parent ack"
+	})
+	detail, err := h.rt.GetSession(parent.ID)
+	if err != nil {
+		t.Fatalf("get parent before restart: %v", err)
+	}
+	if detail.Title != "" || storedRoles(detail.Messages) != "user,assistant" || detail.Messages[0].Kind != subagentResultKind {
+		t.Fatalf("notification resume must not derive a title and must persist subagent_result: title=%q messages=%+v", detail.Title, detail.Messages)
+	}
+	h.rt.Close()
+
+	restarted := restartSubagentHarness(t, h)
+	p.clearRequests()
+	time.Sleep(100 * time.Millisecond)
+	if got := p.requestCount(); got != 0 {
+		t.Fatalf("restart must not auto-run child or resume jobs, provider calls=%d", got)
+	}
+	list := restarted.rt.ListSessions()
+	if len(list) != 2 {
+		t.Fatalf("expected parent and child after restart, got %+v", list)
+	}
+	for _, summary := range list {
+		if summary.Status != string(tool.SubagentIdle) {
+			t.Fatalf("all sessions must be idle after restart, got %+v", summary)
+		}
+		if summary.ID == childID {
+			if summary.ParentID != parent.ID || summary.Agent != store.GeneralSubagentName || summary.Title != "restart task" {
+				t.Fatalf("child summary lost metadata after restart: %+v", summary)
+			}
+		}
+	}
+	childDetail, err := restarted.rt.GetSession(childID)
+	if err != nil || childDetail.ParentID != parent.ID || childDetail.Agent != store.GeneralSubagentName || childDetail.Status != string(tool.SubagentIdle) {
+		t.Fatalf("child detail lost metadata after restart: %+v err=%v", childDetail, err)
+	}
+	children, err := restarted.rt.ListSubagents(context.Background(), parent.ID)
+	if err != nil || len(children) != 1 || children[0].ID != childID || children[0].Status != tool.SubagentIdle || children[0].Agent != store.GeneralSubagentName || children[0].Title != "restart task" {
+		t.Fatalf("unexpected persisted child listing: %+v err=%v", children, err)
+	}
+	inspection, err := restarted.rt.InspectSubagent(context.Background(), parent.ID, childID)
+	if err != nil {
+		t.Fatalf("inspect persisted child: %v", err)
+	}
+	if inspection.Status != tool.SubagentIdle || inspection.Idle == nil || inspection.Idle.Last != "persisted child answer" || inspection.Idle.LastError != "" || inspection.Idle.LastActivity.IsZero() {
+		t.Fatalf("persisted child inspect must load last assistant message and updated_at fallback: %+v", inspection)
+	}
+	if err := restarted.rt.SendSubagentMessage(context.Background(), parent.ID, childID, "follow up"); err != nil {
+		t.Fatalf("send to persisted child: %v", err)
+	}
+	waitForCondition(t, "follow up child result", func() bool {
+		detail, err := restarted.rt.GetSession(childID)
+		if err != nil {
+			return false
+		}
+		return len(detail.Messages) > 0 && detail.Messages[len(detail.Messages)-1].Content == "follow up answer"
+	})
+	awaitChildStatus(t, restarted, parent.ID, childID, tool.SubagentIdle)
+	p.mu.Lock()
+	requests := append([]llm.ChatRequest(nil), p.requests...)
+	p.mu.Unlock()
+	var followRequest llm.ChatRequest
+	for _, req := range requests {
+		if req.SessionID == childID && lastUserContent(req) == "follow up" {
+			followRequest = req
+		}
+	}
+	contents := messageContents(followRequest)
+	if !strings.Contains(contents, "initial child") || !strings.Contains(contents, "persisted child answer") || !strings.HasSuffix(contents, "user:follow up") {
+		t.Fatalf("follow-up child turn must continue persisted child history: %s", contents)
+	}
+	waitForCondition(t, "second parent resume", func() bool {
+		return len(sessionNotificationEntries(t, restarted, parent.ID)) == 2
+	})
+}
