@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,73 @@ func TestRegistryUnknownToolReturnsError(t *testing.T) {
 	res := reg.Execute(context.Background(), "nonexistent_tool", json.RawMessage(`{"x":1}`))
 	if !res.IsError || !strings.Contains(res.Output, `unknown tool "nonexistent_tool"`) || !strings.Contains(res.Output, "available tools: read") {
 		t.Fatalf("expected an unknown-tool error with available tools, got %+v", res)
+	}
+}
+
+func TestRegistrySubsetFiltersAndIsolatesRegistrations(t *testing.T) {
+	dir := t.TempDir()
+	original := NewRegistry(NewReadTool(dir), NewWriteTool(dir), NewEditTool(dir))
+
+	subset, err := original.Subset([]string{"edit", "read"})
+	if err != nil {
+		t.Fatalf("subset: %v", err)
+	}
+	if got := subset.Names(); !slices.Equal(got, []string{"edit", "read"}) {
+		t.Fatalf("subset names = %v, want [edit read]", got)
+	}
+	specNames := make([]string, 0, len(subset.Specs()))
+	for _, spec := range subset.Specs() {
+		specNames = append(specNames, spec.Name)
+	}
+	if !slices.Equal(specNames, []string{"edit", "read"}) {
+		t.Fatalf("subset specs = %v, want [edit read]", specNames)
+	}
+	if res := subset.Execute(context.Background(), "write", json.RawMessage(`{}`)); !res.IsError || !strings.Contains(res.Output, "available tools: edit, read") {
+		t.Fatalf("subset exposed an unrequested tool: %+v", res)
+	}
+
+	subset.Register(NewRGTool(dir, ""))
+	if got := original.Names(); !slices.Equal(got, []string{"read", "write", "edit"}) {
+		t.Fatalf("subset registration changed original: %v", got)
+	}
+	shell, err := NewShellToolWithOptions(ShellOptions{
+		DefaultTimeoutSec: func() int { return 30 },
+		MaxTimeoutSec:     func() int { return 60 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original.Register(shell)
+	if got := subset.Names(); !slices.Equal(got, []string{"edit", "read", "rg"}) {
+		t.Fatalf("original registration changed subset: %v", got)
+	}
+}
+
+func TestRegistrySubsetRejectsInvalidInput(t *testing.T) {
+	reg := NewRegistry(NewReadTool(t.TempDir()), NewWriteTool(t.TempDir()))
+	cases := []struct {
+		name  string
+		reg   *Registry
+		names []string
+		want  []string
+	}{
+		{"nil registry", nil, []string{"read"}, []string{"nil"}},
+		{"empty name", reg, []string{"read", ""}, []string{"tool name must not be empty"}},
+		{"duplicate name", reg, []string{"read", "read"}, []string{`duplicate tool name "read"`}},
+		{"unknown name", reg, []string{"read", "bogus"}, []string{`unknown tool "bogus"`, "available tools: read, write"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.reg.Subset(tc.names)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q does not contain %q", err, want)
+				}
+			}
+		})
 	}
 }
 

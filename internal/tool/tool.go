@@ -95,6 +95,34 @@ func (r *Registry) Names() []string {
 	return out
 }
 
+func (r *Registry) Subset(names []string) (*Registry, error) {
+	if r == nil {
+		return nil, errors.New("cannot subset a nil tool registry")
+	}
+	subset := &Registry{
+		tools: make(map[string]Tool, len(names)),
+	}
+	for _, name := range names {
+		if name == "" {
+			return nil, errors.New("tool name must not be empty")
+		}
+		if _, exists := subset.tools[name]; exists {
+			return nil, fmt.Errorf("duplicate tool name %q", name)
+		}
+		t, ok := r.tools[name]
+		if !ok {
+			available := strings.Join(r.order, ", ")
+			if available == "" {
+				available = "none"
+			}
+			return nil, fmt.Errorf("unknown tool %q; available tools: %s", name, available)
+		}
+		subset.order = append(subset.order, name)
+		subset.tools[name] = t
+	}
+	return subset, nil
+}
+
 func (r *Registry) Specs() []llm.ToolSpec {
 	out := make([]llm.ToolSpec, 0, len(r.order))
 	for _, name := range r.order {
