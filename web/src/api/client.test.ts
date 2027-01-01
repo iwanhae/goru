@@ -156,7 +156,7 @@ test('an empty error body falls back to the failure label of the request', async
   );
 });
 
-test('requests with a body send JSON while bodyless requests send no content type', async () => {
+test('requests with a body and bodyless mutating requests send JSON content type', async () => {
   await withFetch(
     () => jsonResponse(200, {}),
     async (calls) => {
@@ -189,8 +189,8 @@ test('requests with a body send JSON while bodyless requests send no content typ
             { 'Content-Type': 'application/json' },
             '{"shell":"powershell"}',
           ],
-          ['/api/sessions/a%20b/cancel', 'POST', undefined, undefined],
-          ['/api/sessions/a%20b', 'DELETE', undefined, undefined],
+          ['/api/sessions/a%20b/cancel', 'POST', { 'Content-Type': 'application/json' }, undefined],
+          ['/api/sessions/a%20b', 'DELETE', { 'Content-Type': 'application/json' }, undefined],
         ],
       );
     },
@@ -345,6 +345,7 @@ test('provider oauth endpoints encode names and login ids, and cancel accepts 20
       assert.deepEqual(await startProviderOAuth('my provider'), login);
       assert.equal(calls[0].url, '/api/settings/providers/my%20provider/oauth/device');
       assert.equal(calls[0].init?.method, 'POST');
+      assert.deepEqual(calls[0].init?.headers, { 'Content-Type': 'application/json' });
       assert.equal(calls[0].init?.body, undefined);
     },
   );
@@ -373,6 +374,7 @@ test('provider oauth endpoints encode names and login ids, and cancel accepts 20
       assert.equal(await cancelProviderOAuth('a b', 'l 1'), undefined);
       assert.equal(calls[0].url, '/api/settings/providers/a%20b/oauth/device/l%201');
       assert.equal(calls[0].init?.method, 'DELETE');
+      assert.deepEqual(calls[0].init?.headers, { 'Content-Type': 'application/json' });
       assert.equal(calls[0].init?.body, undefined);
     },
   );
@@ -382,6 +384,7 @@ test('provider oauth endpoints encode names and login ids, and cancel accepts 20
       assert.deepEqual(await signOutProviderOAuth('a b', 7), { revision: 4 });
       assert.equal(calls[0].url, '/api/settings/providers/a%20b/oauth?base_revision=7');
       assert.equal(calls[0].init?.method, 'DELETE');
+      assert.deepEqual(calls[0].init?.headers, { 'Content-Type': 'application/json' });
       assert.equal(calls[0].init?.cache, undefined);
     },
   );
@@ -536,7 +539,7 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
             '{"type":"openai","auth_method":"api_key","base_url":"https://x.test/v1","auto_discover":false,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"keep"}}',
             undefined,
           ],
-          ['/api/settings/providers/a%20b?base_revision=3', 'DELETE', undefined, undefined, undefined],
+          ['/api/settings/providers/a%20b?base_revision=3', 'DELETE', json, undefined, undefined],
           [
             '/api/settings/providers/test',
             'POST',
@@ -544,7 +547,7 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
             '{"name":"p","type":"openai","auth_method":"api_key","base_url":"https://x.test/v1","auto_discover":true,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"set","value":"k"}}',
             undefined,
           ],
-          ['/api/settings/providers/a%20b/discover', 'POST', undefined, undefined, undefined],
+          ['/api/settings/providers/a%20b/discover', 'POST', json, undefined, undefined],
           [
             '/api/settings/models?base_revision=4',
             'POST',
@@ -559,7 +562,7 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
             '{"provider":"p","model":"m","name":"N","context_window":64000}',
             undefined,
           ],
-          ['/api/settings/models/a%2Fb?base_revision=6', 'DELETE', undefined, undefined, undefined],
+          ['/api/settings/models/a%2Fb?base_revision=6', 'DELETE', json, undefined, undefined],
           [
             '/api/settings/model-context?base_revision=7',
             'PATCH',

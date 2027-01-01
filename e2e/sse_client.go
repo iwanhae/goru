@@ -217,6 +217,9 @@ func (ts *TestServer) DoRequest(t *testing.T, method, path string, body io.Reade
 	if err != nil {
 		t.Fatalf("create request %s %s: %v", method, path, err)
 	}
+	if contentType == "" && isMutatingMethod(method) {
+		contentType = "application/json"
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -232,6 +235,15 @@ func (ts *TestServer) DoRequest(t *testing.T, method, path string, body io.Reade
 	return resp.StatusCode, resp.Header.Clone(), data
 }
 
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
 func (ts *TestServer) DoJSON(t *testing.T, method, path string, payload any) (int, http.Header, []byte) {
 	t.Helper()
 	var body io.Reader
@@ -242,6 +254,8 @@ func (ts *TestServer) DoJSON(t *testing.T, method, path string, payload any) (in
 			t.Fatalf("marshal payload for %s %s: %v", method, path, err)
 		}
 		body = bytes.NewReader(raw)
+	}
+	if payload != nil || isMutatingMethod(method) {
 		ct = "application/json"
 	}
 	return ts.DoRequest(t, method, path, body, ct)

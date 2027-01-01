@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -271,11 +272,15 @@ type testResponse struct {
 
 func newTestServer(t *testing.T, svc Service) *httptest.Server {
 	t.Helper()
-	handler, err := New(svc, "127.0.0.1:8080")
+	ts := httptest.NewUnstartedServer(nil)
+	handler, err := New(svc, ts.Listener.Addr().String())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	return startHandler(t, handler)
+	ts.Config.Handler = handler
+	ts.Start()
+	t.Cleanup(ts.Close)
+	return ts
 }
 
 func newStaticTestServer(t *testing.T, svc Service, staticFS fs.FS) *httptest.Server {
@@ -300,7 +305,7 @@ func newTestRequest(t *testing.T, ts *httptest.Server, method, path, body string
 	if err != nil {
 		t.Fatalf("build request %s %s: %v", method, path, err)
 	}
-	if body != "" {
+	if body != "" || isStateChangingMethod(method) {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	return req
@@ -761,7 +766,7 @@ func TestSessionEventsDisconnectOnlyClosesSubscription(t *testing.T) {
 	ts := newTestServer(t, svc)
 	conn := dialTestServer(t, ts.Listener.Addr().String())
 	reader := bufio.NewReader(conn)
-	writeRequest(t, conn, "GET /api/sessions/abc/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+	writeRequest(t, conn, "GET /api/sessions/abc/events HTTP/1.1\r\nHost: "+ts.Listener.Addr().String()+"\r\n\r\n")
 	head := readResponseHead(t, conn, reader, tolerance)
 	if head.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 stream, got %d", head.StatusCode)
@@ -812,31 +817,65 @@ var securityHeaders = []string{
 	"Access-Control-Allow-Origin",
 }
 
-func TestAPIServesAnyHostOriginAndFetchSite(t *testing.T) {
+func TestAPIRejectsForeignHostAndCrossOriginRequests(t *testing.T) {
 	svc := &fakeService{list: []runtime.SessionSummary{}}
 	ts := newTestServer(t, svc)
 
 	crossSiteBrowser := http.Header{}
 	crossSiteBrowser.Set("Origin", "http://attacker.example")
 	crossSiteBrowser.Set("Sec-Fetch-Site", "cross-site")
-	probes := []struct {
+	rejected := []struct {
+		name   string
+		host   string
+		header http.Header
+		status int
+	}{
+		{name: "foreign hostname", host: "attacker.example:8080", status: http.StatusMisdirectedRequest},
+		{name: "loopback wrong port", host: "127.0.0.1:9999", status: http.StatusMisdirectedRequest},
+		{name: "lookalike hostname", host: "127.0.0.1.evil.example:8080", status: http.StatusMisdirectedRequest},
+		{name: "lan address on loopback bind", host: "192.168.0.10:8080", status: http.StatusMisdirectedRequest},
+		{name: "non-loopback ipv6", host: "[fd00::1]:8080", status: http.StatusMisdirectedRequest},
+		{name: "cross origin", header: http.Header{"Origin": {"http://attacker.example"}}, status: http.StatusForbidden},
+		{name: "opaque origin", header: http.Header{"Origin": {"null"}}, status: http.StatusForbidden},
+		{name: "cross-site", header: http.Header{"Sec-Fetch-Site": {"cross-site"}}, status: http.StatusForbidden},
+		{name: "everything at once", host: "attacker.example:8080", header: crossSiteBrowser, status: http.StatusMisdirectedRequest},
+	}
+	for _, probe := range rejected {
+		req := newTestRequest(t, ts, http.MethodGet, "/api/sessions", "")
+		if probe.host != "" {
+			req.Host = probe.host
+		}
+		for key, values := range probe.header {
+			req.Header[key] = values
+		}
+		resp := executeRequest(t, ts, req)
+		if resp.Status != probe.status {
+			t.Errorf("%s: expected %d, got %d %q", probe.name, probe.status, resp.Status, resp.Body)
+		}
+	}
+	if got := svc.callCount(); got != 0 {
+		t.Fatalf("rejected probes must not reach the service, got %d calls", got)
+	}
+
+	accepted := []struct {
 		name   string
 		host   string
 		header http.Header
 	}{
-		{name: "foreign hostname", host: "attacker.example:8080"},
-		{name: "lookalike hostname", host: "127.0.0.1.evil.example:8080"},
-		{name: "lan address", host: "192.168.0.10:8080"},
-		{name: "ipv6", host: "[fd00::1]:8080"},
-		{name: "cross origin", header: http.Header{"Origin": {"http://attacker.example"}}},
-		{name: "opaque origin", header: http.Header{"Origin": {"null"}}},
-		{name: "cross-site", header: http.Header{"Sec-Fetch-Site": {"cross-site"}}},
-		{name: "same-site", header: http.Header{"Sec-Fetch-Site": {"same-site"}}},
-		{name: "everything at once", host: "attacker.example:8080", header: crossSiteBrowser},
+		{name: "cli request without browser headers"},
+		{name: "same origin header", header: http.Header{"Origin": {ts.URL}}},
+		{name: "same-origin fetch site", header: http.Header{"Sec-Fetch-Site": {"same-origin"}}},
+		{name: "same-site fetch site", header: http.Header{"Sec-Fetch-Site": {"same-site"}}},
+		{name: "none fetch site", header: http.Header{"Sec-Fetch-Site": {"none"}}},
+		{name: "localhost with matching port", host: "localhost:" + portOf(ts)},
+		{name: "loopback ipv6 with matching port", host: "[::1]:" + portOf(ts)},
+		{name: "loopback 127.0.0.2 with matching port", host: "127.0.0.2:" + portOf(ts)},
 	}
-	for _, probe := range probes {
+	for _, probe := range accepted {
 		req := newTestRequest(t, ts, http.MethodGet, "/api/sessions", "")
-		req.Host = probe.host
+		if probe.host != "" {
+			req.Host = probe.host
+		}
 		for key, values := range probe.header {
 			req.Header[key] = values
 		}
@@ -845,9 +884,17 @@ func TestAPIServesAnyHostOriginAndFetchSite(t *testing.T) {
 			t.Errorf("%s: expected the request to be served normally, got %d %q", probe.name, resp.Status, resp.Body)
 		}
 	}
-	if got := svc.callCount(); got != len(probes) {
-		t.Fatalf("every probe must reach the service, got %d of %d calls", got, len(probes))
+	if got := svc.callCount(); got != len(accepted) {
+		t.Fatalf("every accepted probe must reach the service, got %d of %d calls", got, len(accepted))
 	}
+}
+
+func portOf(ts *httptest.Server) string {
+	_, port, err := net.SplitHostPort(ts.Listener.Addr().String())
+	if err != nil {
+		panic(err)
+	}
+	return port
 }
 
 func TestResponsesCarryNoSecurityHeaders(t *testing.T) {
@@ -954,10 +1001,10 @@ func TestJSONBodyValidation(t *testing.T) {
 		body        string
 		status      int
 	}{
-		{name: "text/plain json", contentType: "text/plain", body: `{"model":"alt"}`, status: http.StatusCreated},
-		{name: "form encoded json", contentType: "application/x-www-form-urlencoded", body: `{"model":"alt"}`, status: http.StatusCreated},
+		{name: "text/plain json", contentType: "text/plain", body: `{"model":"alt"}`, status: http.StatusUnsupportedMediaType},
+		{name: "form encoded json", contentType: "application/x-www-form-urlencoded", body: `{"model":"alt"}`, status: http.StatusUnsupportedMediaType},
 		{name: "charset suffix", contentType: "application/json; charset=utf-8", body: `{"model":"alt"}`, status: http.StatusCreated},
-		{name: "body without content type", contentType: "", body: `{"model":"alt"}`, status: http.StatusCreated},
+		{name: "body without content type", contentType: "", body: `{"model":"alt"}`, status: http.StatusUnsupportedMediaType},
 		{name: "trailing data", contentType: "application/json", body: `{} {}`, status: http.StatusBadRequest},
 		{name: "trailing garbage", contentType: "application/json", body: `{"model":"x"} and more`, status: http.StatusBadRequest},
 		{name: "trailing whitespace over cap", contentType: "application/json", body: `{}` + strings.Repeat(" ", maxBodyBytes+1), status: http.StatusRequestEntityTooLarge},
@@ -975,7 +1022,7 @@ func TestJSONBodyValidation(t *testing.T) {
 			t.Errorf("%s: expected %d, got %d %q", tc.name, tc.status, resp.Status, resp.Body)
 		}
 	}
-	if got := svc.callCount(); got != 4 {
+	if got := svc.callCount(); got != 1 {
 		t.Fatalf("only the valid requests may reach the service, got %d calls", got)
 	}
 }

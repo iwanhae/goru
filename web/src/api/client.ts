@@ -95,9 +95,10 @@ async function request(
   options: RequestOptions = {},
 ): Promise<Response> {
   const { method = 'GET', body, signal, cache, toleratedStatus, decodeError } = options;
+  const sendJSON = body !== undefined || method !== 'GET';
   const res = await fetch(url, {
     method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers: sendJSON ? { 'Content-Type': 'application/json' } : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
     cache,
