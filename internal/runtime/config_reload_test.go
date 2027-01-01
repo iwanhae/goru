@@ -604,7 +604,7 @@ func TestSettingsUpdateReportsIOFailuresAsInternal(t *testing.T) {
 func TestSettingsUpdateInvalidExternalConfigIsInternal(t *testing.T) {
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	snapshot := settingsOf(t, h)
-	broken := `{"version":1,"server":{"addr":"127.0.0.1:8080"},"providers":{"p":{"type":"openai","base_url":"","auto_discover":false}},"models":{"local":{"provider":"p","model":"m1"},"alt":{"provider":"p","model":"m2"}}}`
+	broken := `{"server":{"addr":"127.0.0.1:8080"},"providers":{"p":{"type":"openai","base_url":"","auto_discover":false}},"models":{"local":{"provider":"p","model":"m1"},"alt":{"provider":"p","model":"m2"}}}`
 	if err := os.WriteFile(h.st.ConfigPath(), []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -51,9 +51,6 @@ func TestTier1_Server_FirstRunAutoCreatesConfig(t *testing.T) {
 	if err := json.Unmarshal(raw, &diskCfg); err != nil {
 		t.Fatalf("parse auto-created config.json: %v", err)
 	}
-	if diskCfg.Version != 1 {
-		t.Fatalf("expected config version 1, got %d", diskCfg.Version)
-	}
 	if diskCfg.Server.Addr != "127.0.0.1:8080" {
 		t.Fatalf("expected loopback-only default server.addr 127.0.0.1:8080, got %q", diskCfg.Server.Addr)
 	}
@@ -68,7 +65,7 @@ func TestTier1_Server_StartupFailsFastOnCorruptOrInvalidConfig(t *testing.T) {
 	t.Run("corrupt json", func(t *testing.T) {
 		t.Parallel()
 		goruHome := t.TempDir()
-		corruptRaw := `{"version": 1, "broken": [`
+		corruptRaw := `{"broken": [`
 		ts := startServer(t, ServerOptions{
 			GoruHome:          goruHome,
 			RawConfig:         corruptRaw,

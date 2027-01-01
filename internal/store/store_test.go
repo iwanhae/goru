@@ -86,8 +86,8 @@ func TestResolveAPIKey(t *testing.T) {
 
 func TestEnsureConfigFailsFastOnCorruptOrInvalidConfigWithoutOverwriting(t *testing.T) {
 	for name, raw := range map[string]string{
-		"corrupt json":   `{"version": 1, "broken": [`,
-		"invalid config": `{"version": 1, "server": {"addr": "127.0.0.1:8080"}, "agent": {"max_steps": -1}, "providers": {"p": {"type": "openai", "base_url": "http://p/v1"}}, "models": {}}`,
+		"corrupt json":   `{"broken": [`,
+		"invalid config": `{"server": {"addr": "127.0.0.1:8080"}, "agent": {"max_steps": -1}, "providers": {"p": {"type": "openai", "base_url": "http://p/v1"}}, "models": {}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			st, err := Open(t.TempDir())
@@ -287,7 +287,6 @@ func TestConfigManagerHotReload(t *testing.T) {
 	_, initialGen := mgr.CurrentWithGeneration()
 
 	updated := `{
-  "version": 1,
   "server": {"addr": ":8080"},
   "agent": {"default_model": "fast", "max_steps": 12, "subagents": {"concurrency": 3, "agents": {"reviewer": {"description": "Reviews code", "prompt": "Review carefully.", "tools": ["read", "rg"], "model": "fast", "max_steps": 4}}}},
   "providers": {"ollama": {"type": "openai", "base_url": "http://localhost:11434/v1"}},
@@ -314,7 +313,6 @@ func TestConfigManagerHotReload(t *testing.T) {
 	}{
 		{name: "invalid json", file: `{invalid json`},
 		{name: "negative default_timeout_sec", file: `{
-  "version": 1,
   "server": {"addr": ":8080"},
   "agent": {"default_model": "fast", "max_steps": 12},
   "providers": {"ollama": {"type": "openai", "base_url": "http://localhost:11434/v1"}},
@@ -322,7 +320,6 @@ func TestConfigManagerHotReload(t *testing.T) {
   "tools": {"shell": {"default_timeout_sec": -5}}
 }`},
 		{name: "subagent management tool", file: `{
-  "version": 1,
   "server": {"addr": ":8080"},
   "agent": {"default_model": "fast", "max_steps": 12, "subagents": {"agents": {"reviewer": {"description": "Reviews code", "prompt": "Review carefully.", "tools": ["task"]}}}},
   "providers": {"ollama": {"type": "openai", "base_url": "http://localhost:11434/v1"}},
@@ -719,7 +716,7 @@ func TestConfigManagerUpdateRefusesBrokenExternalFile(t *testing.T) {
 	}
 	_, gen := mgr.CurrentWithGeneration()
 
-	broken := `{"version": 1, "providers": {"p": {"type": "openai", "base_url": ""}}, "server": {"addr": ":8080"}}`
+	broken := `{"providers": {"p": {"type": "openai", "base_url": ""}}, "server": {"addr": ":8080"}}`
 	future := time.Now().Add(2 * time.Second)
 	writeConfigAt(t, st.ConfigPath(), broken, future)
 

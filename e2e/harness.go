@@ -274,9 +274,6 @@ func launchServer(t *testing.T, opts ServerOptions) *TestServer {
 			}
 		case opts.Config != nil:
 			cfgCopy := *opts.Config
-			if cfgCopy.Version == 0 {
-				cfgCopy.Version = 1
-			}
 			if cfgCopy.Server.Addr == "" {
 				cfgCopy.Server.Addr = addr
 			}

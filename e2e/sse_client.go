@@ -53,7 +53,6 @@ type ModelConfigSpec struct {
 }
 
 type ConfigSpec struct {
-	Version   int                           `json:"version"`
 	Server    ServerConfigSpec              `json:"server"`
 	Agent     AgentConfigSpec               `json:"agent"`
 	Providers map[string]ProviderConfigSpec `json:"providers"`
@@ -409,7 +408,6 @@ func (ts *TestServer) GetSession(t *testing.T, id string) (SessionDetailResponse
 func defaultMockConfig(baseURL string) *ConfigSpec {
 	enabled := true
 	return &ConfigSpec{
-		Version: 1,
 		Agent: AgentConfigSpec{
 			DefaultModel: "primary",
 			Compaction: &CompactionConfigSpec{
