@@ -482,8 +482,8 @@ func TestCreateSessionResolvesDefaultAndExplicitModel(t *testing.T) {
 		if detail.Workdir != h.workdir || detail.ContextWindow != store.DefaultContextWindow || !detail.ContextWindowDefault {
 			t.Fatalf("unexpected session detail: %+v", detail)
 		}
-		if detail.Messages == nil || len(detail.Messages) != 0 || detail.Compactions == nil || len(detail.Compactions) != 0 {
-			t.Fatalf("expected empty non-null collections, got %+v", detail)
+		if len(detail.Records) != 1 || detail.Records[0].Kind != "meta" || detail.QueuedInputs == nil || len(detail.QueuedInputs) != 0 || detail.Status != SessionStatusIdle || detail.ActiveRun != nil {
+			t.Fatalf("expected meta-only record log and empty non-null collections, got %+v", detail)
 		}
 		info, err := os.Stat(filepath.Join(h.st.SessionsDir(), detail.ID+".jsonl"))
 		if err != nil {

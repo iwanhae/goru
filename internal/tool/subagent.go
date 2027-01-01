@@ -12,7 +12,6 @@ import (
 type SubagentStatus string
 
 const (
-	SubagentQueued  SubagentStatus = "queued"
 	SubagentRunning SubagentStatus = "running"
 	SubagentIdle    SubagentStatus = "idle"
 )
@@ -32,18 +31,12 @@ type ScheduleSubagentRequest struct {
 }
 
 type ScheduleSubagentResult struct {
-	ID            string
-	Status        SubagentStatus
-	QueuePosition int
-	Ahead         int
-	Active        int
-	Concurrency   int
-	Queued        int
-	Workdir       string
-	Shell         string
-	Model         string
-	Depth         int
-	MaxDepth      int
+	ID       string
+	Workdir  string
+	Shell    string
+	Model    string
+	Depth    int
+	MaxDepth int
 }
 
 type SubagentSummary struct {
@@ -53,24 +46,8 @@ type SubagentSummary struct {
 	Status SubagentStatus
 }
 
-type SubagentCapacity struct {
-	Active      int
-	Concurrency int
-	Queued      int
-}
-
 type SubagentList struct {
-	Capacity  SubagentCapacity
 	Subagents []SubagentSummary
-}
-
-type SubagentQueuedState struct {
-	Position    int
-	Ahead       int
-	Running     int
-	Concurrency int
-	Queued      int
-	Since       time.Time
 }
 
 type SubagentToolInFlight struct {
@@ -108,20 +85,6 @@ type SubagentIdleState struct {
 	Trace        []SubagentTraceEntry
 }
 
-type InspectSubagentOptions struct {
-	IncludeOutput bool
-	OutputOffset  int
-	OutputLimit   int
-}
-
-type SubagentOutputSlice struct {
-	Content    string
-	TotalBytes int
-	Offset     int
-	Returned   int
-	HasMore    bool
-}
-
 type SubagentInspection struct {
 	ID       string
 	Agent    string
@@ -132,49 +95,16 @@ type SubagentInspection struct {
 	Model    string
 	Depth    int
 	MaxDepth int
-	Queued   *SubagentQueuedState
 	Running  *SubagentRunningState
 	Idle     *SubagentIdleState
-	Output   *SubagentOutputSlice
-	Consumed []ResultRef
 }
-
-type WaitSubagentMode string
-
-const (
-	WaitModeAny WaitSubagentMode = "any"
-	WaitModeAll WaitSubagentMode = "all"
-)
-
-type WaitSubagentsRequest struct {
-	TaskIDs []string
-	Mode    WaitSubagentMode
-	Timeout time.Duration
-}
-
-type SubagentWaitItem struct {
-	Inspection SubagentInspection
-	Settled    bool
-	Status     record.SubagentResultStatus
-	Error      string
-	Output     *SubagentOutputSlice
-}
-
-type WaitSubagentsResult struct {
-	Mode     WaitSubagentMode
-	TimedOut bool
-	Items    []SubagentWaitItem
-}
-
-type ResultRef = record.ResultRef
 
 type SubagentService interface {
 	ScheduleSubagent(ctx context.Context, callerSessionID string, req ScheduleSubagentRequest) (ScheduleSubagentResult, error)
 	SendSubagentMessage(ctx context.Context, callerSessionID, taskID, message string) error
 	StopSubagent(ctx context.Context, callerSessionID, taskID string) (stopped bool, err error)
 	ListSubagents(ctx context.Context, callerSessionID string) (SubagentList, error)
-	InspectSubagent(ctx context.Context, callerSessionID, taskID string, opts InspectSubagentOptions) (SubagentInspection, error)
-	WaitSubagents(ctx context.Context, callerSessionID string, req WaitSubagentsRequest) (WaitSubagentsResult, error)
+	InspectSubagent(ctx context.Context, callerSessionID, taskID string) (SubagentInspection, error)
 }
 
 var (

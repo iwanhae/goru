@@ -3,7 +3,6 @@ import { diffLines } from 'diff';
 import {
   Bot,
   ChevronRight,
-  Clock,
   Code2,
   Eye,
   FileDiff,
@@ -47,8 +46,6 @@ function getToolIcon(toolName: string) {
       return List;
     case 'task_inspect':
       return Eye;
-    case 'task_wait':
-      return Clock;
     default:
       return Wrench;
   }
@@ -134,13 +131,6 @@ function formatSummary(toolName: string, args: Record<string, unknown> | null): 
     case 'task_inspect': {
       const taskId = typeof args.task_id === 'string' ? args.task_id : '';
       return taskId ? `task_inspect ${taskId}` : 'task_inspect';
-    }
-    case 'task_wait': {
-      const ids = Array.isArray(args.task_ids)
-        ? args.task_ids.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
-        : [];
-      const mode = typeof args.mode === 'string' && args.mode ? ` (${args.mode})` : '';
-      return ids.length > 0 ? `task_wait ${truncate(ids.join(', '), 48)}${mode}` : `task_wait${mode}`;
     }
     default:
       return toolName;

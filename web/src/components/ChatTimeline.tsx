@@ -7,12 +7,13 @@ import { SubagentResultCard } from './SubagentResultCard';
 import { ThinkingCard } from './ThinkingCard';
 import { ToolCard } from './ToolCard';
 import { toolIsExpanded } from '../state/workspace';
-import type { RunStatus, TimelineItem, ToolExpansionState } from '../state/types';
+import type { QueuedInput, RunStatus, TimelineItem, ToolExpansionState } from '../state/types';
 
 const STICKY_THRESHOLD_PX = 48;
 
 interface ChatTimelineProps {
   items: TimelineItem[];
+  queuedInputs: QueuedInput[];
   runStatus: RunStatus | null;
   toolExpansion: ToolExpansionState;
   resetScrollKey: number;
@@ -23,6 +24,7 @@ interface ChatTimelineProps {
 
 export function ChatTimeline({
   items,
+  queuedInputs,
   runStatus,
   toolExpansion,
   resetScrollKey,
@@ -67,7 +69,7 @@ export function ChatTimeline({
         el.scrollTop = el.scrollHeight;
       }
     }
-  }, [items, runStatus]);
+  }, [items, queuedInputs, runStatus]);
 
   let lastAssistantIndex = -1;
   for (let i = items.length - 1; i >= 0; i--) {
@@ -135,8 +137,28 @@ export function ChatTimeline({
                     {item.text}
                   </div>
                 );
+              case 'notice':
+                return (
+                  <div key={item.id} className="system-notice" role="status">
+                    <span className="system-notice-label">
+                      {item.variant === 'canceled' ? 'Canceled' : 'Compaction instructions'}
+                    </span>
+                    {item.text && <span className="system-notice-text">{item.text}</span>}
+                  </div>
+                );
             }
           })}
+          {queuedInputs.map((input) => (
+            <div key={input.id} className="turn-user queued-turn" aria-label="Queued input">
+              <div className="msg-user-bubble queued-bubble">
+                {input.kind === 'compact' && <span className="tag queued-kind">Compact</span>}
+                <span>{input.text || (input.kind === 'compact' ? '/compact' : '')}</span>
+              </div>
+              <span className="queued-label" role="status">
+                Queued
+              </span>
+            </div>
+          ))}
         </div>
       </main>
 

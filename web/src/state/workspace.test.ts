@@ -481,7 +481,7 @@ test('session lock separates session actions, chat input, and settings mutabilit
   });
   assert.deepEqual(sessionLock(true, false, false), {
     sessionActionsLocked: true,
-    chatLocked: true,
+    chatLocked: false,
     settingsMutable: false,
   });
   assert.deepEqual(sessionLock(false, false, true), {
@@ -524,12 +524,12 @@ const sessionRow = (id: string, title = ''): SessionSummary => ({
   updated_at: '',
 });
 
-test('renameCommit commits only the session being edited, and only a title that changed and is not blank', () => {
+test('renameCommit commits only changed titles and lets a blank rename clear the explicit title', () => {
   const target = sessionRow('a', 'First message');
   const cases: Array<[string, string | null, string, RenameTarget, RenameCommit]> = [
     ['nothing is being edited', null, 'Renamed', target, { status: 'ignored' }],
     ['another session is being edited', 'b', 'Renamed', target, { status: 'ignored' }],
-    ['blank title', 'a', ' \t ', target, { status: 'dismissed' }],
+    ['blank title clears the explicit override', 'a', ' \t ', target, { status: 'committed', title: '' }],
     ['unchanged title', 'a', ' First message ', target, { status: 'dismissed' }],
     ['blank title for an untitled session', 'a', '', { id: 'a' }, { status: 'dismissed' }],
     [

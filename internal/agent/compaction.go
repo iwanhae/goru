@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"goru/internal/llm"
 	"goru/internal/record"
@@ -75,8 +74,8 @@ type CompactRequest struct {
 	Provider           llm.Provider
 	Model              string
 	SessionID          string
-	Messages           []HistoryEntry
-	BaseMessageIndex   int
+	Records            []record.Record
+	BaseSeq            int
 	PreviousCompaction *CompactionResult
 	KeepRecentTokens   int
 	Trigger            string
@@ -110,26 +109,12 @@ func formatCompactionCheckpoint(summary string) string {
 	return "The conversation history before this point was compacted into the following summary:\n\n<summary>\n" + summary + "\n</summary>"
 }
 
-func FirstActiveIndex(latest *CompactionResult, messageCount int) int {
-	if latest == nil {
-		return 0
-	}
-	start := latest.FirstKeptIndex
-	if start < 0 {
-		start = 0
-	}
-	if start > messageCount {
-		start = messageCount
-	}
-	return start
-}
-
 func estimateTokens(chars int) int {
 	return (chars + estimatedTokenChars - 1) / estimatedTokenChars
 }
 
-func estimateMessageTokens(e HistoryEntry) int {
-	m := projectHistoryEntry(e)
+func estimateMessageTokens(item historyItem) int {
+	m := item.Message
 	chars := len(m.Content)
 	for _, tc := range m.ToolCalls {
 		chars += len(tc.Name) + len(tc.Arguments)
@@ -137,32 +122,38 @@ func estimateMessageTokens(e HistoryEntry) int {
 	return estimateTokens(chars)
 }
 
-func estimateContextTokens(systemPrompt string, activeMsgs []HistoryEntry, lastUsage *llm.Usage, lastUsageIdx int) int {
-	if lastUsage != nil && lastUsageIdx >= 0 && lastUsageIdx < len(activeMsgs) {
-		if base := lastUsage.EffectiveTotal(); base > 0 {
-			total := base
-			for i := lastUsageIdx + 1; i < len(activeMsgs); i++ {
-				total += estimateMessageTokens(activeMsgs[i])
+func estimateContextTokens(systemPrompt string, activeItems []historyItem, lastUsage *llm.Usage, lastUsageSeq int) int {
+	if lastUsage != nil && lastUsageSeq >= 0 {
+		base := lastUsage.EffectiveTotal()
+		if base > 0 {
+			for i, item := range activeItems {
+				if item.Seq != lastUsageSeq {
+					continue
+				}
+				total := base
+				for j := i + 1; j < len(activeItems); j++ {
+					total += estimateMessageTokens(activeItems[j])
+				}
+				return total
 			}
-			return total
 		}
 	}
 	total := 0
 	if systemPrompt != "" {
 		total += estimateTokens(len(systemPrompt))
 	}
-	for _, m := range activeMsgs {
-		total += estimateMessageTokens(m)
+	for _, item := range activeItems {
+		total += estimateMessageTokens(item)
 	}
 	return total
 }
 
-func isCutPoint(e HistoryEntry) bool {
-	return e.SubagentResult != nil || e.Message.Role == llm.RoleUser || e.Message.Role == llm.RoleAssistant
+func isCutPoint(item historyItem) bool {
+	return item.Message.Role == llm.RoleUser || item.Message.Role == llm.RoleAssistant
 }
 
-func isTurnStart(e HistoryEntry) bool {
-	return e.SubagentResult != nil || e.Message.Role == llm.RoleUser
+func isTurnStart(item historyItem) bool {
+	return item.Message.Role == llm.RoleUser
 }
 
 func lastMatch[E any](s []E, match func(E) bool) int {
@@ -174,10 +165,10 @@ func lastMatch[E any](s []E, match func(E) bool) int {
 	return -1
 }
 
-func cutResultAt(messages []HistoryEntry, cutIndex int) cutResult {
+func cutResultAt(items []historyItem, cutIndex int) cutResult {
 	res := cutResult{CutIndex: cutIndex}
-	if cutIndex < len(messages) && messages[cutIndex].SubagentResult == nil && messages[cutIndex].Message.Role == llm.RoleAssistant {
-		if turnStart := lastMatch(messages[:cutIndex], isTurnStart); turnStart >= 0 {
+	if cutIndex < len(items) && items[cutIndex].Message.Role == llm.RoleAssistant {
+		if turnStart := lastMatch(items[:cutIndex], isTurnStart); turnStart >= 0 {
 			res.IsSplitTurn = true
 			res.TurnStartIndex = turnStart
 		}
@@ -185,47 +176,47 @@ func cutResultAt(messages []HistoryEntry, cutIndex int) cutResult {
 	return res
 }
 
-func findCutPoint(messages []HistoryEntry, keepRecentTokens int) cutResult {
-	n := len(messages)
+func findCutPoint(items []historyItem, keepRecentTokens int) cutResult {
+	n := len(items)
 	if n == 0 || keepRecentTokens <= 0 {
 		return cutResult{}
 	}
 
 	accumulated := 0
 	for i := n - 1; i >= 0; i-- {
-		accumulated += estimateMessageTokens(messages[i])
+		accumulated += estimateMessageTokens(items[i])
 		if accumulated < keepRecentTokens {
 			continue
 		}
-		picked := slices.IndexFunc(messages[i:], isCutPoint)
+		picked := slices.IndexFunc(items[i:], isCutPoint)
 		if picked >= 0 {
 			picked += i
 		} else {
-			picked = lastMatch(messages[:i], isCutPoint)
+			picked = lastMatch(items[:i], isCutPoint)
 		}
 		if picked <= 0 {
 			return cutResult{}
 		}
-		return cutResultAt(messages, picked)
+		return cutResultAt(items, picked)
 	}
 	return cutResult{}
 }
 
-func lastCutPointOrEnd(messages []HistoryEntry) cutResult {
-	cutIndex := lastMatch(messages, isCutPoint)
+func lastCutPointOrEnd(items []historyItem) cutResult {
+	cutIndex := lastMatch(items, isCutPoint)
 	if cutIndex <= 0 {
-		cutIndex = len(messages)
+		cutIndex = len(items)
 	}
-	return cutResultAt(messages, cutIndex)
+	return cutResultAt(items, cutIndex)
 }
 
-func serializeConversation(messages []HistoryEntry) string {
+func serializeConversation(items []historyItem) string {
 	var parts []string
-	for _, entry := range messages {
-		if entry.SubagentResult != nil {
-			res := entry.SubagentResult
+	for _, item := range items {
+		if item.SubagentResult != nil {
+			res := item.SubagentResult
 			var header strings.Builder
-			fmt.Fprintf(&header, "[Subagent result task_id=%s", res.TaskID)
+			fmt.Fprintf(&header, "[Subagent result task_id=%s", res.Child)
 			if res.Agent != "" {
 				fmt.Fprintf(&header, " agent=%s", res.Agent)
 			}
@@ -242,7 +233,7 @@ func serializeConversation(messages []HistoryEntry) string {
 			parts = append(parts, header.String()+clipToolText(res.Content))
 			continue
 		}
-		m := entry.Message
+		m := item.Message
 		switch m.Role {
 		case llm.RoleSystem:
 		case llm.RoleUser:
@@ -279,7 +270,7 @@ func clipToolText(s string) string {
 	return textutil.TrimHeadUTF8(s, half) + "\n... [truncated] ...\n" + textutil.TrimTailUTF8(s, half)
 }
 
-func extractFileOps(messages []HistoryEntry, prevRead, prevModified []string) (readFiles, modifiedFiles []string) {
+func extractFileOps(items []historyItem, prevRead, prevModified []string) (readFiles, modifiedFiles []string) {
 	readSet := make(map[string]struct{}, len(prevRead))
 	modSet := make(map[string]struct{}, len(prevModified))
 
@@ -297,11 +288,11 @@ func extractFileOps(messages []HistoryEntry, prevRead, prevModified []string) (r
 	var pathArg struct {
 		Path string `json:"path"`
 	}
-	for _, entry := range messages {
-		if entry.SubagentResult != nil || entry.Message.Role != llm.RoleAssistant {
+	for _, item := range items {
+		if item.SubagentResult != nil || item.Message.Role != llm.RoleAssistant {
 			continue
 		}
-		for _, tc := range entry.Message.ToolCalls {
+		for _, tc := range item.Message.ToolCalls {
 			switch tc.Name {
 			case "read", "write", "edit":
 				pathArg.Path = ""
@@ -349,7 +340,7 @@ func formatFileOperations(readFiles, modifiedFiles []string) string {
 }
 
 func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) {
-	req.Messages = redactHistoryEntries(req.Redact, req.Messages)
+	req.Records = redactRecords(req.Redact, req.Records)
 	if req.PreviousCompaction != nil {
 		previous := redactCompaction(req.Redact, *req.PreviousCompaction)
 		req.PreviousCompaction = &previous
@@ -364,8 +355,8 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 	if req.KeepRecentTokens <= 0 {
 		return CompactionResult{}, fmt.Errorf("compaction: keep_recent_tokens must be positive")
 	}
-	if req.BaseMessageIndex < 0 {
-		return CompactionResult{}, fmt.Errorf("compaction: base_message_index must be non-negative")
+	if req.BaseSeq < 0 {
+		return CompactionResult{}, fmt.Errorf("compaction: base_seq must be non-negative")
 	}
 	trigger := strings.TrimSpace(req.Trigger)
 	switch trigger {
@@ -373,22 +364,23 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 	default:
 		return CompactionResult{}, fmt.Errorf("compaction: invalid trigger %q", req.Trigger)
 	}
-	if _, err := projectHistory(req.Messages); err != nil {
+	items, err := projectRecords(req.Records, req.BaseSeq)
+	if err != nil {
 		return CompactionResult{}, err
 	}
-	if len(req.Messages) == 0 {
+	if len(items) == 0 {
 		return CompactionResult{}, ErrNothingToCompact
 	}
 
-	cut := findCutPoint(req.Messages, req.KeepRecentTokens)
+	cut := findCutPoint(items, req.KeepRecentTokens)
 	if cut.CutIndex == 0 {
 		switch trigger {
 		case TriggerAuto:
 			return CompactionResult{}, ErrNothingToCompact
 		case TriggerManual:
-			cut = cutResult{CutIndex: len(req.Messages)}
+			cut = cutResult{CutIndex: len(items)}
 		case TriggerOverflow:
-			cut = lastCutPointOrEnd(req.Messages)
+			cut = lastCutPointOrEnd(items)
 		}
 	}
 
@@ -396,19 +388,19 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 		if cut.TurnStartIndex > 0 {
 			cut = cutResult{CutIndex: cut.TurnStartIndex}
 		} else {
-			cut = cutResult{CutIndex: len(req.Messages)}
+			cut = cutResult{CutIndex: len(items)}
 		}
 	}
 
-	var historyMsgs, turnPrefixMsgs []HistoryEntry
+	var historyItems, turnPrefixItems []historyItem
 	if cut.IsSplitTurn {
-		historyMsgs = req.Messages[:cut.TurnStartIndex]
-		turnPrefixMsgs = req.Messages[cut.TurnStartIndex:cut.CutIndex]
+		historyItems = items[:cut.TurnStartIndex]
+		turnPrefixItems = items[cut.TurnStartIndex:cut.CutIndex]
 	} else {
-		historyMsgs = req.Messages[:cut.CutIndex]
+		historyItems = items[:cut.CutIndex]
 	}
 
-	if len(historyMsgs) == 0 && len(turnPrefixMsgs) == 0 {
+	if len(historyItems) == 0 && len(turnPrefixItems) == 0 {
 		return CompactionResult{}, ErrNothingToCompact
 	}
 
@@ -419,8 +411,8 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 
 	var summaryParts []string
 	switch {
-	case len(historyMsgs) > 0:
-		text, err := runSummarizationCall(ctx, req.Provider, model, req.SessionID, buildHistoryPrompt(historyMsgs, previous.Summary, req.CustomInstructions))
+	case len(historyItems) > 0:
+		text, err := runSummarizationCall(ctx, req.Provider, model, req.SessionID, buildHistoryPrompt(historyItems, previous.Summary, req.CustomInstructions))
 		if err != nil {
 			return CompactionResult{}, fmt.Errorf("compaction history summary: %w", err)
 		}
@@ -431,17 +423,17 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 		summaryParts = append(summaryParts, "No prior history.")
 	}
 
-	if cut.IsSplitTurn && len(turnPrefixMsgs) > 0 {
-		turnText, err := runSummarizationCall(ctx, req.Provider, model, req.SessionID, buildTurnPrefixPrompt(turnPrefixMsgs, req.CustomInstructions))
+	if cut.IsSplitTurn && len(turnPrefixItems) > 0 {
+		turnText, err := runSummarizationCall(ctx, req.Provider, model, req.SessionID, buildTurnPrefixPrompt(turnPrefixItems, req.CustomInstructions))
 		if err != nil {
 			return CompactionResult{}, fmt.Errorf("compaction turn-prefix summary: %w", err)
 		}
 		summaryParts = append(summaryParts, "---\n\n**Turn Context (split turn):**\n\n"+turnText)
 	}
 
-	summarizedAll := make([]HistoryEntry, 0, len(historyMsgs)+len(turnPrefixMsgs))
-	summarizedAll = append(summarizedAll, historyMsgs...)
-	summarizedAll = append(summarizedAll, turnPrefixMsgs...)
+	summarizedAll := make([]historyItem, 0, len(historyItems)+len(turnPrefixItems))
+	summarizedAll = append(summarizedAll, historyItems...)
+	summarizedAll = append(summarizedAll, turnPrefixItems...)
 	readFiles, modifiedFiles := extractFileOps(summarizedAll, previous.ReadFiles, previous.ModifiedFiles)
 
 	summary := applyRedactor(req.Redact, strings.TrimSpace(strings.Join(summaryParts, "\n\n")))
@@ -455,25 +447,28 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 
 	tokensBefore := req.TokensBefore
 	if tokensBefore <= 0 {
-		for _, m := range req.Messages {
-			tokensBefore += estimateMessageTokens(m)
+		for _, item := range items {
+			tokensBefore += estimateMessageTokens(item)
 		}
 	}
 
+	firstKept := req.BaseSeq + len(req.Records)
+	if cut.CutIndex < len(items) {
+		firstKept = items[cut.CutIndex].Seq
+	}
+
 	return CompactionResult{
-		ID:             newCompactionID(),
-		Trigger:        trigger,
-		FirstKeptIndex: req.BaseMessageIndex + cut.CutIndex,
-		AtMessageIndex: req.BaseMessageIndex + len(req.Messages),
-		TokensBefore:   tokensBefore,
-		Summary:        summary,
-		ReadFiles:      readFiles,
-		ModifiedFiles:  modifiedFiles,
-		Timestamp:      time.Now().UTC(),
+		ID:            newCompactionID(),
+		Trigger:       trigger,
+		Summary:       summary,
+		FirstKept:     firstKept,
+		TokensBefore:  tokensBefore,
+		ReadFiles:     readFiles,
+		ModifiedFiles: modifiedFiles,
 	}, nil
 }
 
-func buildHistoryPrompt(messages []HistoryEntry, previousSummary, customInstructions string) string {
+func buildHistoryPrompt(items []historyItem, previousSummary, customInstructions string) string {
 	var b strings.Builder
 	if prev := strings.TrimSpace(previousSummary); prev != "" {
 		b.WriteString(updateSummarizationPromptTemplate)
@@ -483,17 +478,17 @@ func buildHistoryPrompt(messages []HistoryEntry, previousSummary, customInstruct
 	} else {
 		b.WriteString(summarizationPromptTemplate)
 	}
-	return b.String() + conversationBlock(messages, customInstructions)
+	return b.String() + conversationBlock(items, customInstructions)
 }
 
-func buildTurnPrefixPrompt(messages []HistoryEntry, customInstructions string) string {
-	return turnPrefixPromptTemplate + conversationBlock(messages, customInstructions)
+func buildTurnPrefixPrompt(items []historyItem, customInstructions string) string {
+	return turnPrefixPromptTemplate + conversationBlock(items, customInstructions)
 }
 
-func conversationBlock(messages []HistoryEntry, customInstructions string) string {
+func conversationBlock(items []historyItem, customInstructions string) string {
 	var b strings.Builder
 	b.WriteString("\n\n<conversation>\n")
-	b.WriteString(serializeConversation(messages))
+	b.WriteString(serializeConversation(items))
 	b.WriteString("\n</conversation>")
 	if focus := strings.TrimSpace(customInstructions); focus != "" {
 		b.WriteString("\n\nAdditional focus: ")

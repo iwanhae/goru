@@ -181,9 +181,6 @@ func buildGuidelinesSection(tools []llm.ToolSpec, shell string) string {
 	if names["task_create"] {
 		rules = append(rules, "Use task_create to delegate substantial independent work to a subagent; it starts in the background and returns a task_id immediately.")
 	}
-	if names["task_wait"] {
-		rules = append(rules, "Use task_wait to wait for one or more subagents to finish instead of polling task_inspect.")
-	}
 	if names["task_send"] {
 		rules = append(rules, "Use task_send to deliver follow-up instructions to a subagent by task_id.")
 	}
@@ -194,7 +191,7 @@ func buildGuidelinesSection(tools []llm.ToolSpec, shell string) string {
 		rules = append(rules, "Use task_list to see subagents and their status.")
 	}
 	if names["task_inspect"] {
-		rules = append(rules, "Use task_inspect to check a subagent's queue position, execution trace, or paginate its full final output.")
+		rules = append(rules, "Use task_inspect to check a subagent's status, execution trace, and latest activity.")
 	}
 	rules = append(rules,
 		"Be concise and accurate in your responses.",

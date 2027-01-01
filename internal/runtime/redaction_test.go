@@ -62,8 +62,7 @@ func TestPersistedHistoryRecordsAndCompactionRedactConfiguredSecrets(t *testing.
 		t.Fatal(err)
 	}
 	defer sub.Close()
-	turn, err := h.rt.StartChat(detail.ID, "hello "+key)
-	if err != nil {
+	if _, err := h.rt.StartChat(detail.ID, "hello "+key); err != nil {
 		t.Fatal(err)
 	}
 	var agentEvents []Event
@@ -74,15 +73,15 @@ func TestPersistedHistoryRecordsAndCompactionRedactConfiguredSecrets(t *testing.
 		if ev.Type == "agent" && ev.Event != nil {
 			agentEvents = append(agentEvents, *ev.Event)
 		}
-		if ev.Type == "records" {
+		if ev.Type == "record" {
 			recordEvents = append(recordEvents, ev)
 		}
-		if ev.Type == "turn" && ev.Turn != nil && ev.Turn.ID == turn.ID && store.TurnState(ev.Turn.State).Terminal() {
-			if ev.Turn.State != string(store.TurnCompleted) {
-				t.Fatalf("turn failed: %+v", ev.Turn)
-			}
+		if ev.Type == "run" && ev.Run == nil {
 			break
 		}
+	}
+	if err := terminalErrorFromSession(h.rt, detail.ID); err != nil {
+		t.Fatalf("chat failed: %v", err)
 	}
 	if len(agentEvents) == 0 || len(recordEvents) == 0 {
 		t.Fatalf("expected agent and records events, got agent=%d records=%d", len(agentEvents), len(recordEvents))
@@ -200,7 +199,13 @@ func TestRedactionCoversDefaultModelAndInactiveProviderSecrets(t *testing.T) {
 	if q.requestCount() != 0 {
 		t.Fatalf("inactive provider must not be called, got %d requests", q.requestCount())
 	}
-	if got := detail.Messages[len(detail.Messages)-1].Content; !strings.Contains(got, "***") {
-		t.Fatalf("redacted assistant content must use mask, got %q", got)
+	var lastModel string
+	for _, rec := range detail.Records {
+		if rec.Kind == "model" && rec.Model != nil {
+			lastModel = rec.Model.Text
+		}
+	}
+	if !strings.Contains(lastModel, "***") {
+		t.Fatalf("redacted assistant content must use mask, got %q", lastModel)
 	}
 }

@@ -21,6 +21,24 @@ import (
 	"goru/internal/runtime"
 )
 
+func sessionDetailJSON(t *testing.T, raw string) runtime.SessionDetail {
+	t.Helper()
+	var detail runtime.SessionDetail
+	if err := json.Unmarshal([]byte(raw), &detail); err != nil {
+		t.Fatalf("decode session detail: %v", err)
+	}
+	return detail
+}
+
+func sessionEventJSON(t *testing.T, raw string) runtime.SessionEvent {
+	t.Helper()
+	var ev runtime.SessionEvent
+	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+		t.Fatalf("decode session event: %v", err)
+	}
+	return ev
+}
+
 type recordedCall struct {
 	path         string
 	id           string
@@ -60,9 +78,9 @@ type fakeService struct {
 	cancelErr       error
 	compact         runtime.Compaction
 	compactErr      error
-	compactTurn     runtime.TurnView
+	compactAccepted runtime.AcceptedInput
 	chatErr         error
-	chatTurn        runtime.TurnView
+	chatAccepted    runtime.AcceptedInput
 	subscribeFn     func(id string) (*runtime.SessionSubscription, error)
 	oauthStart      runtime.OAuthLoginStart
 	oauthStartErr   error
@@ -225,20 +243,20 @@ func (f *fakeService) DeleteSession(id string) error {
 	return f.deleteErr
 }
 
-func (f *fakeService) StartChat(id, message string) (runtime.TurnView, error) {
+func (f *fakeService) StartChat(id, message string) (runtime.AcceptedInput, error) {
 	f.record(recordedCall{path: "chat", id: id, message: message})
 	if f.chatErr != nil {
-		return runtime.TurnView{}, f.chatErr
+		return runtime.AcceptedInput{}, f.chatErr
 	}
-	return f.chatTurn, nil
+	return f.chatAccepted, nil
 }
 
-func (f *fakeService) StartCompact(id, instructions string) (runtime.TurnView, error) {
+func (f *fakeService) StartCompact(id, instructions string) (runtime.AcceptedInput, error) {
 	f.record(recordedCall{path: "compact", id: id, instructions: instructions})
 	if f.compactErr != nil {
-		return runtime.TurnView{}, f.compactErr
+		return runtime.AcceptedInput{}, f.compactErr
 	}
-	return f.compactTurn, nil
+	return f.compactAccepted, nil
 }
 
 func (f *fakeService) SubscribeSession(id string) (*runtime.SessionSubscription, error) {
@@ -253,15 +271,6 @@ func (f *fakeService) SubscribeSession(id string) (*runtime.SessionSubscription,
 func (f *fakeService) CancelSession(id string) (bool, error) {
 	f.record(recordedCall{path: "cancel", id: id})
 	return f.cancelled, f.cancelErr
-}
-
-func decodeMessage(t *testing.T, raw string) runtime.Message {
-	t.Helper()
-	var msg runtime.Message
-	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
-		t.Fatalf("decode message %s: %v", raw, err)
-	}
-	return msg
 }
 
 type testResponse struct {
@@ -470,12 +479,7 @@ func TestSessionRoutesExposeSubagentMetadata(t *testing.T) {
 			ID: "child1", Title: "Inspect code", Shell: "auto", ParentID: "parent1", Agent: "general", Status: "running",
 			CreatedAt: now, UpdatedAt: now,
 		}},
-		get: runtime.SessionDetail{
-			ID: "child1", Title: "Inspect code", Shell: "auto", ParentID: "parent1", Agent: "general", Status: "idle",
-			CreatedAt: now, UpdatedAt: now,
-			Messages:    []runtime.Message{decodeMessage(t, `{"subagent_result":{"task_id":"child1","agent":"general","title":"Inspect code","status":"failed","content":"done","output_bytes":4}}`)},
-			Compactions: []runtime.Compaction{},
-		},
+		get: sessionDetailJSON(t, `{"id":"child1","title":"Inspect code","shell":"auto","parent_id":"parent1","agent":"general","status":"idle","created_at":"2027-01-01T00:00:00Z","updated_at":"2027-01-01T00:00:00Z","records":[{"kind":"system","ts":"2027-01-01T00:00:00Z","variant":"subagent_result","child":"child1","result_seq":3,"agent":"general","title":"Inspect code","status":"failed","content":"done","bytes":4}],"queued_inputs":[]}`),
 	}
 	ts := newTestServer(t, svc)
 
@@ -493,7 +497,7 @@ func TestSessionRoutesExposeSubagentMetadata(t *testing.T) {
 	if resp.Status != http.StatusOK {
 		t.Fatalf("get child session status=%d body=%s", resp.Status, resp.Body)
 	}
-	for _, field := range []string{`"parent_id":"parent1"`, `"agent":"general"`, `"status":"idle"`, `"subagent_result":{`, `"task_id":"child1"`, `"status":"failed"`, `"output_bytes":4`} {
+	for _, field := range []string{`"parent_id":"parent1"`, `"agent":"general"`, `"status":"idle"`, `"records":[`, `"variant":"subagent_result"`, `"child":"child1"`, `"result_seq":3`, `"status":"failed"`, `"bytes":4`, `"queued_inputs":[]`} {
 		if !strings.Contains(resp.Body, field) {
 			t.Fatalf("session detail dropped %s: %s", field, resp.Body)
 		}
@@ -503,17 +507,13 @@ func TestSessionRoutesExposeSubagentMetadata(t *testing.T) {
 func TestSessionRoutesDelegateToService(t *testing.T) {
 	now := time.Now().UTC()
 	svc := &fakeService{
-		list: []runtime.SessionSummary{},
-		create: runtime.SessionDetail{
-			ID: "0123456789abcdef", Title: "", Model: "primary", Workdir: "/work", Shell: "auto",
-			ContextWindow: 128000, ContextWindowDefault: true,
-			CreatedAt: now, UpdatedAt: now, Messages: []runtime.Message{}, Compactions: []runtime.Compaction{},
-		},
-		get:         runtime.SessionDetail{ID: "sess1", Title: "Detail", Shell: "auto", Messages: []runtime.Message{decodeMessage(t, `{"role":"user","content":"hi"}`)}, Compactions: []runtime.Compaction{}},
-		patch:       runtime.SessionSummary{ID: "sess1", Title: "Renamed", Model: "alt", Shell: "sh", CreatedAt: now, UpdatedAt: now},
-		cancelled:   true,
-		compact:     runtime.Compaction{ID: "cmp1", Trigger: "manual", Summary: "summary", Timestamp: now},
-		compactTurn: runtime.TurnView{ID: "turn-1", Kind: "compact", State: "running"},
+		list:            []runtime.SessionSummary{},
+		create:          sessionDetailJSON(t, `{"id":"0123456789abcdef","title":"","model":"primary","workdir":"/work","shell":"auto","status":"idle","context_window":128000,"context_window_default":true,"created_at":"2027-01-01T00:00:00Z","updated_at":"2027-01-01T00:00:00Z","records":[],"queued_inputs":[]}`),
+		get:             sessionDetailJSON(t, `{"id":"sess1","title":"Detail","shell":"auto","status":"idle","created_at":"2027-01-01T00:00:00Z","updated_at":"2027-01-01T00:00:00Z","records":[{"kind":"user","ts":"2027-01-01T00:00:00Z","text":"hi"}],"queued_inputs":[]}`),
+		patch:           runtime.SessionSummary{ID: "sess1", Title: "Renamed", Model: "alt", Shell: "sh", Status: "idle", CreatedAt: now, UpdatedAt: now},
+		cancelled:       true,
+		compact:         runtime.Compaction{ID: "cmp1", Trigger: "manual", Summary: "summary"},
+		compactAccepted: runtime.AcceptedInput{ID: "in-compact", Kind: "compact", Text: "", Seq: 2, State: "queued"},
 	}
 	ts := newTestServer(t, svc)
 
@@ -530,7 +530,7 @@ func TestSessionRoutesDelegateToService(t *testing.T) {
 	if err := json.Unmarshal([]byte(resp.Body), &created); err != nil {
 		t.Fatalf("decode created session: %v", err)
 	}
-	if created.ID != svc.create.ID || created.Messages == nil || created.Compactions == nil {
+	if created.ID != svc.create.ID || created.Records == nil || created.QueuedInputs == nil || created.Status != "idle" {
 		t.Fatalf("unexpected created session payload: %s", resp.Body)
 	}
 	if last := svc.lastCall(); last.path != "create" || last.model != "" {
@@ -554,7 +554,7 @@ func TestSessionRoutesDelegateToService(t *testing.T) {
 	if resp.Status != http.StatusOK {
 		t.Fatalf("GET session status=%d body=%s", resp.Status, resp.Body)
 	}
-	if !strings.Contains(resp.Body, `"content":"hi"`) || !strings.Contains(resp.Body, `"compactions":[]`) {
+	if !strings.Contains(resp.Body, `"text":"hi"`) || !strings.Contains(resp.Body, `"queued_inputs":[]`) || !strings.Contains(resp.Body, `"status":"idle"`) {
 		t.Fatalf("unexpected session detail body: %s", resp.Body)
 	}
 	if last := svc.lastCall(); last.path != "get" || last.id != "sess1" {
@@ -593,7 +593,7 @@ func TestSessionRoutesDelegateToService(t *testing.T) {
 	}
 
 	resp = doRequest(t, ts, http.MethodPost, "/api/sessions/sess1/compact", "")
-	if resp.Status != http.StatusAccepted || !strings.Contains(resp.Body, `"id":"turn-1"`) {
+	if resp.Status != http.StatusAccepted || !strings.Contains(resp.Body, `"id":"in-compact"`) || !strings.Contains(resp.Body, `"kind":"compact"`) || !strings.Contains(resp.Body, `"state":"queued"`) {
 		t.Fatalf("POST compact (empty body) status=%d body=%s", resp.Status, resp.Body)
 	}
 	if last := svc.lastCall(); last.path != "compact" || last.id != "sess1" || last.instructions != "" {
@@ -643,7 +643,6 @@ func TestErrorStatusMapping(t *testing.T) {
 		status int
 	}{
 		{name: "not found", err: fmt.Errorf("%w: %q", runtime.ErrSessionNotFound, "abc"), status: http.StatusNotFound},
-		{name: "running", err: fmt.Errorf("%w: %q", runtime.ErrSessionRunning, "abc"), status: http.StatusConflict},
 		{name: "invalid model", err: fmt.Errorf("%w: unknown model", runtime.ErrInvalidModel), status: http.StatusBadRequest},
 		{name: "invalid input", err: fmt.Errorf("%w: message is required", runtime.ErrInvalidInput), status: http.StatusBadRequest},
 		{name: "nothing to compact", err: fmt.Errorf("%w", runtime.ErrNothingToCompact), status: http.StatusBadRequest},
@@ -684,12 +683,17 @@ func sseSessionEvents(t *testing.T, body io.Reader) []runtime.SessionEvent {
 	return events
 }
 
-func TestChatSubmitReturnsAcceptedTurn(t *testing.T) {
-	svc := &fakeService{chatTurn: runtime.TurnView{ID: "turn-1", Kind: "chat", State: "running"}}
+func TestChatSubmitReturnsAcceptedInput(t *testing.T) {
+	svc := &fakeService{chatAccepted: runtime.AcceptedInput{ID: "in-1", Kind: "chat", Text: "hello", Seq: 7, State: "queued"}}
 	ts := newTestServer(t, svc)
 	resp := doRequest(t, ts, http.MethodPost, "/api/sessions/abc/chat", `{"message":"hello"}`)
-	if resp.Status != http.StatusAccepted || !strings.Contains(resp.Body, `"id":"turn-1"`) {
-		t.Fatalf("expected 202 turn view, got %d %q", resp.Status, resp.Body)
+	if resp.Status != http.StatusAccepted {
+		t.Fatalf("expected 202 accepted input, got %d %q", resp.Status, resp.Body)
+	}
+	for _, field := range []string{`"id":"in-1"`, `"kind":"chat"`, `"text":"hello"`, `"seq":7`, `"state":"queued"`} {
+		if !strings.Contains(resp.Body, field) {
+			t.Fatalf("accepted input dropped %s: %s", field, resp.Body)
+		}
 	}
 	if last := svc.lastCall(); last.path != "chat" || last.id != "abc" || last.message != "hello" {
 		t.Fatalf("unexpected chat call: %+v", last)
@@ -697,32 +701,35 @@ func TestChatSubmitReturnsAcceptedTurn(t *testing.T) {
 }
 
 func TestChatSubmitErrorsUseNormalStatusMapping(t *testing.T) {
-	svc := &fakeService{chatErr: fmt.Errorf("%w: %q", runtime.ErrSessionRunning, "abc")}
+	svc := &fakeService{chatErr: fmt.Errorf("%w: message is required", runtime.ErrInvalidInput)}
 	ts := newTestServer(t, svc)
-	resp := doRequest(t, ts, http.MethodPost, "/api/sessions/abc/chat", `{"message":"hello"}`)
-	if resp.Status != http.StatusConflict || strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
-		t.Fatalf("expected 409 plain error, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
-	}
-	svc.chatErr = fmt.Errorf("%w: message is required", runtime.ErrInvalidInput)
-	resp = doRequest(t, ts, http.MethodPost, "/api/sessions/abc/chat", `{"message":"   "}`)
+	resp := doRequest(t, ts, http.MethodPost, "/api/sessions/abc/chat", `{"message":"   "}`)
 	if resp.Status != http.StatusBadRequest || strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("expected 400 plain error, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
+	}
+	svc.chatErr = fmt.Errorf("%w: %q", runtime.ErrSessionNotFound, "abc")
+	resp = doRequest(t, ts, http.MethodPost, "/api/sessions/abc/chat", `{"message":"hello"}`)
+	if resp.Status != http.StatusNotFound || strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("expected 404 plain error, got %d %q", resp.Status, resp.Header.Get("Content-Type"))
 	}
 }
 
 func TestSessionEventsStreamSnapshotThenLiveEvents(t *testing.T) {
-	events := make(chan runtime.SessionEvent, 2)
+	events := make(chan runtime.SessionEvent, 4)
 	closed := make(chan struct{}, 1)
 	svc := &fakeService{}
 	svc.subscribeFn = func(id string) (*runtime.SessionSubscription, error) {
 		return &runtime.SessionSubscription{
-			Snapshot: runtime.SessionDetail{ID: id, Status: "running"},
+			Snapshot: sessionDetailJSON(t, `{"id":"abc","title":"","shell":"auto","status":"running","records":[],"queued_inputs":[]}`),
 			EventsCh: events,
 			OnClose:  func() { closed <- struct{}{} },
 		}, nil
 	}
-	events <- runtime.SessionEvent{Type: "agent", Event: &runtime.Event{Type: "step_start", Step: 1}}
-	events <- runtime.SessionEvent{Type: "turn", Turn: &runtime.TurnView{ID: "turn-1", State: "completed"}}
+	empty := []runtime.QueuedInput{}
+	events <- runtime.SessionEvent{Type: "agent", Run: &runtime.RunView{ID: "run-1", Kind: "chat"}, Event: &runtime.Event{Type: "step_start", Step: 1}}
+	events <- runtime.SessionEvent{Type: "mailbox", QueuedInputs: &empty}
+	recEvent := sessionEventJSON(t, `{"type":"record","record":{"kind":"user","ts":"2027-01-01T00:00:00Z","text":"hi"}}`)
+	events <- recEvent
 	close(events)
 	ts := newTestServer(t, svc)
 	resp := doRequest(t, ts, http.MethodGet, "/api/sessions/abc/events", "")
@@ -733,14 +740,20 @@ func TestSessionEventsStreamSnapshotThenLiveEvents(t *testing.T) {
 		t.Fatalf("expected SSE headers, got %v", resp.Header)
 	}
 	parsed := sseSessionEvents(t, strings.NewReader(resp.Body))
-	if len(parsed) != 3 || parsed[0].Type != "snapshot" || parsed[0].Session == nil || parsed[0].Session.ID != "abc" {
+	if len(parsed) != 4 || parsed[0].Type != "snapshot" || parsed[0].Session == nil || parsed[0].Session.ID != "abc" {
 		t.Fatalf("first event must be the session snapshot, got %+v", parsed)
 	}
-	if parsed[1].Type != "agent" || parsed[1].Event == nil || parsed[1].Event.Type != "step_start" {
-		t.Fatalf("unexpected first live event: %+v", parsed[1])
+	if parsed[1].Type != "agent" || parsed[1].Event == nil || parsed[1].Event.Type != "step_start" || parsed[1].Run == nil || parsed[1].Run.ID != "run-1" {
+		t.Fatalf("unexpected agent event: %+v", parsed[1])
 	}
-	if parsed[2].Type != "turn" || parsed[2].Turn == nil || parsed[2].Turn.State != "completed" {
-		t.Fatalf("unexpected second live event: %+v", parsed[2])
+	if parsed[2].Type != "mailbox" || parsed[2].QueuedInputs == nil || len(*parsed[2].QueuedInputs) != 0 {
+		t.Fatalf("mailbox event must carry empty queued_inputs: %+v", parsed[2])
+	}
+	if !strings.Contains(resp.Body, `"queued_inputs":[]`) {
+		t.Fatalf("empty mailbox event must serialize queued_inputs: %s", resp.Body)
+	}
+	if parsed[3].Type != "record" || parsed[3].Record == nil || string(parsed[3].Record.Kind) != "user" || parsed[3].Record.User == nil || parsed[3].Record.User.Text != "hi" {
+		t.Fatalf("unexpected record event: %+v", parsed[3])
 	}
 	select {
 	case <-closed:
@@ -918,7 +931,7 @@ type nonFlushingWriter struct {
 
 func TestErrorResponsesCarryNoSecurityHeaders(t *testing.T) {
 	notFound := fmt.Errorf("%w: %q", runtime.ErrSessionNotFound, "abc")
-	running := fmt.Errorf("%w: %q", runtime.ErrSessionRunning, "abc")
+	invalidInput := fmt.Errorf("%w: message is required", runtime.ErrInvalidInput)
 	cancelled := fmt.Errorf("run: %w", context.Canceled)
 	probes := []struct {
 		name    string
@@ -935,7 +948,7 @@ func TestErrorResponsesCarryNoSecurityHeaders(t *testing.T) {
 		{name: "unknown api path", method: http.MethodGet, path: "/api/nonexistent", status: http.StatusNotFound, message: "404 page not found\n"},
 		{name: "missing asset", method: http.MethodGet, path: "/assets/does-not-exist.js", status: http.StatusNotFound, message: "404 page not found\n"},
 		{name: "method not allowed", method: http.MethodPost, path: "/", status: http.StatusMethodNotAllowed, message: "method not allowed\n"},
-		{name: "session running", setup: func(svc *fakeService) { svc.chatErr = running }, method: http.MethodPost, path: "/api/sessions/abc/chat", body: `{"message":"hello"}`, status: http.StatusConflict, message: running.Error() + "\n"},
+		{name: "invalid chat input", setup: func(svc *fakeService) { svc.chatErr = invalidInput }, method: http.MethodPost, path: "/api/sessions/abc/chat", body: `{"message":"hello"}`, status: http.StatusBadRequest, message: invalidInput.Error() + "\n"},
 		{name: "oversized body", method: http.MethodPost, path: "/api/sessions", body: `{"model":"` + strings.Repeat("x", maxBodyBytes) + `"}`, status: http.StatusRequestEntityTooLarge, message: "request body exceeds 1 MiB\n"},
 		{name: "cancelled chat", setup: func(svc *fakeService) { svc.chatErr = cancelled }, method: http.MethodPost, path: "/api/sessions/abc/chat", body: `{"message":"hello"}`, status: statusCancelled, message: cancelled.Error() + "\n"},
 		{name: "internal error", setup: func(svc *fakeService) { svc.getErr = errors.New("boom") }, method: http.MethodGet, path: "/api/sessions/abc", status: http.StatusInternalServerError, message: "boom\n"},
@@ -991,7 +1004,7 @@ func assertPlainErrorResponse(t *testing.T, resp testResponse, status int, messa
 
 func TestJSONBodyValidation(t *testing.T) {
 	svc := &fakeService{
-		create: runtime.SessionDetail{Messages: []runtime.Message{}, Compactions: []runtime.Compaction{}},
+		create: sessionDetailJSON(t, `{"id":"","title":"","shell":"","status":"idle","records":[],"queued_inputs":[]}`),
 	}
 	ts := newTestServer(t, svc)
 

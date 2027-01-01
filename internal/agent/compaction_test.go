@@ -8,8 +8,17 @@ import (
 	"unicode/utf8"
 
 	"goru/internal/llm"
+	"goru/internal/record"
 	"goru/internal/tool"
 )
+
+func testHistoryItems(msgs ...llm.Message) []historyItem {
+	items, err := projectItems(messagesHistory(msgs...), 0, nil, false)
+	if err != nil {
+		panic(err)
+	}
+	return items
+}
 
 func TestFindCutPointNeverSplitsToolPairs(t *testing.T) {
 	msgs := []llm.Message{
@@ -19,7 +28,7 @@ func TestFindCutPointNeverSplitsToolPairs(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "done"},
 	}
 
-	cut := findCutPoint(messagesHistory(msgs...), 100)
+	cut := findCutPoint(testHistoryItems(msgs...), 100)
 	if cut.CutIndex == 2 {
 		t.Fatalf("cut must never land on tool result (index 2), got %+v", cut)
 	}
@@ -27,7 +36,7 @@ func TestFindCutPointNeverSplitsToolPairs(t *testing.T) {
 		t.Fatalf("expected CutIndex=3 IsSplitTurn=true TurnStartIndex=0, got %+v", cut)
 	}
 
-	cut2 := findCutPoint(messagesHistory(msgs...), 105)
+	cut2 := findCutPoint(testHistoryItems(msgs...), 105)
 	if cut2.CutIndex != 1 || !cut2.IsSplitTurn || cut2.TurnStartIndex != 0 {
 		t.Fatalf("expected CutIndex=1 IsSplitTurn=true TurnStartIndex=0, got %+v", cut2)
 	}
@@ -43,7 +52,7 @@ func TestExtractFileOpsCumulative(t *testing.T) {
 		}},
 	}
 
-	readFiles, modFiles := extractFileOps(messagesHistory(msgs...), []string{"old_read.go", "c.go"}, []string{"old_mod.go"})
+	readFiles, modFiles := extractFileOps(testHistoryItems(msgs...), []string{"old_read.go", "c.go"}, []string{"old_mod.go"})
 	wantRead := "a.go,old_read.go"
 	wantMod := "b.go,c.go,old_mod.go"
 	if got := strings.Join(readFiles, ","); got != wantRead {
@@ -82,8 +91,8 @@ func TestCompactIterativeAndSplitTurn(t *testing.T) {
 	res, err := Compact(context.Background(), CompactRequest{
 		Provider:           p,
 		Model:              "m",
-		Messages:           messagesHistory(msgs...),
-		BaseMessageIndex:   10,
+		Records:            messagesHistory(msgs...),
+		BaseSeq:            10,
 		PreviousCompaction: &CompactionResult{Summary: "## Goal\nPrior goal", ReadFiles: []string{"prev.go"}},
 		KeepRecentTokens:   40,
 		Trigger:            "auto",
@@ -103,8 +112,8 @@ func TestCompactIterativeAndSplitTurn(t *testing.T) {
 	if !strings.Contains(res.Summary, "<read-files>") || !strings.Contains(res.Summary, "main.go") {
 		t.Fatalf("expected read-files block in summary, got:\n%s", res.Summary)
 	}
-	if res.FirstKeptIndex != 15 || res.AtMessageIndex != 16 {
-		t.Fatalf("unexpected indices: %+v", res)
+	if res.FirstKept != 15 {
+		t.Fatalf("unexpected first_kept: %+v", res)
 	}
 }
 
@@ -129,8 +138,8 @@ func TestCompactManualKeepsWholeFinalTurn(t *testing.T) {
 	res, err := Compact(context.Background(), CompactRequest{
 		Provider:           p,
 		Model:              "m",
-		Messages:           messagesHistory(msgs...),
-		BaseMessageIndex:   2,
+		Records:            messagesHistory(msgs...),
+		BaseSeq:            2,
 		PreviousCompaction: &CompactionResult{Summary: "## Goal\nPrior goal"},
 		KeepRecentTokens:   3,
 		Trigger:            "manual",
@@ -150,8 +159,8 @@ func TestCompactManualKeepsWholeFinalTurn(t *testing.T) {
 	if strings.Contains(res.Summary, "Turn Context (split turn)") {
 		t.Fatalf("did not expect split-turn wrapper, got:\n%s", res.Summary)
 	}
-	if res.FirstKeptIndex != 4 || res.AtMessageIndex != 6 {
-		t.Fatalf("unexpected indices: %+v", res)
+	if res.FirstKept != 4 {
+		t.Fatalf("unexpected first_kept: %+v", res)
 	}
 }
 
@@ -174,8 +183,8 @@ func TestCompactManualShortSessionSummarizesWholeConversation(t *testing.T) {
 	res, err := Compact(context.Background(), CompactRequest{
 		Provider:         p,
 		Model:            "m",
-		Messages:         messagesHistory(msgs...),
-		BaseMessageIndex: 0,
+		Records:          messagesHistory(msgs...),
+		BaseSeq:          0,
 		KeepRecentTokens: 20000,
 		Trigger:          "manual",
 	})
@@ -188,8 +197,8 @@ func TestCompactManualShortSessionSummarizesWholeConversation(t *testing.T) {
 	if !strings.Contains(seenPrompt, "What are the principles?") || !strings.Contains(seenPrompt, "Here are the 4 principles.") {
 		t.Fatalf("expected both user and assistant messages summarized, got:\n%s", seenPrompt)
 	}
-	if res.FirstKeptIndex != 2 || res.AtMessageIndex != 2 {
-		t.Fatalf("unexpected indices: %+v", res)
+	if res.FirstKept != 2 {
+		t.Fatalf("unexpected first_kept: %+v", res)
 	}
 	if strings.Contains(res.Summary, "Turn Context (split turn)") {
 		t.Fatalf("did not expect split-turn wrapper, got:\n%s", res.Summary)
@@ -215,8 +224,8 @@ func TestCompactManualNeverSplitsASingleLongTurn(t *testing.T) {
 	res, err := Compact(context.Background(), CompactRequest{
 		Provider:         p,
 		Model:            "m",
-		Messages:         messagesHistory(msgs...),
-		BaseMessageIndex: 3,
+		Records:          messagesHistory(msgs...),
+		BaseSeq:          3,
 		KeepRecentTokens: 10,
 		Trigger:          "manual",
 	})
@@ -232,7 +241,7 @@ func TestCompactManualNeverSplitsASingleLongTurn(t *testing.T) {
 	if strings.Contains(res.Summary, "Turn Context (split turn)") {
 		t.Fatalf("manual compaction must never split a turn, got:\n%s", res.Summary)
 	}
-	if res.FirstKeptIndex != 5 || res.AtMessageIndex != 5 {
+	if res.FirstKept != 5 {
 		t.Fatalf("summarizing the whole conversation must keep nothing behind the checkpoint: %+v", res)
 	}
 }
@@ -269,12 +278,15 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 			{Role: llm.RoleUser, Content: "latest"},
 		}
 		var gotStart, gotEnd, gotUsage bool
+		steps := newStepRecorder(3)
 		_, err := ag.Run(context.Background(), RunRequest{
 			Provider:      p,
 			Model:         "m",
 			Registry:      reg,
 			History:       messagesHistory(history...),
 			ContextWindow: 200,
+			OnCompaction:  steps.onCompaction,
+			OnModel:       steps.onModel,
 			Compaction: &CompactionRunConfig{
 				Enabled:          true,
 				Provider:         p,
@@ -300,6 +312,12 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 		}
 		if sawSummarized {
 			t.Fatalf("the summarized turn must be replaced by the checkpoint, but the request still carried it verbatim")
+		}
+		if len(steps.records) != 2 || steps.records[0].Kind != record.KindCompaction || steps.records[0].Compaction.Trigger != TriggerAuto || steps.records[0].Compaction.FirstKept != 1 {
+			t.Fatalf("expected an auto compaction record at seq 3 with first_kept 1, got %+v", steps.records)
+		}
+		if steps.records[1].Kind != record.KindModel || steps.records[1].Model.Text != "ok" {
+			t.Fatalf("expected the final model record after compaction, got %+v", steps.records)
 		}
 	})
 
@@ -334,13 +352,15 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 			{Role: llm.RoleUser, Content: "third"},
 		}
 		var trigger string
-		steps := &stepRecorder{}
+		steps := newStepRecorder(3)
 		_, err := ag.Run(context.Background(), RunRequest{
-			Provider:  chat,
-			Model:     "m",
-			Registry:  reg,
-			History:   messagesHistory(history...),
-			OnMessage: steps.onMessage,
+			Provider:     chat,
+			Model:        "m",
+			Registry:     reg,
+			History:      messagesHistory(history...),
+			OnModel:      steps.onModel,
+			OnTool:       steps.onTool,
+			OnCompaction: steps.onCompaction,
 			Compaction: &CompactionRunConfig{
 				Enabled:          true,
 				Provider:         compactor,
@@ -359,7 +379,7 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 		if chatAttempts != 2 || compactor.calls != 1 || trigger != "overflow" {
 			t.Fatalf("expected 2 chat attempts, 1 compaction call and trigger=overflow, got attempts=%d compactions=%d trigger=%q", chatAttempts, compactor.calls, trigger)
 		}
-		if last := steps.last(); last.Message.Role != llm.RoleAssistant || last.Message.Content != "recovered" {
+		if last := steps.last(); last.Kind != record.KindModel || last.Model.Text != "recovered" {
 			t.Fatalf("unexpected final message: %+v", steps.records)
 		}
 	})
@@ -380,7 +400,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 			build: func(_ llm.Provider) CompactRequest {
 				return CompactRequest{
 					Model:            "m",
-					Messages:         messagesHistory(sampleMsgs...),
+					Records:          messagesHistory(sampleMsgs...),
 					KeepRecentTokens: 100,
 					Trigger:          "manual",
 				}
@@ -392,7 +412,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "",
-					Messages:         messagesHistory(sampleMsgs...),
+					Records:          messagesHistory(sampleMsgs...),
 					KeepRecentTokens: 100,
 					Trigger:          "manual",
 				}
@@ -404,7 +424,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "  ",
-					Messages:         messagesHistory(sampleMsgs...),
+					Records:          messagesHistory(sampleMsgs...),
 					KeepRecentTokens: 100,
 					Trigger:          "manual",
 				}
@@ -416,7 +436,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "m",
-					Messages:         messagesHistory(sampleMsgs...),
+					Records:          messagesHistory(sampleMsgs...),
 					KeepRecentTokens: 0,
 					Trigger:          "manual",
 				}
@@ -428,20 +448,20 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "m",
-					Messages:         messagesHistory(sampleMsgs...),
+					Records:          messagesHistory(sampleMsgs...),
 					KeepRecentTokens: -10,
 					Trigger:          "manual",
 				}
 			},
 		},
 		{
-			name: "negative base_message_index",
+			name: "negative base_seq",
 			build: func(p llm.Provider) CompactRequest {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "m",
-					Messages:         messagesHistory(sampleMsgs...),
-					BaseMessageIndex: -1,
+					Records:          messagesHistory(sampleMsgs...),
+					BaseSeq:          -1,
 					KeepRecentTokens: 100,
 					Trigger:          "manual",
 				}
@@ -453,7 +473,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "m",
-					Messages:         messagesHistory(sampleMsgs...),
+					Records:          messagesHistory(sampleMsgs...),
 					KeepRecentTokens: 100,
 					Trigger:          "",
 				}
@@ -465,7 +485,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "m",
-					Messages:         messagesHistory(sampleMsgs...),
+					Records:          messagesHistory(sampleMsgs...),
 					KeepRecentTokens: 100,
 					Trigger:          "invalid",
 				}
@@ -477,7 +497,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "",
-					Messages:         nil,
+					Records:          nil,
 					KeepRecentTokens: 100,
 					Trigger:          "manual",
 				}
@@ -514,7 +534,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 		_, err := Compact(context.Background(), CompactRequest{
 			Provider:         p,
 			Model:            "m",
-			Messages:         nil,
+			Records:          nil,
 			KeepRecentTokens: 100,
 			Trigger:          "manual",
 		})
@@ -535,7 +555,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 		_, err := Compact(context.Background(), CompactRequest{
 			Provider:         p,
 			Model:            "m",
-			Messages:         messagesHistory(sampleMsgs...),
+			Records:          messagesHistory(sampleMsgs...),
 			KeepRecentTokens: 10000,
 			Trigger:          "auto",
 		})
@@ -570,46 +590,104 @@ func TestFormatCompactionCheckpoint(t *testing.T) {
 	}
 }
 
-func TestFirstActiveIndex(t *testing.T) {
-	msgCount := 4
-	for _, tc := range []struct {
-		name    string
-		latest  *CompactionResult
-		wantIdx int
-	}{
-		{name: "no compaction", latest: nil, wantIdx: 0},
-		{name: "latest compaction wins", latest: &CompactionResult{ID: "cmp_2", FirstKeptIndex: 3}, wantIdx: 3},
-		{name: "negative clamps to zero", latest: &CompactionResult{ID: "cmp_neg", FirstKeptIndex: -3}, wantIdx: 0},
-		{name: "out of bounds clamps to length", latest: &CompactionResult{ID: "cmp_oob", FirstKeptIndex: 99}, wantIdx: msgCount},
-		{name: "exact end keeps nothing", latest: &CompactionResult{ID: "cmp_end", FirstKeptIndex: msgCount}, wantIdx: msgCount},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := FirstActiveIndex(tc.latest, msgCount); got != tc.wantIdx {
-				t.Fatalf("FirstActiveIndex = %d, want %d", got, tc.wantIdx)
-			}
-		})
+func TestProjectHistoryEmitsCheckpointFirstAndSkipsNonLLMRecords(t *testing.T) {
+	compaction := CompactionResult{
+		ID:        "cmp_1",
+		Trigger:   TriggerManual,
+		Summary:   "## Goal\nCheckpoint summary",
+		FirstKept: 1,
+	}
+	records := []record.Record{
+		{Kind: record.KindMeta, TS: testRecordTime(), Meta: &record.Meta{ID: "s", Title: "t", Workdir: "/w", Model: "m", Shell: "sh", CreatedAt: testRecordTime()}},
+		userRecord("kept user"),
+		{Kind: record.KindCompaction, TS: testRecordTime(), Compaction: &compaction},
+		{Kind: record.KindSystem, TS: testRecordTime(), System: &record.System{Variant: record.SystemCanceled, Message: "canceled"}},
+		{Kind: record.KindSystem, TS: testRecordTime(), System: &record.System{Variant: record.SystemCompactRequest, Instructions: "focus"}},
+		{Kind: record.KindSystem, TS: testRecordTime(), System: &record.System{Variant: record.SystemInterrupted, Message: "interrupted"}},
+		userRecord("after compaction"),
+	}
+	items, err := projectHistory(records[1:], 1, &compaction)
+	if err != nil {
+		t.Fatalf("projectHistory: %v", err)
+	}
+	messages := historyMessages(items)
+	wantContents := []string{
+		formatCompactionCheckpoint("## Goal\nCheckpoint summary"),
+		"kept user",
+		"after compaction",
+	}
+	if len(messages) != len(wantContents) {
+		t.Fatalf("projected %d messages, want %d: %+v", len(messages), len(wantContents), messages)
+	}
+	for i, want := range wantContents {
+		if messages[i].Role != llm.RoleUser || messages[i].Content != want {
+			t.Fatalf("message %d = %+v, want user %q", i, messages[i], want)
+		}
+	}
+	if items[0].Seq != -1 || items[1].Seq != 1 || items[2].Seq != 6 {
+		t.Fatalf("unexpected projected seqs: %+v", []int{items[0].Seq, items[1].Seq, items[2].Seq})
+	}
+
+	withoutCompaction, err := projectHistory(records[:2], 0, nil)
+	if err != nil {
+		t.Fatalf("projectHistory with meta: %v", err)
+	}
+	noCompactionMessages := historyMessages(withoutCompaction)
+	if len(noCompactionMessages) != 1 || noCompactionMessages[0].Content != "kept user" || withoutCompaction[0].Seq != 1 {
+		t.Fatalf("meta record must be skipped without shifting seqs: %+v", noCompactionMessages)
+	}
+}
+
+func TestCompactFirstKeptMapsProjectedIndexToRecordSeq(t *testing.T) {
+	p := &mockProvider{
+		fn: func(_ context.Context, _ int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "## Goal\nSummary"}}, nil
+		},
+	}
+	records := []record.Record{
+		{Kind: record.KindMeta, TS: testRecordTime(), Meta: &record.Meta{ID: "s", Title: "t", Workdir: "/w", Model: "m", Shell: "sh", CreatedAt: testRecordTime()}},
+		userRecord(strings.Repeat("old ", 80)),
+		{Kind: record.KindSystem, TS: testRecordTime(), System: &record.System{Variant: record.SystemCanceled, Message: "barrier"}},
+		modelRecordFromMessage(llm.Message{Role: llm.RoleAssistant, Content: "old reply"}),
+		userRecord("latest question"),
+		modelRecordFromMessage(llm.Message{Role: llm.RoleAssistant, Content: "latest answer"}),
+	}
+	res, err := Compact(context.Background(), CompactRequest{
+		Provider:         p,
+		Model:            "m",
+		Records:          records,
+		BaseSeq:          0,
+		KeepRecentTokens: 3,
+		Trigger:          TriggerManual,
+	})
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if res.FirstKept != 4 {
+		t.Fatalf("FirstKept = %d, want record seq 4 (not projected index 2)", res.FirstKept)
 	}
 }
 
 func TestSubagentResultWireProjectionAndCompaction(t *testing.T) {
-	subagentEntry := HistoryEntry{
-		SubagentResult: &SubagentResult{
-			TaskID:      "child-42",
-			Agent:       "reviewer",
-			Title:       `Check "auth" & logs`,
-			Status:      "failed",
-			Content:     "lint failed in auth.go",
-			OutputBytes: 4096,
-			Truncated:   true,
-		},
+	result := record.SubagentResult{
+		Child:     "child-42",
+		ResultSeq: 7,
+		Agent:     "reviewer",
+		Title:     `Check "auth" & logs`,
+		Status:    record.SubagentStatusFailed,
+		Content:   "lint failed in auth.go",
+		Bytes:     4096,
 	}
-	history := []HistoryEntry{
-		{Message: llm.Message{Role: llm.RoleUser, Content: "please review"}},
-		subagentEntry,
-		{Message: llm.Message{Role: llm.RoleAssistant, Content: "fixing auth.go"}},
+	history := []record.Record{
+		userRecord("please review"),
+		subagentResultRecord(result),
+		modelRecordFromMessage(llm.Message{Role: llm.RoleAssistant, Content: "fixing auth.go"}),
 	}
-
-	serialized := serializeConversation(history)
+	items, err := projectRecords(history, 0)
+	if err != nil {
+		t.Fatalf("projectRecords: %v", err)
+	}
+	serialized := serializeConversation(items)
 	if strings.Contains(serialized, "[User]: <subagent-result") || strings.Contains(serialized, "[User]: lint failed") {
 		t.Fatalf("compaction must not serialize subagent results as user speech:\n%s", serialized)
 	}
@@ -633,8 +711,8 @@ func TestSubagentResultWireProjectionAndCompaction(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatalf("agent run failed: %v", err)
 	}
-	if history[1].Message.Role != "" || history[1].Message.Content != "" {
-		t.Fatalf("wire projection must not mutate caller HistoryEntry: %+v", history[1])
+	if history[1].System.Result.Child != "child-42" {
+		t.Fatalf("wire projection must not mutate caller record: %+v", history[1])
 	}
 	var projected string
 	for _, m := range seenReq.Messages {
@@ -647,13 +725,14 @@ func TestSubagentResultWireProjectionAndCompaction(t *testing.T) {
 		`agent="reviewer"`,
 		`title="Check &quot;auth&quot; &amp; logs"`,
 		`status="failed"`,
-		`truncated="true"`,
-		`output_bytes="4096"`,
 		`is_error="true"`,
 		"lint failed in auth.go",
 	} {
 		if !strings.Contains(projected, want) {
 			t.Fatalf("wire projection missing %q:\n%s", want, projected)
 		}
+	}
+	if strings.Contains(projected, "truncated") || strings.Contains(projected, "output_bytes") {
+		t.Fatalf("subagent wire projection must not carry removed truncation attributes:\n%s", projected)
 	}
 }

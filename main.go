@@ -204,6 +204,5 @@ func buildRegistry(workdir string, st *store.Store, cfgMgr *store.ConfigManager)
 	registry.Register(tool.NewStopTool())
 	registry.Register(tool.NewListTool())
 	registry.Register(tool.NewInspectTool())
-	registry.Register(tool.NewWaitTool())
 	return registry, nil
 }

@@ -3,7 +3,6 @@ package store
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,11 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"goru/internal/llm"
 	"goru/internal/record"
 )
 
-const sessionSchemaVersion = 3
+const sessionSchemaVersion = record.SchemaVersion
 
 type SessionMeta struct {
 	ID        string    `json:"id"`
@@ -32,99 +30,12 @@ type SessionMeta struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-type SubagentResultStatus = record.SubagentResultStatus
-
-const (
-	SubagentStatusCompleted   = record.SubagentStatusCompleted
-	SubagentStatusFailed      = record.SubagentStatusFailed
-	SubagentStatusCanceled    = record.SubagentStatusCanceled
-	SubagentStatusInterrupted = record.SubagentStatusInterrupted
-)
-
-type SubagentResult = record.SubagentResult
-
-type MessageEntry struct {
-	llm.Message
-	SubagentResult *SubagentResult `json:"subagent_result,omitempty"`
-	IsError        bool            `json:"is_error,omitempty"`
-	DurationMs     int64           `json:"duration_ms,omitempty"`
-	Usage          *llm.Usage      `json:"usage,omitempty"`
-	Timestamp      time.Time       `json:"ts,omitempty"`
-}
-
-type CompactionEntry = record.CompactionEntry
-
-type ResultRef = record.ResultRef
-
-type TurnKind string
-
-const (
-	TurnChat     TurnKind = "chat"
-	TurnCompact  TurnKind = "compact"
-	TurnChild    TurnKind = "child"
-	TurnContinue TurnKind = "continue"
-)
-
-type TurnState string
-
-const (
-	TurnQueued      TurnState = "queued"
-	TurnRunning     TurnState = "running"
-	TurnCompleted   TurnState = "completed"
-	TurnFailed      TurnState = "failed"
-	TurnCanceled    TurnState = "canceled"
-	TurnInterrupted TurnState = "interrupted"
-)
-
-func (s TurnState) Terminal() bool {
-	return s == TurnCompleted || s == TurnFailed || s == TurnCanceled || s == TurnInterrupted
-}
-
-type TurnRecord struct {
-	ID          string    `json:"id"`
-	Kind        TurnKind  `json:"kind"`
-	State       TurnState `json:"state"`
-	Input       string    `json:"input,omitempty"`
-	ResultEntry int       `json:"result_entry,omitempty"`
-	Error       string    `json:"error,omitempty"`
-	QueuedAt    time.Time `json:"queued_at,omitempty"`
-	StartedAt   time.Time `json:"started_at,omitempty"`
-	EndedAt     time.Time `json:"ended_at,omitempty"`
-}
-
-type Commit struct {
-	Meta       *SessionMeta     `json:"meta,omitempty"`
-	Turn       *TurnRecord      `json:"turn,omitempty"`
-	Messages   []MessageEntry   `json:"messages,omitempty"`
-	Compaction *CompactionEntry `json:"compaction,omitempty"`
-	Consumed   []ResultRef      `json:"consumed,omitempty"`
-}
-
 type StoredSession struct {
-	Meta        SessionMeta
-	Messages    []MessageEntry
-	Compactions []CompactionEntry
-	Turns       []TurnRecord
-	Consumed    []ResultRef
+	Meta    SessionMeta
+	Records []record.Record
 }
-
-const (
-	recordTypeMeta   = "meta"
-	recordTypeCommit = "commit"
-)
 
 const tailScanChunkBytes = 64 << 10
-
-type sessionRecord struct {
-	Type       string           `json:"type"`
-	Schema     int              `json:"schema,omitempty"`
-	TS         time.Time        `json:"ts,omitempty"`
-	Meta       *SessionMeta     `json:"meta,omitempty"`
-	Turn       *TurnRecord      `json:"turn,omitempty"`
-	Messages   []MessageEntry   `json:"messages,omitempty"`
-	Compaction *CompactionEntry `json:"compaction,omitempty"`
-	Consumed   []ResultRef      `json:"consumed,omitempty"`
-}
 
 func isValidSessionID(id string) bool {
 	if len(id) == 0 || len(id) > 64 {
@@ -147,11 +58,33 @@ func (s *Store) sessionPath(id string) (string, error) {
 	return filepath.Join(s.SessionsDir(), id+".jsonl"), nil
 }
 
-func cloneResultRefs(refs []ResultRef) []ResultRef {
-	if len(refs) == 0 {
-		return nil
+func metaFromRecord(m record.Meta) SessionMeta {
+	return SessionMeta{
+		ID:        m.ID,
+		Title:     m.Title,
+		Workdir:   m.Workdir,
+		Model:     m.Model,
+		Shell:     m.Shell,
+		ParentID:  m.Parent,
+		Depth:     m.Depth,
+		Agent:     m.Agent,
+		CreatedAt: m.CreatedAt,
 	}
-	return append([]ResultRef(nil), refs...)
+}
+
+func metaToRecord(m SessionMeta, schema *int) record.Meta {
+	return record.Meta{
+		Schema:    schema,
+		ID:        m.ID,
+		Title:     m.Title,
+		Workdir:   m.Workdir,
+		Model:     m.Model,
+		Shell:     m.Shell,
+		Parent:    m.ParentID,
+		Depth:     m.Depth,
+		Agent:     m.Agent,
+		CreatedAt: m.CreatedAt,
+	}
 }
 
 func (s *Store) CreateSession(meta SessionMeta) error {
@@ -167,24 +100,22 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	if meta.CreatedAt.IsZero() {
 		meta.CreatedAt = time.Now().UTC()
 	}
-	if meta.UpdatedAt.IsZero() {
-		meta.UpdatedAt = meta.CreatedAt
+	schema := sessionSchemaVersion
+	rec := record.Record{
+		Kind: record.KindMeta,
+		TS:   meta.CreatedAt,
+		Meta: ptrMeta(metaToRecord(meta, &schema)),
 	}
-	mu := s.sessionLock(meta.ID)
-	mu.Lock()
-	defer mu.Unlock()
-
-	rec := sessionRecord{
-		Type:   recordTypeMeta,
-		Schema: sessionSchemaVersion,
-		TS:     time.Now().UTC(),
-		Meta:   &meta,
-	}
-	line, err := json.Marshal(rec)
+	line, err := record.Encode(rec)
 	if err != nil {
 		return fmt.Errorf("marshal session meta: %w", err)
 	}
 	line = append(line, '\n')
+
+	mu := s.sessionLock(meta.ID)
+	mu.Lock()
+	defer mu.Unlock()
+
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("create session file %s: %w", p, err)
@@ -205,109 +136,130 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	return syncDir(s.SessionsDir())
 }
 
-func ApplyCommitMeta(meta *SessionMeta, commit Commit) {
-	if commit.Meta != nil {
-		*meta = *commit.Meta
-	}
-	for _, entry := range commit.Messages {
-		if entry.Timestamp.After(meta.UpdatedAt) {
-			meta.UpdatedAt = entry.Timestamp
-		}
-	}
-	if commit.Compaction != nil && commit.Compaction.Timestamp.After(meta.UpdatedAt) {
-		meta.UpdatedAt = commit.Compaction.Timestamp
-	}
-	if meta.UpdatedAt.IsZero() {
-		meta.UpdatedAt = meta.CreatedAt
-	}
+func ptrMeta(meta record.Meta) *record.Meta {
+	return &meta
 }
 
-func normalizeCommit(id string, commit Commit, now time.Time) (Commit, error) {
-	if commit.Meta != nil && commit.Meta.ID != "" && commit.Meta.ID != id {
-		return Commit{}, fmt.Errorf("session id mismatch: %q != %q", id, commit.Meta.ID)
-	}
-	if commit.Meta == nil && commit.Turn == nil && len(commit.Messages) == 0 && commit.Compaction == nil && len(commit.Consumed) == 0 {
-		return Commit{}, fmt.Errorf("empty session commit for %s", id)
-	}
-	if commit.Turn != nil {
-		if strings.TrimSpace(commit.Turn.ID) == "" {
-			return Commit{}, fmt.Errorf("turn id is required in session commit for %s", id)
+type sessionValidation struct {
+	id       string
+	seenMeta bool
+	headMeta record.Meta
+	sequence record.SequenceValidator
+}
+
+func (v *sessionValidation) apply(rec record.Record, seq int) (record.Record, error) {
+	if !v.seenMeta {
+		if rec.Kind != record.KindMeta || rec.Meta == nil || rec.Meta.Schema == nil {
+			return record.Record{}, fmt.Errorf("first record must be schema %d meta", sessionSchemaVersion)
 		}
-		if strings.TrimSpace(string(commit.Turn.Kind)) == "" || strings.TrimSpace(string(commit.Turn.State)) == "" {
-			return Commit{}, fmt.Errorf("turn kind and state are required for turn %q in session %s", commit.Turn.ID, id)
+		if *rec.Meta.Schema != sessionSchemaVersion {
+			return record.Record{}, fmt.Errorf("unsupported schema %d (want %d)", *rec.Meta.Schema, sessionSchemaVersion)
 		}
-	}
-	normalized := Commit{}
-	if commit.Meta != nil {
-		meta := *commit.Meta
-		if meta.ID == "" {
-			meta.ID = id
+		if rec.Meta.ID != v.id {
+			return record.Record{}, fmt.Errorf("session id mismatch: %q != %q", rec.Meta.ID, v.id)
 		}
-		shell, err := normalizeSessionShell(meta.Shell)
+		shell, err := normalizeSessionShell(rec.Meta.Shell)
 		if err != nil {
-			return Commit{}, err
+			return record.Record{}, err
 		}
-		meta.Shell = shell
-		normalized.Meta = &meta
+		rec.Meta.Shell = shell
+		v.headMeta = *rec.Meta
+		v.seenMeta = true
+	} else if rec.Kind == record.KindMeta {
+		if rec.Meta.Schema != nil {
+			return record.Record{}, errors.New("schema is only allowed on line 0")
+		}
+		if rec.Meta.ID != v.headMeta.ID {
+			return record.Record{}, fmt.Errorf("session id mismatch: %q != %q", rec.Meta.ID, v.headMeta.ID)
+		}
+		if !rec.Meta.CreatedAt.Equal(v.headMeta.CreatedAt) {
+			return record.Record{}, fmt.Errorf("meta created_at mismatch: %v != %v", rec.Meta.CreatedAt, v.headMeta.CreatedAt)
+		}
+		shell, err := normalizeSessionShell(rec.Meta.Shell)
+		if err != nil {
+			return record.Record{}, err
+		}
+		rec.Meta.Shell = shell
 	}
-	if commit.Turn != nil {
-		turn := *commit.Turn
-		if turn.QueuedAt.IsZero() && turn.State == TurnQueued {
-			turn.QueuedAt = now
-		}
-		if turn.StartedAt.IsZero() && turn.State == TurnRunning {
-			turn.StartedAt = now
-		}
-		if turn.EndedAt.IsZero() && turn.State.Terminal() {
-			turn.EndedAt = now
-		}
-		normalized.Turn = &turn
+	if rec.Kind == record.KindCompaction && rec.Compaction.FirstKept > seq {
+		return record.Record{}, fmt.Errorf("compaction first_kept %d exceeds record seq %d", rec.Compaction.FirstKept, seq)
 	}
-	if len(commit.Messages) > 0 {
-		msgs := make([]MessageEntry, len(commit.Messages))
-		for i, entry := range commit.Messages {
-			if entry.Timestamp.IsZero() {
-				entry.Timestamp = now
-			}
-			msgs[i] = entry
-		}
-		normalized.Messages = msgs
+	if err := v.sequence.Apply(rec); err != nil {
+		return record.Record{}, err
 	}
-	if commit.Compaction != nil {
-		cp := *commit.Compaction
-		if cp.Timestamp.IsZero() {
-			cp.Timestamp = now
-		}
-		normalized.Compaction = &cp
-	}
-	if len(commit.Consumed) > 0 {
-		normalized.Consumed = cloneResultRefs(commit.Consumed)
-	}
-	return normalized, nil
+	return rec, nil
 }
 
-func (s *Store) AppendCommit(id string, commit Commit) (Commit, error) {
-	now := time.Now().UTC()
-	normalized, err := normalizeCommit(id, commit, now)
+func scanSessionForAppend(id string, f *os.File) (int, sessionValidation, error) {
+	validation := sessionValidation{id: id}
+	info, err := f.Stat()
 	if err != nil {
-		return Commit{}, err
+		return 0, validation, fmt.Errorf("stat session file %s: %w", f.Name(), err)
 	}
+	if info.Size() == 0 {
+		return 0, validation, fmt.Errorf("session file %s is missing schema %d meta record", f.Name(), sessionSchemaVersion)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return 0, validation, fmt.Errorf("seek session file %s: %w", f.Name(), err)
+	}
+	reader := bufio.NewReader(f)
+	seq := 0
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return 0, validation, fmt.Errorf("read session file %s: %w", f.Name(), readErr)
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			return 0, validation, fmt.Errorf("session file %s line %d: blank line", f.Name(), seq+1)
+		}
+		rec, err := record.Decode(trimmed)
+		if err != nil {
+			return 0, validation, fmt.Errorf("session file %s line %d: %w", f.Name(), seq+1, err)
+		}
+		if _, err := validation.apply(rec, seq); err != nil {
+			return 0, validation, fmt.Errorf("session file %s line %d: %w", f.Name(), seq+1, err)
+		}
+		seq++
+	}
+	if !validation.seenMeta {
+		if err := repairTornTail(f); err != nil {
+			return 0, validation, err
+		}
+		return 0, validation, fmt.Errorf("session file %s is missing schema %d meta record", f.Name(), sessionSchemaVersion)
+	}
+	return seq, validation, nil
+}
+
+func (s *Store) AppendRecord(id string, rec record.Record) (record.Record, int, error) {
 	p, err := s.sessionPath(id)
 	if err != nil {
-		return Commit{}, err
+		return record.Record{}, 0, err
 	}
-	rec := sessionRecord{
-		Type:       recordTypeCommit,
-		TS:         now,
-		Meta:       normalized.Meta,
-		Turn:       normalized.Turn,
-		Messages:   normalized.Messages,
-		Compaction: normalized.Compaction,
-		Consumed:   normalized.Consumed,
+	if rec.TS.IsZero() {
+		rec.TS = time.Now().UTC()
 	}
-	line, err := json.Marshal(rec)
+	if rec.Kind == record.KindMeta && rec.Meta != nil {
+		if rec.Meta.Schema != nil {
+			return record.Record{}, 0, errors.New("schema is only allowed on the first meta record")
+		}
+		metaCopy := *rec.Meta
+		shell, err := normalizeSessionShell(metaCopy.Shell)
+		if err != nil {
+			return record.Record{}, 0, err
+		}
+		metaCopy.Shell = shell
+		rec.Meta = &metaCopy
+	}
+	if err := rec.Validate(); err != nil {
+		return record.Record{}, 0, fmt.Errorf("invalid record: %w", err)
+	}
+	line, err := record.Encode(rec)
 	if err != nil {
-		return Commit{}, fmt.Errorf("marshal session commit: %w", err)
+		return record.Record{}, 0, fmt.Errorf("marshal session record: %w", err)
 	}
 	line = append(line, '\n')
 
@@ -316,28 +268,39 @@ func (s *Store) AppendCommit(id string, commit Commit) (Commit, error) {
 	defer mu.Unlock()
 	f, err := os.OpenFile(p, os.O_RDWR, 0o600)
 	if err != nil {
-		return Commit{}, fmt.Errorf("open session file %s: %w", p, err)
+		return record.Record{}, 0, fmt.Errorf("open session file %s: %w", p, err)
 	}
+	seq, validation, err := scanSessionForAppend(id, f)
+	if err != nil {
+		_ = f.Close()
+		return record.Record{}, 0, err
+	}
+	validated, err := validation.apply(rec, seq)
+	if err != nil {
+		_ = f.Close()
+		return record.Record{}, 0, err
+	}
+	rec = validated
 	if err := repairTornTail(f); err != nil {
 		_ = f.Close()
-		return Commit{}, err
+		return record.Record{}, 0, err
 	}
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
 		_ = f.Close()
-		return Commit{}, fmt.Errorf("seek session file %s: %w", p, err)
+		return record.Record{}, 0, fmt.Errorf("seek session file %s: %w", p, err)
 	}
 	if _, err := f.Write(line); err != nil {
 		_ = f.Close()
-		return Commit{}, fmt.Errorf("append session commit %s: %w", p, err)
+		return record.Record{}, 0, fmt.Errorf("append session record %s: %w", p, err)
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return Commit{}, fmt.Errorf("sync session file %s: %w", p, err)
+		return record.Record{}, 0, fmt.Errorf("sync session file %s: %w", p, err)
 	}
 	if err := f.Close(); err != nil {
-		return Commit{}, fmt.Errorf("close session file %s: %w", p, err)
+		return record.Record{}, 0, fmt.Errorf("close session file %s: %w", p, err)
 	}
-	return normalized, nil
+	return rec, seq, nil
 }
 
 func repairTornTail(f *os.File) error {
@@ -384,19 +347,6 @@ func (s *Store) loadSession(id string) (*StoredSession, error) {
 	return loadSessionFile(id, p)
 }
 
-func decodeSessionRecord(trimmed []byte) (sessionRecord, error) {
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	var rec sessionRecord
-	if err := dec.Decode(&rec); err != nil {
-		return sessionRecord{}, err
-	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return sessionRecord{}, fmt.Errorf("trailing data after JSON record")
-	}
-	return rec, nil
-}
-
 func loadSessionFile(id, path string) (*StoredSession, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -405,107 +355,44 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 	defer func() { _ = f.Close() }()
 
 	reader := bufio.NewReader(f)
-	ss := &StoredSession{
-		Meta:        SessionMeta{ID: id},
-		Messages:    []MessageEntry{},
-		Compactions: []CompactionEntry{},
-	}
-	turnsByID := make(map[string]int)
-	consumedSeen := make(map[ResultRef]struct{})
-	seenMeta := false
+	ss := &StoredSession{Records: []record.Record{}}
+	validation := sessionValidation{id: id}
 	lineNo := 0
 	for {
 		line, readErr := reader.ReadBytes('\n')
-		lineNo++
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				if len(bytes.TrimSpace(line)) > 0 {
-					log.Printf("warning: dropping the unterminated last record of session %s on line %d; loaded %d messages before it", id, lineNo, len(ss.Messages))
-				}
-				break
+		if errors.Is(readErr, io.EOF) {
+			if len(bytes.TrimSpace(line)) > 0 {
+				log.Printf("warning: dropping the unterminated last record of session %s on line %d; loaded %d records before it", id, lineNo+1, len(ss.Records))
 			}
+			break
+		}
+		if readErr != nil {
 			return nil, fmt.Errorf("read session %s: %w", id, readErr)
 		}
+		seq := lineNo
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) == 0 {
-			continue
+			return nil, fmt.Errorf("session %s line %d: blank line", id, lineNo+1)
 		}
-		rec, err := decodeSessionRecord(trimmed)
+		rec, err := record.Decode(trimmed)
 		if err != nil {
-			return nil, fmt.Errorf("session %s line %d: %w", id, lineNo, err)
+			return nil, fmt.Errorf("session %s line %d: %w", id, lineNo+1, err)
 		}
-		if !seenMeta {
-			if rec.Type != recordTypeMeta || rec.Meta == nil {
-				return nil, fmt.Errorf("session %s line %d: first record must be schema %d meta", id, lineNo, sessionSchemaVersion)
-			}
-			if rec.Schema != sessionSchemaVersion {
-				return nil, fmt.Errorf("session %s line %d: unsupported schema %d (want %d)", id, lineNo, rec.Schema, sessionSchemaVersion)
-			}
-			ss.Meta = *rec.Meta
-			if ss.Meta.ID == "" {
-				ss.Meta.ID = id
-			}
-			shell, err := normalizeSessionShell(ss.Meta.Shell)
-			if err != nil {
-				return nil, fmt.Errorf("session %s line %d: %w", id, lineNo, err)
-			}
-			ss.Meta.Shell = shell
-			seenMeta = true
-			continue
+		rec, err = validation.apply(rec, seq)
+		if err != nil {
+			return nil, fmt.Errorf("session %s line %d: %w", id, lineNo+1, err)
 		}
-		switch rec.Type {
-		case recordTypeCommit:
-			if rec.Meta != nil {
-				ss.Meta = *rec.Meta
-				if ss.Meta.ID == "" {
-					ss.Meta.ID = id
-				}
-				shell, err := normalizeSessionShell(ss.Meta.Shell)
-				if err != nil {
-					return nil, fmt.Errorf("session %s line %d: %w", id, lineNo, err)
-				}
-				ss.Meta.Shell = shell
-			}
-			if rec.Turn != nil {
-				turn := *rec.Turn
-				if idx, ok := turnsByID[turn.ID]; ok {
-					ss.Turns[idx] = turn
-				} else {
-					turnsByID[turn.ID] = len(ss.Turns)
-					ss.Turns = append(ss.Turns, turn)
-				}
-			}
-			for i := range rec.Messages {
-				entry := rec.Messages[i]
-				if entry.Timestamp.IsZero() {
-					return nil, fmt.Errorf("session %s line %d: message timestamp is required", id, lineNo)
-				}
-				ss.Messages = append(ss.Messages, entry)
-			}
-			if rec.Compaction != nil {
-				cp := *rec.Compaction
-				if cp.Timestamp.IsZero() {
-					return nil, fmt.Errorf("session %s line %d: compaction timestamp is required", id, lineNo)
-				}
-				ss.Compactions = append(ss.Compactions, cp)
-			}
-			ApplyCommitMeta(&ss.Meta, Commit{Messages: rec.Messages, Compaction: rec.Compaction})
-			for _, ref := range rec.Consumed {
-				if _, ok := consumedSeen[ref]; ok {
-					continue
-				}
-				consumedSeen[ref] = struct{}{}
-				ss.Consumed = append(ss.Consumed, ref)
-			}
-
-		default:
-			return nil, fmt.Errorf("session %s line %d: unknown record type %q", id, lineNo, rec.Type)
+		if rec.Kind == record.KindMeta {
+			ss.Meta = metaFromRecord(*rec.Meta)
 		}
+		ss.Records = append(ss.Records, rec)
+		lineNo++
 	}
-	if !seenMeta {
+	if !validation.seenMeta {
 		return nil, fmt.Errorf("session %s: missing schema %d meta record", id, sessionSchemaVersion)
 	}
-	ApplyCommitMeta(&ss.Meta, Commit{})
+	ss.Meta.CreatedAt = validation.headMeta.CreatedAt
+	ss.Meta.UpdatedAt = ss.Records[len(ss.Records)-1].TS
 	return ss, nil
 }
 

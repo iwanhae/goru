@@ -8,7 +8,6 @@ import (
 
 const (
 	GeneralSubagentName        = "general"
-	defaultSubagentConcurrency = 5
 	defaultSubagentMaxDepth    = 1
 	generalSubagentDescription = "General-purpose agent for delegated coding tasks."
 	generalSubagentPrompt      = "You are a general-purpose subagent. Complete the assigned task autonomously using the available tools, then report the outcome concisely to the parent agent."
@@ -16,7 +15,7 @@ const (
 
 var (
 	subagentBaseTools       = []string{"read", "write", "edit", "shell", "rg"}
-	subagentManagementTools = []string{"task_create", "task_send", "task_stop", "task_list", "task_inspect", "task_wait"}
+	subagentManagementTools = []string{"task_create", "task_send", "task_stop", "task_list", "task_inspect"}
 )
 
 func SubagentManagementToolNames() []string {
@@ -82,9 +81,6 @@ func EffectiveSubagents(cfg Config) []EffectiveSubagent {
 
 func normalizeSubagents(cfg *Config) error {
 	sub := &cfg.Agent.Subagents
-	if sub.Concurrency < 1 {
-		return &FieldError{Field: "agent.subagents.concurrency", Message: "agent.subagents.concurrency must be >= 1"}
-	}
 	if sub.MaxDepth < 1 {
 		return &FieldError{Field: "agent.subagents.max_depth", Message: "agent.subagents.max_depth must be >= 1"}
 	}

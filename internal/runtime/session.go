@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"goru/internal/record"
 	"goru/internal/runner"
 	"goru/internal/store"
 )
@@ -21,15 +22,52 @@ const (
 	userTitleMaxRunes    = 200
 )
 
-func sessionSummaryFromMeta(meta store.SessionMeta) SessionSummary {
+func sessionFromStored(ss *store.StoredSession) *session {
+	records := slices.Clone(ss.Records)
+	if records == nil {
+		records = []record.Record{}
+	}
+	return &session{
+		meta:    ss.Meta,
+		records: records,
+	}
+}
+
+func (r *Runtime) lookupLocked(id string) (*session, error) {
+	sess, ok := r.sessions[id]
+	if !ok {
+		return nil, sessionNotFound(id)
+	}
+	return sess, nil
+}
+
+func (r *Runtime) sessionTitleRaw(sess *session) string {
+	if sess.meta.Title != "" {
+		return sess.meta.Title
+	}
+	for _, rec := range sess.records {
+		if rec.Kind == record.KindUser && rec.User != nil {
+			return deriveSessionTitle(rec.User.Text)
+		}
+	}
+	return ""
+}
+
+func (r *Runtime) sessionTitleLocked(cfg store.Config, sess *session) string {
+	return r.redactRunText(cfg, "", r.sessionTitleRaw(sess))
+}
+
+func (r *Runtime) sessionSummaryLocked(sess *session, cfg store.Config) SessionSummary {
+	meta := sess.meta
 	return SessionSummary{
 		ID:        meta.ID,
-		Title:     meta.Title,
+		Title:     r.sessionTitleLocked(cfg, sess),
 		Workdir:   meta.Workdir,
 		Model:     meta.Model,
 		Shell:     meta.Shell,
 		ParentID:  meta.ParentID,
 		Agent:     meta.Agent,
+		Status:    sessionStatus(sess),
 		CreatedAt: meta.CreatedAt,
 		UpdatedAt: meta.UpdatedAt,
 	}
@@ -38,14 +76,13 @@ func sessionSummaryFromMeta(meta store.SessionMeta) SessionSummary {
 func (r *Runtime) ListSessions() []SessionSummary {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	cfg, _ := r.config.CurrentWithGeneration()
 	list := make([]SessionSummary, 0, len(r.sessions))
 	for _, sess := range r.sessions {
 		if sess.deleting {
 			continue
 		}
-		summary := sessionSummaryFromMeta(sess.meta)
-		summary.Status = r.sessionStatusLocked(sess)
-		list = append(list, summary)
+		list = append(list, r.sessionSummaryLocked(sess, cfg))
 	}
 	slices.SortFunc(list, func(a, b SessionSummary) int {
 		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
@@ -92,16 +129,52 @@ func (r *Runtime) CreateSession(ctx context.Context, model string) (SessionDetai
 		return SessionDetail{}, fmt.Errorf("persist session: %w", err)
 	}
 	sess := &session{
-		meta:     meta,
-		entries:  []store.MessageEntry{},
-		turns:    []*turn{},
-		consumed: make(map[store.ResultRef]struct{}),
+		meta:    meta,
+		records: []record.Record{newMetaRecord(meta, true)},
 	}
 	r.mu.Lock()
 	r.sessions[meta.ID] = sess
 	detail := r.sessionDetailLocked(sess, cfg)
 	r.mu.Unlock()
 	return detail, nil
+}
+
+func newMetaRecord(meta store.SessionMeta, withSchema bool) record.Record {
+	var schema *int
+	if withSchema {
+		version := record.SchemaVersion
+		schema = &version
+	}
+	return record.Record{
+		Kind: record.KindMeta,
+		TS:   meta.CreatedAt,
+		Meta: &record.Meta{
+			Schema:    schema,
+			ID:        meta.ID,
+			Title:     meta.Title,
+			Workdir:   meta.Workdir,
+			Model:     meta.Model,
+			Shell:     meta.Shell,
+			Parent:    meta.ParentID,
+			Depth:     meta.Depth,
+			Agent:     meta.Agent,
+			CreatedAt: meta.CreatedAt,
+		},
+	}
+}
+
+func metaFromRecordPayload(m record.Meta) store.SessionMeta {
+	return store.SessionMeta{
+		ID:        m.ID,
+		Title:     m.Title,
+		Workdir:   m.Workdir,
+		Model:     m.Model,
+		Shell:     m.Shell,
+		ParentID:  m.Parent,
+		Depth:     m.Depth,
+		Agent:     m.Agent,
+		CreatedAt: m.CreatedAt,
+	}
 }
 
 func (r *Runtime) GetSession(id string) (SessionDetail, error) {
@@ -148,26 +221,39 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 		}
 		shellChoice = &canonical
 	}
-	meta := sess.meta
+	next := sess.meta
 	if patch.Title != nil {
-		meta.Title = strings.TrimSpace(*patch.Title)
+		next.Title = strings.TrimSpace(*patch.Title)
 	}
 	if patch.Model != nil {
-		meta.Model = *patch.Model
+		next.Model = *patch.Model
 	}
 	if shellChoice != nil {
-		meta.Shell = *shellChoice
+		next.Shell = *shellChoice
 	}
-	meta.UpdatedAt = time.Now().UTC()
-	if _, err := r.appendCommitLocked(sess, store.Commit{Meta: &meta}); err != nil {
+	metaRec := record.Record{
+		Kind: record.KindMeta,
+		TS:   time.Now().UTC(),
+		Meta: &record.Meta{
+			ID:        next.ID,
+			Title:     next.Title,
+			Workdir:   next.Workdir,
+			Model:     next.Model,
+			Shell:     next.Shell,
+			Parent:    next.ParentID,
+			Depth:     next.Depth,
+			Agent:     next.Agent,
+			CreatedAt: next.CreatedAt,
+		},
+	}
+	if _, _, err := r.appendRecordLocked(sess, metaRec); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return SessionSummary{}, sessionNotFound(id)
 		}
 		return SessionSummary{}, fmt.Errorf("persist session meta: %w", err)
 	}
-	summary := sessionSummaryFromMeta(sess.meta)
-	summary.Status = r.sessionStatusLocked(sess)
-	return summary, nil
+	cfg, _ := r.config.CurrentWithGeneration()
+	return r.sessionSummaryLocked(sess, cfg), nil
 }
 
 func (r *Runtime) DeleteSession(id string) error {
@@ -193,6 +279,7 @@ func (r *Runtime) DeleteSession(id string) error {
 	var cancels []context.CancelFunc
 	for _, node := range tree {
 		node.deleting = true
+		node.mailbox = nil
 		if node.active != nil {
 			node.active.cancelRequested = true
 			if node.active.cancel != nil {
@@ -204,7 +291,6 @@ func (r *Runtime) DeleteSession(id string) error {
 		}
 		delete(r.sessions, node.meta.ID)
 	}
-	r.notifyChangedLocked()
 	r.mu.Unlock()
 	for _, cancel := range cancels {
 		cancel()
@@ -238,10 +324,6 @@ func sessionNotFound(id string) error {
 	return fmt.Errorf("%w: %q", ErrSessionNotFound, id)
 }
 
-func sessionRunning(id string) error {
-	return fmt.Errorf("%w: %q", ErrSessionRunning, id)
-}
-
 func deriveSessionTitle(message string) string {
 	single := strings.Join(strings.Fields(message), " ")
 	runes := []rune(single)
@@ -255,4 +337,16 @@ func newSessionID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+func newInputID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return "in_" + hex.EncodeToString(b[:])
+}
+
+func newRunID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return "run_" + hex.EncodeToString(b[:])
 }

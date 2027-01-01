@@ -16,8 +16,7 @@ export interface SessionTree {
 
 const STATUS_RANK: Record<SessionStatus, number> = {
   idle: 0,
-  queued: 1,
-  running: 2,
+  running: 1,
 };
 
 export function sessionStatus(session: Pick<SessionSummary, 'status'>): SessionStatus {

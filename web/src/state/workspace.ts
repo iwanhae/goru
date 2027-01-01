@@ -48,10 +48,9 @@ export interface SessionLock {
 }
 
 export function sessionLock(streaming: boolean, busy: boolean, readOnly: boolean): SessionLock {
-  const busyBlocked = streaming || busy;
   return {
-    sessionActionsLocked: busyBlocked,
-    chatLocked: busyBlocked || readOnly,
+    sessionActionsLocked: streaming || busy,
+    chatLocked: busy || readOnly,
     settingsMutable: !streaming,
   };
 }
@@ -185,7 +184,7 @@ export function renameCommit(
 ): RenameCommit {
   if (editingId !== sess.id) return { status: 'ignored' };
   const trimmed = editingTitle.trim();
-  if (!trimmed || trimmed === (sess.title ?? '')) return { status: 'dismissed' };
+  if (trimmed === (sess.title ?? '')) return { status: 'dismissed' };
   return { status: 'committed', title: trimmed };
 }
 

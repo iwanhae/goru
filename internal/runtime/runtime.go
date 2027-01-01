@@ -44,17 +44,15 @@ type Runtime struct {
 	oauthEpoch map[string]uint64
 	now        func() time.Time
 
-	mu          sync.Mutex
-	sessions    map[string]*session
-	subs        map[string]map[*subscription]struct{}
-	changed     chan struct{}
-	wake        chan struct{}
-	bgCtx       context.Context
-	bgCancel    context.CancelFunc
-	closeOnce   sync.Once
-	closed      bool
-	childActive int
-	wg          sync.WaitGroup
+	mu           sync.Mutex
+	sessions     map[string]*session
+	subs         map[string]map[*subscription]struct{}
+	nextInputSeq uint64
+	bgCtx        context.Context
+	bgCancel     context.CancelFunc
+	closeOnce    sync.Once
+	closed       bool
+	wg           sync.WaitGroup
 }
 
 func New(cfg Config) (*Runtime, error) {
@@ -100,8 +98,6 @@ func New(cfg Config) (*Runtime, error) {
 		now:         time.Now,
 		sessions:    make(map[string]*session, len(stored)),
 		subs:        make(map[string]map[*subscription]struct{}),
-		changed:     make(chan struct{}),
-		wake:        make(chan struct{}, 1),
 		bgCtx:       bgCtx,
 		bgCancel:    bgCancel,
 	}
@@ -110,11 +106,10 @@ func New(cfg Config) (*Runtime, error) {
 		sess := sessionFromStored(ss)
 		rt.sessions[sess.meta.ID] = sess
 	}
-	if err := rt.recoverTurns(); err != nil {
+	if err := rt.recoverSessions(); err != nil {
 		rt.Close()
-		return nil, fmt.Errorf("runtime: recover turns: %w", err)
+		return nil, fmt.Errorf("runtime: recover sessions: %w", err)
 	}
-	rt.startDispatchLoop()
 	return rt, nil
 }
 
@@ -128,7 +123,6 @@ func (r *Runtime) Close() {
 				cancels = append(cancels, sess.active.cancel)
 			}
 		}
-		r.notifyChangedLocked()
 		r.mu.Unlock()
 		for _, cancel := range cancels {
 			cancel()

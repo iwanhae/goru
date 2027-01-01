@@ -160,7 +160,7 @@ export const SessionSidebar = memo(function SessionSidebar({
     if (sessions.disabled) return;
     editingIdRef.current = sess.id;
     setEditingId(sess.id);
-    setEditingTitle(sess.title || NEW_SESSION_TITLE);
+    setEditingTitle(sess.title ?? '');
   };
 
   const finishRename = (refocusTitle: boolean) => {
@@ -268,6 +268,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                         type="text"
                         className="session-rename-input"
                         value={editingTitle}
+                        placeholder={NEW_SESSION_TITLE}
                         onChange={(e) => setEditingTitle(e.target.value)}
                         onBlur={() => {
                           void commitRename(sess, false);

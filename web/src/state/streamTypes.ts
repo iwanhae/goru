@@ -1,10 +1,10 @@
 import type { DetailRevision } from './detailFreshness.ts';
 import type {
+  AcceptedInput,
   ContextWindowUpdate,
   SessionDetail,
   SessionEvent,
   TimelineState,
-  TurnView,
 } from './types.ts';
 
 export interface SendChatContext {
@@ -17,8 +17,8 @@ export interface SendChatContext {
 }
 
 export interface StreamControllerDeps {
-  startChat(sessionId: string, message: string): Promise<TurnView>;
-  startCompact(sessionId: string, instructions?: string): Promise<TurnView>;
+  startChat(sessionId: string, message: string): Promise<AcceptedInput>;
+  startCompact(sessionId: string, instructions?: string): Promise<AcceptedInput>;
   cancelSession(sessionId: string): Promise<boolean>;
   subscribeSession(
     sessionId: string,

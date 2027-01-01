@@ -1,30 +1,15 @@
-import {
-  createInitialTimelineState,
-  projectPersistedMessages,
-} from './messageProjection.ts';
-import type { CompactionEntry, StoredMessage, TimelineItem } from './types.ts';
+import { projectRecords } from './recordProjection.ts';
+import { createInitialTimelineState } from './timelineItems.ts';
+import type { Record as SessionRecord, TimelineState } from './types.ts';
 
-interface RestoredTimeline {
-  items: TimelineItem[];
-  nextSeq: number;
-  contextTokens: number;
-}
-
-export function restoreTimeline(
-  messages: StoredMessage[],
-  compactions: CompactionEntry[] = [],
+export function createTimelineFromRecords(
+  records: SessionRecord[],
   now: number = Date.now(),
   running = false,
-): RestoredTimeline {
-  const state = projectPersistedMessages(createInitialTimelineState(), messages, {
+): TimelineState {
+  return projectRecords(createInitialTimelineState(), records, {
     now,
-    compactions,
     finalizeTools: true,
     running,
   });
-  return {
-    items: state.items,
-    nextSeq: state.nextSeq,
-    contextTokens: state.contextTokens,
-  };
 }

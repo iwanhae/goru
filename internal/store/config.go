@@ -81,9 +81,8 @@ type AgentConfig struct {
 }
 
 type SubagentsConfig struct {
-	Concurrency int                       `json:"concurrency,omitempty"`
-	MaxDepth    int                       `json:"max_depth,omitempty"`
-	Agents      map[string]SubagentConfig `json:"agents,omitempty"`
+	MaxDepth int                       `json:"max_depth,omitempty"`
+	Agents   map[string]SubagentConfig `json:"agents,omitempty"`
 }
 
 type SubagentConfig struct {
@@ -141,9 +140,8 @@ func DefaultConfig() Config {
 				KeepRecentTokens: defaultCompactionKeepRecentTokens,
 			},
 			Subagents: SubagentsConfig{
-				Concurrency: defaultSubagentConcurrency,
-				MaxDepth:    defaultSubagentMaxDepth,
-				Agents:      map[string]SubagentConfig{},
+				MaxDepth: defaultSubagentMaxDepth,
+				Agents:   map[string]SubagentConfig{},
 			},
 		},
 		Providers: map[string]ProviderConfig{

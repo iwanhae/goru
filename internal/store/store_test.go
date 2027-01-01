@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"goru/internal/llm"
+	"goru/internal/record"
 )
 
 func TestStoreOpenAndEnsureConfig(t *testing.T) {
@@ -319,7 +319,7 @@ func TestConfigManagerHotReload(t *testing.T) {
 
 	updated := `{
   "server": {"addr": ":8080"},
-  "agent": {"default_model": "fast", "max_steps": 12, "subagents": {"concurrency": 3, "agents": {"reviewer": {"description": "Reviews code", "prompt": "Review carefully.", "tools": ["read", "rg"], "model": "fast", "max_steps": 4}}}},
+  "agent": {"default_model": "fast", "max_steps": 12, "subagents": {"max_depth": 2, "agents": {"reviewer": {"description": "Reviews code", "prompt": "Review carefully.", "tools": ["read", "rg"], "model": "fast", "max_steps": 4}}}},
   "providers": {"ollama": {"type": "openai", "base_url": "http://localhost:11434/v1"}},
   "models": {"fast": {"provider": "ollama", "model": "gemma4:cloud", "name": "Gemma 4"}}
 }`
@@ -334,7 +334,7 @@ func TestConfigManagerHotReload(t *testing.T) {
 		t.Fatalf("unexpected reloaded config: %+v", got.Agent)
 	}
 	reviewer, ok := got.Agent.Subagents.Agents["reviewer"]
-	if got.Agent.Subagents.Concurrency != 3 || !ok || reviewer.Description != "Reviews code" || reviewer.Prompt != "Review carefully." || !slices.Equal(reviewer.Tools, []string{"read", "rg"}) || reviewer.Model != "fast" || reviewer.MaxSteps == nil || *reviewer.MaxSteps != 4 {
+	if got.Agent.Subagents.MaxDepth != 2 || !ok || reviewer.Description != "Reviews code" || reviewer.Prompt != "Review carefully." || !slices.Equal(reviewer.Tools, []string{"read", "rg"}) || reviewer.Model != "fast" || reviewer.MaxSteps == nil || *reviewer.MaxSteps != 4 {
 		t.Fatalf("unexpected reloaded subagents config: %+v", got.Agent.Subagents)
 	}
 
@@ -395,42 +395,34 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 	t0 := time.Now().UTC().Add(-2 * time.Minute)
 	t1 := time.Now().UTC().Add(-1 * time.Minute)
 
-	if err := st.CreateSession(SessionMeta{ID: "aaaa1111", Title: "older", CreatedAt: t0, UpdatedAt: t0}); err != nil {
+	if err := st.CreateSession(SessionMeta{ID: "aaaa1111", Title: "older", CreatedAt: t0}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CreateSession(SessionMeta{ID: "bbbb2222", Title: "newer", CreatedAt: t1, UpdatedAt: t1, Model: "fast"}); err != nil {
+	if err := st.CreateSession(SessionMeta{ID: "bbbb2222", Title: "newer", CreatedAt: t1, Model: "fast"}); err != nil {
 		t.Fatal(err)
 	}
 
 	big := strings.Repeat("x", 120*1024)
-	if _, err := st.AppendCommit("aaaa1111", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "run"}, Timestamp: t1.Add(10 * time.Second)}, {Message: llm.Message{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "shell", Content: big}, IsError: true, DurationMs: 42, Timestamp: t1.Add(11 * time.Second)}}}); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := st.AppendCommit("aaaa1111", Commit{Meta: &SessionMeta{ID: "aaaa1111", Title: "updated title", CreatedAt: t0, UpdatedAt: t1.Add(12 * time.Second)}}); err != nil {
-		t.Fatal(err)
-	}
+	mustAppendRecord(t, st, "aaaa1111", record.Record{Kind: record.KindUser, TS: t1.Add(10 * time.Second), User: &record.User{Text: "run"}})
+	mustAppendRecord(t, st, "aaaa1111", record.Record{Kind: record.KindModel, TS: t1.Add(11 * time.Second), Model: &record.Model{Text: "call", ToolCalls: []record.ToolCall{{ID: "c1", Name: "shell", Arguments: "{}"}}, Usage: record.Usage{}}})
+	mustAppendRecord(t, st, "aaaa1111", record.Record{Kind: record.KindTool, TS: t1.Add(12 * time.Second), Tool: &record.Tool{CallID: "c1", Name: "shell", Content: big, IsError: true, DurationMs: 42}})
+	mustAppendRecord(t, st, "aaaa1111", record.Record{Kind: record.KindMeta, TS: t1.Add(13 * time.Second), Meta: &record.Meta{ID: "aaaa1111", Title: "updated title", Shell: "auto", CreatedAt: t0}})
 
 	p := filepath.Join(st.SessionsDir(), "aaaa1111.jsonl")
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = f.WriteString(`{"type":"commit","message":{"role":"assistant","con`)
-	_ = f.Close()
+	appendRaw(t, p, `{"kind":"user","ts":"2027-01-02T03:04:05Z","con`)
 
 	loaded, err := st.loadSession("aaaa1111")
 	if err != nil {
-		t.Fatalf("LoadSession: %v", err)
+		t.Fatalf("loadSession: %v", err)
 	}
-	if loaded.Meta.Title != "updated title" {
+	if loaded.Meta.Title != "updated title" || !loaded.Meta.UpdatedAt.Equal(t1.Add(13*time.Second)) {
 		t.Fatalf("unexpected meta: %+v", loaded.Meta)
 	}
-	if len(loaded.Messages) != 2 || len(loaded.Messages[1].Content) != len(big) {
-		t.Fatalf("expected full 120KB message restored, got len=%d", len(loaded.Messages))
+	if len(loaded.Records) != 5 || loaded.Records[3].Kind != record.KindTool || len(loaded.Records[3].Tool.Content) != len(big) {
+		t.Fatalf("expected full 120KB tool record restored, got %d records", len(loaded.Records))
 	}
-	if !loaded.Messages[1].IsError || loaded.Messages[1].DurationMs != 42 {
-		t.Fatalf("expected tool metadata restored, got %+v", loaded.Messages[1])
+	if !loaded.Records[3].Tool.IsError || loaded.Records[3].Tool.DurationMs != 42 {
+		t.Fatalf("expected tool metadata restored, got %+v", loaded.Records[3].Tool)
 	}
 
 	if err := os.WriteFile(filepath.Join(st.SessionsDir(), "notes.txt"), []byte("not a session\n"), 0o600); err != nil {
@@ -471,83 +463,47 @@ func TestSessionCompactionRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	t0 := time.Now().UTC().Add(-5 * time.Minute)
-	if err := st.CreateSession(SessionMeta{ID: "cccc3333", Title: "compact me", CreatedAt: t0, UpdatedAt: t0}); err != nil {
+	if err := st.CreateSession(SessionMeta{ID: "cccc3333", Title: "compact me", CreatedAt: t0}); err != nil {
 		t.Fatal(err)
 	}
-	entries := []MessageEntry{
-		{Message: llm.Message{Role: llm.RoleUser, Content: "u1"}, Timestamp: t0.Add(time.Second)},
-		{Message: llm.Message{Role: llm.RoleAssistant, Content: "a1"}, Usage: &llm.Usage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120}, Timestamp: t0.Add(2 * time.Second)},
-		{Message: llm.Message{Role: llm.RoleUser, Content: "u2"}, Timestamp: t0.Add(3 * time.Second)},
-		{Message: llm.Message{Role: llm.RoleAssistant, Content: "a2"}, Timestamp: t0.Add(4 * time.Second)},
+	mustAppendRecord(t, st, "cccc3333", record.Record{Kind: record.KindUser, TS: t0.Add(time.Second), User: &record.User{Text: "u1"}})
+	mustAppendRecord(t, st, "cccc3333", record.Record{Kind: record.KindModel, TS: t0.Add(2 * time.Second), Model: &record.Model{Text: "a1", ToolCalls: []record.ToolCall{}, Usage: record.Usage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120}}})
+	mustAppendRecord(t, st, "cccc3333", record.Record{Kind: record.KindUser, TS: t0.Add(3 * time.Second), User: &record.User{Text: "u2"}})
+	mustAppendRecord(t, st, "cccc3333", record.Record{Kind: record.KindModel, TS: t0.Add(4 * time.Second), Model: &record.Model{Text: "a2", ToolCalls: []record.ToolCall{}, Usage: record.Usage{}}})
+	cmp := record.CompactionEntry{
+		ID:            "cmp_12345678",
+		Trigger:       "manual",
+		FirstKept:     3,
+		TokensBefore:  120,
+		Summary:       "## Goal\nTest compaction",
+		ReadFiles:     []string{"a.go"},
+		ModifiedFiles: []string{"b.go"},
 	}
-	if _, err := st.AppendCommit("cccc3333", Commit{Messages: entries}); err != nil {
-		t.Fatal(err)
-	}
-	cmp := CompactionEntry{
-		ID:             "cmp_12345678",
-		Trigger:        "manual",
-		FirstKeptIndex: 2,
-		AtMessageIndex: 4,
-		TokensBefore:   120,
-		Summary:        "## Goal\nTest compaction",
-		ReadFiles:      []string{"a.go"},
-		ModifiedFiles:  []string{"b.go"},
-		Timestamp:      t0.Add(5 * time.Second),
-	}
-	if _, err := st.AppendCommit("cccc3333", Commit{Compaction: &cmp}); err != nil {
-		t.Fatal(err)
+	ts := t0.Add(5 * time.Second)
+	_, seq := mustAppendRecord(t, st, "cccc3333", record.Record{Kind: record.KindCompaction, TS: ts, Compaction: &cmp})
+	if seq != 5 {
+		t.Fatalf("compaction seq = %d, want 5", seq)
 	}
 
 	loaded, err := st.loadSession("cccc3333")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Messages) != 4 {
-		t.Fatalf("expected the four appended messages, got %d", len(loaded.Messages))
+	if len(loaded.Records) != 6 {
+		t.Fatalf("expected meta plus five appended records, got %d", len(loaded.Records))
 	}
-	if loaded.Messages[1].Usage == nil || loaded.Messages[1].Usage.TotalTokens != 120 {
-		t.Fatalf("expected usage persisted on message[1], got %+v", loaded.Messages[1].Usage)
+	if loaded.Records[2].Model.Usage.TotalTokens != 120 {
+		t.Fatalf("expected usage persisted on model record, got %+v", loaded.Records[2].Model.Usage)
 	}
-	if len(loaded.Compactions) != 1 {
-		t.Fatalf("unexpected compactions: %+v", loaded.Compactions)
+	got := loaded.Records[5]
+	if got.Kind != record.KindCompaction || got.Compaction == nil || !reflect.DeepEqual(*got.Compaction, cmp) {
+		t.Fatalf("compaction mismatch: got=%+v want=%+v", got.Compaction, cmp)
 	}
-	got := loaded.Compactions[0]
-	if got.ID != cmp.ID || got.Trigger != cmp.Trigger || got.FirstKeptIndex != cmp.FirstKeptIndex || got.AtMessageIndex != cmp.AtMessageIndex || got.TokensBefore != cmp.TokensBefore || got.Summary != cmp.Summary {
-		t.Fatalf("compaction mismatch: got=%+v want=%+v", got, cmp)
-	}
-	if len(got.ReadFiles) != 1 || got.ReadFiles[0] != "a.go" {
-		t.Fatalf("read_files mismatch: %+v", got.ReadFiles)
-	}
-	if len(got.ModifiedFiles) != 1 || got.ModifiedFiles[0] != "b.go" {
-		t.Fatalf("modified_files mismatch: %+v", got.ModifiedFiles)
-	}
-	if !got.Timestamp.Equal(cmp.Timestamp) {
-		t.Fatalf("timestamp mismatch: got=%v want=%v", got.Timestamp, cmp.Timestamp)
+	if !got.TS.Equal(ts) {
+		t.Fatalf("timestamp mismatch: got=%v want=%v", got.TS, ts)
 	}
 }
 
-func TestLoadSessionRejectsCorruptCompleteRecord(t *testing.T) {
-	st, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.CreateSession(SessionMeta{ID: "cccc3333", Title: "torn"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.AppendCommit("cccc3333", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "first"}}}}); err != nil {
-		t.Fatal(err)
-	}
-	p := filepath.Join(st.SessionsDir(), "cccc3333.jsonl")
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = f.WriteString(`{"type":"commit","messages":[{"role":"user","content":"tor` + "\n")
-	_ = f.Close()
-	if _, err := st.loadSession("cccc3333"); err == nil {
-		t.Fatal("a corrupt complete record must fail load explicitly")
-	}
-}
 func TestConfigManagerUpdateReturnsConflictForExternalEdits(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
@@ -1020,193 +976,6 @@ func TestAPIKeyEnvVarAndNormalize(t *testing.T) {
 	}
 }
 
-func TestAppendCommitEdgeCases(t *testing.T) {
-	st, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.CreateSession(SessionMeta{ID: "aaaa1111", Title: "init"}); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := st.AppendCommit("aaaa1111", Commit{}); err == nil || !strings.Contains(err.Error(), "empty session commit") {
-		t.Fatalf("empty commit must fail explicitly, got %v", err)
-	}
-	if _, err := st.AppendCommit("aaaa1111", Commit{Meta: &SessionMeta{Title: "auto-id"}}); err != nil {
-		t.Fatalf("meta commit with empty ID: %v", err)
-	}
-	if _, err := st.AppendCommit("aaaa1111", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "hello"}}}}); err != nil {
-		t.Fatalf("message commit zero ts: %v", err)
-	}
-	if _, err := st.AppendCommit("aaaa1111", Commit{Compaction: &CompactionEntry{ID: "cmp_1", Trigger: "manual", Summary: "sum"}}); err != nil {
-		t.Fatalf("compaction commit zero ts: %v", err)
-	}
-
-	loaded, err := st.loadSession("aaaa1111")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Meta.ID != "aaaa1111" || loaded.Meta.Title != "auto-id" {
-		t.Fatalf("unexpected meta: %+v", loaded.Meta)
-	}
-	if len(loaded.Messages) != 1 || loaded.Messages[0].Timestamp.IsZero() {
-		t.Fatalf("expected non-zero message timestamp, got %+v", loaded.Messages)
-	}
-	if len(loaded.Compactions) != 1 || loaded.Compactions[0].Timestamp.IsZero() {
-		t.Fatalf("expected non-zero compaction timestamp, got %+v", loaded.Compactions)
-	}
-
-	_, err = st.AppendCommit("eeee5555", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "missing"}}}})
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected os.ErrNotExist for missing session, got %v", err)
-	}
-}
-
-func transcriptLines(t *testing.T, path string) int {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	return bytes.Count(raw, []byte{'\n'})
-}
-
-func TestAppendCommitWritesOneAtomicTurnRecordAndRejectsUnknownSessions(t *testing.T) {
-	st, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.CreateSession(SessionMeta{ID: "aaaa1111"}); err != nil {
-		t.Fatal(err)
-	}
-	p := filepath.Join(st.SessionsDir(), "aaaa1111.jsonl")
-	entry := MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}}
-
-	if _, err := st.AppendCommit("aaaa1111", Commit{Meta: &SessionMeta{Title: "derived"}, Messages: []MessageEntry{entry}}); err != nil {
-		t.Fatalf("meta and message commit: %v", err)
-	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit"; got != want {
-		t.Fatalf("expected the create meta plus one commit record, got %q", got)
-	}
-
-	if _, err := st.AppendCommit("aaaa1111", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "second"}}}}); err != nil {
-		t.Fatalf("message commit without meta: %v", err)
-	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit,commit"; got != want {
-		t.Fatalf("expected a turn without meta to append one commit record, got %q", got)
-	}
-
-	loaded, err := st.loadSession("aaaa1111")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Meta.ID != "aaaa1111" || loaded.Meta.Title != "derived" || len(loaded.Messages) != 2 {
-		t.Fatalf("unexpected session after two turns: %+v", loaded)
-	}
-	if loaded.Messages[0].Content != "first" || loaded.Messages[0].Timestamp.IsZero() {
-		t.Fatalf("expected the turn message with a timestamp, got %+v", loaded.Messages[0])
-	}
-
-	before := readTranscript(t, p)
-	if _, err := st.AppendCommit("aaaa1111", Commit{Meta: &SessionMeta{ID: "bbbb2222", Title: "hijack"}}); err == nil || !strings.Contains(err.Error(), "session id mismatch") {
-		t.Fatalf("expected a meta commit with a mismatched id to fail, got %v", err)
-	}
-	if _, err := st.AppendCommit("aaaa1111", Commit{Meta: &SessionMeta{ID: "bbbb2222", Title: "hijack"}, Messages: []MessageEntry{entry}}); err == nil || !strings.Contains(err.Error(), "session id mismatch") {
-		t.Fatalf("expected a turn commit with a mismatched meta id to fail, got %v", err)
-	}
-	if got := readTranscript(t, p); !bytes.Equal(got, before) {
-		t.Fatalf("a rejected metadata update must leave the transcript unchanged, got %q", got)
-	}
-	afterMismatch, err := st.loadSession("aaaa1111")
-	if err != nil {
-		t.Fatalf("LoadSession after rejected mismatches: %v", err)
-	}
-	if afterMismatch.Meta.Title != "derived" || len(afterMismatch.Messages) != 2 {
-		t.Fatalf("rejected mismatches must leave the session loadable and unchanged, got %+v", afterMismatch)
-	}
-
-	if _, err := st.AppendCommit("bbbb2222", Commit{Meta: &SessionMeta{Title: "orphan"}, Messages: []MessageEntry{entry}}); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected os.ErrNotExist for a missing session, got %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(st.SessionsDir(), "bbbb2222.jsonl")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a turn must never create its transcript, got %v", err)
-	}
-}
-
-func TestAppendCommitWritesTheMetaAndTheMessageAllOrNothing(t *testing.T) {
-	unencodable := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
-	entry := MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}}
-
-	cases := []struct {
-		name  string
-		meta  *SessionMeta
-		entry MessageEntry
-	}{
-		{
-			name:  "message cannot be encoded",
-			meta:  &SessionMeta{Title: "derived"},
-			entry: MessageEntry{Message: entry.Message, Timestamp: unencodable},
-		},
-		{
-			name:  "meta cannot be encoded",
-			meta:  &SessionMeta{Title: "derived", UpdatedAt: unencodable},
-			entry: entry,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			st, err := Open(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := st.CreateSession(SessionMeta{ID: "aaaa1111", Title: "shape"}); err != nil {
-				t.Fatal(err)
-			}
-			p := filepath.Join(st.SessionsDir(), "aaaa1111.jsonl")
-			before := readTranscript(t, p)
-
-			_, err = st.AppendCommit("aaaa1111", Commit{Meta: tc.meta, Messages: []MessageEntry{tc.entry}})
-			if err == nil || !strings.Contains(err.Error(), "marshal session commit") {
-				t.Fatalf("expected the encoding failure to fail the turn, got %v", err)
-			}
-			if got := readTranscript(t, p); !bytes.Equal(got, before) {
-				t.Fatalf("a turn whose %s must leave no record behind, got %q", tc.name, got)
-			}
-			loaded, err := st.loadSession("aaaa1111")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if loaded.Meta.Title != "shape" || len(loaded.Messages) != 0 {
-				t.Fatalf("nothing of the rejected turn may load, got %+v", loaded)
-			}
-		})
-	}
-
-	t.Run("a torn turn record commits neither meta nor message", func(t *testing.T) {
-		st, p := newSessionStore(t, "aaaa1111")
-		if _, err := st.AppendCommit("aaaa1111", Commit{Meta: &SessionMeta{ID: "aaaa1111", Title: "derived"}, Messages: []MessageEntry{entry}}); err != nil {
-			t.Fatal(err)
-		}
-		raw := readTranscript(t, p)
-		metaEnd := bytes.Index(raw, []byte("\n")) + 1
-		turnBytes := len(raw) - metaEnd
-		if turnBytes <= 1 {
-			t.Fatalf("fixture turn record too small to tear: %d bytes", turnBytes)
-		}
-		if err := os.Truncate(p, int64(metaEnd+turnBytes/2)); err != nil {
-			t.Fatal(err)
-		}
-
-		loaded, err := st.loadSession("aaaa1111")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if loaded.Meta.Title != "shape" || len(loaded.Messages) != 0 {
-			t.Fatalf("a torn turn must keep neither derived meta nor its message, got meta=%+v messages=%+v", loaded.Meta, loaded.Messages)
-		}
-	})
-}
-
 func TestDeleteSessionCleansUpSessionLock(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
@@ -1222,9 +991,7 @@ func TestDeleteSessionCleansUpSessionLock(t *testing.T) {
 	if err := st.CreateSession(SessionMeta{ID: "dddd4444", Title: "first"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AppendCommit("dddd4444", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "hi"}}}}); err != nil {
-		t.Fatal(err)
-	}
+	mustAppendRecord(t, st, "dddd4444", userRecord("hi"))
 	if !hasLock("dddd4444") {
 		t.Fatalf("expected session lock to exist before delete")
 	}
@@ -1247,14 +1014,12 @@ func TestDeleteSessionCleansUpSessionLock(t *testing.T) {
 	if err := st.CreateSession(SessionMeta{ID: "dddd4444", Title: "recreated"}); err != nil {
 		t.Fatalf("recreate session: %v", err)
 	}
-	if _, err := st.AppendCommit("dddd4444", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "again"}}}}); err != nil {
-		t.Fatalf("append recreated session: %v", err)
-	}
+	mustAppendRecord(t, st, "dddd4444", userRecord("again"))
 	loaded, err := st.loadSession("dddd4444")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.Title != "recreated" || len(loaded.Messages) != 1 {
+	if loaded.Meta.Title != "recreated" || len(loaded.Records) != 2 || loaded.Records[1].User.Text != "again" {
 		t.Fatalf("unexpected recreated session: %+v", loaded)
 	}
 
@@ -1279,7 +1044,8 @@ func TestDeleteSessionConcurrentAccess(t *testing.T) {
 	}
 
 	for range 20 {
-		if err := st.CreateSession(SessionMeta{ID: "ffff6666", Title: "concurrent"}); err != nil {
+		created := time.Now().UTC()
+		if err := st.CreateSession(SessionMeta{ID: "ffff6666", Title: "concurrent", CreatedAt: created}); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1296,17 +1062,17 @@ func TestDeleteSessionConcurrentAccess(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, _ = st.AppendCommit("ffff6666", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "race"}}}})
+			_, _, _ = st.AppendRecord("ffff6666", userRecord("race"))
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			_, _ = st.AppendCommit("ffff6666", Commit{Meta: &SessionMeta{ID: "ffff6666", Title: "race"}})
+			_, _, _ = st.AppendRecord("ffff6666", record.Record{Kind: record.KindMeta, Meta: &record.Meta{ID: "ffff6666", Title: "race", Shell: "auto", CreatedAt: created}})
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			_, _ = st.AppendCommit("ffff6666", Commit{Compaction: &CompactionEntry{ID: "cmp_1", Trigger: "manual", Summary: "s"}})
+			_, _, _ = st.AppendRecord("ffff6666", record.Record{Kind: record.KindCompaction, Compaction: &record.CompactionEntry{ID: "cmp_1", Trigger: "manual", Summary: "s", ReadFiles: []string{}, ModifiedFiles: []string{}}})
 		}()
 		go func() {
 			defer wg.Done()
@@ -1367,43 +1133,5 @@ func TestNormalizeAndValidateRejectsCredentialBearingBaseURLs(t *testing.T) {
 		if err := normalizeAndValidate(&cfg); err != nil {
 			t.Errorf("expected base_url %q to be accepted, got %v", baseURL, err)
 		}
-	}
-}
-
-func TestAppendRecordsKeepsATornTailFromFusingWithNewRecords(t *testing.T) {
-	st, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.CreateSession(SessionMeta{ID: "dddd4444"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.AppendCommit("dddd4444", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "first"}}}}); err != nil {
-		t.Fatal(err)
-	}
-	p := filepath.Join(st.SessionsDir(), "dddd4444.jsonl")
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = f.WriteString(`{"type":"commit","message":{"role":"assistant","con`)
-	_ = f.Close()
-
-	if _, err := st.AppendCommit("dddd4444", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "after the tear"}}}}); err != nil {
-		t.Fatalf("append after a torn tail: %v", err)
-	}
-	if _, err := st.AppendCommit("dddd4444", Commit{Compaction: &CompactionEntry{ID: "cmp1", Trigger: "manual", Summary: "s"}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.AppendCommit("dddd4444", Commit{Meta: &SessionMeta{ID: "dddd4444", Title: "renamed"}}); err != nil {
-		t.Fatal(err)
-	}
-
-	loaded, err := st.loadSession("dddd4444")
-	if err != nil {
-		t.Fatalf("LoadSession: %v", err)
-	}
-	if loaded.Meta.Title != "renamed" || len(loaded.Messages) != 2 || loaded.Messages[1].Content != "after the tear" || len(loaded.Compactions) != 1 {
-		t.Fatalf("records appended after a torn tail must stay readable: %+v", loaded)
 	}
 }

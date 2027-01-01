@@ -12,9 +12,9 @@ Dependencies point downward. Backend:
 
 - `main.go` — composition root.
 - `internal/server` — HTTP/SSE transport and embedded web assets.
-- `internal/runtime` — turn engine, session registry, subagent delivery, model catalog, and settings.
-- `internal/agent` — ReAct loop, system prompt assembly, and context compaction.
-- `internal/store` — config and per-session commit-log persistence.
+- `internal/runtime` — run engine, session registry, subagent delivery, model catalog, and settings.
+- `internal/agent` — ReAct loop, system prompt assembly, record history projection, and context compaction.
+- `internal/store` — config and per-session record-log persistence.
 - `internal/llm` — provider interface and OpenAI-compatible client, the only provider HTTP client.
 - `internal/tool` — built-in tools and subagent management tools.
 - `internal/version` — product version and User-Agent (overridden via ldflags).
@@ -38,30 +38,30 @@ The frontend layer graph is registered in `LAYERS`/`ALLOWED_LAYER_IMPORTS` (`web
 
 ## Data flows
 
-### Session log and turns
+### Session log and runs
 
-Each session is an append-only commit log: meta, messages, compactions, turn states, and consumed child-result refs are written in atomic commits normalized by the store. The session log is the source of truth; the runtime keeps materialized projections (meta, entries, compactions, turns, consumed refs) synchronized from the store-normalized commits returned by `AppendCommit`, plus live execution state (cancel funcs, step/activity/trace).
+Each session is an append-only schema 4 record log (`meta`, `user`, `model`, `tool`, `compaction`, `system`) whose 0-based physical line index is the implicit `seq`. Records store full redacted content and no execution, delivery, or queue state. The store validates strictly, repairs a torn final line with a warning, and fsyncs each appended record. The log is the source of truth; the runtime keeps the records alongside volatile state: the active run, its mailbox, and live cancel/step/activity/trace metadata.
 
-Every unit of work is a turn: `chat`, `compact`, `child`, or `continue`. A session has at most one active turn. Root chat and compact submissions require an idle session and return immediately with the accepted turn; child turns are queued per child and dispatched under the global subagent concurrency limit. Turn contexts derive from the runtime lifetime, never from an HTTP request.
+Every unit of work is a run: `chat`, `compact`, `child`, or `wake`. A session has at most one active run. Root chat and compact submissions append the input record and start a run when idle, or enter the volatile mailbox while busy; queued inputs are lost on crash. Run contexts derive from the runtime lifetime, never from an HTTP request.
 
-The owning turn goroutine persists the assistant tool call before executing tools and each tool result as soon as it completes. Agent step closure persists synthetic results for unanswered tool calls as it aborts; runtime terminal commits bundle remaining closures with the terminal turn record, and recovery commits bundle them with the interrupted turn record.
+All writes go through one synchronous record path: redact, append to the store, update memory, publish. The owning run persists the assistant model record before executing tools and each tool record when it completes. A model record with empty `tool_calls` is the agent terminal and a compaction record after `compact_request` is the compact terminal; the first terminal wins. Failures, interruptions, and cancellations append `system{error|interrupted|canceled}` and close unanswered tool calls.
 
 ### Subagents and delivery
 
-`task_create` creates a child session with a queued turn; `task_send` queues another child turn. When a child settles, its terminal turns are the result: failed or interrupted turns plus its final completed turn. A parent consumes results by persisting the result content to its chat turn or tool result in the same commit that records the consumed refs.
+`task_create` creates a child session and starts its run; `task_send` appends and starts on an idle child or queues in the volatile mailbox while running. Child results are derived from the child's log per run, keyed by the terminal record `(child, result_seq)` with status and content from that terminal. A parent records delivery as a `system{subagent_result}` fact carrying the full result body; duplicate delivery is suppressed by the key. An idle parent appends the fact and auto-wakes with a `wake` run unless the last log record is a `system{canceled}` barrier; a running parent receives it through the mailbox so result delivery never interrupts a tool batch.
 
-`task_inspect` and `task_wait` render the latest result content and return consumption refs for the child's full result set when output is returned; timeout snapshots are metadata-only projections (status, byte counts, trace) that omit result/error text and do not consume results. The agent persists those refs with the tool result message. When a parent is idle with unconsumed child results, the engine starts a visible `continue` turn that persists the result inputs and consumed refs atomically. Cancel cascades through descendants, cancels active and queued turns, and dismisses pending results so no continuation starts after cancellation.
+`task_inspect` is read-only over records and the active run and returns status, result content, byte counts, and trace metadata without state mutation. Cancel walks the subtree, clears queued chat and compact inputs, requests cancellation of active runs, and appends `system{canceled}` barriers to affected idle nodes so canceled results do not auto-wake; new inputs after cancel run after the barrier.
 
 ### Transport and UI
 
-`POST /api/sessions/{id}/chat` and `/compact` return 202 with the accepted turn. `GET /api/sessions/{id}/events` sends a session snapshot first, then live turn, agent, and record events; closing the stream only unsubscribes. `POST /api/sessions/{id}/cancel` is the explicit cancellation path. Slow subscribers are disconnected and recover by reloading a snapshot.
+`POST /api/sessions/{id}/chat` and `/compact` return 202 with `AcceptedInput` (`id`, `kind`, `text`, arrival `seq`, and `state` running or queued); a busy session queues the input. `GET /api/sessions/{id}/events` sends a session snapshot first, then live `record`, `run` (omitted run clears the active run), `mailbox`, and `agent` events; closing the stream only unsubscribes. `SessionDetail` exposes `records`, `status` running or idle, an optional `active_run`, and volatile `queued_inputs`; `meta.title` is an explicit rename override, otherwise the title derives from the first user record. `POST /api/sessions/{id}/cancel` is the explicit cancellation path. Slow subscribers are disconnected and recover by reloading a snapshot.
 
-The web stream controller subscribes to the active session, waits for the snapshot before submitting a turn, applies turn inputs and agent events, and derives running, locked, and stop state from server turn state rather than local stream flags.
+The web stream controller subscribes to the active session, waits for the snapshot, submits while running, reconciles queued inputs from snapshots and mailbox events, projects the timeline from records, and derives running and stop state from server status and active run.
 
 ### Recovery
 
-Startup strictly loads every session log (schema mismatch or unknown records fail explicitly). Running turns are closed as `interrupted` with synthetic tool results for unanswered calls; queued child turns remain queued; and unconsumed child results restart idle parent continuations. Recovery is journal replay, not scheduler-state reconstruction.
+Startup strictly loads every session log: schema mismatch, unknown fields, kinds, or variants, and malformed complete lines fail explicitly, while a torn final line is dropped with a warning. Recovery closes unanswered tool calls with `[not run: interrupted by restart]`, appends `system{interrupted}` for each session with an open agent or compact run (including a trailing wake-triggering `subagent_result`), and re-derives undelivered child results from logs, delivering facts and starting runs only under the auto-wake rule. Volatile queued inputs are lost. Recovery is journal replay, not scheduler or mailbox reconstruction.
 
 ### Persistence
 
-`config.json` is loaded, validated, defaulted, and reloaded by the store; runtime reads it for server and model settings. Runtime appends session commits through the store to `sessions/<id>.jsonl`. The web bundle is built into `internal/server/web/dist`, then embedded and served by `internal/server`.
+`config.json` is loaded, validated, defaulted, and reloaded by the store; runtime reads it for server and model settings. Runtime appends session records through the store to `sessions/<id>.jsonl`. The web bundle is built into `internal/server/web/dist`, then embedded and served by `internal/server`.

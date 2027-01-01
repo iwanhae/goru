@@ -285,15 +285,14 @@ func TestBuildSystemPromptSubagentIgnoresRootOverride(t *testing.T) {
 func TestBuildSystemPromptIncludesSubagentManagementGuidelines(t *testing.T) {
 	got := buildSystemPrompt(promptOptions{
 		Workdir: "/tmp/proj",
-		Tools:   testToolSpecs("task_create", "task_wait", "task_send", "task_stop", "task_list", "task_inspect"),
+		Tools:   testToolSpecs("task_create", "task_send", "task_stop", "task_list", "task_inspect"),
 	})
 	for _, want := range []string{
 		"Use task_create to delegate substantial independent work to a subagent; it starts in the background and returns a task_id immediately.",
-		"Use task_wait to wait for one or more subagents to finish instead of polling task_inspect.",
 		"Use task_send to deliver follow-up instructions to a subagent by task_id.",
 		"Use task_stop to cancel a subagent that is no longer needed.",
 		"Use task_list to see subagents and their status.",
-		"Use task_inspect to check a subagent's queue position, execution trace, or paginate its full final output.",
+		"Use task_inspect to check a subagent's status, execution trace, and latest activity.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected management guideline %q, got:\n%s", want, got)
@@ -308,7 +307,6 @@ func TestBuildSystemPromptIncludesSubagentManagementGuidelines(t *testing.T) {
 		t.Fatalf("expected task_create guideline when task_create is registered, got:\n%s", partial)
 	}
 	for _, absent := range []string{
-		"Use task_wait to wait",
 		"Use task_send to deliver",
 		"Use task_stop to cancel",
 		"Use task_list to see",
@@ -325,7 +323,7 @@ func TestBuildSystemPromptSubagentDepthPolicy(t *testing.T) {
 		Workdir:  "/tmp/proj",
 		Depth:    1,
 		MaxDepth: 2,
-		Tools:    testToolSpecs("read", "task_create", "task_wait"),
+		Tools:    testToolSpecs("read", "task_create"),
 		Subagent: &SubagentRole{Name: "general", Instructions: "Do work."},
 	})
 	for _, want := range []string{

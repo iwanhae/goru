@@ -24,9 +24,10 @@ type UsageDTO struct {
 }
 
 type SessionDetailResponse struct {
-	ID       string            `json:"id"`
-	Title    string            `json:"title"`
-	Messages []json.RawMessage `json:"messages"`
+	ID      string            `json:"id"`
+	Title   string            `json:"title"`
+	Status  string            `json:"status"`
+	Records []json.RawMessage `json:"records"`
 }
 
 type AgentEventDTO struct {
@@ -34,15 +35,31 @@ type AgentEventDTO struct {
 	Text string `json:"text"`
 }
 
-type TurnDTO struct {
+type AcceptedInputDTO struct {
 	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Text  string `json:"text"`
+	Seq   uint64 `json:"seq"`
 	State string `json:"state"`
 }
 
+type RunDTO struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+}
+
 type SessionEventDTO struct {
-	Type  string         `json:"type"`
-	Event *AgentEventDTO `json:"event"`
-	Turn  *TurnDTO       `json:"turn"`
+	Type   string          `json:"type"`
+	Run    *RunDTO         `json:"run"`
+	Event  *AgentEventDTO  `json:"event"`
+	Record json.RawMessage `json:"record"`
+}
+
+type recordMarkerDTO struct {
+	Kind         string `json:"kind"`
+	Text         string `json:"text"`
+	Variant      string `json:"variant"`
+	Instructions string `json:"instructions"`
 }
 
 type AsyncChatResult struct {
@@ -93,14 +110,16 @@ func doChatStreamRaw(ctx context.Context, ts *TestServer, sessionID string, rawB
 	if chatResp.StatusCode != http.StatusAccepted {
 		return AsyncChatResult{Status: chatResp.StatusCode, ContentType: chatResp.Header.Get("Content-Type"), RawBody: chatBody}
 	}
-	var accepted TurnDTO
+	var accepted AcceptedInputDTO
 	if err := json.Unmarshal(chatBody, &accepted); err != nil {
-		return AsyncChatResult{Status: chatResp.StatusCode, RawBody: chatBody, Err: fmt.Errorf("decode accepted turn: %w", err)}
+		return AsyncChatResult{Status: chatResp.StatusCode, RawBody: chatBody, Err: fmt.Errorf("decode accepted input: %w", err)}
 	}
 
 	scanner := bufio.NewScanner(streamResp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
 	var events []AgentEventDTO
+	inputStarted := accepted.State != "queued"
+	sawRunStart := false
 	for scanner.Scan() {
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data: ") {
@@ -116,8 +135,23 @@ func doChatStreamRaw(ctx context.Context, ts *TestServer, sessionID string, rawB
 			if ev.Event != nil {
 				events = append(events, *ev.Event)
 			}
-		case "turn":
-			if ev.Turn != nil && ev.Turn.ID == accepted.ID && isTerminalTurnState(ev.Turn.State) {
+		case "record":
+			if !inputStarted {
+				var rec recordMarkerDTO
+				if len(ev.Record) > 0 && json.Unmarshal(ev.Record, &rec) == nil && matchesAcceptedInput(accepted, rec) {
+					inputStarted = true
+					sawRunStart = false
+				}
+			}
+		case "run":
+			if !inputStarted {
+				continue
+			}
+			if ev.Run != nil {
+				sawRunStart = true
+				continue
+			}
+			if sawRunStart {
 				return AsyncChatResult{Status: chatResp.StatusCode, ContentType: ct, Events: events, RawBody: chatBody}
 			}
 		}
@@ -125,13 +159,15 @@ func doChatStreamRaw(ctx context.Context, ts *TestServer, sessionID string, rawB
 	if scanErr := scanner.Err(); scanErr != nil {
 		return AsyncChatResult{Status: chatResp.StatusCode, ContentType: ct, Events: events, RawBody: chatBody, Err: fmt.Errorf("scan SSE stream: %w", scanErr)}
 	}
-	return AsyncChatResult{Status: chatResp.StatusCode, ContentType: ct, Events: events, RawBody: chatBody, Err: errors.New("session stream closed before the turn finished")}
+	return AsyncChatResult{Status: chatResp.StatusCode, ContentType: ct, Events: events, RawBody: chatBody, Err: errors.New("session stream closed before the run finished")}
 }
 
-func isTerminalTurnState(state string) bool {
-	switch state {
-	case "completed", "failed", "canceled", "interrupted":
-		return true
+func matchesAcceptedInput(accepted AcceptedInputDTO, rec recordMarkerDTO) bool {
+	switch accepted.Kind {
+	case "chat":
+		return rec.Kind == "user" && rec.Text == accepted.Text
+	case "compact":
+		return rec.Kind == "system" && rec.Variant == "compact_request" && rec.Instructions == accepted.Text
 	default:
 		return false
 	}

@@ -1,182 +1,90 @@
 package store
 
 import (
-	"bytes"
-	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"goru/internal/llm"
+	"goru/internal/record"
 )
 
-func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
+func TestSubagentSessionMetaAndRecordsRoundTrip(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := "abcd1234"
 	parent := "11111111"
-	if err := st.CreateSession(SessionMeta{ID: id, Title: "subagent", ParentID: parent, Depth: 1, Agent: "reviewer"}); err != nil {
+	created := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := st.CreateSession(SessionMeta{ID: id, Title: "subagent", ParentID: parent, Depth: 1, Agent: "reviewer", CreatedAt: created}); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(st.SessionsDir(), id+".jsonl")
-	meta := &SessionMeta{ID: id, Title: "subagent", ParentID: parent, Depth: 1, Agent: "reviewer"}
-	entries := []MessageEntry{
-		{Message: llm.Message{Role: llm.RoleUser, Content: "task notice"}},
-		{Message: llm.Message{Role: llm.RoleUser, Content: "do the work"}},
+	path := filepath.Join(st.SessionsDir(), id+".jsonl")
+	mustAppendRecord(t, st, id, userRecord("task notice"))
+	if _, seq := mustAppendRecord(t, st, id, userRecord("do the work")); seq != 2 {
+		t.Fatalf("second user record seq = %d, want 2", seq)
 	}
-	if _, err := st.AppendCommit(id, Commit{Meta: meta, Messages: entries}); err != nil {
-		t.Fatal(err)
+	result := &record.SubagentResult{
+		Child:     "child01",
+		ResultSeq: 4,
+		Agent:     "general",
+		Title:     "Inspect",
+		Status:    record.SubagentStatusCompleted,
+		Content:   "full body",
+		Bytes:     9,
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit"; got != want {
-		t.Fatalf("a multi-entry turn with meta must write one turn record, got %q", got)
+	if _, seq := mustAppendRecord(t, st, id, record.Record{Kind: record.KindSystem, System: &record.System{Variant: record.SystemSubagentResult, Result: result}}); seq != 3 {
+		t.Fatalf("subagent result seq = %d, want 3", seq)
 	}
+
 	loaded, err := st.loadSession(id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if loaded.Meta.ParentID != parent || loaded.Meta.Depth != 1 || loaded.Meta.Agent != "reviewer" {
-		t.Fatalf("parent, depth, and agent must survive create, turn, and load: %+v", loaded.Meta)
+		t.Fatalf("parent, depth, and agent must survive create and load: %+v", loaded.Meta)
 	}
-	if len(loaded.Messages) != 2 {
-		t.Fatalf("expected two persisted entries, got %+v", loaded.Messages)
+	if len(loaded.Records) != 4 {
+		t.Fatalf("expected meta, two user records, and a subagent result, got %d", len(loaded.Records))
 	}
-	if loaded.Messages[0].Content != "task notice" {
-		t.Fatalf("the leading entry mismatch: %+v", loaded.Messages[0])
+	if got, want := strings.Join(transcriptKinds(t, path), ","), "meta,user,user,system"; got != want {
+		t.Fatalf("transcript kinds = %q, want %q", got, want)
 	}
-	if loaded.Messages[1].Content != "do the work" {
-		t.Fatalf("the user entry mismatch: %+v", loaded.Messages[1])
+	if loaded.Records[1].User.Text != "task notice" || loaded.Records[2].User.Text != "do the work" {
+		t.Fatalf("user records mismatch: %+v", loaded.Records)
+	}
+	sys := loaded.Records[3].System
+	if sys == nil || sys.Variant != record.SystemSubagentResult || !reflect.DeepEqual(sys.Result, result) {
+		t.Fatalf("subagent result mismatch: got %+v want %+v", sys, result)
 	}
 
-	if _, err := st.AppendCommit(id, Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "second notice"}}, {Message: llm.Message{Role: llm.RoleUser, Content: "second user"}}}}); err != nil {
-		t.Fatal(err)
+	replacement := record.Record{
+		Kind: record.KindMeta,
+		Meta: &record.Meta{
+			ID:        id,
+			Title:     "renamed child",
+			Workdir:   "/w",
+			Model:     "m",
+			Shell:     "auto",
+			Parent:    "22222222",
+			Depth:     2,
+			Agent:     "coder",
+			CreatedAt: created,
+		},
 	}
-	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit,commit"; got != want {
-		t.Fatalf("a multi-entry turn without meta must write one messages record, got %q", got)
+	if _, seq := mustAppendRecord(t, st, id, replacement); seq != 4 {
+		t.Fatalf("replacement meta seq = %d, want 4", seq)
 	}
 	loaded, err = st.loadSession(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Messages) != 4 || loaded.Messages[2].Content != "second notice" || loaded.Messages[3].Content != "second user" {
-		t.Fatalf("entries appended without meta must keep their order: %+v", loaded.Messages)
+	if loaded.Meta.Title != "renamed child" || loaded.Meta.ParentID != "22222222" || loaded.Meta.Depth != 2 || loaded.Meta.Agent != "coder" {
+		t.Fatalf("replacement meta must replace metadata: %+v", loaded.Meta)
 	}
-
-	before := readTranscript(t, p)
-	if _, err := st.AppendCommit(id, Commit{}); err == nil || !strings.Contains(err.Error(), "empty session commit") {
-		t.Fatalf("empty commit must fail explicitly, got %v", err)
-	}
-	if got := readTranscript(t, p); !bytes.Equal(got, before) {
-		t.Fatalf("an empty commit must not write to the transcript, got %q", got)
-	}
-
-	if _, err := st.AppendCommit(id, Commit{Meta: &SessionMeta{ID: id, Title: "subagent", ParentID: "22222222", Depth: 2, Agent: "coder"}}); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err = st.loadSession(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Meta.ParentID != "22222222" || loaded.Meta.Depth != 2 || loaded.Meta.Agent != "coder" {
-		t.Fatalf("parent, depth, and agent must survive a meta commit: %+v", loaded.Meta)
-	}
-}
-
-func TestAppendCommitMultiEntryTornTailDropsWholeTurn(t *testing.T) {
-	st, p := newSessionStore(t, "abcd9012")
-	if _, err := st.AppendCommit("abcd9012", Commit{Meta: &SessionMeta{ID: "abcd9012", Title: "after torn"}, Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "notice"}}, {Message: llm.Message{Role: llm.RoleUser, Content: "user turn"}}}}); err != nil {
-		t.Fatal(err)
-	}
-	data := readTranscript(t, p)
-	lastLine := bytes.LastIndexByte(data[:len(data)-1], '\n') + 1
-	cut := lastLine + (len(data)-lastLine)/2
-	if err := os.Truncate(p, int64(cut)); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := st.loadSession("abcd9012")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Meta.Title != "shape" || len(loaded.Messages) != 0 {
-		t.Fatalf("a torn turn record must not leave any part of the turn behind: %+v", loaded)
-	}
-}
-
-func TestAppendCommitMultiEntryEncodingFailureLeavesNoPartialWrite(t *testing.T) {
-	st, p := newSessionStore(t, "abcd5678")
-	before := readTranscript(t, p)
-	unencodable := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
-	_, err := st.AppendCommit("abcd5678", Commit{Meta: &SessionMeta{ID: "abcd5678", Title: "changed"}, Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "notice"}}, {Message: llm.Message{Role: llm.RoleUser, Content: "bad"}, Timestamp: unencodable}}})
-	if err == nil || !strings.Contains(err.Error(), "marshal session commit") {
-		t.Fatalf("expected an encoding failure to reject the whole turn, got %v", err)
-	}
-	if got := readTranscript(t, p); !bytes.Equal(got, before) {
-		t.Fatalf("a failed multi-entry turn must leave no record behind, got %q", got)
-	}
-	loaded, err := st.loadSession("abcd5678")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Meta.Title != "shape" || len(loaded.Messages) != 0 {
-		t.Fatalf("nothing of the rejected multi-entry turn may load, got %+v", loaded)
-	}
-}
-
-func TestSubagentResultAndTurnCommitRoundTrip(t *testing.T) {
-	st, p := newSessionStore(t, "cafe1234")
-	res := &SubagentResult{
-		TaskID:      "child01",
-		Agent:       "general",
-		Title:       "Inspect",
-		Status:      SubagentStatusCompleted,
-		Content:     "all good",
-		OutputBytes: 4096,
-		Truncated:   true,
-	}
-	if _, err := st.AppendCommit("cafe1234", Commit{Messages: []MessageEntry{{
-		SubagentResult: res,
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-	raw := string(readTranscript(t, p))
-	if strings.Contains(raw, `"role":"user"`) {
-		t.Fatalf("structured subagent_result must not serialize role=user: %s", raw)
-	}
-	if strings.Contains(raw, `"kind"`) || strings.Contains(raw, `"is_error"`) {
-		t.Fatalf("schema v3 must not persist redundant kind or is_error fields: %s", raw)
-	}
-	queued := TurnRecord{ID: "turn_1", Kind: TurnChild, State: TurnQueued, Input: "do work"}
-	if _, err := st.AppendCommit("cafe1234", Commit{Turn: &queued}); err != nil {
-		t.Fatal(err)
-	}
-	running := queued
-	running.State = TurnRunning
-	if _, err := st.AppendCommit("cafe1234", Commit{Turn: &running}); err != nil {
-		t.Fatal(err)
-	}
-	ref := ResultRef{ChildID: "child01", TurnID: "turn_1"}
-	completed := running
-	completed.State = TurnCompleted
-	completed.ResultEntry = 0
-	if _, err := st.AppendCommit("cafe1234", Commit{Turn: &completed, Consumed: []ResultRef{ref}}); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := st.loadSession("cafe1234")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(loaded.Messages) != 1 || loaded.Messages[0].Role != "" || loaded.Messages[0].SubagentResult == nil {
-		t.Fatalf("structured subagent_result did not round-trip: %+v", loaded.Messages)
-	}
-	if *loaded.Messages[0].SubagentResult != *res {
-		t.Fatalf("subagent_result mismatch: got %+v want %+v", *loaded.Messages[0].SubagentResult, *res)
-	}
-	if len(loaded.Turns) != 1 || loaded.Turns[0].ID != "turn_1" || loaded.Turns[0].State != TurnCompleted || loaded.Turns[0].ResultEntry != 0 {
-		t.Fatalf("latest turn state mismatch: %+v", loaded.Turns)
-	}
-	if len(loaded.Consumed) != 1 || loaded.Consumed[0] != ref {
-		t.Fatalf("consumed refs mismatch: %+v", loaded.Consumed)
+	if len(loaded.Records) != 5 || loaded.Records[2].User.Text != "do the work" {
+		t.Fatalf("replacement meta must preserve earlier records: %+v", loaded.Records)
 	}
 }

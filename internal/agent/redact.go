@@ -2,6 +2,7 @@ package agent
 
 import (
 	"goru/internal/llm"
+	"goru/internal/record"
 )
 
 type redactedHookError struct {
@@ -54,19 +55,78 @@ func redactMessage(redact func(string) string, msg llm.Message) llm.Message {
 	return out
 }
 
-func redactHistoryEntries(redact func(string) string, entries []HistoryEntry) []HistoryEntry {
+func redactRecord(redact func(string) string, rec record.Record) record.Record {
 	if redact == nil {
-		return entries
+		return rec
 	}
-	out := make([]HistoryEntry, len(entries))
-	for i, entry := range entries {
-		out[i] = HistoryEntry{Message: redactMessage(redact, entry.Message)}
-		if entry.SubagentResult != nil {
-			result := *entry.SubagentResult
-			result.Title = applyRedactor(redact, result.Title)
-			result.Content = applyRedactor(redact, result.Content)
-			out[i].SubagentResult = &result
+	out := rec
+	switch rec.Kind {
+	case record.KindMeta:
+		if rec.Meta != nil {
+			meta := *rec.Meta
+			meta.Title = applyRedactor(redact, meta.Title)
+			out.Meta = &meta
 		}
+	case record.KindUser:
+		if rec.User != nil {
+			user := *rec.User
+			user.Text = applyRedactor(redact, user.Text)
+			out.User = &user
+		}
+	case record.KindModel:
+		if rec.Model != nil {
+			model := *rec.Model
+			model.Text = applyRedactor(redact, model.Text)
+			model.Reasoning = applyRedactor(redact, model.Reasoning)
+			if len(rec.Model.ToolCalls) > 0 {
+				calls := make([]record.ToolCall, len(rec.Model.ToolCalls))
+				for i, call := range rec.Model.ToolCalls {
+					calls[i] = record.ToolCall{
+						ID:        call.ID,
+						Name:      call.Name,
+						Arguments: applyRedactor(redact, call.Arguments),
+					}
+				}
+				model.ToolCalls = calls
+			}
+			out.Model = &model
+		}
+	case record.KindTool:
+		if rec.Tool != nil {
+			tool := *rec.Tool
+			tool.Content = applyRedactor(redact, tool.Content)
+			out.Tool = &tool
+		}
+	case record.KindCompaction:
+		if rec.Compaction != nil {
+			compaction := *rec.Compaction
+			compaction.Summary = applyRedactor(redact, compaction.Summary)
+			out.Compaction = &compaction
+		}
+	case record.KindSystem:
+		if rec.System != nil {
+			system := *rec.System
+			system.Instructions = applyRedactor(redact, system.Instructions)
+			system.Message = applyRedactor(redact, system.Message)
+			if rec.System.Result != nil {
+				result := *rec.System.Result
+				result.Title = applyRedactor(redact, result.Title)
+				result.Content = applyRedactor(redact, result.Content)
+				system.Result = &result
+			}
+			out.System = &system
+		}
+	}
+	return out
+}
+
+func redactRecords(redact func(string) string, records []record.Record) []record.Record {
+	if redact == nil {
+		return records
+	}
+	out := make([]record.Record, len(records))
+	for i, rec := range records {
+		out[i] = redactRecord(redact, rec)
 	}
 	return out
 }
