@@ -22,6 +22,7 @@ interface SettingsStoreState {
   stale: boolean;
   drafts: SettingsDraftState | null;
   acceptedMutations: AcceptedMutation[];
+  lastMutationSeq: number;
   loadGeneration: number;
 }
 
@@ -30,12 +31,14 @@ export const INITIAL_SETTINGS_STORE: SettingsStoreState = {
   stale: false,
   drafts: null,
   acceptedMutations: [],
+  lastMutationSeq: 0,
   loadGeneration: 0,
 };
 
 type SettingsStoreAction =
   | { type: 'loadAccepted'; snapshot: SettingsSnapshot }
   | { type: 'mutationAccepted'; snapshot: SettingsSnapshot; kind: SettingsChangeKind }
+  | { type: 'pruneAcceptedMutations'; throughSeq: number }
   | { type: 'revisionConflict' }
   | { type: 'draft'; action: SettingsDraftAction };
 
@@ -72,17 +75,25 @@ export function settingsStoreReducer(
               action.kind,
             )
           : createSettingsDrafts(action.snapshot);
-      const seq = (state.acceptedMutations[state.acceptedMutations.length - 1]?.seq ?? 0) + 1;
+      const seq = state.lastMutationSeq + 1;
       return {
         ...state,
         snapshot: action.snapshot,
         stale: false,
         drafts,
+        lastMutationSeq: seq,
         acceptedMutations: [
           ...state.acceptedMutations,
           { seq, kind: action.kind },
         ],
       };
+    }
+    case 'pruneAcceptedMutations': {
+      const remaining = state.acceptedMutations.filter(
+        (mutation) => mutation.seq > action.throughSeq,
+      );
+      if (remaining.length === state.acceptedMutations.length) return state;
+      return { ...state, acceptedMutations: remaining };
     }
     case 'revisionConflict':
       return state.stale ? state : { ...state, stale: true };

@@ -16,7 +16,7 @@ export const INITIAL_PROVIDER_QUOTA_STATE: ProviderQuotaState = {
   providers: [],
 };
 
-export function mergeProviderQuotas(
+function mergeProviderQuotas(
   previous: ProviderQuota[],
   next: ProviderQuota[],
 ): ProviderQuota[] {

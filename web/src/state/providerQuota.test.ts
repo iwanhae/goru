@@ -4,7 +4,6 @@ import {
   clampQuotaPercent,
   createProviderQuotaController,
   formatQuotaResetTime,
-  mergeProviderQuotas,
   quotaWindowLimited,
 } from './providerQuota.ts';
 import type { ProviderQuota, ProviderQuotaState } from './types.ts';
@@ -92,17 +91,30 @@ test('failed quota refreshes keep previous windows and provider errors preserve 
   assert.equal(last.providers[0].error?.code, 'unavailable');
 });
 
-test('mergeProviderQuotas replaces updated providers and keeps prior windows for failed ones', () => {
-  const merged = mergeProviderQuotas(
-    [WINDOWS, { provider: 'other', windows: [{ key: 'weekly', label: 'Weekly', used_pct: 50 }] }],
-    [
-      { provider: 'opencode-go', error: { code: 'unauthorized', message: 'bad key' } },
-      { provider: 'other', windows: [{ key: 'weekly', label: 'Weekly', used_pct: 10 }] },
-    ],
-  );
-  assert.deepEqual(merged[0].windows, WINDOWS.windows);
-  assert.equal(merged[0].error?.code, 'unauthorized');
-  assert.equal(merged[1].windows?.[0].used_pct, 10);
+test('provider quota refreshes replace updated providers and keep prior windows for failed ones', async () => {
+  let providers: ProviderQuota[] = [
+    WINDOWS,
+    { provider: 'other', windows: [{ key: 'weekly', label: 'Weekly', used_pct: 50 }] },
+  ];
+  const committed: ProviderQuotaState[] = [];
+  const controller = createProviderQuotaController({
+    fetchQuotas: async () => providers,
+    commit: (state) => committed.push(state),
+  });
+  await controller.refresh(false);
+  providers = [
+    {
+      provider: 'opencode-go',
+      error: { code: 'unauthorized', message: 'bad key' },
+    },
+    { provider: 'other', windows: [{ key: 'weekly', label: 'Weekly', used_pct: 10 }] },
+  ];
+  await controller.refresh(true);
+  const last = committed[committed.length - 1];
+  assert.equal(last.status, 'ready');
+  assert.deepEqual(last.providers[0].windows, WINDOWS.windows);
+  assert.equal(last.providers[0].error?.code, 'unauthorized');
+  assert.equal(last.providers[1].windows?.[0].used_pct, 10);
 });
 
 test('quota window helpers clamp malformed percentages and format resets', () => {

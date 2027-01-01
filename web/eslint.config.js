@@ -199,7 +199,10 @@ const GLOB_BRANCHING_SYNTAX = /[{}[\]!]/;
 function resolveImportLayer(relFile, source) {
   const target = source.startsWith('/') ? source.slice(1) : path.posix.join(path.posix.dirname(relFile), source);
   const resolved = path.posix.normalize(target);
-  if (!resolved.startsWith('src/')) return 'a path outside src/';
+  if (!resolved.startsWith('src/')) {
+    if (isTestFile(relFile) && resolved.startsWith('test/')) return 'test-support';
+    return 'a path outside src/';
+  }
   const segment = resolved.slice('src/'.length).split('/')[0];
   return LAYERS.includes(segment) ? segment : 'the App/root layer';
 }
@@ -397,7 +400,7 @@ const goruPlugin = {
           } else if (layer === 'state' && !source.startsWith('node:')) {
             target = 'an external package';
           }
-          if (target && !allowed.includes(target)) {
+          if (target && target !== 'test-support' && !allowed.includes(target)) {
             context.report({
               node: sourceNode,
               messageId: 'forbidden',
@@ -645,7 +648,7 @@ const typescriptSources = (files, environment) => ({
 
 export default tseslint.config(
   { ignores: ['dist/**', 'node_modules/**'] },
-  typescriptSources(['src/**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}'], globals.browser),
+  typescriptSources(['src/**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}', 'test/**/*.ts'], globals.browser),
   { files: FETCH_OWNER_FILES, rules: restrictAccess(STORAGE_BAN) },
   { files: STORAGE_OWNER_FILES, rules: restrictAccess(FETCH_BAN) },
   {

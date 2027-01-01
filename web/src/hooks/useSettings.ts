@@ -66,12 +66,16 @@ export function useSettings({ onChanged }: UseSettingsOptions): SettingsState {
   onChangedRef.current = onChanged;
 
   useEffect(() => {
-    notifiedMutationSeqRef.current = drainAcceptedMutations(
+    const throughSeq = drainAcceptedMutations(
       store.acceptedMutations,
       notifiedMutationSeqRef.current,
       (kind) => onChangedRef.current(kind),
     );
-  }, [store.acceptedMutations]);
+    notifiedMutationSeqRef.current = throughSeq;
+    if (store.acceptedMutations.some((mutation) => mutation.seq <= throughSeq)) {
+      dispatchStore({ type: 'pruneAcceptedMutations', throughSeq });
+    }
+  }, [store.acceptedMutations, dispatchStore]);
 
   const load = useCallback(async () => {
     const seq = loadSeqRef.current + 1;
