@@ -39,8 +39,10 @@ export function useWorkspaceContext(options: UseWorkspaceContextOptions) {
     [configRef, sessionModelRef, sessionIdRef],
   );
 
-  const applyIncoming = useCallback(
+  const applyContextUpdate = useCallback(
     (update: ContextWindowUpdate | null, target: SessionTarget, activeTarget: SessionTarget) => {
+      if (!update || !sameSessionTarget(target, activeTarget)) return;
+      revisionRef.current = bumpDetailRevision(revisionRef.current, 'context');
       setContextState((current) =>
         applyContextWindowUpdate(current, { update, target }, activeTarget),
       );
@@ -50,18 +52,18 @@ export function useWorkspaceContext(options: UseWorkspaceContextOptions) {
 
   const applyConfigContext = useCallback(
     (update: ContextWindowUpdate | null, target: SessionTarget) => {
-      applyIncoming(update, target, currentTarget());
+      applyContextUpdate(update, target, currentTarget());
     },
-    [applyIncoming, currentTarget],
+    [applyContextUpdate, currentTarget],
   );
 
   const applyModelContextWindow = useCallback(
     (update: ContextWindowUpdate | null, target: SessionTarget, source: SessionFieldChangeSource) => {
       if (source === 'persisted') return;
-      revisionRef.current = bumpDetailRevision(revisionRef.current, 'model', 'context');
-      applyIncoming(update, target, currentTarget());
+      revisionRef.current = bumpDetailRevision(revisionRef.current, 'model');
+      applyContextUpdate(update, target, currentTarget());
     },
-    [applyIncoming, currentTarget],
+    [applyContextUpdate, currentTarget],
   );
 
   const markShellChange = useCallback((source: SessionFieldChangeSource) => {
@@ -80,17 +82,16 @@ export function useWorkspaceContext(options: UseWorkspaceContextOptions) {
 
   const applySavedContextWindow = useCallback(
     (update: ContextWindowUpdate, target: SessionTarget) => {
-      revisionRef.current = bumpDetailRevision(revisionRef.current, 'context');
-      applyIncoming(update, target, currentTarget());
+      applyContextUpdate(update, target, currentTarget());
     },
-    [applyIncoming, currentTarget],
+    [applyContextUpdate, currentTarget],
   );
 
   const applyDetailContextWindow = useCallback(
     (update: ContextWindowUpdate | null, target: SessionTarget) => {
-      applyIncoming(update, target, currentTarget());
+      applyContextUpdate(update, target, currentTarget());
     },
-    [applyIncoming, currentTarget],
+    [applyContextUpdate, currentTarget],
   );
 
   const applyUsageContextWindow = useCallback(
@@ -98,9 +99,9 @@ export function useWorkspaceContext(options: UseWorkspaceContextOptions) {
       if (sessionId && sessionId !== sessionIdRef.current) return;
       const activeTarget = currentTarget();
       const target = { sessionId: activeTarget.sessionId, model: activeTarget.model };
-      applyIncoming(update, target, activeTarget);
+      applyContextUpdate(update, target, activeTarget);
     },
-    [applyIncoming, currentTarget, sessionIdRef],
+    [applyContextUpdate, currentTarget, sessionIdRef],
   );
 
   const captureRevision = useCallback(

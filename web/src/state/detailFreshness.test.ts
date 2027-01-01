@@ -126,3 +126,79 @@ test('an SSE snapshot captured at subscription start is dropped after a newer lo
     true,
   );
 });
+
+test('a detail captured before a usage or config context update cannot overwrite and a fresh detail can', () => {
+  const active = { sessionId: 's1', model: 'fast' };
+  for (const newerWindow of [
+    { contextWindow: 32000, isDefault: false },
+    { contextWindow: 64000, isDefault: true },
+  ]) {
+    let revisions = INITIAL_DETAIL_REVISION;
+    const staleRevision = captureDetailRevision(revisions);
+    const staleDetail = { contextWindow: 128000, isDefault: false };
+    let contextState = applyContextWindowUpdate(
+      EMPTY_CONTEXT_WINDOW_STATE,
+      { update: staleDetail, target: { ...active } },
+      active,
+    );
+
+    revisions = bumpDetailRevision(revisions, 'context');
+    contextState = applyContextWindowUpdate(
+      contextState,
+      { update: newerWindow, target: { ...active } },
+      active,
+    );
+    const staleFields = freshDetailFields(staleRevision, revisions, NO_PENDING);
+    assert.equal(staleFields.context, false);
+    if (staleFields.context) {
+      contextState = applyContextWindowUpdate(
+        contextState,
+        { update: staleDetail, target: { ...active } },
+        active,
+      );
+    }
+    assert.deepEqual(contextState.update, newerWindow);
+
+    const freshRevision = captureDetailRevision(revisions);
+    assert.equal(freshDetailFields(freshRevision, revisions, NO_PENDING).context, true);
+    contextState = applyContextWindowUpdate(
+      contextState,
+      { update: staleDetail, target: { ...active } },
+      active,
+    );
+    assert.deepEqual(contextState.update, staleDetail);
+  }
+});
+
+test('settlement invalidates a detail captured during a pending patch even when the shown value is unchanged', () => {
+  let revisions = INITIAL_DETAIL_REVISION;
+  let view: FieldView<string> = {
+    shown: { sessionId: 's1', value: 'new' },
+    persisted: 'old',
+  };
+  revisions = bumpDetailRevision(revisions, 'model', 'context');
+  const capturedDuringPending = captureDetailRevision(revisions);
+  const patch = { sessionId: 's1', value: 'new' };
+  const settlement = settlePersistedField(view, patch, 'new', true);
+  assert.deepEqual(settlement, { persisted: 'new' });
+  view = { ...view, persisted: settlement.persisted ?? view.persisted };
+  revisions = bumpDetailRevision(revisions, 'model', 'context');
+
+  const staleFields = freshDetailFields(capturedDuringPending, revisions, NO_PENDING);
+  assert.equal(staleFields.model, false);
+  assert.equal(staleFields.context, false);
+  if (staleFields.model) {
+    view = { shown: { sessionId: 's1', value: 'old' }, persisted: 'old' };
+  }
+  assert.deepEqual(view, {
+    shown: { sessionId: 's1', value: 'new' },
+    persisted: 'new',
+  });
+
+  const freshRevision = captureDetailRevision(revisions);
+  assert.deepEqual(freshDetailFields(freshRevision, revisions, NO_PENDING), {
+    model: true,
+    shell: true,
+    context: true,
+  });
+});

@@ -50,9 +50,13 @@ export function useOptimisticSessionField<T extends string>(
   const applySettlement = useCallback(
     (settlement: FieldSettlement<T>) => {
       if (settlement.persisted !== undefined) persistedRef.current = settlement.persisted;
-      if (settlement.shown !== undefined) show(settlement.shown, 'settlement');
+      if (settlement.shown !== undefined) {
+        show(settlement.shown, 'settlement');
+      } else if (settlement.persisted !== undefined) {
+        optionsRef.current.onValueChange?.(valueRef.current, 'settlement');
+      }
     },
-    [show],
+    [show, valueRef],
   );
 
   const isLatestRef = useRef<(patch: FieldPatch<T>) => boolean>(() => false);
