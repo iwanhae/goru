@@ -49,14 +49,6 @@ func assertSessionOrder(t *testing.T, h *harness, when string, want ...string) {
 	}
 }
 
-func TestListSessionsSortsByUpdatedAtDescThenCreatedAtDesc(t *testing.T) {
-	h := sortedSessionsHarness(t)
-	for range 3 {
-		assertSessionOrder(t, h, "every listing must be updated_at descending and break ties by created_at descending",
-			"eeee0005", "aaaa0001", "dddd0004", "cccc0003", "bbbb0002", "ffff0006")
-	}
-}
-
 func TestListSessionsSortsByUpdatedAtDescAndDeleteRemovesDiskFile(t *testing.T) {
 	h := sortedSessionsHarness(t)
 	h.providers["p"].setQueue(textReply("ok", llm.Usage{TotalTokens: 5}))

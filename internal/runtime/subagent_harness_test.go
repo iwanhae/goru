@@ -40,6 +40,10 @@ func (t *testStubTool) Execute(ctx context.Context, args json.RawMessage) tool.R
 	return tool.Result{Output: t.name}
 }
 
+func subagentBaseToolNames() []string {
+	return store.EffectiveSubagents(store.DefaultConfig())[0].Tools
+}
+
 func newSubagentHarness(t *testing.T, cfg store.Config, providers map[string]*scriptedProvider, extra ...tool.Tool) *harness {
 	t.Helper()
 	if providers == nil {
@@ -48,7 +52,7 @@ func newSubagentHarness(t *testing.T, cfg store.Config, providers map[string]*sc
 	deps := buildDependencies(t, "", "", providers)
 	deps.writeConfig(t, cfg)
 	present := slices.Clone(deps.registry.Names())
-	for _, name := range store.SubagentBaseToolNames() {
+	for _, name := range subagentBaseToolNames() {
 		if slices.Contains(present, name) {
 			continue
 		}
@@ -72,7 +76,7 @@ func newSeededSubagentHarness(t *testing.T, cfg store.Config, providers map[stri
 	deps := buildDependencies(t, "", "", providers)
 	deps.writeConfig(t, cfg)
 	present := slices.Clone(deps.registry.Names())
-	for _, name := range store.SubagentBaseToolNames() {
+	for _, name := range subagentBaseToolNames() {
 		if slices.Contains(present, name) {
 			continue
 		}
@@ -94,7 +98,7 @@ func restartSubagentHarness(t *testing.T, h *harness) *harness {
 	deps := buildDependencies(t, h.st.HomeDir(), h.workdir, h.providers)
 	deps.loadExistingConfig(t)
 	present := slices.Clone(deps.registry.Names())
-	for _, name := range store.SubagentBaseToolNames() {
+	for _, name := range subagentBaseToolNames() {
 		if slices.Contains(present, name) {
 			continue
 		}

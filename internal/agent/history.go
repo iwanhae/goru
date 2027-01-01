@@ -28,7 +28,7 @@ type HistoryEntry struct {
 	SubagentResult *SubagentResult
 }
 
-func MessagesHistory(msgs ...llm.Message) []HistoryEntry {
+func messagesHistory(msgs ...llm.Message) []HistoryEntry {
 	out := make([]HistoryEntry, len(msgs))
 	for i, m := range msgs {
 		out[i] = HistoryEntry{Message: m}

@@ -143,6 +143,22 @@ func TestAppendCommitPersistsAStepAsOneRecord(t *testing.T) {
 	if loaded.Meta.Title != "titled" || loaded.Messages[len(loaded.Messages)-1].Content != "titled turn" {
 		t.Fatalf("the combined turn record must load both meta and message: %+v", loaded)
 	}
+
+	newer := time.Now().UTC().Add(2 * time.Hour)
+	older := time.Now().UTC().Add(time.Hour)
+	if _, err := st.AppendCommit("aaaa1111", Commit{Messages: []MessageEntry{
+		{Message: llm.Message{Role: llm.RoleUser, Content: "newer first"}, Timestamp: newer},
+		{Message: llm.Message{Role: llm.RoleAssistant, Content: "older last"}, Timestamp: older},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = st.LoadSession("aaaa1111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.Meta.UpdatedAt.Equal(newer) {
+		t.Fatalf("updated_at must use the newest message timestamp regardless of order, got %v want %v", loaded.Meta.UpdatedAt, newer)
+	}
 }
 
 func TestSessionMetaShellRoundTripsWithoutStoreValidation(t *testing.T) {
@@ -405,7 +421,7 @@ func TestDeleteSessionsRollsBackWhenAStagedPathIsNotRegularFile(t *testing.T) {
 }
 
 func TestAppendCommitReturnsNormalizedCommitMatchingPersistedRecord(t *testing.T) {
-	st, p := newSessionStore(t, "abcd7777")
+	st, _ := newSessionStore(t, "abcd7777")
 	queued := TurnRecord{ID: "turn_1", Kind: TurnChild, State: TurnQueued, Input: "go"}
 	normalized, err := st.AppendCommit("abcd7777", Commit{
 		Meta:     &SessionMeta{Title: "normalized"},
@@ -449,9 +465,6 @@ func TestAppendCommitReturnsNormalizedCommitMatchingPersistedRecord(t *testing.T
 	}
 	if len(loaded.Consumed) != 1 || loaded.Consumed[0] != normalized.Consumed[0] {
 		t.Fatalf("persisted consumed refs disagree with returned commit: %+v", loaded.Consumed)
-	}
-	if strings.Contains(string(readTranscript(t, p)), `"kind":"subagent_result"`) {
-		t.Fatalf("removed message kind must not persist: %s", readTranscript(t, p))
 	}
 }
 

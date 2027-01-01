@@ -66,7 +66,7 @@ func TestRunCancelDuringFirstOfTwoToolCallsAnswersEveryCall(t *testing.T) {
 		Provider:  p,
 		Model:     "test",
 		Registry:  reg,
-		History:   MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "run two tools"}),
+		History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "run two tools"}),
 		OnMessage: steps.onMessage,
 	}, func(ev Event) { events = append(events, ev) })
 	if !errors.Is(err, context.Canceled) {
@@ -120,7 +120,7 @@ func TestRunCancelDuringFirstOfTwoToolCallsAnswersEveryCall(t *testing.T) {
 		Provider:  replay,
 		Model:     "test",
 		Registry:  reg,
-		History:   MessagesHistory(steps.messages()...),
+		History:   messagesHistory(steps.messages()...),
 		OnMessage: next.onMessage,
 	}, nil); err != nil {
 		t.Fatalf("replaying the interrupted transcript: %v", err)
@@ -147,7 +147,7 @@ func TestRunPersistsTheUnansweredCallsWhenTheProviderCancelsTheRun(t *testing.T)
 		Provider:  p,
 		Model:     "test",
 		Registry:  reg,
-		History:   MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "cancel while answering"}),
+		History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "cancel while answering"}),
 		OnMessage: steps.onMessage,
 	}, func(ev Event) { events = append(events, ev) })
 	if !errors.Is(err, context.Canceled) {
@@ -198,7 +198,7 @@ func TestRunReportsAnExpiredDeadlineAsNotRunInsteadOfCancelled(t *testing.T) {
 		Provider:  p,
 		Model:     "test",
 		Registry:  reg,
-		History:   MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "outlive the deadline"}),
+		History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "outlive the deadline"}),
 		OnMessage: steps.onMessage,
 	}, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -247,7 +247,7 @@ func TestRunReportsThePersistenceFailureWhenClosingAnInterruptedStep(t *testing.
 		Provider: p,
 		Model:    "test",
 		Registry: reg,
-		History:  MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "run two tools"}),
+		History:  messagesHistory(llm.Message{Role: llm.RoleUser, Content: "run two tools"}),
 		OnMessage: func(record MessageRecord) error {
 			persisted = append(persisted, []MessageRecord{record})
 			if len(persisted) < 3 {
@@ -292,7 +292,7 @@ func TestRunFillsInMissingToolCallIDsBeforeRecordingAStep(t *testing.T) {
 		Provider:  p,
 		Model:     "test",
 		Registry:  reg,
-		History:   MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
+		History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
 		OnMessage: steps.onMessage,
 	}, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -332,7 +332,7 @@ func TestRunProjectsValidToolHistory(t *testing.T) {
 		Provider:  p,
 		Model:     "test",
 		Registry:  tool.NewRegistry(),
-		History:   MessagesHistory(history...),
+		History:   messagesHistory(history...),
 		OnMessage: steps.onMessage,
 	}, nil); err != nil {
 		t.Fatalf("valid tool history must project: %v", err)
@@ -425,7 +425,7 @@ func TestRunRejectsInvalidStoredToolHistory(t *testing.T) {
 				Provider:  p,
 				Model:     "test",
 				Registry:  tool.NewRegistry(),
-				History:   MessagesHistory(tc.history...),
+				History:   messagesHistory(tc.history...),
 				OnMessage: steps.onMessage,
 			}, func(ev Event) { events = append(events, ev) })
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -469,7 +469,7 @@ func TestRunReplaysAnIDlessProviderStepWithTheIDsItRecorded(t *testing.T) {
 		Provider:  p,
 		Model:     "test",
 		Registry:  reg,
-		History:   MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
+		History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
 		OnMessage: steps.onMessage,
 	}, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -516,7 +516,7 @@ func TestRunFillsInAnIDThatNoOtherCallOfTheStepHolds(t *testing.T) {
 		Provider:  p,
 		Model:     "test",
 		Registry:  reg,
-		History:   MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
+		History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
 		OnMessage: steps.onMessage,
 	}, func(ev Event) {
 		if ev.Type == EventToolCall {
@@ -563,7 +563,7 @@ func TestRunSkipsOverflowRecoveryWhenCompactionIsDisabled(t *testing.T) {
 		Provider: p,
 		Model:    "test",
 		Registry: reg,
-		History: MessagesHistory(
+		History: messagesHistory(
 			llm.Message{Role: llm.RoleUser, Content: "first"},
 			llm.Message{Role: llm.RoleAssistant, Content: "second"},
 			llm.Message{Role: llm.RoleUser, Content: "third"},
@@ -670,7 +670,7 @@ func TestValidateRunRequestRejectsMalformedHistory(t *testing.T) {
 		Provider: &mockProvider{},
 		Model:    "test",
 		Registry: tool.NewRegistry(),
-		History:  MessagesHistory(malformedToolHistory()...),
+		History:  messagesHistory(malformedToolHistory()...),
 	})
 	if err == nil || !strings.Contains(err.Error(), "has no matching tool result") {
 		t.Fatalf("ValidateRunRequest must reject malformed tool history, got %v", err)
@@ -689,7 +689,7 @@ func TestRunRejectsMalformedHistoryBeforeStepStartAndAutoCompaction(t *testing.T
 		Provider:      p,
 		Model:         "test",
 		Registry:      tool.NewRegistry(),
-		History:       MessagesHistory(malformedToolHistory()...),
+		History:       messagesHistory(malformedToolHistory()...),
 		ContextWindow: 10,
 		Compaction: &CompactionRunConfig{
 			Enabled:          true,
@@ -724,7 +724,7 @@ func TestCompactRejectsMalformedHistoryBeforeProviderCall(t *testing.T) {
 		Provider:         p,
 		Model:            "compact",
 		SessionID:        "session-1",
-		Messages:         MessagesHistory(malformedToolHistory()...),
+		Messages:         messagesHistory(malformedToolHistory()...),
 		KeepRecentTokens: 1,
 		Trigger:          TriggerManual,
 	})

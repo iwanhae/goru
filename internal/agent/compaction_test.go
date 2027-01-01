@@ -19,7 +19,7 @@ func TestFindCutPointNeverSplitsToolPairs(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "done"},
 	}
 
-	cut := findCutPoint(MessagesHistory(msgs...), 100)
+	cut := findCutPoint(messagesHistory(msgs...), 100)
 	if cut.CutIndex == 2 {
 		t.Fatalf("cut must never land on tool result (index 2), got %+v", cut)
 	}
@@ -27,7 +27,7 @@ func TestFindCutPointNeverSplitsToolPairs(t *testing.T) {
 		t.Fatalf("expected CutIndex=3 IsSplitTurn=true TurnStartIndex=0, got %+v", cut)
 	}
 
-	cut2 := findCutPoint(MessagesHistory(msgs...), 105)
+	cut2 := findCutPoint(messagesHistory(msgs...), 105)
 	if cut2.CutIndex != 1 || !cut2.IsSplitTurn || cut2.TurnStartIndex != 0 {
 		t.Fatalf("expected CutIndex=1 IsSplitTurn=true TurnStartIndex=0, got %+v", cut2)
 	}
@@ -43,7 +43,7 @@ func TestExtractFileOpsCumulative(t *testing.T) {
 		}},
 	}
 
-	readFiles, modFiles := extractFileOps(MessagesHistory(msgs...), []string{"old_read.go", "c.go"}, []string{"old_mod.go"})
+	readFiles, modFiles := extractFileOps(messagesHistory(msgs...), []string{"old_read.go", "c.go"}, []string{"old_mod.go"})
 	wantRead := "a.go,old_read.go"
 	wantMod := "b.go,c.go,old_mod.go"
 	if got := strings.Join(readFiles, ","); got != wantRead {
@@ -82,7 +82,7 @@ func TestCompactIterativeAndSplitTurn(t *testing.T) {
 	res, err := Compact(context.Background(), CompactRequest{
 		Provider:           p,
 		Model:              "m",
-		Messages:           MessagesHistory(msgs...),
+		Messages:           messagesHistory(msgs...),
 		BaseMessageIndex:   10,
 		PreviousCompaction: &CompactionResult{Summary: "## Goal\nPrior goal", ReadFiles: []string{"prev.go"}},
 		KeepRecentTokens:   40,
@@ -129,7 +129,7 @@ func TestCompactManualKeepsWholeFinalTurn(t *testing.T) {
 	res, err := Compact(context.Background(), CompactRequest{
 		Provider:           p,
 		Model:              "m",
-		Messages:           MessagesHistory(msgs...),
+		Messages:           messagesHistory(msgs...),
 		BaseMessageIndex:   2,
 		PreviousCompaction: &CompactionResult{Summary: "## Goal\nPrior goal"},
 		KeepRecentTokens:   3,
@@ -174,7 +174,7 @@ func TestCompactManualShortSessionSummarizesWholeConversation(t *testing.T) {
 	res, err := Compact(context.Background(), CompactRequest{
 		Provider:         p,
 		Model:            "m",
-		Messages:         MessagesHistory(msgs...),
+		Messages:         messagesHistory(msgs...),
 		BaseMessageIndex: 0,
 		KeepRecentTokens: 20000,
 		Trigger:          "manual",
@@ -215,7 +215,7 @@ func TestCompactManualNeverSplitsASingleLongTurn(t *testing.T) {
 	res, err := Compact(context.Background(), CompactRequest{
 		Provider:         p,
 		Model:            "m",
-		Messages:         MessagesHistory(msgs...),
+		Messages:         messagesHistory(msgs...),
 		BaseMessageIndex: 3,
 		KeepRecentTokens: 10,
 		Trigger:          "manual",
@@ -273,7 +273,7 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 			Provider:      p,
 			Model:         "m",
 			Registry:      reg,
-			History:       MessagesHistory(history...),
+			History:       messagesHistory(history...),
 			ContextWindow: 200,
 			Compaction: &CompactionRunConfig{
 				Enabled:          true,
@@ -339,7 +339,7 @@ func TestAgentAutoCompactionAndOverflowRecovery(t *testing.T) {
 			Provider:  chat,
 			Model:     "m",
 			Registry:  reg,
-			History:   MessagesHistory(history...),
+			History:   messagesHistory(history...),
 			OnMessage: steps.onMessage,
 			Compaction: &CompactionRunConfig{
 				Enabled:          true,
@@ -380,7 +380,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 			build: func(_ llm.Provider) CompactRequest {
 				return CompactRequest{
 					Model:            "m",
-					Messages:         MessagesHistory(sampleMsgs...),
+					Messages:         messagesHistory(sampleMsgs...),
 					KeepRecentTokens: 100,
 					Trigger:          "manual",
 				}
@@ -392,7 +392,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "",
-					Messages:         MessagesHistory(sampleMsgs...),
+					Messages:         messagesHistory(sampleMsgs...),
 					KeepRecentTokens: 100,
 					Trigger:          "manual",
 				}
@@ -404,7 +404,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "  ",
-					Messages:         MessagesHistory(sampleMsgs...),
+					Messages:         messagesHistory(sampleMsgs...),
 					KeepRecentTokens: 100,
 					Trigger:          "manual",
 				}
@@ -416,7 +416,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "m",
-					Messages:         MessagesHistory(sampleMsgs...),
+					Messages:         messagesHistory(sampleMsgs...),
 					KeepRecentTokens: 0,
 					Trigger:          "manual",
 				}
@@ -428,7 +428,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "m",
-					Messages:         MessagesHistory(sampleMsgs...),
+					Messages:         messagesHistory(sampleMsgs...),
 					KeepRecentTokens: -10,
 					Trigger:          "manual",
 				}
@@ -440,7 +440,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "m",
-					Messages:         MessagesHistory(sampleMsgs...),
+					Messages:         messagesHistory(sampleMsgs...),
 					BaseMessageIndex: -1,
 					KeepRecentTokens: 100,
 					Trigger:          "manual",
@@ -453,7 +453,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "m",
-					Messages:         MessagesHistory(sampleMsgs...),
+					Messages:         messagesHistory(sampleMsgs...),
 					KeepRecentTokens: 100,
 					Trigger:          "",
 				}
@@ -465,7 +465,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 				return CompactRequest{
 					Provider:         p,
 					Model:            "m",
-					Messages:         MessagesHistory(sampleMsgs...),
+					Messages:         messagesHistory(sampleMsgs...),
 					KeepRecentTokens: 100,
 					Trigger:          "invalid",
 				}
@@ -535,7 +535,7 @@ func TestCompactFailFastValidation(t *testing.T) {
 		_, err := Compact(context.Background(), CompactRequest{
 			Provider:         p,
 			Model:            "m",
-			Messages:         MessagesHistory(sampleMsgs...),
+			Messages:         messagesHistory(sampleMsgs...),
 			KeepRecentTokens: 10000,
 			Trigger:          "auto",
 		})

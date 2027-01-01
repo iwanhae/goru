@@ -100,7 +100,7 @@ func TestRunFillsTheIDOfAToolCallTheProviderOmits(t *testing.T) {
 				Provider:  provider,
 				Model:     "test",
 				Registry:  reg,
-				History:   MessagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
+				History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
 				OnMessage: steps.onMessage,
 			}, func(ev Event) {
 				if ev.Type == EventToolCall {

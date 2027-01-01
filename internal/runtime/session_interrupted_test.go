@@ -54,9 +54,12 @@ func unansweredToolCallIDs(messages []llm.Message) []string {
 }
 
 func TestChatCancelMidStepKeepsEveryToolCallAnswered(t *testing.T) {
-	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	providers := map[string]*scriptedProvider{"p": {}}
+	deps := buildDependencies(t, "", "", providers)
+	deps.writeConfig(t, testConfig())
 	block := &blockingTool{started: make(chan struct{})}
-	h.rt.registry.Register(block)
+	deps.registry.Register(block)
+	h := startHarness(t, deps, providers)
 
 	chatCalls := 0
 	h.providers["p"].setQueueHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {

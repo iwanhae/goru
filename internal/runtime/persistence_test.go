@@ -644,39 +644,3 @@ func TestManualCompactRejectsMalformedPersistedHistory(t *testing.T) {
 		t.Fatalf("failed manual compaction must not persist a compaction: %+v", persisted.Compactions)
 	}
 }
-
-func TestCommitUpdatedAtMatchesReloadedMetaForNonMonotonicMessages(t *testing.T) {
-	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
-	detail := h.createSession(t, "local")
-	newer := time.Now().UTC().Add(2 * time.Hour)
-	older := time.Now().UTC().Add(time.Hour)
-
-	h.rt.mu.Lock()
-	sess := h.rt.sessions[detail.ID]
-	_, err := h.rt.appendCommitLocked(sess, store.Commit{Messages: []store.MessageEntry{
-		{Message: llm.Message{Role: llm.RoleUser, Content: "newer first"}, Timestamp: newer},
-		{Message: llm.Message{Role: llm.RoleAssistant, Content: "older last"}, Timestamp: older},
-	}})
-	inMemory := sess.meta.UpdatedAt
-	h.rt.mu.Unlock()
-	if err != nil {
-		t.Fatalf("append non-monotonic commit: %v", err)
-	}
-	if !inMemory.Equal(newer) {
-		t.Fatalf("in-memory updated_at must use the max commit timestamp %v, got %v", newer, inMemory)
-	}
-	stored, err := h.st.LoadSession(detail.ID)
-	if err != nil {
-		t.Fatalf("load session: %v", err)
-	}
-	if !stored.Meta.UpdatedAt.Equal(inMemory) {
-		t.Fatalf("reloaded updated_at must match in-memory updated_at: loaded=%v memory=%v", stored.Meta.UpdatedAt, inMemory)
-	}
-	reloadedDetail, err := h.rt.GetSession(detail.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reloadedDetail.UpdatedAt.Equal(inMemory) {
-		t.Fatalf("session detail updated_at must match in-memory updated_at: detail=%v memory=%v", reloadedDetail.UpdatedAt, inMemory)
-	}
-}
