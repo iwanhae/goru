@@ -55,6 +55,9 @@ func TestEnsureConfigNormalizesSubagentDefaults(t *testing.T) {
 	if strings.Contains(string(raw), `"agents": null`) {
 		t.Fatalf("default config must not write a null agents map: %s", raw)
 	}
+	if strings.Contains(string(raw), `"version"`) {
+		t.Fatalf("default config must not write a version field: %s", raw)
+	}
 	reloaded, err := st.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +73,7 @@ func TestEnsureConfigNormalizesSubagentDefaults(t *testing.T) {
 
 func TestLoadConfigRejectsExplicitZeroMaxDepth(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	raw := `{"version":1,"agent":{"max_steps":1,"subagents":{"max_depth":0}},"providers":{"p":{"type":"openai","base_url":"http://p/v1","api_key":"k"}},"models":{},"tools":{"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":1}}}`
+	raw := `{"agent":{"max_steps":1,"subagents":{"max_depth":0}},"providers":{"p":{"type":"openai","base_url":"http://p/v1","api_key":"k"}},"models":{},"tools":{"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":1}}}`
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -2,8 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   appendErrorMessage,
-  appendUserMessage,
-  applyManualCompaction,
   createInitialTimelineState,
   createTimelineFromSession,
   failureText,
@@ -53,52 +51,14 @@ test('createInitialTimelineState and append helpers maintain immutability and mo
   assert.equal(s0.contextTokens, 0);
   assert.equal(s0.nextSeq, 1);
 
-  const s1 = appendUserMessage(s0, 'hello', 12, 1000);
+  const s1 = appendErrorMessage(s0, 'something failed');
   assert.equal(s0.items.length, 0);
   assert.equal(s1.items.length, 1);
-  assert.deepEqual(s1.items[0], { id: 'user-1', kind: 'user', text: 'hello' });
-  assert.deepEqual(s1.runStatus, { step: 1, maxSteps: 12, phase: 'model', startedAt: 1000 });
+  assert.deepEqual(s1.items[0], { id: 'err-1', kind: 'error', text: 'something failed' });
   assert.equal(s1.nextSeq, 2);
 
-  const entry: CompactionEntry = {
-    id: 'c1',
-    trigger: 'manual',
-    first_kept_index: 2,
-    at_message_index: 4,
-    tokens_before: 42000,
-    summary: 'summary text',
-    read_files: ['a.ts'],
-    modified_files: ['b.ts'],
-  };
-  const s2 = applyManualCompaction(s1, entry);
-  assert.equal(s2.items.length, 2);
-  assert.deepEqual(s2.items[1], {
-    id: 'cmp-c1-2',
-    kind: 'compaction',
-    trigger: 'manual',
-    tokensBefore: 42000,
-    summary: 'summary text',
-    readFiles: ['a.ts'],
-    modifiedFiles: ['b.ts'],
-  });
-  assert.equal(s2.nextSeq, 3);
-
-  const s3 = appendErrorMessage(s2, 'something failed');
-  assert.equal(s3.items.length, 3);
-  assert.deepEqual(s3.items[2], { id: 'err-3', kind: 'error', text: 'something failed' });
-  assert.equal(s3.nextSeq, 4);
-
-  const s4 = setRunStatus(s3, null);
-  assert.equal(s4.runStatus, null);
-
-  const metered = { ...s4, contextTokens: 4321 };
-  const nextEntry = { ...entry, id: 'c2' };
-  const s5 = applyManualCompaction(metered, nextEntry);
-  assert.equal(s5.contextTokens, 0);
-  assert.equal(s5.nextSeq, 5);
-  assert.deepEqual(s5.items.slice(0, 3), s3.items);
-  assert.deepEqual(s5.items[3], { ...s2.items[1], id: 'cmp-c2-4' });
-  assert.equal(metered.contextTokens, 4321);
+  const s2 = setRunStatus(s1, null);
+  assert.equal(s2.runStatus, null);
 
   assert.equal(failureText('HTTP 500: upstream failed'), 'HTTP 500: upstream failed');
   assert.equal(failureText(undefined), 'Unknown error');
@@ -186,7 +146,7 @@ test('finalizeStream is a reference no-op when idle, keeps runStatus, and interr
   const initial = createInitialTimelineState();
   assert.equal(finalizeStream(initial, 500), initial);
 
-  let state = appendUserMessage(initial, 'hi', 5, 100);
+  let state = reduceAgentEvent(initial, { type: 'step_start' }, { now: 100, defaultMaxSteps: 5 }).state;
   state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'hmm' }, { now: 110 }).state;
   state = reduceAgentEvent(
     state,
@@ -467,21 +427,17 @@ test('compaction_start, compaction_end, error, and done events update timeline a
   assert.equal(state.activeAssistantId, null);
   assert.deepEqual(state.runStatus, { step: 1, maxSteps: 10, phase: 'compact', startedAt: 150 });
 
-  state = reduceAgentEvent(
-    state,
-    {
-      type: 'compaction_end',
-      compaction: {
-        id: 'cmp1',
-        trigger: 'auto',
-        first_kept_index: 1,
-        at_message_index: 3,
-        tokens_before: 100000,
-        summary: 'compacted summary',
-      },
-    },
-    { now: 200 },
-  ).state;
+  state = reduceAgentEvent(state, { type: 'usage', context_tokens: 1234 }, { now: 180 }).state;
+  assert.equal(state.contextTokens, 1234);
+  const compaction: CompactionEntry = {
+    id: 'cmp1',
+    trigger: 'auto',
+    first_kept_index: 1,
+    at_message_index: 3,
+    tokens_before: 100000,
+    summary: 'compacted summary',
+  };
+  state = reduceAgentEvent(state, { type: 'compaction_end', compaction }, { now: 200 }).state;
   assert.equal(state.items.length, 2);
   assert.deepEqual(state.items.slice(1), [
     {
@@ -494,6 +450,10 @@ test('compaction_start, compaction_end, error, and done events update timeline a
       modifiedFiles: undefined,
     },
   ]);
+  assert.equal(state.nextSeq, 3);
+  assert.equal(state.contextTokens, 0);
+  state = reduceAgentEvent(state, { type: 'compaction_end', compaction }, { now: 210 }).state;
+  assert.equal(state.items.length, 2);
   assert.equal(state.nextSeq, 3);
   assert.deepEqual(state.runStatus, {
     step: 1,
@@ -550,6 +510,29 @@ test('compactionEntryToItem and extractLatestUsageTokens handle defaults and bac
     summary: '',
     readFiles: undefined,
     modifiedFiles: undefined,
+  });
+
+  const detailed = compactionEntryToItem(
+    {
+      id: 'c2',
+      trigger: 'manual',
+      first_kept_index: 1,
+      at_message_index: 2,
+      tokens_before: 100,
+      summary: 'detailed',
+      read_files: ['a.ts', 'b.ts'],
+      modified_files: ['c.ts'],
+    },
+    'cmp-2',
+  );
+  assert.deepEqual(detailed, {
+    id: 'cmp-2',
+    kind: 'compaction',
+    trigger: 'manual',
+    tokensBefore: 100,
+    summary: 'detailed',
+    readFiles: ['a.ts', 'b.ts'],
+    modifiedFiles: ['c.ts'],
   });
 
   const msgs: StoredMessage[] = [
@@ -673,7 +656,7 @@ test('messagesToTimeline and createTimelineFromSession restore order, clamping, 
 
   const restoredState = createTimelineFromSession(messages, compactions, 9999);
   assert.equal(restoredState.contextTokens, 0);
-  const afterLive = appendUserMessage(restoredState, 'follow up', 10, 10000);
+  const afterLive = appendTurnInputs(restoredState, [{ role: 'user', content: 'follow up' }]);
   const ids = afterLive.items.map((it) => it.id);
   assert.equal(new Set(ids).size, ids.length);
   assert.ok(restoredState.items.every((it) => it.id.includes('-r-')));
@@ -1032,7 +1015,7 @@ test('events applied to a restored timeline ignore stale call ids and keep ids u
   ).state;
   assert.equal(state, before);
 
-  state = appendUserMessage(state, 'continue', 0, 1010);
+  state = appendTurnInputs(state, [{ role: 'user', content: 'continue' }]);
   state = reduceAgentEvent(state, { type: 'step_start', step: 1, max_steps: 4 }, { now: 1011 }).state;
   state = reduceAgentEvent(
     state,
@@ -1076,13 +1059,22 @@ test('tool_result without output, unknown call ids, and step_start max_steps fal
   assert.equal(toolItem.status, 'error');
   assert.equal(toolItem.durationMs, 3);
 
-  const nextTurn = appendUserMessage(createInitialTimelineState(), 'go', 7, 100);
-  const withMax = reduceAgentEvent(nextTurn, { type: 'step_start', step: 1, max_steps: 7 }, { now: 101 }).state;
+  const withMax = reduceAgentEvent(
+    createInitialTimelineState(),
+    { type: 'step_start', step: 1, max_steps: 7 },
+    { now: 101 },
+  ).state;
   assert.equal(withMax.runStatus?.maxSteps, 7);
+  const prior = setRunStatus(createInitialTimelineState(), {
+    step: 1,
+    maxSteps: 0,
+    phase: 'model',
+    startedAt: 200,
+  });
   const withoutMax = reduceAgentEvent(
-    appendUserMessage(withMax, 'again', 0, 200),
+    prior,
     { type: 'step_start', step: 1 },
-    { now: 201, defaultMaxSteps: 0 },
+    { now: 201, defaultMaxSteps: 9 },
   ).state;
   assert.equal(withoutMax.runStatus?.maxSteps, 0);
   assert.equal(withoutMax.runStatus?.startedAt, 200);

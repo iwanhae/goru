@@ -4,20 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
-
-var subagentManagementTools = []string{"task_create", "task_send", "task_stop", "task_list", "task_inspect", "task_wait"}
-
-func SubagentManagementToolNames() []string {
-	return slices.Clone(subagentManagementTools)
-}
-
-func IsSubagentManagementTool(name string) bool {
-	return slices.Contains(subagentManagementTools, name)
-}
 
 type SubagentStatus string
 

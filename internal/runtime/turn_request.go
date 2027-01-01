@@ -152,7 +152,7 @@ func appendManagementTools(toolNames []string, registry *tool.Registry) []string
 	for _, name := range registry.Names() {
 		available[name] = true
 	}
-	for _, name := range tool.SubagentManagementToolNames() {
+	for _, name := range store.SubagentManagementToolNames() {
 		if available[name] && !slices.Contains(toolNames, name) {
 			toolNames = append(toolNames, name)
 		}

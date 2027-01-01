@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStreamController, type SendChatContext, type StreamControllerDeps } from './streamController.ts';
 import { createInitialTimelineState } from './timeline.ts';
-import type { SessionDetail, SessionEvent, TimelineState, TurnView } from './types.ts';
+import type { SessionDetail, SessionEvent, TurnView } from './types.ts';
 
 const SESSION: SessionDetail = {
   id: 's1',
@@ -29,7 +29,6 @@ function createHarness(overrides: Partial<StreamControllerDeps> = {}) {
   let listener: ((event: SessionEvent) => void) | null = null;
   let closeCount = 0;
   const subscriptions: Array<{ sessionId: string; emit: (event: SessionEvent) => void; closed: boolean }> = [];
-  const states: TimelineState[] = [];
   let current = createInitialTimelineState();
   let streaming = false;
   const chats: Array<[string, string]> = [];
@@ -67,7 +66,6 @@ function createHarness(overrides: Partial<StreamControllerDeps> = {}) {
     },
     commit(state) {
       current = state;
-      states.push(state);
     },
     setStreaming(next) {
       streaming = next;
@@ -89,9 +87,6 @@ function createHarness(overrides: Partial<StreamControllerDeps> = {}) {
     cancels,
     get current() {
       return current;
-    },
-    get states() {
-      return states;
     },
     get streaming() {
       return streaming;

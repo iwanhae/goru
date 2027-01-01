@@ -48,7 +48,7 @@ func (r *Runtime) testOAuthProvider(ctx context.Context, req ProviderTestRequest
 		if errors.Is(err, errOAuthSignedOut) {
 			return ProviderTestResult{}, errSettingsValidation("oauth", oauthTestSignedOutMessage)
 		}
-		message := redactSecretsText(err.Error(), providerSecrets(existing)...)
+		message := sanitizeProviderError(err, existing.BaseURL, providerSecrets(existing)...)
 		return ProviderTestResult{}, errSettingsAuthFailed(message)
 	}
 	cred := *fresh.OAuth
@@ -62,13 +62,13 @@ func (r *Runtime) testOAuthProvider(ctx context.Context, req ProviderTestRequest
 	secrets = append(secrets, providerSecrets(normalized)...)
 	p, err := r.baseFactory(req.Name, normalized)
 	if err != nil {
-		return ProviderTestResult{OK: false, Error: sanitizeProviderErrorWithSecrets(err, normalized.BaseURL, secrets...)}, nil
+		return ProviderTestResult{OK: false, Error: sanitizeProviderError(err, normalized.BaseURL, secrets...)}, nil
 	}
 	listCtx, cancel := context.WithTimeout(ctx, modelDiscoverTimeout)
 	models, err := p.ListModels(listCtx)
 	cancel()
 	if err != nil {
-		return ProviderTestResult{OK: false, Error: sanitizeProviderErrorWithSecrets(err, normalized.BaseURL, secrets...)}, nil
+		return ProviderTestResult{OK: false, Error: sanitizeProviderError(err, normalized.BaseURL, secrets...)}, nil
 	}
 	return ProviderTestResult{OK: true, Models: discoveredModels(models)}, nil
 }

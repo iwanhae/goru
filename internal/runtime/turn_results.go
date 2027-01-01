@@ -97,7 +97,7 @@ func (r *Runtime) resultForTurnLocked(child *session, t *turn) (childResult, boo
 		res.Summary = summary
 		res.Truncated = truncated
 		res.IsError = true
-	case store.TurnQueued, store.TurnRunning, store.TurnCanceled:
+	default:
 		return childResult{}, false
 	}
 	return res, true

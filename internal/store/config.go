@@ -16,7 +16,6 @@ const (
 	DefaultContextWindow              = 128000
 	defaultCompactionReserveTokens    = 16384
 	defaultCompactionKeepRecentTokens = 20000
-	configVersion                     = 1
 	ProviderTypeOpenAI                = "openai"
 	ProviderTypeOpenCodeGo            = "opencode-go"
 	ProviderAuthMethodAPIKey          = "api_key"
@@ -50,7 +49,6 @@ func ResolveModelRef(cfg Config, ref string) (ModelRef, error) {
 }
 
 type Config struct {
-	Version   int                       `json:"version"`
 	Server    ServerConfig              `json:"server"`
 	Agent     AgentConfig               `json:"agent"`
 	Providers map[string]ProviderConfig `json:"providers"`
@@ -134,7 +132,6 @@ type ShellToolConfig struct {
 
 func DefaultConfig() Config {
 	return Config{
-		Version: configVersion,
 		Agent: AgentConfig{
 			Subagents: SubagentsConfig{MaxDepth: defaultSubagentMaxDepth},
 		},

@@ -7,7 +7,6 @@ export interface ProviderQuotaControllerDeps {
 }
 
 export interface ProviderQuotaController {
-  getState(): ProviderQuotaState;
   refresh(force: boolean): Promise<void>;
   dispose(): void;
 }
@@ -88,7 +87,6 @@ export function createProviderQuotaController(
   };
 
   return {
-    getState: () => state,
     refresh,
     dispose,
   };

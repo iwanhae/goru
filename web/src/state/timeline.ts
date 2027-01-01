@@ -105,21 +105,6 @@ export function createTimelineFromSession(
   };
 }
 
-export function appendUserMessage(
-  state: TimelineState,
-  text: string,
-  maxSteps: number,
-  now: number = Date.now(),
-): TimelineState {
-  const [id, nextSeq] = allocId(state.nextSeq, 'user');
-  return {
-    ...state,
-    items: [...state.items, { id, kind: 'user', text }],
-    runStatus: { step: 1, maxSteps, phase: 'model', startedAt: now },
-    nextSeq,
-  };
-}
-
 function appendCompactionEntry(
   state: TimelineState,
   entry: CompactionEntry,
@@ -138,10 +123,6 @@ function appendCompactionEntry(
     items: [...state.items, compactionEntryToItem(entry, id)],
     nextSeq,
   };
-}
-
-export function applyManualCompaction(state: TimelineState, entry: CompactionEntry): TimelineState {
-  return { ...appendCompactionEntry(state, entry), contextTokens: 0 };
 }
 
 export function appendErrorMessage(state: TimelineState, text: string): TimelineState {

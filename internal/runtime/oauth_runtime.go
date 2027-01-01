@@ -108,7 +108,7 @@ func oauthUpstreamFailure(prefix string, err error, secrets ...string) string {
 	if errors.Is(err, llm.ErrOAuthRateLimited) {
 		return "OpenCode sign-in is rate limited; try again shortly"
 	}
-	return redactSecretsText(fmt.Sprintf("%s: %v", prefix, err), secrets...)
+	return llm.RedactSecrets(fmt.Sprintf("%s: %v", prefix, err), secrets...)
 }
 
 func (r *Runtime) StartProviderOAuth(ctx context.Context, name string) (OAuthLoginStart, error) {

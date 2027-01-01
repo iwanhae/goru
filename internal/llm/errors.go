@@ -1,6 +1,10 @@
 package llm
 
-import "strings"
+import (
+	"cmp"
+	"slices"
+	"strings"
+)
 
 type redactedError struct {
 	err error
@@ -36,6 +40,39 @@ var overflowPatterns = []string{
 	"request too large",
 	"context window",
 	"token limit",
+}
+
+func RedactSecrets(text string, secrets ...string) string {
+	if text == "" {
+		return text
+	}
+	ordered := make([]string, 0, len(secrets))
+	for _, secret := range secrets {
+		if secret != "" {
+			ordered = append(ordered, secret)
+		}
+	}
+	slices.SortFunc(ordered, func(a, b string) int {
+		if len(a) != len(b) {
+			return cmp.Compare(len(b), len(a))
+		}
+		return cmp.Compare(a, b)
+	})
+	for _, secret := range ordered {
+		text = strings.ReplaceAll(text, secret, "***")
+	}
+	return text
+}
+
+func RedactError(err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	sanitized := RedactSecrets(err.Error(), secrets...)
+	if sanitized == err.Error() {
+		return err
+	}
+	return &redactedError{err: err, msg: sanitized}
 }
 
 func IsContextOverflowError(err error) bool {

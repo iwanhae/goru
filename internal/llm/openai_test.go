@@ -554,16 +554,60 @@ func TestOpenAIProviderRedactsAPIKeyInUpstreamErrors(t *testing.T) {
 	}
 }
 
-func TestOpenAIProviderRedactionIgnoresShortKeys(t *testing.T) {
-	readErr := errors.New("token rejected for tok")
+func TestOpenAIProviderContentTypeDispatchWithShortSecretKey(t *testing.T) {
+	t.Run("json content type", func(t *testing.T) {
+		p := NewOpenAIProvider(OpenAIConfig{
+			BaseURL: "https://upstream.invalid/v1",
+			APIKey:  "json",
+			HTTPClient: &http.Client{Transport: upstream(http.StatusOK, "application/json", servedBody(
+				`{"choices":[{"message":{"role":"assistant","content":"fallback ok"}}]}`,
+			))},
+		})
+		resp, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
+		if err != nil || resp.Message.Content != "fallback ok" {
+			t.Fatalf("json content type must decode JSON despite short key redaction, got response=%+v err=%v", resp, err)
+		}
+	})
+
+	t.Run("sse event stream content type", func(t *testing.T) {
+		p := NewOpenAIProvider(OpenAIConfig{
+			BaseURL: "https://upstream.invalid/v1",
+			APIKey:  "event",
+			HTTPClient: &http.Client{Transport: upstream(http.StatusOK, "text/event-stream", servedBody(
+				"data: {\"choices\":[{\"delta\":{\"content\":\"stream ok\"}}]}\n\ndata: [DONE]\n\n",
+			))},
+		})
+		resp, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
+		if err != nil || resp.Message.Content != "stream ok" {
+			t.Fatalf("event-stream content type must decode SSE despite short key redaction, got response=%+v err=%v", resp, err)
+		}
+	})
+
+	t.Run("unsupported content type diagnostic", func(t *testing.T) {
+		p := NewOpenAIProvider(OpenAIConfig{
+			BaseURL: "https://upstream.invalid/v1",
+			APIKey:  "text",
+			HTTPClient: &http.Client{Transport: upstream(http.StatusOK, "text/html", servedBody(
+				"<html>Sign in</html>",
+			))},
+		})
+		_, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "unexpected response") || !strings.Contains(err.Error(), "***/html") || strings.Contains(err.Error(), "text") {
+			t.Fatalf("unsupported content type diagnostic must redact short key, got %v", err)
+		}
+	})
+}
+
+func TestOpenAIProviderRedactsShortKeys(t *testing.T) {
+	readErr := errors.New("token rejected for abc")
 	p := NewOpenAIProvider(OpenAIConfig{
 		BaseURL:    "https://upstream.invalid/v1",
-		APIKey:     "tok",
+		APIKey:     "abc",
 		HTTPClient: &http.Client{Transport: upstream(http.StatusOK, "application/json", failingBody(`{"choices":[`, readErr))},
 	})
 	_, err := p.Chat(context.Background(), ChatRequest{Model: "m"}, nil)
-	if !errors.Is(err, readErr) || !strings.Contains(err.Error(), "token rejected for tok") || strings.Contains(err.Error(), "***") {
-		t.Fatalf("short API keys must not be redacted, got %v", err)
+	if !errors.Is(err, readErr) || strings.Contains(err.Error(), "abc") || !strings.Contains(err.Error(), "token rejected for ***") {
+		t.Fatalf("short API keys must be redacted, got %v", err)
 	}
 }
 

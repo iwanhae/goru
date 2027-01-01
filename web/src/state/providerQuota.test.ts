@@ -49,7 +49,7 @@ test('quota controller coalesces in-flight fetches and reruns once for a forced 
   await Promise.all([plain, shared, forced]);
 
   assert.deepEqual(calls, [false, true]);
-  const last = controller.getState();
+  const last = committed[committed.length - 1];
   assert.equal(last.status, 'ready');
   assert.deepEqual(last.providers[0].windows, [
     { key: 'rolling', label: '5-hour', used_pct: 70 },
@@ -60,6 +60,7 @@ test('quota controller coalesces in-flight fetches and reruns once for a forced 
 test('failed quota refreshes keep previous windows and provider errors preserve last known windows', async () => {
   let rejectNext = false;
   let respondWithError = false;
+  const committed: ProviderQuotaState[] = [];
   const controller = createProviderQuotaController({
     fetchQuotas: async () => {
       if (rejectNext) throw new Error('offline');
@@ -71,22 +72,24 @@ test('failed quota refreshes keep previous windows and provider errors preserve 
       }
       return [WINDOWS];
     },
-    commit: () => undefined,
+    commit: (state) => committed.push(state),
   });
 
   await controller.refresh(false);
   rejectNext = true;
   await controller.refresh(true);
-  assert.equal(controller.getState().status, 'error');
-  assert.equal(controller.getState().error, 'offline');
-  assert.deepEqual(controller.getState().providers, [WINDOWS]);
+  let last = committed[committed.length - 1];
+  assert.equal(last.status, 'error');
+  assert.equal(last.error, 'offline');
+  assert.deepEqual(last.providers, [WINDOWS]);
 
   rejectNext = false;
   respondWithError = true;
   await controller.refresh(true);
-  assert.equal(controller.getState().status, 'ready');
-  assert.deepEqual(controller.getState().providers[0].windows, WINDOWS.windows);
-  assert.equal(controller.getState().providers[0].error?.code, 'unavailable');
+  last = committed[committed.length - 1];
+  assert.equal(last.status, 'ready');
+  assert.deepEqual(last.providers[0].windows, WINDOWS.windows);
+  assert.equal(last.providers[0].error?.code, 'unavailable');
 });
 
 test('mergeProviderQuotas replaces updated providers and keeps prior windows for failed ones', () => {

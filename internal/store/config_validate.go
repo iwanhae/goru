@@ -263,9 +263,6 @@ func validateBaseURL(raw string) error {
 }
 
 func normalizeAndValidate(cfg *Config) error {
-	if cfg.Version == 0 {
-		cfg.Version = configVersion
-	}
 	if strings.TrimSpace(cfg.Server.Addr) == "" {
 		cfg.Server.Addr = defaultServerAddr
 	}
