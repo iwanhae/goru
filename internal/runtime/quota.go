@@ -155,7 +155,7 @@ func (r *Runtime) ProviderQuotas(ctx context.Context, forceRefresh bool) ([]Prov
 			name:           name,
 			baseURL:        pcfg.BaseURL,
 			secrets:        providerSecrets(pcfg),
-			cfgFingerprint: providerConfigFingerprint(pcfg),
+			cfgFingerprint: providerFingerprint(pcfg, providerFingerprintConfig),
 			reporter:       reporter,
 		})
 	}

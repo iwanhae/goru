@@ -115,54 +115,60 @@ type resolvedModel struct {
 	ModelID  string
 }
 
-type discoveredCacheEntry struct {
-	models    []llm.ModelInfo
-	fetchedAt time.Time
-}
-
-type knownModelsEntry struct {
+type modelCacheEntry struct {
 	cfgFingerprint string
 	models         []llm.ModelInfo
+	fetchedAt      time.Time
 }
 
-func providerConfigFingerprint(cfg store.ProviderConfig) string {
-	accessToken, refreshToken, orgID, orgName, expiresAt := "", "", "", "", ""
-	if cfg.OAuth != nil {
-		accessToken = cfg.OAuth.AccessToken
-		refreshToken = cfg.OAuth.RefreshToken
-		orgID = cfg.OAuth.OrgID
-		orgName = cfg.OAuth.OrgName
-		expiresAt = cfg.OAuth.ExpiresAt.UTC().Format(time.RFC3339Nano)
-	}
-	raw := strings.Join([]string{
-		cfg.Type,
-		cfg.BaseURL,
-		cfg.AuthMethod,
-		cfg.APIKey,
-		accessToken,
-		refreshToken,
-		orgID,
-		orgName,
-		expiresAt,
-		strconv.FormatBool(cfg.AutoDiscover),
-		strconv.Itoa(cfg.HeaderTimeoutSec),
-		strconv.Itoa(cfg.ChunkIdleTimeoutSec),
-	}, "\x00")
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])
-}
+type providerFingerprintMode int
 
-func providerMetadataFingerprint(cfg store.ProviderConfig) string {
-	orgID := ""
-	if cfg.OAuth != nil {
-		orgID = strings.TrimSpace(cfg.OAuth.OrgID)
+const (
+	providerFingerprintMetadata providerFingerprintMode = iota
+	providerFingerprintConfig
+)
+
+func providerFingerprint(cfg store.ProviderConfig, mode providerFingerprintMode) string {
+	var fields []string
+	switch mode {
+	case providerFingerprintMetadata:
+		orgID := ""
+		if cfg.OAuth != nil {
+			orgID = strings.TrimSpace(cfg.OAuth.OrgID)
+		}
+		fields = []string{
+			strings.TrimSpace(cfg.Type),
+			strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+			cfg.AuthMethod,
+			orgID,
+		}
+	case providerFingerprintConfig:
+		accessToken, refreshToken, orgID, orgName, expiresAt := "", "", "", "", ""
+		if cfg.OAuth != nil {
+			accessToken = cfg.OAuth.AccessToken
+			refreshToken = cfg.OAuth.RefreshToken
+			orgID = cfg.OAuth.OrgID
+			orgName = cfg.OAuth.OrgName
+			expiresAt = cfg.OAuth.ExpiresAt.UTC().Format(time.RFC3339Nano)
+		}
+		fields = []string{
+			cfg.Type,
+			cfg.BaseURL,
+			cfg.AuthMethod,
+			cfg.APIKey,
+			accessToken,
+			refreshToken,
+			orgID,
+			orgName,
+			expiresAt,
+			strconv.FormatBool(cfg.AutoDiscover),
+			strconv.Itoa(cfg.HeaderTimeoutSec),
+			strconv.Itoa(cfg.ChunkIdleTimeoutSec),
+		}
+	default:
+		panic(fmt.Sprintf("runtime: unknown provider fingerprint mode %d", mode))
 	}
-	raw := strings.Join([]string{
-		strings.TrimSpace(cfg.Type),
-		strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
-		cfg.AuthMethod,
-		orgID,
-	}, "\x00")
+	raw := strings.Join(fields, "\x00")
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
@@ -171,19 +177,17 @@ type modelCatalog struct {
 	factory ProviderFactory
 	now     func() time.Time
 
-	mu         sync.Mutex
-	gen        uint64
-	providers  map[string]provider
-	discovered map[string]discoveredCacheEntry
-	known      map[string]knownModelsEntry
+	mu        sync.Mutex
+	gen       uint64
+	providers map[string]provider
+	models    map[string]modelCacheEntry
 }
 
 func newModelCatalog(factory ProviderFactory) *modelCatalog {
 	return &modelCatalog{
-		factory:    factory,
-		now:        time.Now,
-		discovered: make(map[string]discoveredCacheEntry),
-		known:      make(map[string]knownModelsEntry),
+		factory: factory,
+		now:     time.Now,
+		models:  make(map[string]modelCacheEntry),
 	}
 }
 
@@ -201,14 +205,16 @@ func (c *modelCatalog) snapshot(cfg store.Config, gen uint64) (map[string]provid
 		}
 		providers[name] = p
 	}
-	for name, entry := range c.known {
+	for name, entry := range c.models {
 		pcfg, ok := cfg.Providers[name]
-		if !ok || providerMetadataFingerprint(pcfg) != entry.cfgFingerprint {
-			delete(c.known, name)
+		if !ok || providerFingerprint(pcfg, providerFingerprintMetadata) != entry.cfgFingerprint {
+			delete(c.models, name)
+			continue
 		}
+		entry.fetchedAt = time.Time{}
+		c.models[name] = entry
 	}
 	c.providers = providers
-	c.discovered = make(map[string]discoveredCacheEntry)
 	c.gen = gen
 	return providers, nil
 }
@@ -219,8 +225,8 @@ func (c *modelCatalog) cachedModels(gen uint64, provName string) ([]llm.ModelInf
 	if c.gen != gen {
 		return nil, false
 	}
-	entry, ok := c.discovered[provName]
-	if !ok || c.now().Sub(entry.fetchedAt) >= modelDiscoverTTL {
+	entry, ok := c.models[provName]
+	if !ok || entry.fetchedAt.IsZero() || c.now().Sub(entry.fetchedAt) >= modelDiscoverTTL {
 		return nil, false
 	}
 	return slices.Clone(entry.models), true
@@ -232,9 +238,11 @@ func (c *modelCatalog) storeModels(gen uint64, provName string, cfg store.Provid
 	if c.gen != gen {
 		return
 	}
-	copied := slices.Clone(models)
-	c.discovered[provName] = discoveredCacheEntry{models: copied, fetchedAt: c.now()}
-	c.known[provName] = knownModelsEntry{cfgFingerprint: providerMetadataFingerprint(cfg), models: copied}
+	c.models[provName] = modelCacheEntry{
+		cfgFingerprint: providerFingerprint(cfg, providerFingerprintMetadata),
+		models:         slices.Clone(models),
+		fetchedAt:      c.now(),
+	}
 }
 
 func (c *modelCatalog) discover(ctx context.Context, cfg store.Config, gen uint64, providers map[string]provider, provName string, forceRefresh bool) ([]llm.ModelInfo, *DiscoveryError) {
@@ -429,12 +437,12 @@ func (c *modelCatalog) contextWindow(cfg store.Config, key string) (int, bool) {
 func (c *modelCatalog) knownContextWindow(cfg store.Config, ref store.ModelRef) (int, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entry, ok := c.known[ref.Provider]
+	entry, ok := c.models[ref.Provider]
 	if !ok {
 		return 0, false
 	}
 	pcfg, exists := cfg.Providers[ref.Provider]
-	if !exists || entry.cfgFingerprint != providerMetadataFingerprint(pcfg) {
+	if !exists || entry.cfgFingerprint != providerFingerprint(pcfg, providerFingerprintMetadata) {
 		return 0, false
 	}
 	for _, model := range entry.models {
