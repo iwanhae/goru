@@ -7,6 +7,7 @@ import { StatusBar } from './StatusBar';
 import type { RunStatus } from '../state/types';
 
 const TEXTAREA_MAX_HEIGHT_PX = 240;
+const SUBAGENT_NOTICE = 'Subagent session; resume via send from the parent.';
 
 type PopoverName = 'model' | 'shell' | 'context';
 
@@ -37,9 +38,9 @@ interface ComposerProps {
   context: ContextMeterProps;
   tools: ComposerToolsProps;
   streaming: boolean;
-  disabled: boolean;
+  locked: boolean;
+  readOnly: boolean;
   runStatus: RunStatus | null;
-  notice?: string;
   onOpenSettings: () => void;
 }
 
@@ -51,9 +52,9 @@ export function Composer({
   context,
   tools,
   streaming,
-  disabled,
+  locked,
+  readOnly,
   runStatus,
-  notice,
   onOpenSettings,
 }: ComposerProps) {
   const [openPopover, setOpenPopover] = useState<PopoverName | null>(null);
@@ -62,8 +63,6 @@ export function Composer({
   const hasInput = draft.input.trim().length > 0;
   const setPopoverOpen = (name: PopoverName) => (next: boolean) =>
     setOpenPopover((prev) => (next ? name : prev === name ? null : prev));
-
-  const locked = streaming || disabled || Boolean(notice);
 
   const handleFormSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -86,9 +85,9 @@ export function Composer({
   return (
     <div className="composer-shell">
       {runStatus && <StatusBar status={runStatus} />}
-      {notice && (
+      {readOnly && (
         <div className="composer-notice" role="status">
-          {notice}
+          {SUBAGENT_NOTICE}
         </div>
       )}
 
@@ -101,7 +100,7 @@ export function Composer({
           disabled={locked}
           aria-label="Message"
           placeholder={
-            notice ? 'Read-only subagent session' : 'Ask goru to inspect, edit, or run something...'
+            readOnly ? 'Read-only subagent session' : 'Ask goru to inspect, edit, or run something...'
           }
           onChange={(e) => {
             draft.onInputChange(e.target.value);

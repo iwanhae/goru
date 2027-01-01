@@ -619,3 +619,24 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
     },
   );
 });
+
+test('general requests pass the abort signal through and propagate an abort rejection', async () => {
+  const controller = new AbortController();
+  const seen: Array<AbortSignal | undefined> = [];
+  await withFetch(
+    (_url, init) => {
+      seen.push(init?.signal ?? undefined);
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        });
+      });
+    },
+    async () => {
+      const pending = getSession('abc', controller.signal);
+      controller.abort();
+      await assert.rejects(pending, { name: 'AbortError' });
+      assert.equal(seen[0], controller.signal);
+    },
+  );
+});

@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Minimize2 } from 'lucide-react';
-import { DEFAULT_CONTEXT_WINDOW, formatTokensCompact } from '../state/contextMetrics';
+import { formatTokensCompact } from '../state/contextMetrics';
 import { usePopoverDismiss } from './usePopoverDismiss';
 
 const CONTEXT_PRESETS = [32000, 64000, 128000, 200000, 1000000];
-const DEFAULT_WINDOW_LABEL = formatTokensCompact(DEFAULT_CONTEXT_WINDOW.contextWindow);
 
 export interface ContextMeterProps {
   tokens: number;
-  window: number;
+  window: number | null;
   isDefault: boolean;
   saving: boolean;
   canCompact: boolean;
@@ -31,7 +30,9 @@ export function ContextMeterPopover({
   disabled,
   context,
 }: ContextMeterPopoverProps) {
-  const [ctxInput, setCtxInput] = useState(() => String(context.window));
+  const [ctxInput, setCtxInput] = useState(() =>
+    context.window === null ? '' : String(context.window),
+  );
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const close = usePopoverDismiss({ open, anchorRef, triggerRef, onOpenChange });
@@ -47,11 +48,11 @@ export function ContextMeterPopover({
   };
 
   useEffect(() => {
-    setCtxInput(String(context.window));
+    setCtxInput(context.window === null ? '' : String(context.window));
   }, [context.window]);
 
   const pct =
-    context.window > 0 && context.tokens > 0
+    context.window !== null && context.window > 0 && context.tokens > 0
       ? Math.min(999, Math.round((context.tokens / context.window) * 100))
       : 0;
 
@@ -65,19 +66,22 @@ export function ContextMeterPopover({
         aria-expanded={open}
         disabled={disabled}
         title={
-          context.isDefault
-            ? `Using default ${DEFAULT_WINDOW_LABEL} context window — click to configure or compact`
-            : `Context: ${context.tokens.toLocaleString()} / ${context.window.toLocaleString()} tokens`
+          context.window === null
+            ? 'Context window unavailable'
+            : context.isDefault
+              ? `Using default ${formatTokensCompact(context.window)} context window — click to configure or compact`
+              : `Context: ${context.tokens.toLocaleString()} / ${context.window.toLocaleString()} tokens`
         }
         onClick={() => {
           if (disabled) return;
-          setCtxInput(String(context.window));
+          setCtxInput(context.window === null ? '' : String(context.window));
           onOpenChange(!open);
         }}
       >
         {context.isDefault && <AlertTriangle size={12} />}
         <span>
-          {formatTokensCompact(context.tokens)} / {formatTokensCompact(context.window)}
+          {formatTokensCompact(context.tokens)} /{' '}
+          {context.window === null ? '--' : formatTokensCompact(context.window)}
         </span>
         {pct > 0 && <span className="ctx-pct">{pct}%</span>}
       </button>
@@ -95,13 +99,15 @@ export function ContextMeterPopover({
           <div className="ctx-popover-body">
             <div className="ctx-popover-stats">
               <span>{context.tokens.toLocaleString()} used</span>
-              <span>{context.window.toLocaleString()} max</span>
+              <span>
+                {context.window === null ? 'unknown' : context.window.toLocaleString()} max
+              </span>
             </div>
 
-            {context.isDefault && (
+            {context.isDefault && context.window !== null && (
               <div className="ctx-popover-warn">
-                Default {DEFAULT_WINDOW_LABEL} is active. Set an explicit value for accurate
-                auto-compaction.
+                Default {formatTokensCompact(context.window)} is active. Set an explicit value for
+                accurate auto-compaction.
               </div>
             )}
 

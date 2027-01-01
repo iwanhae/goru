@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   createSession,
   deleteSession as deleteSessionApi,
-  fetchConfig,
   getSession,
   patchSession,
 } from '../api/client';
@@ -10,20 +9,16 @@ import { errorMessage } from '../state/errors';
 import {
   clearActiveSessionId,
   persistActiveSessionId,
-  readHashSessionId,
-  readLastSessionId,
 } from '../state/storage';
-import { DEFAULT_CONTEXT_WINDOW, deriveContextWindow } from '../state/contextMetrics';
+import { deriveContextWindow } from '../state/contextMetrics';
+import type { DetailRevision } from '../state/detailFreshness';
+import type { SessionFieldChangeSource } from '../state/optimisticField';
+import { sessionTargetFor, type SessionTarget } from '../state/sessionTarget';
 import {
-  activeModelTargetFor,
-  applyIfNewest,
-  contextWindowFromConfig,
   createRequestSequence,
-  effectiveSessionModel,
   ensureActivation,
   initErrorMessage,
   isMobileViewport,
-  pickInitialSession,
   replacementLoadFailed,
   runActivation,
   deletionRemovedActive,
@@ -31,8 +26,7 @@ import {
   settleDeletion,
 } from '../state/workspace';
 import type {
-  Config,
-  ConfigLoad,
+  ActiveDetailOrigin,
   ContextWindowUpdate,
   SessionDetail,
   SessionListRefresh,
@@ -43,34 +37,48 @@ import { useContextWindowSave } from './useContextWindowSave';
 import { useSessionList } from './useSessionList';
 import { useSessionModel } from './useSessionModel';
 import { useSessionShell } from './useSessionShell';
+import { useWorkspaceBootstrap } from './useWorkspaceBootstrap';
+import { useWorkspaceConfig } from './useWorkspaceConfig';
+import { useWorkspaceContext } from './useWorkspaceContext';
 
 export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
-  const [configLoad, setConfigLoad] = useState<ConfigLoad>({ status: 'pending' });
   const [sessionError, setSessionError] = useState<string | null>(null);
   const { sessions, refreshSessions } = useSessionList();
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [refreshingModels, setRefreshingModels] = useState<boolean>(false);
-  const [ctxWindow, applyContextWindow] = useState<ContextWindowUpdate>(DEFAULT_CONTEXT_WINDOW);
+  const [activeDetail, setActiveDetail] = useState<SessionDetail | null>(null);
   const [pending, setPending] = useState(0);
   const [activations] = useState(createRequestSequence);
-  const [configRequests] = useState(createRequestSequence);
-  const refreshingModelsRef = useRef(0);
-  const config = configLoad.status === 'ready' ? configLoad.config : null;
-  const busy = pending > 0 || configLoad.status === 'pending';
 
   const callbacksRef = useRef(callbacks);
   callbacksRef.current = callbacks;
-
   const sessionIdRef = useRef<string | null>(null);
   sessionIdRef.current = sessionId;
+  const sessionModelRef = useRef('');
+  const contextRef = useRef<ReturnType<typeof useWorkspaceContext> | null>(null);
 
-  const initializedRef = useRef(false);
-  const openSessionRef = useRef<(id: string) => Promise<void>>(async () => undefined);
-  const startNewSessionRef = useRef<(preferredModel?: string) => Promise<void>>(
-    async () => undefined,
+  const applyConfigContext = useCallback(
+    (update: ContextWindowUpdate | null, target: SessionTarget) => {
+      contextRef.current?.applyConfigContext(update, target);
+    },
+    [],
   );
-  const refreshSessionsRef = useRef(refreshSessions);
-  refreshSessionsRef.current = refreshSessions;
+  const {
+    config,
+    configRef,
+    configLoad,
+    configRequests,
+    applyReadyConfig,
+    failInitialConfig,
+    refreshConfig,
+    refreshModels,
+    refreshingModels,
+  } = useWorkspaceConfig({
+    sessionIdRef,
+    sessionModelRef,
+    applyContext: applyConfigContext,
+    onError: (message) => callbacksRef.current.onWorkspaceError(message),
+  });
+  const busy = pending > 0 || configLoad.status === 'pending';
 
   const reportRefreshFailure = useCallback(
     (action: string, visibleAfterReload: string, refresh: SessionListRefresh) => {
@@ -82,59 +90,101 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     },
     [],
   );
-
   const refreshAfterCreate = useCallback(async () => {
     const refresh = await refreshSessions();
     reportRefreshFailure('created', 'the new session', refresh);
   }, [refreshSessions, reportRefreshFailure]);
-
   const beginWork = useCallback(() => setPending((count) => count + 1), []);
   const endWork = useCallback(() => setPending((count) => Math.max(0, count - 1)), []);
 
-  const { sessionModel, sessionModelRef, applyModel, changeModel } = useSessionModel({
-    sessionIdRef,
-    config,
-    applyContextWindow,
-    refreshSessions,
-    onError: callbacks.onWorkspaceError,
-  });
-  const { sessionShell, shellLabel, shellOptions, applyShell, changeShell } = useSessionShell({
-    sessionIdRef,
-    config,
-    refreshSessions,
-    onError: callbacks.onWorkspaceError,
-  });
+  const applyModelContextWindow = useCallback(
+    (update: ContextWindowUpdate | null, target: SessionTarget, source: SessionFieldChangeSource) => {
+      contextRef.current?.applyModelContextWindow(update, target, source);
+    },
+    [],
+  );
 
-  const applyDetail = useCallback(
-    (detail: SessionDetail) => {
+  const { sessionModel, applyModel, changeModel, isModelPending } = useSessionModel({
+    sessionIdRef,
+    sessionModelRef,
+    config,
+    applyContextWindow: applyModelContextWindow,
+    refreshSessions,
+    onError: callbacks.onWorkspaceError,
+  });
+  const { sessionShell, shellLabel, shellOptions, applyShell, changeShell, isShellPending } =
+    useSessionShell({
+      sessionIdRef,
+      config,
+      refreshSessions,
+      onError: callbacks.onWorkspaceError,
+      onValueChange: (_value, source) => {
+        contextRef.current?.markShellChange(source);
+      },
+    });
+
+  const workspaceContext = useWorkspaceContext({
+    sessionIdRef,
+    sessionModelRef,
+    configRef,
+    isModelPending,
+    isShellPending,
+  });
+  contextRef.current = workspaceContext;
+  const {
+    currentTarget,
+    applySavedContextWindow,
+    beginContextSave,
+    endContextSave,
+    captureDetailRevision: captureWorkspaceRevision,
+    freshFieldsFor,
+    applyDetailContextWindow,
+    applyUsageContextWindow,
+    contextWindow,
+    contextWindowDefault,
+  } = workspaceContext;
+
+  const applyActiveDetail = useCallback(
+    (detail: SessionDetail, origin: ActiveDetailOrigin, revision: DetailRevision) => {
+      if ((origin === 'poll' || origin === 'snapshot') && detail.id !== sessionIdRef.current) {
+        return;
+      }
+      const fresh = freshFieldsFor(detail, revision);
       sessionIdRef.current = detail.id;
       setSessionId(detail.id);
-      applyModel(detail.model);
-      applyShell(detail.shell);
-      applyContextWindow(deriveContextWindow(detail));
+      setActiveDetail(detail);
+      if (fresh.model) applyModel(detail.model);
+      if (fresh.shell) applyShell(detail.shell);
+      if (fresh.context) {
+        applyDetailContextWindow(
+          deriveContextWindow(detail),
+          sessionTargetFor(detail.id, detail.model ?? '', configRef.current),
+        );
+      }
       persistActiveSessionId(detail.id);
       setSessionError(null);
+      if (origin === 'open') callbacksRef.current.onSessionLoaded(detail);
+      else if (origin === 'new') callbacksRef.current.onSessionReset();
+      else if (origin === 'poll') callbacksRef.current.onSessionSynced(detail);
     },
-    [applyContextWindow, applyModel, applyShell],
+    [applyDetailContextWindow, applyModel, applyShell, configRef, freshFieldsFor],
   );
 
   const clearActiveSession = useCallback(() => {
     sessionIdRef.current = null;
     setSessionId(null);
+    setActiveDetail(null);
     clearActiveSessionId();
     callbacksRef.current.onSessionReset();
   }, []);
 
-  const activeModelTarget = useCallback(
-    () => activeModelTargetFor(sessionIdRef.current, sessionModelRef.current, config),
-    [config, sessionModelRef],
-  );
-
   const { savingCtxWindow, saveContextWindow } = useContextWindowSave({
     configRequests,
-    activeModelTarget,
-    applyContextWindow,
-    applyConfig: (nextConfig) => setConfigLoad({ status: 'ready', config: nextConfig }),
+    activeModelTarget: currentTarget,
+    applyContextWindow: applySavedContextWindow,
+    applyConfig: applyReadyConfig,
+    onSaveStart: beginContextSave,
+    onSaveEnd: endContextSave,
     onError: (message) => callbacksRef.current.onWorkspaceError(message),
   });
 
@@ -144,21 +194,34 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     }
   }, []);
 
+  const fetchWithRevision = useCallback(
+    async (work: () => Promise<SessionDetail>) => {
+      const revision = captureWorkspaceRevision();
+      const detail = await work();
+      return { detail, revision };
+    },
+    [captureWorkspaceRevision],
+  );
+
   const openSession = useCallback(
     async (id: string) => {
       const ticket = activations.next();
       beginWork();
       try {
-        await runActivation(activations, ticket, () => getSession(id), (detail) => {
-          applyDetail(detail);
-          callbacksRef.current.onSessionLoaded(detail);
-          closeMobileSidebar();
-        });
+        await runActivation(
+          activations,
+          ticket,
+          () => fetchWithRevision(() => getSession(id)),
+          ({ detail, revision }) => {
+            applyActiveDetail(detail, 'open', revision);
+            closeMobileSidebar();
+          },
+        );
       } finally {
         endWork();
       }
     },
-    [activations, applyDetail, beginWork, closeMobileSidebar, endWork],
+    [activations, applyActiveDetail, beginWork, closeMobileSidebar, endWork, fetchWithRevision],
   );
 
   const startNewSession = useCallback(
@@ -169,11 +232,8 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
         const created = await runActivation(
           activations,
           ticket,
-          () => createSession(preferredModel),
-          (detail) => {
-            applyDetail(detail);
-            callbacksRef.current.onSessionReset();
-          },
+          () => fetchWithRevision(() => createSession(preferredModel)),
+          ({ detail, revision }) => applyActiveDetail(detail, 'new', revision),
         );
         if (created.status === 'superseded') {
           await refreshAfterCreate();
@@ -189,10 +249,11 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     },
     [
       activations,
-      applyDetail,
+      applyActiveDetail,
       beginWork,
       closeMobileSidebar,
       endWork,
+      fetchWithRevision,
       refreshAfterCreate,
       refreshSessions,
       reportRefreshFailure,
@@ -208,17 +269,17 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
       const created = await ensureActivation(
         activations,
         ticket,
-        () => createSession(sessionModelRef.current || undefined),
-        applyDetail,
+        () => fetchWithRevision(() => createSession(sessionModelRef.current || undefined)),
+        ({ detail, revision }) => applyActiveDetail(detail, 'create', revision),
         () => {
           void refreshAfterCreate();
         },
       );
-      return created.id;
+      return created.detail.id;
     } finally {
       endWork();
     }
-  }, [activations, applyDetail, beginWork, endWork, refreshAfterCreate, sessionModelRef]);
+  }, [activations, applyActiveDetail, beginWork, endWork, fetchWithRevision, refreshAfterCreate, sessionModelRef]);
 
   const renameSession = useCallback(
     async (id: string, title: string) => {
@@ -276,81 +337,23 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     [activations, beginWork, clearActiveSession, endWork, refreshSessions, replaceActiveSession, sessions],
   );
 
-  const refreshConfig = useCallback(
-    async ({ refreshModels: force = false }: { refreshModels?: boolean } = {}) => {
-      const ticket = configRequests.next();
-      if (force) {
-        refreshingModelsRef.current += 1;
-        setRefreshingModels(true);
-      }
-      try {
-        const nextConfig = await fetchConfig(force);
-        await applyIfNewest(configRequests, ticket, nextConfig, (config) => {
-          setConfigLoad({ status: 'ready', config });
-          const contextUpdate = contextWindowFromConfig(config, sessionModelRef.current);
-          if (contextUpdate) applyContextWindow(contextUpdate);
-        });
-      } catch (err) {
-        if (configRequests.isCurrent(ticket)) {
-          callbacksRef.current.onWorkspaceError(errorMessage(err));
-        }
-      } finally {
-        if (force) {
-          refreshingModelsRef.current = Math.max(0, refreshingModelsRef.current - 1);
-          if (refreshingModelsRef.current === 0) setRefreshingModels(false);
-        }
-      }
-    },
-    [configRequests, sessionModelRef, applyContextWindow],
-  );
+  useWorkspaceBootstrap({
+    beginWork,
+    endWork,
+    applyConfig: applyReadyConfig,
+    failConfig: failInitialConfig,
+    refreshSessions,
+    openSession,
+    startNewSession,
+    setSessionError,
+    hasActiveSession: () => sessionIdRef.current !== null,
+  });
 
-  const refreshModels = useCallback(
-    () => refreshConfig({ refreshModels: true }),
-    [refreshConfig],
-  );
-
-  openSessionRef.current = openSession;
-  startNewSessionRef.current = startNewSession;
-
-  useEffect(() => {
-    if (initializedRef.current) return;
-    initializedRef.current = true;
-    void (async () => {
-      setPending((count) => count + 1);
-      let loadedCfg: Config | null = null;
-      try {
-        loadedCfg = await fetchConfig();
-        setConfigLoad({ status: 'ready', config: loadedCfg });
-      } catch (err) {
-        setConfigLoad({ status: 'failed', error: errorMessage(err) });
-      }
-
-      try {
-        const refresh = await refreshSessionsRef.current();
-        if (!refresh.ok) throw new Error(refresh.reason);
-        if (sessionIdRef.current) return;
-
-        const preferred = pickInitialSession(
-          refresh.sessions,
-          readHashSessionId(),
-          readLastSessionId(),
-        );
-        if (preferred) {
-          await openSessionRef.current(preferred);
-        } else {
-          await startNewSessionRef.current(loadedCfg?.default_model || undefined);
-        }
-      } catch (err) {
-        setSessionError(errorMessage(err));
-      } finally {
-        setPending((count) => Math.max(0, count - 1));
-      }
-    })();
-  }, []);
-
-  const { contextWindow, isDefault: contextWindowDefault } = ctxWindow;
-  const activeModel = effectiveSessionModel(sessionModel, config?.default_model);
-  const modelOptions = config?.models ?? [];
+  const activeModel = sessionTargetFor(sessionId, sessionModel, config).model;
+  const activeSummary =
+    activeDetail && activeDetail.id === sessionId
+      ? activeDetail
+      : sessions.find((session) => session.id === sessionId);
 
   return {
     config,
@@ -358,8 +361,10 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     busy,
     sessions,
     sessionId,
+    activeDetail,
+    activeSummary,
     activeModel,
-    modelOptions,
+    modelOptions: config?.models ?? [],
     sessionShell,
     shellLabel,
     shellOptions,
@@ -379,6 +384,8 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
     changeModel,
     changeShell,
     saveContextWindow,
-    applyContextWindow,
+    applyActiveDetail,
+    applyUsageContextWindow,
+    captureDetailRevision: captureWorkspaceRevision,
   };
 }

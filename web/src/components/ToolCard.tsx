@@ -17,11 +17,12 @@ import {
   Wrench,
 } from 'lucide-react';
 import { LoadingDots } from './LoadingDots';
-import type { GlobalExpandState, ToolItem } from '../state/types';
+import type { ToolItem } from '../state/types';
 
 interface ToolCardProps {
   item: ToolItem;
-  globalExpand: GlobalExpandState;
+  open: boolean;
+  onOpenChange: (id: string, open: boolean) => void;
 }
 
 function getToolIcon(toolName: string) {
@@ -167,21 +168,14 @@ function buildDiffLines(oldText: string, newText: string): DiffLine[] {
   return lines;
 }
 
-export const ToolCard = memo(function ToolCard({ item, globalExpand }: ToolCardProps) {
-  const [open, setOpen] = useState(false);
+export const ToolCard = memo(function ToolCard({ item, open, onOpenChange }: ToolCardProps) {
   const [showRawArgs, setShowRawArgs] = useState(false);
 
   useEffect(() => {
-    if (globalExpand.version > 0) {
-      setOpen(globalExpand.open);
-    }
-  }, [globalExpand.version, globalExpand.open]);
-
-  useEffect(() => {
     if (item.status === 'error') {
-      setOpen(true);
+      onOpenChange(item.id, true);
     }
-  }, [item.status]);
+  }, [item.id, item.status, onOpenChange]);
 
   const parsedArgs = useMemo(() => parseArgs(item.arguments), [item.arguments]);
   const summaryText = useMemo(
@@ -211,7 +205,7 @@ export const ToolCard = memo(function ToolCard({ item, globalExpand }: ToolCardP
       className={`detail-card tool-card${statusModifier}`}
       open={open}
       onToggle={(e) => {
-        setOpen((e.currentTarget as HTMLDetailsElement).open);
+        onOpenChange(item.id, (e.currentTarget as HTMLDetailsElement).open);
       }}
     >
       <summary>

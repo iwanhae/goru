@@ -1,3 +1,4 @@
+import type { DetailRevision } from './detailFreshness.ts';
 import type {
   ContextWindowUpdate,
   SessionDetail,
@@ -25,7 +26,9 @@ export interface StreamControllerDeps {
     onError?: (error: Error) => void,
   ): () => void;
   commit(state: TimelineState): void;
-  setStreaming(streaming: boolean): void;
+  captureDetailRevision?: () => DetailRevision;
+  onSnapshotDetail?: (detail: SessionDetail, revision: DetailRevision) => void;
+  onContextWindow?: (sessionId: string, update: ContextWindowUpdate) => void;
   now?(): number;
 }
 

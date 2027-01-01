@@ -1,18 +1,46 @@
+import { sameSessionTarget, type SessionTarget } from './sessionTarget.ts';
 import type { ContextWindowUpdate } from './types.ts';
 
-export const DEFAULT_CONTEXT_WINDOW: ContextWindowUpdate = { contextWindow: 128000, isDefault: true };
+export interface ContextWindowState {
+  update: ContextWindowUpdate | null;
+  target: SessionTarget | null;
+}
+
+export interface TargetedContextWindowUpdate {
+  update: ContextWindowUpdate | null;
+  target: SessionTarget;
+}
+
+export const EMPTY_CONTEXT_WINDOW_STATE: ContextWindowState = {
+  update: null,
+  target: null,
+};
 
 interface ContextWindowSource {
   context_window: number;
   context_window_default?: boolean;
 }
 
-export function deriveContextWindow(source: ContextWindowSource | undefined): ContextWindowUpdate {
-  return source
-    ? { contextWindow: source.context_window, isDefault: Boolean(source.context_window_default) }
-    : DEFAULT_CONTEXT_WINDOW;
+export function deriveContextWindow(
+  source: ContextWindowSource | undefined,
+): ContextWindowUpdate | null {
+  if (!source || !Number.isFinite(source.context_window) || source.context_window <= 0) {
+    return null;
+  }
+  return {
+    contextWindow: source.context_window,
+    isDefault: Boolean(source.context_window_default),
+  };
 }
 
+export function applyContextWindowUpdate(
+  current: ContextWindowState,
+  incoming: TargetedContextWindowUpdate | null,
+  activeTarget: SessionTarget,
+): ContextWindowState {
+  if (!incoming?.update || !sameSessionTarget(incoming.target, activeTarget)) return current;
+  return { update: incoming.update, target: incoming.target };
+}
 
 export function formatTokensCompact(n: number): string {
   if (n >= 999_950) {

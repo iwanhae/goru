@@ -6,26 +6,29 @@ import { MarkdownView } from './MarkdownView';
 import { SubagentResultCard } from './SubagentResultCard';
 import { ThinkingCard } from './ThinkingCard';
 import { ToolCard } from './ToolCard';
-import type { GlobalExpandState, RunStatus, TimelineItem } from '../state/types';
+import { toolIsExpanded } from '../state/workspace';
+import type { RunStatus, TimelineItem, ToolExpansionState } from '../state/types';
 
 const STICKY_THRESHOLD_PX = 48;
 
 interface ChatTimelineProps {
   items: TimelineItem[];
   runStatus: RunStatus | null;
-  globalExpand: GlobalExpandState;
+  toolExpansion: ToolExpansionState;
   resetScrollKey: number;
   onOpenSession?: (id: string) => void;
   openSessionDisabled?: boolean;
+  onToolOpenChange: (id: string, open: boolean) => void;
 }
 
 export function ChatTimeline({
   items,
   runStatus,
-  globalExpand,
+  toolExpansion,
   resetScrollKey,
   onOpenSession,
   openSessionDisabled = false,
+  onToolOpenChange,
 }: ChatTimelineProps) {
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const chatRef = useRef<HTMLElement | null>(null);
@@ -107,7 +110,14 @@ export function ChatTimeline({
                 );
               }
               case 'tool':
-                return <ToolCard key={item.id} item={item} globalExpand={globalExpand} />;
+                return (
+                  <ToolCard
+                    key={item.id}
+                    item={item}
+                    open={toolIsExpanded(toolExpansion, item.id)}
+                    onOpenChange={onToolOpenChange}
+                  />
+                );
               case 'compaction':
                 return <CompactionCard key={item.id} item={item} />;
               case 'notification':

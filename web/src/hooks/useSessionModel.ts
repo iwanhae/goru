@@ -1,117 +1,63 @@
-import { useCallback, useRef, useState, type RefObject } from 'react';
+import { useRef, type RefObject } from 'react';
 import { patchSession } from '../api/client';
-import { errorMessage } from '../state/errors';
 import { deriveContextWindow } from '../state/contextMetrics';
-import {
-  createModelPickQueue,
-  effectiveSessionModel,
-  sessionListRefreshFailed,
-  settleFailedPick,
-  settlePersistedPick,
-  type ModelPick,
-  type ModelSettlement,
-  type ModelView,
-} from '../state/workspace';
+import { sessionTargetFor, type SessionTarget } from '../state/sessionTarget';
+import type { SessionFieldChangeSource } from '../state/optimisticField';
 import type { Config, ContextWindowUpdate, SessionListRefresh } from '../state/types';
+import { useOptimisticSessionField } from './useOptimisticSessionField';
 
 interface UseSessionModelOptions {
   sessionIdRef: RefObject<string | null>;
+  sessionModelRef: RefObject<string>;
   config: Config | null;
-  applyContextWindow: (update: ContextWindowUpdate) => void;
+  applyContextWindow: (
+    update: ContextWindowUpdate | null,
+    target: SessionTarget,
+    source: SessionFieldChangeSource,
+  ) => void;
   refreshSessions: () => Promise<SessionListRefresh>;
   onError: (message: string) => void;
 }
 
-interface ModelPickHandlers {
-  persist: (pick: ModelPick) => Promise<void>;
-  fail: (pick: ModelPick, reason: unknown) => void;
-}
-
-const noPickHandlers: ModelPickHandlers = {
-  persist: async () => undefined,
-  fail: () => undefined,
-};
-
 export function useSessionModel({
   sessionIdRef,
+  sessionModelRef,
   config,
   applyContextWindow,
   refreshSessions,
   onError,
 }: UseSessionModelOptions) {
-  const [sessionModel, setSessionModel] = useState('');
-  const sessionModelRef = useRef('');
-  sessionModelRef.current = sessionModel;
-  const persistedModelRef = useRef('');
-  const handlersRef = useRef<ModelPickHandlers>(noPickHandlers);
-  const [picks] = useState(() =>
-    createModelPickQueue(
-      (pick) => handlersRef.current.persist(pick),
-      (pick, reason) => handlersRef.current.fail(pick, reason),
-    ),
-  );
+  const configRef = useRef(config);
+  configRef.current = config;
 
-  const optionFor = useCallback(
-    (model: string) => config?.models?.find((m) => m.id === model),
-    [config],
-  );
+  const contextFor = (model: string) => {
+    const target = sessionTargetFor(sessionIdRef.current, model, configRef.current);
+    const option = configRef.current?.models?.find((candidate) => candidate.id === target.model);
+    return { target, update: deriveContextWindow(option) };
+  };
 
-  const showModel = useCallback((model: string) => {
-    sessionModelRef.current = model;
-    setSessionModel(model);
-  }, []);
-
-  const applyModel = useCallback(
-    (model: string | undefined) => {
-      persistedModelRef.current = model || '';
-      showModel(model || '');
+  const field = useOptimisticSessionField<string>({
+    sessionIdRef,
+    valueRef: sessionModelRef,
+    initialValue: '',
+    normalize: (value) => value || '',
+    persist: async (sessionId, model) => {
+      const summary = await patchSession(sessionId, { model });
+      return summary.model || '';
     },
-    [showModel],
-  );
-
-  const currentView = (): ModelView => ({
-    shown: { sessionId: sessionIdRef.current, model: sessionModelRef.current },
-    persistedModel: persistedModelRef.current,
+    refreshSessions,
+    errorLabel: 'the new model',
+    onError,
+    onValueChange: (model, source) => {
+      const context = contextFor(model);
+      applyContextWindow(context.update, context.target, source);
+    },
   });
 
-  const applySettlement = ({ persistedModel, shownModel }: ModelSettlement) => {
-    if (persistedModel !== null) persistedModelRef.current = persistedModel;
-    if (shownModel === null) return;
-    const effectiveModel = effectiveSessionModel(shownModel, config?.default_model);
-    applyContextWindow(deriveContextWindow(optionFor(effectiveModel)));
-    showModel(shownModel);
+  return {
+    sessionModel: field.value,
+    applyModel: field.applyPersisted,
+    changeModel: field.change,
+    isModelPending: field.isPending,
   };
-
-  handlersRef.current = {
-    persist: async (pick) => {
-      const summary = await patchSession(pick.sessionId, { model: pick.model });
-      const settlement = settlePersistedPick(
-        currentView(),
-        pick,
-        summary.model || '',
-        picks.isLatest(pick),
-      );
-      applySettlement(settlement);
-      const refresh = await refreshSessions();
-      if (!refresh.ok) {
-        onError(sessionListRefreshFailed('updated', 'the new model', refresh.reason));
-      }
-    },
-    fail: (pick, reason) => {
-      applySettlement(settleFailedPick(currentView(), pick));
-      onError(errorMessage(reason));
-    },
-  };
-
-  const changeModel = useCallback(
-    (nextModel: string) => {
-      applyContextWindow(deriveContextWindow(optionFor(nextModel)));
-      showModel(nextModel);
-      const sessionId = sessionIdRef.current;
-      if (sessionId) picks.enqueue(sessionId, nextModel);
-    },
-    [applyContextWindow, optionFor, picks, sessionIdRef, showModel],
-  );
-
-  return { sessionModel, sessionModelRef, applyModel, changeModel };
 }

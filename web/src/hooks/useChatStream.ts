@@ -1,15 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { cancelSession, startChat, startCompact, subscribeSession } from '../api/client';
+import { INITIAL_DETAIL_REVISION, type DetailRevision } from '../state/detailFreshness';
 import { createInitialTimelineState } from '../state/timeline';
 import { createStreamController } from '../state/streamController';
-import type { TimelineState } from '../state/types';
+import type { ContextWindowUpdate, SessionDetail, TimelineState } from '../state/types';
 
-export function useChatStream() {
+interface UseChatStreamOptions {
+  captureDetailRevision?: () => DetailRevision;
+  onSnapshotDetail?: (detail: SessionDetail, revision: DetailRevision) => void;
+  onContextWindow?: (sessionId: string, update: ContextWindowUpdate) => void;
+}
+
+export function useChatStream(options: UseChatStreamOptions = {}) {
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
   const [timeline, setTimeline] = useState<TimelineState>(createInitialTimelineState);
-  const [streaming, setStreamingState] = useState(false);
 
   const commit = useCallback((next: TimelineState) => setTimeline(next), []);
-  const setStreaming = useCallback((next: boolean) => setStreamingState(next), []);
   const [controller] = useState(() =>
     createStreamController({
       startChat,
@@ -17,7 +24,12 @@ export function useChatStream() {
       cancelSession,
       subscribeSession,
       commit,
-      setStreaming,
+      captureDetailRevision: () =>
+        optionsRef.current.captureDetailRevision?.() ?? INITIAL_DETAIL_REVISION,
+      onSnapshotDetail: (detail, revision) =>
+        optionsRef.current.onSnapshotDetail?.(detail, revision),
+      onContextWindow: (sessionId, update) =>
+        optionsRef.current.onContextWindow?.(sessionId, update),
     }),
   );
 
@@ -29,7 +41,7 @@ export function useChatStream() {
     items: timeline.items,
     runStatus: timeline.runStatus,
     contextTokens: timeline.contextTokens,
-    streaming,
+    streaming: timeline.runStatus !== null,
     loadSession,
     syncSession,
     reset,

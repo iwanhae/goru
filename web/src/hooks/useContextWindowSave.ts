@@ -2,13 +2,9 @@ import { useCallback, useRef, useState } from 'react';
 import { fetchConfig, fetchSettings, updateModelContextWindow } from '../api/client';
 import { errorMessage } from '../state/errors';
 import { modelContextUpdate } from '../state/settings';
+import { sameSessionTarget, type SessionTarget } from '../state/sessionTarget';
 import { applyIfNewest } from '../state/workspace';
 import type { Config, ContextWindowUpdate } from '../state/types';
-
-interface ModelTarget {
-  sessionId: string | null;
-  model: string;
-}
 
 interface RequestSequence {
   next(): number;
@@ -18,14 +14,12 @@ interface RequestSequence {
 
 interface ContextWindowSaveOptions {
   configRequests: RequestSequence;
-  activeModelTarget: () => ModelTarget;
-  applyContextWindow: (update: ContextWindowUpdate) => void;
+  activeModelTarget: () => SessionTarget;
+  applyContextWindow: (update: ContextWindowUpdate, target: SessionTarget) => void;
   applyConfig: (config: Config) => void;
+  onSaveStart?: (target: SessionTarget) => void;
+  onSaveEnd?: (target: SessionTarget) => void;
   onError: (message: string) => void;
-}
-
-function sameTarget(a: ModelTarget, b: ModelTarget): boolean {
-  return a.sessionId === b.sessionId && a.model === b.model;
 }
 
 export function useContextWindowSave(options: ContextWindowSaveOptions) {
@@ -46,6 +40,7 @@ export function useContextWindowSave(options: ContextWindowSaveOptions) {
     savingRef.current = true;
     const ticket = current.configRequests.next();
     setSavingCtxWindow(true);
+    current.onSaveStart?.(target);
     try {
       const settings = await fetchSettings();
       const rounded = Math.round(value);
@@ -54,8 +49,11 @@ export function useContextWindowSave(options: ContextWindowSaveOptions) {
         rounded,
         settings.revision,
       );
-      if (sameTarget(target, current.activeModelTarget())) {
-        current.applyContextWindow(modelContextUpdate(updated, target.model, rounded));
+      if (sameSessionTarget(target, current.activeModelTarget())) {
+        current.applyContextWindow(
+          modelContextUpdate(updated, target.model, rounded),
+          target,
+        );
       }
       const nextConfig = await fetchConfig();
       await applyIfNewest(current.configRequests, ticket, nextConfig, (config) =>
@@ -64,6 +62,7 @@ export function useContextWindowSave(options: ContextWindowSaveOptions) {
     } catch (err) {
       if (current.configRequests.isCurrent(ticket)) current.onError(errorMessage(err));
     } finally {
+      current.onSaveEnd?.(target);
       savingRef.current = false;
       setSavingCtxWindow(false);
     }

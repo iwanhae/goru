@@ -1,5 +1,12 @@
 import { errorMessage } from './errors.ts';
-import { appendTurnInputs, applyRecordMessages, runStatusFromTurn } from './recordProjection.ts';
+import {
+  appendTurnInputs,
+  applyRecordMessages,
+  runStatusFromTurn,
+  timelineFromDetail,
+} from './recordProjection.ts';
+import { INITIAL_DETAIL_REVISION, type DetailRevision } from './detailFreshness.ts';
+import { createCancelTracker } from './streamCancel.ts';
 import {
   appendErrorMessage,
   createInitialTimelineState,
@@ -7,41 +14,47 @@ import {
   reduceAgentEvent,
   setRunStatus,
 } from './timeline.ts';
-import { timelineFromDetail } from './timelineFromDetail.ts';
+import { failureText } from './timelineItems.ts';
 import type { SessionDetail, SessionEvent, StoredMessage, TimelineState, TurnView } from './types.ts';
 import type { SendChatContext, StreamController, StreamControllerDeps } from './streamTypes.ts';
 
 export type { SendChatContext, StreamController, StreamControllerDeps } from './streamTypes.ts';
-
-interface TurnWaiter {
-  sessionId: string;
+interface Submission {
+  sessionId: string | null;
   turnId: string;
   ctx: SendChatContext;
+  posted: boolean;
+  cancelAfterPost: boolean;
+  done: Promise<void>;
   resolve: () => void;
 }
 
+interface Subscription {
+  sessionId: string;
+  revision: DetailRevision;
+  close: () => void;
+}
+
+interface SnapshotWaiter {
+  promise: Promise<void>;
+  resolve: () => void;
+}
 const COMPACT_COMMAND = /^\/compact(?:\s+([\s\S]+))?$/i;
 const NOTHING_TO_COMPACT = 'Nothing to compact yet: send a message first.';
-
 function isTerminal(state: string): boolean {
   return state === 'completed' || state === 'failed' || state === 'canceled' || state === 'interrupted';
 }
 
 export function createStreamController(deps: StreamControllerDeps): StreamController {
   let timeline = createInitialTimelineState();
-  let streaming = false;
-  let loadedSessionId: string | null = null;
-  let subscribedSessionId: string | null = null;
-  let unsubscribe: (() => void) | null = null;
-  let streamToken = 0;
-  let readyPromise: Promise<void> | null = null;
-  let readyResolve: (() => void) | null = null;
-  let waiter: TurnWaiter | null = null;
-  const turnStates = new Map<string, TurnView>();
+  let sessionId: string | null = null;
+  let subscription: Subscription | null = null;
+  let snapshotWaiter: SnapshotWaiter | null = null;
+  let waiter: Submission | null = null;
+  let activeTurn: TurnView | null = null;
   const queuedTurns = new Map<string, TurnView>();
-  let activeTurnId: string | null = null;
-  let agentErrorTurnId: string | null = null;
-  let eventContext: SendChatContext | null = null;
+  const finishedTurns = new Set<string>();
+  let erroredTurnId: string | null = null;
 
   const now = (): number => deps.now?.() ?? Date.now();
 
@@ -53,140 +66,141 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
 
   const update = (reduce: (prev: TimelineState) => TimelineState) => commit(reduce(timeline));
 
-  const setStreaming = (next: boolean) => {
-    if (streaming === next) return;
-    streaming = next;
-    deps.setStreaming(next);
-  };
-
   const reportError = (error: string | undefined) => {
-    update((prev) => appendErrorMessage(prev, error || 'Unknown error'));
+    update((prev) => appendErrorMessage(prev, failureText(error)));
   };
 
-  const closeStream = () => {
-    unsubscribe?.();
-    unsubscribe = null;
-    subscribedSessionId = null;
-    readyPromise = null;
-    readyResolve = null;
+  const activeWork = (): boolean => activeTurn !== null || queuedTurns.size > 0;
+
+  const primaryTurn = (): TurnView | undefined =>
+    activeTurn ?? queuedTurns.values().next().value;
+
+  const submissionMaxSteps = (turnId?: string): number => {
+    if (!waiter || waiter.sessionId !== sessionId) return 0;
+    if (turnId && waiter.turnId && waiter.turnId !== turnId) return 0;
+    return waiter.ctx.maxSteps;
   };
 
-  const finishWaiter = (turn?: TurnView) => {
+  const deriveRunStatus = (state: TimelineState): TimelineState => {
+    const primary = primaryTurn();
+    return setRunStatus(
+      state,
+      primary ? runStatusFromTurn(primary, now(), submissionMaxSteps(primary.id)) : null,
+    );
+  };
+
+  const settleWaiter = () => {
     const current = waiter;
     if (!current) return;
     waiter = null;
-    if (turn && current.turnId !== turn.id) {
-      waiter = current;
-      return;
-    }
     void current.ctx.onComplete().catch(() => undefined);
     current.resolve();
   };
 
-  const abandonWaiter = () => {
-    if (waiter) finishWaiter();
+  const cancelTracker = createCancelTracker({
+    cancelSession: (id) => deps.cancelSession(id),
+    reportError: (text) => reportError(text),
+    currentSession: () => sessionId,
+    activeWork,
+    activeTurnId: () => activeTurn?.id ?? null,
+    queuedTurnId: () => queuedTurns.values().next().value?.id ?? null,
+    pendingSubmission: () =>
+      waiter ? { sessionId: waiter.sessionId, turnId: waiter.turnId, posted: waiter.posted } : null,
+    settlePendingSubmission: settleWaiter,
+    markCancelAfterPost: () => {
+      if (waiter) waiter.cancelAfterPost = true;
+    },
+  });
+
+  const closeStream = () => {
+    const current = subscription;
+    subscription = null;
+    current?.close();
+    const ready = snapshotWaiter;
+    snapshotWaiter = null;
+    ready?.resolve();
   };
 
-  const queuedPrimary = (): TurnView | undefined => queuedTurns.values().next().value;
-
-  const deriveRunState = (state: TimelineState): TimelineState => {
-    const active = activeTurnId ? turnStates.get(activeTurnId) : undefined;
-    const primary = active ?? queuedPrimary();
-    const hasWork = activeTurnId !== null || queuedTurns.size > 0;
-    setStreaming(hasWork);
-    return setRunStatus(
-      state,
-      hasWork && primary ? runStatusFromTurn(primary, now(), eventContext?.maxSteps ?? 0) : null,
-    );
+  const applyDetail = (detail: SessionDetail) => {
+    const primaryId = detail.active_turn?.id ?? detail.queued_turns?.[0]?.id;
+    const built = timelineFromDetail(detail, now(), submissionMaxSteps(primaryId));
+    activeTurn = built.active ?? null;
+    queuedTurns.clear();
+    for (const turn of built.queued) queuedTurns.set(turn.id, turn);
+    finishedTurns.clear();
+    erroredTurnId = null;
+    cancelTracker.clear();
+    commit(built.state);
   };
 
-  const applyDetail = (detail: SessionDetail, resetTurns: boolean): DetailTimelineResult => {
-    const built = timelineFromDetail(detail, now(), eventContext?.maxSteps ?? 0);
-    if (resetTurns) {
-      turnStates.clear();
-      queuedTurns.clear();
-      for (const queued of built.queued) {
-        queuedTurns.set(queued.id, queued);
-        turnStates.set(queued.id, queued);
-      }
-      if (built.active) turnStates.set(built.active.id, built.active);
-      activeTurnId = built.active?.id ?? null;
-      agentErrorTurnId = null;
-      commit(built.state);
-      setStreaming(built.running);
-    }
-    eventContext?.onContextWindow({
-      contextWindow: detail.context_window,
-      isDefault: Boolean(detail.context_window_default),
-    });
-    return built;
-  };
-
-  const handleSnapshot = (detail: SessionDetail) => {
-    loadedSessionId = detail.id;
-    const built = applyDetail(detail, true);
+  const handleSnapshot = (detail: SessionDetail, revision: DetailRevision) => {
+    sessionId = detail.id;
+    applyDetail(detail);
     if (waiter && waiter.sessionId === detail.id && waiter.turnId !== '') {
-      if (!built.active || built.active.id !== waiter.turnId) {
-        finishWaiter();
-      }
+      if (!activeTurn || activeTurn.id !== waiter.turnId) settleWaiter();
     }
-    const resolve = readyResolve;
-    readyResolve = null;
-    readyPromise = null;
-    resolve?.();
+    deps.onSnapshotDetail?.(detail, revision);
+    const ready = snapshotWaiter;
+    snapshotWaiter = null;
+    ready?.resolve();
   };
 
   const handleTurn = (turn: TurnView, messages?: StoredMessage[]) => {
-    turnStates.set(turn.id, turn);
     let next = timeline;
-    if (messages && messages.length > 0) {
-      next = appendTurnInputs(next, messages);
-    }
+    if (messages && messages.length > 0) next = appendTurnInputs(next, messages);
     if (turn.state === 'queued') {
       queuedTurns.set(turn.id, turn);
-      commit(deriveRunState(next));
+      commit(deriveRunStatus(next));
       return;
     }
     if (turn.state === 'running') {
       queuedTurns.delete(turn.id);
-      if (activeTurnId !== turn.id) {
-        activeTurnId = turn.id;
-        agentErrorTurnId = null;
-      }
-      commit(deriveRunState(next));
+      if (activeTurn?.id !== turn.id) erroredTurnId = null;
+      activeTurn = turn;
+      commit(deriveRunStatus(next));
       return;
     }
-    if (isTerminal(turn.state)) {
-      queuedTurns.delete(turn.id);
-      const wasActive = activeTurnId === turn.id;
-      if ((turn.state === 'failed' || turn.state === 'interrupted') && turn.error && agentErrorTurnId !== turn.id) {
+    if (!isTerminal(turn.state)) {
+      commit(next);
+      return;
+    }
+    queuedTurns.delete(turn.id);
+    const wasActive = activeTurn?.id === turn.id;
+    if (wasActive) activeTurn = null;
+    if ((turn.state === 'failed' || turn.state === 'interrupted') && turn.error) {
+      if (cancelTracker.swallow(turn.error, turn.id)) {
+        erroredTurnId = turn.id;
+      } else if (erroredTurnId !== turn.id) {
         next = appendErrorMessage(next, turn.error);
       }
-      if (wasActive) {
-        if (agentErrorTurnId === turn.id) agentErrorTurnId = null;
-        activeTurnId = null;
-        next = finalizeStream(next, now());
-      }
-      commit(deriveRunState(next));
-      if (waiter && waiter.sessionId === loadedSessionId && waiter.turnId === turn.id) {
-        finishWaiter(turn);
-      }
-      return;
     }
-    commit(next);
+    if (wasActive) next = finalizeStream(next, now());
+    cancelTracker.completeTurn(turn.id);
+    commit(deriveRunStatus(next));
+    if (waiter && waiter.sessionId === sessionId) {
+      if (waiter.turnId === turn.id) settleWaiter();
+      else if (waiter.turnId === '') finishedTurns.add(turn.id);
+    }
   };
 
   const handleAgent = (event: SessionEvent & { type: 'agent' }) => {
+    const turnId = event.turn?.id;
+    const defaultMaxSteps = submissionMaxSteps(turnId);
     if (event.event.type === 'error') {
-      agentErrorTurnId = event.turn?.id ?? activeTurnId;
+      const activeId = turnId ?? activeTurn?.id ?? null;
+      erroredTurnId = activeId;
+      const text = failureText(event.event.error);
+      if (cancelTracker.swallow(text, activeId)) {
+        commit(finalizeStream(timeline, now()));
+        return;
+      }
     }
-    const result = reduceAgentEvent(timeline, event.event, {
-      now: now(),
-      defaultMaxSteps: eventContext?.maxSteps ?? 0,
-    });
+    const result = reduceAgentEvent(timeline, event.event, { now: now(), defaultMaxSteps });
     commit(result.state);
     if (result.contextWindowUpdate) {
-      eventContext?.onContextWindow(result.contextWindowUpdate);
+      const update = result.contextWindowUpdate;
+      if (sessionId) deps.onContextWindow?.(sessionId, update);
+      if (waiter && waiter.sessionId === sessionId) waiter.ctx.onContextWindow(update);
     }
   };
 
@@ -199,16 +213,16 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
       next = reduceAgentEvent(
         next,
         { type: 'compaction_end', compaction: event.compaction },
-        { now: now(), defaultMaxSteps: eventContext?.maxSteps ?? 0 },
+        { now: now(), defaultMaxSteps: submissionMaxSteps() },
       ).state;
     }
     commit(next);
   };
 
-  const handleEvent = (event: SessionEvent) => {
+  const handleEvent = (event: SessionEvent, revision: DetailRevision) => {
     switch (event.type) {
       case 'snapshot':
-        handleSnapshot(event.session);
+        handleSnapshot(event.session, revision);
         break;
       case 'turn':
         handleTurn(event.turn, event.messages);
@@ -224,27 +238,30 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
     }
   };
 
-  const openStream = (sessionId: string): Promise<void> => {
-    if (subscribedSessionId === sessionId && unsubscribe) {
-      return readyPromise ?? Promise.resolve();
+  const openStream = (id: string): Promise<void> => {
+    if (subscription?.sessionId === id) {
+      return snapshotWaiter?.promise ?? Promise.resolve();
     }
-    if (waiter && waiter.sessionId !== sessionId) finishWaiter();
     closeStream();
-    loadedSessionId = sessionId;
-    subscribedSessionId = sessionId;
-    const token = ++streamToken;
-    readyPromise = new Promise((resolve) => {
-      readyResolve = resolve;
+    sessionId = id;
+    const revision = deps.captureDetailRevision?.() ?? INITIAL_DETAIL_REVISION;
+    const entry: Subscription = { sessionId: id, revision, close: () => undefined };
+    subscription = entry;
+    let resolveReady: () => void = () => undefined;
+    const promise = new Promise<void>((resolve) => {
+      resolveReady = resolve;
     });
-    unsubscribe = deps.subscribeSession(
-      sessionId,
+    snapshotWaiter = { promise, resolve: resolveReady };
+    const unsubscribe = deps.subscribeSession(
+      id,
       (event) => {
-        if (token !== streamToken) return;
-        handleEvent(event);
+        if (subscription !== entry) return;
+        handleEvent(event, entry.revision);
       },
       () => undefined,
     );
-    return readyPromise;
+    entry.close = unsubscribe;
+    return promise;
   };
 
   const startTurn = async (
@@ -252,51 +269,75 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
     start: (sessionId: string) => Promise<TurnView>,
     onBeforeStart?: () => void,
   ): Promise<void> => {
-    if (streaming || waiter) return;
-    eventContext = ctx;
+    if (activeWork() || waiter) return;
+    let resolveDone: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    const submission: Submission = {
+      sessionId: ctx.sessionId,
+      turnId: '',
+      ctx,
+      posted: false,
+      cancelAfterPost: false,
+      done,
+      resolve: resolveDone,
+    };
+    waiter = submission;
+    cancelTracker.clear();
+    erroredTurnId = null;
     try {
-      const sessionId = ctx.sessionId ?? (await ctx.ensureSession());
-      await openStream(sessionId);
-      if (streaming || waiter) return;
-      onBeforeStart?.();
-      let resolvePromise: () => void = () => undefined;
-      const promise = new Promise<void>((resolve) => {
-        resolvePromise = resolve;
-      });
-      const currentWaiter: TurnWaiter = {
-        sessionId,
-        turnId: '',
-        ctx,
-        resolve: resolvePromise,
-      };
-      waiter = currentWaiter;
-      const [turn] = await Promise.race([
-        start(sessionId).then((accepted) => [accepted] as const),
-        promise.then(() => [null] as const),
-      ]);
-      if (!turn || waiter !== currentWaiter) return;
-      currentWaiter.turnId = turn.id;
-      const seen = turnStates.get(turn.id);
-      if (seen && isTerminal(seen.state)) {
-        finishWaiter(seen);
+      const target =
+        submission.sessionId ??
+        (await Promise.race([ctx.ensureSession(), done.then(() => null)]));
+      if (!target || waiter !== submission) return;
+      submission.sessionId = target;
+      const opened = openStream(target);
+      const ready = await Promise.race([opened.then(() => true), done.then(() => false)]);
+      if (!ready || waiter !== submission) return;
+      if (activeWork()) {
+        settleWaiter();
         return;
       }
-      await promise;
+      onBeforeStart?.();
+      submission.posted = true;
+      const [turn] = await Promise.race([
+        start(target).then((accepted) => [accepted] as const),
+        done.then(() => [null] as const),
+      ]);
+      if (!turn || waiter !== submission) return;
+      submission.turnId = turn.id;
+      cancelTracker.bindTurn(target, turn.id);
+      if (finishedTurns.delete(turn.id) || isTerminal(turn.state)) {
+        cancelTracker.completeTurn(turn.id);
+        settleWaiter();
+        return;
+      }
+      if (submission.cancelAfterPost) {
+        submission.cancelAfterPost = false;
+        void cancelTracker.cancel(target);
+      }
+      await done;
     } catch (err) {
-      const pending: TurnWaiter | null = waiter;
-      waiter = null;
-      pending?.resolve();
-      reportError(errorMessage(err));
+      if (waiter !== submission) return;
+      const text = errorMessage(err);
+      if (cancelTracker.swallow(text, submission.turnId || null)) {
+        cancelTracker.completeTurn(submission.turnId || null);
+        settleWaiter();
+        return;
+      }
+      reportError(text);
+      settleWaiter();
     }
   };
 
   const compact = async (instructions: string | undefined, ctx: SendChatContext): Promise<void> => {
-    if (streaming || waiter) return;
+    if (activeWork() || waiter) return;
     if (!ctx.sessionId) {
       reportError(NOTHING_TO_COMPACT);
       return;
     }
-    await startTurn(ctx, (sessionId) => deps.startCompact(sessionId, instructions));
+    await startTurn(ctx, (target) => deps.startCompact(target, instructions));
   };
 
   const send = async (text: string, ctx: SendChatContext): Promise<void> => {
@@ -309,65 +350,49 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
       await compact(compactCommand[1]?.trim() || undefined, ctx);
       return;
     }
-    if (streaming || waiter) return;
+    if (activeWork() || waiter) return;
     await startTurn(
       ctx,
-      (sessionId) => deps.startChat(sessionId, text),
+      (target) => deps.startChat(target, text),
       () => ctx.onBeforeSend?.(),
     );
   };
 
-  const cancel = async (sessionId: string | null): Promise<void> => {
-    if (!sessionId) return;
-    try {
-      await deps.cancelSession(sessionId);
-    } catch (err) {
-      reportError(errorMessage(err));
-    }
-  };
-
   const loadSession = (detail: SessionDetail) => {
-    if (waiter && waiter.sessionId !== detail.id) finishWaiter();
-    loadedSessionId = detail.id;
-    applyDetail(detail, true);
+    if (waiter && waiter.sessionId !== detail.id) settleWaiter();
+    cancelTracker.clear();
+    sessionId = detail.id;
+    applyDetail(detail);
     void openStream(detail.id);
   };
 
   const syncSession = (detail: SessionDetail) => {
-    if (streaming || detail.id !== loadedSessionId) return;
-    applyDetail(detail, true);
+    if (activeWork() || waiter || detail.id !== sessionId) return;
+    applyDetail(detail);
   };
 
   const reset = () => {
-    streamToken += 1;
     closeStream();
-    loadedSessionId = null;
-    turnStates.clear();
+    sessionId = null;
+    activeTurn = null;
     queuedTurns.clear();
-    activeTurnId = null;
-    agentErrorTurnId = null;
-    abandonWaiter();
+    finishedTurns.clear();
+    erroredTurnId = null;
+    cancelTracker.clear();
+    settleWaiter();
     commit(createInitialTimelineState());
-    setStreaming(false);
   };
 
   const dispose = () => {
-    streamToken += 1;
     closeStream();
-    loadedSessionId = null;
+    sessionId = null;
+    cancelTracker.clear();
     if (waiter) {
-      const pending = waiter;
+      const current = waiter;
       waiter = null;
-      pending.resolve();
+      current.resolve();
     }
   };
 
-  return { send, compact, cancel, loadSession, syncSession, reset, dispose };
-}
-
-interface DetailTimelineResult {
-  state: TimelineState;
-  active: TurnView | undefined;
-  queued: TurnView[];
-  running: boolean;
+  return { send, compact, cancel: cancelTracker.cancel, loadSession, syncSession, reset, dispose };
 }

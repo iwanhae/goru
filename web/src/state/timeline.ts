@@ -1,30 +1,34 @@
+import { deriveContextWindow } from './contextMetrics.ts';
+import { restoreTimeline } from './restore.ts';
 import {
-  compactionEntryToItem,
-  extractLatestUsageTokens,
-  messagesToTimeline,
+  INTERRUPTED_TOOL_NOTE,
+  activeThinkingItem,
+  allocId,
+  allocateCompactionId,
+  assistantItem,
+  closeThinkingItem,
+  closeThinkingInItems,
+  compactionItem,
+  errorItem,
+  failureText,
+  hasCompactionEntry,
+  toolItem,
+  updateThinkingItem,
+  updateToolItem,
   usageTotal,
-} from './restore.ts';
+} from './timelineItems.ts';
 import type {
-  ActiveThinkingItem,
   AgentEvent,
-  ClosedThinkingItem,
   CompactionEntry,
   ReduceEventOptions,
   ReduceEventResult,
   RunStatus,
   StoredMessage,
-  TimelineItem,
   TimelineState,
-  ToolItem,
 } from './types.ts';
-import { deriveContextWindow } from './contextMetrics.ts';
+
 
 const LIVE_OUTPUT_TAIL_CHARS = 50 * 1024;
-const INTERRUPTED_TOOL_NOTE = '[Stream ended before the tool reported a result]';
-
-function allocId(nextSeq: number, prefix: string): [string, number] {
-  return [`${prefix}-${nextSeq}`, nextSeq + 1];
-}
 
 function unhandledEvent(event: never): never {
   throw new Error(`Unsupported agent event: ${JSON.stringify(event)}`);
@@ -34,30 +38,7 @@ function getToolItemId(map: Record<string, string>, callId: string): string | un
   return Object.prototype.hasOwnProperty.call(map, callId) ? map[callId] : undefined;
 }
 
-function closeThinking(item: ActiveThinkingItem, endedAt: number): ClosedThinkingItem {
-  return { ...item, active: false, endedAt };
-}
-
-function closeThinkingInItems(
-  items: TimelineItem[],
-  thinkingId: string | null,
-  now: number,
-): TimelineItem[] {
-  if (!thinkingId) return items;
-  return items.map((it) =>
-    it.kind === 'thinking' && it.id === thinkingId && it.active ? closeThinking(it, now) : it,
-  );
-}
-
-function updateToolItem(
-  items: TimelineItem[],
-  itemId: string,
-  updater: (item: ToolItem) => ToolItem,
-): TimelineItem[] {
-  return items.map((it) => (it.kind === 'tool' && it.id === itemId ? updater(it) : it));
-}
-
-export function runStatusFor(
+function runStatusFor(
   prev: RunStatus | null,
   phase: RunStatus['phase'],
   now: number,
@@ -72,6 +53,7 @@ export function runStatusFor(
   };
   return toolName === undefined ? status : { ...status, toolName };
 }
+
 export function createInitialTimelineState(): TimelineState {
   return {
     items: [],
@@ -90,18 +72,19 @@ export function createTimelineFromSession(
   now: number = Date.now(),
   running = false,
 ): TimelineState {
-  const items = messagesToTimeline(messages, compactions, now, running);
+  const restored = restoreTimeline(messages, compactions, now, running);
   const toolItemIdByCallId: Record<string, string> = {};
-  for (const item of items) {
+  for (const item of restored.items) {
     if (item.kind === 'tool' && item.toolCallId && item.status === 'running') {
       toolItemIdByCallId[item.toolCallId] = item.id;
     }
   }
   return {
     ...createInitialTimelineState(),
-    items,
+    items: restored.items,
     toolItemIdByCallId,
-    contextTokens: extractLatestUsageTokens(messages, compactions),
+    contextTokens: restored.contextTokens,
+    nextSeq: restored.nextSeq,
   };
 }
 
@@ -109,29 +92,18 @@ function appendCompactionEntry(
   state: TimelineState,
   entry: CompactionEntry,
 ): TimelineState {
-  if (
-    entry.id &&
-    state.items.some(
-      (it) => it.kind === 'compaction' && it.id.startsWith(`cmp-${entry.id}-`),
-    )
-  ) {
-    return state;
-  }
-  const [id, nextSeq] = allocId(state.nextSeq, `cmp-${entry.id || 'x'}`);
+  if (hasCompactionEntry(state.items, entry)) return state;
+  const [id, nextSeq] = allocateCompactionId(state.nextSeq, entry);
   return {
     ...state,
-    items: [...state.items, compactionEntryToItem(entry, id)],
+    items: [...state.items, compactionItem(id, entry)],
     nextSeq,
   };
 }
 
 export function appendErrorMessage(state: TimelineState, text: string): TimelineState {
   const [id, nextSeq] = allocId(state.nextSeq, 'err');
-  return { ...state, items: [...state.items, { id, kind: 'error', text }], nextSeq };
-}
-
-export function failureText(error: string | undefined): string {
-  return error || 'Unknown error';
+  return { ...state, items: [...state.items, errorItem(id, text)], nextSeq };
 }
 
 export function setRunStatus(state: TimelineState, runStatus: RunStatus | null): TimelineState {
@@ -140,24 +112,24 @@ export function setRunStatus(state: TimelineState, runStatus: RunStatus | null):
 
 export function finalizeStream(state: TimelineState, now: number = Date.now()): TimelineState {
   const { activeThinkingId, activeAssistantId } = state;
-  const hasRunningTool = state.items.some((it) => it.kind === 'tool' && it.status === 'running');
+  const hasRunningTool = state.items.some((item) => item.kind === 'tool' && item.status === 'running');
   if (!activeThinkingId && !activeAssistantId && !hasRunningTool) return state;
 
-  const items = state.items.map((it) => {
-    if (it.kind === 'thinking' && it.id === activeThinkingId && it.active) {
-      return closeThinking(it, now);
+  const items = state.items.map((item) => {
+    if (item.kind === 'thinking' && item.id === activeThinkingId && item.active) {
+      return closeThinkingItem(item, now);
     }
-    if (it.kind === 'assistant' && it.id === activeAssistantId && it.streaming) {
-      return { ...it, streaming: false };
+    if (item.kind === 'assistant' && item.id === activeAssistantId && item.streaming) {
+      return { ...item, streaming: false };
     }
-    if (it.kind === 'tool' && it.status === 'running') {
+    if (item.kind === 'tool' && item.status === 'running') {
       return {
-        ...it,
+        ...item,
         status: 'error' as const,
-        output: it.output ? `${it.output}\n${INTERRUPTED_TOOL_NOTE}` : INTERRUPTED_TOOL_NOTE,
+        output: item.output ? `${item.output}\n${INTERRUPTED_TOOL_NOTE}` : INTERRUPTED_TOOL_NOTE,
       };
     }
-    return it;
+    return item;
   });
 
   return { ...state, items, activeThinkingId: null, activeAssistantId: null };
@@ -197,10 +169,7 @@ export function reduceAgentEvent(
         return {
           state: {
             ...state,
-            items: [
-              ...state.items,
-              { id, kind: 'thinking', text: chunk, active: true, startedAt: now },
-            ],
+            items: [...state.items, activeThinkingItem(id, chunk, now)],
             activeThinkingId: id,
             nextSeq,
           },
@@ -209,9 +178,10 @@ export function reduceAgentEvent(
       return {
         state: {
           ...state,
-          items: state.items.map((it) =>
-            it.kind === 'thinking' && it.id === existingId ? { ...it, text: it.text + chunk } : it,
-          ),
+          items: updateThinkingItem(state.items, existingId, (item) => ({
+            ...item,
+            text: item.text + chunk,
+          })),
         },
       };
     }
@@ -226,7 +196,7 @@ export function reduceAgentEvent(
         return {
           state: {
             ...state,
-            items: [...closed, { id, kind: 'assistant', text: chunk, streaming: true }],
+            items: [...closed, assistantItem(id, chunk, true)],
             activeThinkingId: null,
             activeAssistantId: id,
             nextSeq,
@@ -236,8 +206,10 @@ export function reduceAgentEvent(
       return {
         state: {
           ...state,
-          items: closed.map((it) =>
-            it.kind === 'assistant' && it.id === existingId ? { ...it, text: it.text + chunk } : it,
+          items: closed.map((item) =>
+            item.kind === 'assistant' && item.id === existingId
+              ? { ...item, text: item.text + chunk }
+              : item,
           ),
           activeThinkingId: null,
         },
@@ -255,10 +227,10 @@ export function reduceAgentEvent(
         return {
           state: {
             ...base,
-            items: updateToolItem(base.items, existingId, (it) => ({
-              ...it,
+            items: updateToolItem(base.items, existingId, (item) => ({
+              ...item,
               toolName,
-              arguments: event.arguments || it.arguments,
+              arguments: event.arguments || item.arguments,
               status: 'running',
             })),
             runStatus: runStatusFor(base.runStatus, 'tool', now, defaultMaxSteps, toolName),
@@ -271,16 +243,14 @@ export function reduceAgentEvent(
           ...base,
           items: [
             ...base.items,
-            {
-              id: itemId,
-              kind: 'tool',
+            toolItem(itemId, {
               toolCallId: callId,
               toolName,
               arguments: event.arguments || '{}',
               output: '',
               status: 'running',
               startedAt: now,
-            },
+            }),
           ],
           toolItemIdByCallId: { ...base.toolItemIdByCallId, [callId]: itemId },
           runStatus: runStatusFor(base.runStatus, 'tool', now, defaultMaxSteps, toolName),
@@ -298,13 +268,13 @@ export function reduceAgentEvent(
       return {
         state: {
           ...state,
-          items: updateToolItem(state.items, itemId, (it) => {
-            const combined = it.output + chunk;
-            const capped =
+          items: updateToolItem(state.items, itemId, (item) => {
+            const combined = item.output + chunk;
+            const output =
               combined.length > LIVE_OUTPUT_TAIL_CHARS
                 ? combined.slice(combined.length - LIVE_OUTPUT_TAIL_CHARS)
                 : combined;
-            return { ...it, output: capped };
+            return { ...item, output };
           }),
         },
       };
@@ -318,8 +288,8 @@ export function reduceAgentEvent(
       return {
         state: {
           ...state,
-          items: updateToolItem(state.items, itemId, (it) => ({
-            ...it,
+          items: updateToolItem(state.items, itemId, (item) => ({
+            ...item,
             status: event.is_error ? 'error' : 'ok',
             output: event.output ?? '',
             durationMs: event.duration_ms,

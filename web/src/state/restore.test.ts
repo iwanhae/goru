@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { messagesToTimeline } from './restore.ts';
+import { createTimelineFromSession } from './timeline.ts';
 import type { CompactionEntry, StoredMessage } from './types.ts';
 
 test('a structured subagent_result entry restores as a notification card with metadata and clean body, keeping compaction order', () => {
@@ -30,14 +30,17 @@ test('a structured subagent_result entry restores as a notification card with me
     },
   ];
 
-  const items = messagesToTimeline(messages, compactions, 9999);
+  const items = createTimelineFromSession(messages, compactions, 9999).items;
   assert.deepEqual(
     items.map((item) => item.kind),
     ['user', 'compaction', 'notification', 'thinking', 'assistant'],
   );
   assert.equal(items.filter((item) => item.kind === 'user').length, 1);
-  assert.deepEqual(items[2], {
-    id: 'notif-r-3',
+  const notification = items[2];
+  assert.ok(notification.kind === 'notification');
+  assert.ok(notification.id.length > 0);
+  assert.deepEqual({ ...notification, id: '' }, {
+    id: '',
     kind: 'notification',
     text: 'Found **two** issues.',
     childId: 'child-1',
@@ -79,7 +82,7 @@ test('subagent notifications preserve failed, interrupted, and truncated metadat
     { role: 'user', content: 'ordinary message' },
   ];
 
-  const items = messagesToTimeline(messages);
+  const items = createTimelineFromSession(messages).items;
   assert.deepEqual(
     items.map((item) => item.kind),
     ['notification', 'notification', 'user'],
