@@ -378,7 +378,7 @@ func TestLoadSessionTreatsAnUnterminatedLastRecordAsTorn(t *testing.T) {
 	}
 }
 
-func TestDeleteSessionsRollsBackWhenAStagedPathIsNotRegularFile(t *testing.T) {
+func TestDeleteSessionsRejectsNonRegularTargetBeforeDeleting(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -402,7 +402,7 @@ func TestDeleteSessionsRollsBackWhenAStagedPathIsNotRegularFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st.DeleteSessions([]string{parentID, childID}); err == nil || !strings.Contains(err.Error(), "not a regular file") {
-		t.Fatalf("expected non-regular staged path to fail delete, got %v", err)
+		t.Fatalf("expected non-regular target path to fail delete, got %v", err)
 	}
 	loaded, err := st.LoadSession(parentID)
 	if err != nil || loaded.Meta.Title != "parent" {
@@ -410,13 +410,77 @@ func TestDeleteSessionsRollsBackWhenAStagedPathIsNotRegularFile(t *testing.T) {
 	}
 	info, err := os.Stat(childPath)
 	if err != nil || !info.IsDir() {
-		t.Fatalf("failed delete must restore the staged child path: %v err=%v", info, err)
+		t.Fatalf("failed delete must leave the child path intact: %v err=%v", info, err)
 	}
-	if _, err := os.Stat(childPath + ".deleting"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("staged child path must be rolled back, stat err=%v", err)
+	entries, err := os.ReadDir(st.SessionsDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(st.SessionsDir(), parentID+".jsonl.deleting")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("staged parent path must be rolled back, stat err=%v", err)
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), deletionManifestSuffix) {
+			t.Fatalf("rejected delete must not write a manifest, found %s", entry.Name())
+		}
+	}
+}
+
+func TestOpenCompletesDeletionManifestForPartiallyDeletedCascade(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		removedBefore []string
+	}{
+		{name: "parent removed first", removedBefore: []string{"abc00001"}},
+		{name: "children removed first", removedBefore: []string{"abc00002", "abc00003"}},
+		{name: "nothing removed yet", removedBefore: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			st, err := Open(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := []string{"abc00001", "abc00002", "abc00003"}
+			for i, id := range ids {
+				parent := ""
+				if i > 0 {
+					parent = ids[0]
+				}
+				if err := st.CreateSession(SessionMeta{ID: id, Title: id, ParentID: parent}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			manifestPath, err := st.writeDeletionManifest(ids)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(manifestPath); err != nil {
+				t.Fatalf("manifest must exist: %v", err)
+			}
+			list, err := st.LoadSessions()
+			if err != nil || len(list) != len(ids) {
+				t.Fatalf("manifest must be ignored by loaders, got %d sessions err=%v", len(list), err)
+			}
+			for _, id := range tc.removedBefore {
+				if err := os.Remove(filepath.Join(st.SessionsDir(), id+".jsonl")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reopened, err := Open(home)
+			if err != nil {
+				t.Fatalf("reopen with deletion manifest: %v", err)
+			}
+			for _, id := range ids {
+				if _, err := os.Stat(filepath.Join(reopened.SessionsDir(), id+".jsonl")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("recovery must not resurrect or keep session %s: %v", id, err)
+				}
+			}
+			if _, err := os.Stat(manifestPath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("recovery must remove the manifest, got %v", err)
+			}
+			list, err = reopened.LoadSessions()
+			if err != nil || len(list) != 0 {
+				t.Fatalf("recovered store must list no sessions, got %d err=%v", len(list), err)
+			}
+		})
 	}
 }
 

@@ -189,10 +189,15 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 		_ = os.Remove(p)
 		return fmt.Errorf("write session file %s: %w", p, err)
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(p)
+		return fmt.Errorf("sync session file %s: %w", p, err)
+	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close session file %s: %w", p, err)
 	}
-	return nil
+	return syncDir(s.SessionsDir())
 }
 
 func ApplyCommitMeta(meta *SessionMeta, commit Commit) {
@@ -314,6 +319,10 @@ func (s *Store) AppendCommit(id string, commit Commit) (Commit, error) {
 	if _, err := f.Write(line); err != nil {
 		_ = f.Close()
 		return Commit{}, fmt.Errorf("append session commit %s: %w", p, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return Commit{}, fmt.Errorf("sync session file %s: %w", p, err)
 	}
 	if err := f.Close(); err != nil {
 		return Commit{}, fmt.Errorf("close session file %s: %w", p, err)
