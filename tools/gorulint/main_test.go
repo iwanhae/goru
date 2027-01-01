@@ -93,10 +93,11 @@ func TestLayerImports(t *testing.T) {
 			"main.go":                   "package main\nimport (\n\t_ \"goru/internal/agent\"\n\t_ \"goru/internal/llm\"\n\t_ \"goru/internal/runtime\"\n\t_ \"goru/internal/server\"\n\t_ \"goru/internal/store\"\n\t_ \"goru/internal/tool\"\n)\nfunc main() {}\n",
 			"internal/server/s.go":      "package server\nimport _ \"goru/internal/runtime\"\n",
 			"internal/server/s_test.go": "package server_test\nimport (\n\t_ \"goru/internal/server\"\n\t_ \"goru/internal/runtime\"\n)\n",
-			"internal/runtime/r.go":     "package runtime\nimport (\n\t_ \"goru/internal/agent\"\n\t_ \"goru/internal/store\"\n\t_ \"goru/internal/llm\"\n\t_ \"goru/internal/tool\"\n)\n",
-			"internal/agent/a.go":       "package agent\nimport (\n\t_ \"goru/internal/llm\"\n\t_ \"goru/internal/tool\"\n)\n",
+			"internal/runtime/r.go":     "package runtime\nimport (\n\t_ \"goru/internal/agent\"\n\t_ \"goru/internal/store\"\n\t_ \"goru/internal/llm\"\n\t_ \"goru/internal/tool\"\n\t_ \"goru/internal/textutil\"\n)\n",
+			"internal/agent/a.go":       "package agent\nimport (\n\t_ \"goru/internal/llm\"\n\t_ \"goru/internal/tool\"\n\t_ \"goru/internal/textutil\"\n)\n",
 			"internal/store/st.go":      "package store\nimport (\n\t_ \"goru/internal/llm\"\n\t_ \"goru/internal/store/sub\"\n)\n",
-			"internal/tool/t.go":        "package tool\nimport _ \"goru/internal/llm\"\n",
+			"internal/tool/t.go":        "package tool\nimport (\n\t_ \"goru/internal/llm\"\n\t_ \"goru/internal/textutil\"\n)\n",
+			"internal/textutil/t.go":    "package textutil\nimport _ \"unicode/utf8\"\n",
 			"internal/llm/l.go":         "package llm\nimport _ \"fmt\"\n",
 		})
 		requireRules(t, vs, nil)
@@ -189,6 +190,14 @@ func TestLayerImports(t *testing.T) {
 				files: map[string]string{
 					"go.mod":                  "module goru\n\ngo 1.26\n",
 					"internal/agent/sub/a.go": "package sub\nimport _ \"goru/internal/store/sub\"\n",
+				},
+				want: 1,
+			},
+			{
+				name: "textutil imports llm",
+				files: map[string]string{
+					"go.mod":                 "module goru\n\ngo 1.26\n",
+					"internal/textutil/t.go": "package textutil\nimport _ \"goru/internal/llm\"\n",
 				},
 				want: 1,
 			},

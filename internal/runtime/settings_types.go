@@ -164,7 +164,6 @@ func (r ProviderTestResult) MarshalJSON() ([]byte, error) {
 }
 
 type ProviderCreateRequest struct {
-	BaseRevision        *uint64      `json:"base_revision"`
 	Name                string       `json:"name"`
 	Type                string       `json:"type"`
 	BaseURL             string       `json:"base_url"`
@@ -176,7 +175,6 @@ type ProviderCreateRequest struct {
 }
 
 type ProviderUpdateRequest struct {
-	BaseRevision        *uint64      `json:"base_revision"`
 	Type                string       `json:"type"`
 	BaseURL             string       `json:"base_url"`
 	AuthMethod          string       `json:"auth_method"`
@@ -198,26 +196,23 @@ type ProviderTestRequest struct {
 }
 
 type ModelCreateRequest struct {
-	BaseRevision  *uint64 `json:"base_revision"`
-	Alias         string  `json:"alias"`
-	Provider      string  `json:"provider"`
-	Model         string  `json:"model"`
-	Name          string  `json:"name"`
-	ContextWindow int     `json:"context_window"`
+	Alias         string `json:"alias"`
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	Name          string `json:"name"`
+	ContextWindow int    `json:"context_window"`
 }
 
 type ModelUpdateRequest struct {
-	BaseRevision  *uint64 `json:"base_revision"`
-	Provider      string  `json:"provider"`
-	Model         string  `json:"model"`
-	Name          string  `json:"name"`
-	ContextWindow int     `json:"context_window"`
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	Name          string `json:"name"`
+	ContextWindow int    `json:"context_window"`
 }
 
 type ModelContextUpdateRequest struct {
-	BaseRevision  *uint64 `json:"base_revision"`
-	Model         string  `json:"model"`
-	ContextWindow int     `json:"context_window"`
+	Model         string `json:"model"`
+	ContextWindow int    `json:"context_window"`
 }
 
 type CompactionUpdate struct {
@@ -228,7 +223,6 @@ type CompactionUpdate struct {
 }
 
 type AgentUpdateRequest struct {
-	BaseRevision       *uint64           `json:"base_revision"`
 	DefaultModel       string            `json:"default_model"`
 	MaxSteps           int               `json:"max_steps"`
 	SystemPrompt       string            `json:"system_prompt"`
@@ -244,13 +238,11 @@ type ShellUpdate struct {
 }
 
 type ToolsUpdateRequest struct {
-	BaseRevision *uint64     `json:"base_revision"`
-	Shell        ShellUpdate `json:"shell"`
+	Shell ShellUpdate `json:"shell"`
 }
 
 type ServerUpdateRequest struct {
-	BaseRevision *uint64 `json:"base_revision"`
-	Addr         string  `json:"addr"`
+	Addr string `json:"addr"`
 }
 
 type OAuthLoginStart struct {

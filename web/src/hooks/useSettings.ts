@@ -126,9 +126,10 @@ export function useSettings({ onChanged }: UseSettingsOptions): SettingsState {
       }
     },
     discoverProvider: (name) => discoverProviderApi(name),
-    createProvider: (body) => runMutation(() => createProviderApi(body), 'provider'),
-    updateProvider: (name, body) =>
-      runMutation(() => updateProviderApi(name, body), 'provider'),
+    createProvider: (body, baseRevision) =>
+      runMutation(() => createProviderApi(body, baseRevision), 'provider'),
+    updateProvider: (name, body, baseRevision) =>
+      runMutation(() => updateProviderApi(name, body, baseRevision), 'provider'),
     deleteProvider: (name, baseRevision) =>
       runMutation(() => deleteProviderApi(name, baseRevision), 'provider'),
     startProviderOAuth: async (name) => {
@@ -159,14 +160,18 @@ export function useSettings({ onChanged }: UseSettingsOptions): SettingsState {
     },
     signOutProviderOAuth: (name, baseRevision) =>
       runMutation(() => signOutProviderOAuthApi(name, baseRevision), 'provider'),
-    createModel: (body) => runMutation(() => createModelAliasApi(body), 'model'),
-    updateModel: (alias, body) =>
-      runMutation(() => updateModelAliasApi(alias, body), 'model'),
+    createModel: (body, baseRevision) =>
+      runMutation(() => createModelAliasApi(body, baseRevision), 'model'),
+    updateModel: (alias, body, baseRevision) =>
+      runMutation(() => updateModelAliasApi(alias, body, baseRevision), 'model'),
     deleteModel: (alias, baseRevision) =>
       runMutation(() => deleteModelAliasApi(alias, baseRevision), 'model'),
-    saveAgent: (body) => runMutation(() => updateAgentSettingsApi(body), 'agent'),
-    saveTools: (body) => runMutation(() => updateToolsSettingsApi(body), 'tools'),
-    saveServer: (body) => runMutation(() => updateServerSettingsApi(body), 'server'),
+    saveAgent: (body, baseRevision) =>
+      runMutation(() => updateAgentSettingsApi(body, baseRevision), 'agent'),
+    saveTools: (body, baseRevision) =>
+      runMutation(() => updateToolsSettingsApi(body, baseRevision), 'tools'),
+    saveServer: (body, baseRevision) =>
+      runMutation(() => updateServerSettingsApi(body, baseRevision), 'server'),
   };
 
   return {

@@ -44,6 +44,8 @@ internal/
   llm/               # Provider interface and OpenAI-compatible client
   tool/              # Built-in tools
   runner/            # Shell detection and command runners
+  version/           # Product version and User-Agent metadata
+  textutil/          # Bounded UTF-8 string helpers
 tools/gorulint/      # Custom Go linter for layers and repository rules
 e2e/                 # Opaque-box end-to-end suite
 web/src/

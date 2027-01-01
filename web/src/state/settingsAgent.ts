@@ -40,7 +40,7 @@ function modelRefError(field: ModelRefDraft, key: string, errors: FieldErrors): 
   return value;
 }
 
-export function agentUpdateBody(draft: AgentDraft, baseRevision: number): DraftResult<AgentUpdateBody> {
+export function agentUpdateBody(draft: AgentDraft): DraftResult<AgentUpdateBody> {
   const errors: FieldErrors = {};
   const defaultModel = modelRefError(draft.default_model, 'agent.default_model', errors);
   const maxSteps = parseInteger(draft.max_steps);
@@ -72,7 +72,6 @@ export function agentUpdateBody(draft: AgentDraft, baseRevision: number): DraftR
   return {
     ok: true,
     body: {
-      base_revision: baseRevision,
       default_model: defaultModel,
       max_steps: maxSteps,
       system_prompt: draft.system_prompt,

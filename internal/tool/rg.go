@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"goru/internal/llm"
+	"goru/internal/textutil"
 )
 
 const (
@@ -205,7 +206,7 @@ func formatRGOutput(output string, limit int) string {
 	lines := splitLines(output)
 	for i, line := range lines {
 		if len(line) > maxRGLineBytes {
-			lines[i] = trimPrefixUTF8(line, maxRGLineBytes) + "... [line truncated]"
+			lines[i] = textutil.TrimHeadUTF8(line, maxRGLineBytes) + "... [line truncated]"
 		}
 	}
 	output = strings.Join(lines, "\n")

@@ -62,12 +62,12 @@ export type SettingsMutationResult =
   | { ok: false; failure: SettingsMutationFailure };
 
 export interface ProviderCreateBody {
-  base_revision: number; name: string; type: ProviderType; auth_method: ProviderAuthMethod;
+  name: string; type: ProviderType; auth_method: ProviderAuthMethod;
   base_url: string; auto_discover: boolean;
   header_timeout_sec: number; chunk_idle_timeout_sec: number; api_key: SecretWrite | null;
 }
 export interface ProviderUpdateBody {
-  base_revision: number; type: ProviderType; auth_method: ProviderAuthMethod;
+  type: ProviderType; auth_method: ProviderAuthMethod;
   base_url: string; auto_discover: boolean;
   header_timeout_sec: number; chunk_idle_timeout_sec: number; api_key: SecretWrite | null;
 }
@@ -77,16 +77,16 @@ export interface ProviderTestBody {
   header_timeout_sec: number; chunk_idle_timeout_sec: number; api_key: SecretWrite | null;
 }
 export interface ModelCreateBody {
-  base_revision: number; alias: string; provider: string; model: string; name: string; context_window: number;
+  alias: string; provider: string; model: string; name: string; context_window: number;
 }
 export interface ModelUpdateBody {
-  base_revision: number; provider: string; model: string; name: string; context_window: number;
+  provider: string; model: string; name: string; context_window: number;
 }
 export interface AgentUpdateBody {
-  base_revision: number; default_model: string; max_steps: number;
+  default_model: string; max_steps: number;
   system_prompt: string; append_system_prompt: string; compaction: CompactionSettings;
   subagents: SubagentsSettings;
 }
-export interface ToolsUpdateBody { base_revision: number; shell: ShellSettings; }
-export interface ServerUpdateBody { base_revision: number; addr: string; }
-export interface ModelContextUpdateBody { base_revision: number; model: string; context_window: number; }
+export interface ToolsUpdateBody { shell: ShellSettings; }
+export interface ServerUpdateBody { addr: string; }
+export interface ModelContextUpdateBody { model: string; context_window: number; }

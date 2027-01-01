@@ -33,21 +33,11 @@ func (r *shellRunner) Run(ctx context.Context, req Request) Outcome {
 }
 
 type shellRecipe struct {
-	id        string
-	args      func(string) []string
-	hint      func(string) string
-	configure func(*exec.Cmd, string, string)
-}
-
-var knownShellIDs = map[string]bool{
-	"bash":       true,
-	"sh":         true,
-	"powershell": true,
-	"cmd":        true,
-}
-
-func isKnownShellID(id string) bool {
-	return knownShellIDs[id]
+	id          string
+	executables func() []string
+	args        func(string) []string
+	hint        func(string) string
+	configure   func(*exec.Cmd, string, string)
 }
 
 func posixArgs(command string) []string {
@@ -66,6 +56,10 @@ func powershellHint(exe string) string {
 	return commandName(exe) + " -NoProfile -NonInteractive -Command"
 }
 
+func cmdArgs(command string) []string {
+	return []string{"/D", "/S", "/C", command}
+}
+
 func cmdHint(exe string) string {
 	return filepath.Base(exe) + " /C"
 }
@@ -75,12 +69,33 @@ func commandName(exe string) string {
 }
 
 func shellRecipes() []shellRecipe {
-	recipes := []shellRecipe{
-		{id: "bash", args: posixArgs, hint: posixHint},
-		{id: "sh", args: posixArgs, hint: posixHint},
-		{id: "powershell", args: powershellArgs, hint: powershellHint},
+	return []shellRecipe{
+		{id: "bash", executables: bashExecutables, args: posixArgs, hint: posixHint},
+		{id: "sh", executables: shExecutables, args: posixArgs, hint: posixHint},
+		{id: "powershell", executables: powerShellExecutables, args: powershellArgs, hint: powershellHint},
+		{id: "cmd", executables: cmdExecutables, args: cmdArgs, hint: cmdHint, configure: cmdConfigure},
 	}
-	return append(recipes, platformShellRecipes()...)
+}
+
+func isKnownShellID(id string) bool {
+	for _, recipe := range shellRecipes() {
+		if recipe.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+func lookPathExecutables(names ...string) []string {
+	var paths []string
+	for _, name := range names {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		paths = appendUniquePath(paths, path)
+	}
+	return paths
 }
 
 func appendUniquePath(paths []string, path string) []string {
@@ -95,7 +110,7 @@ func appendUniquePath(paths []string, path string) []string {
 func Detect() *Catalog {
 	var runners []Runner
 	for _, recipe := range shellRecipes() {
-		for _, exe := range shellExecutables(recipe.id) {
+		for _, exe := range recipe.executables() {
 			if !probeShell(exe, recipe) {
 				continue
 			}

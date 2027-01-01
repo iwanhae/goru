@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"goru/internal/llm"
+	"goru/internal/textutil"
 )
 
 const (
@@ -274,40 +274,12 @@ func serializeConversation(messages []HistoryEntry) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func trimPrefixUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	n := maxBytes
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}
-
-func trimSuffixUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	start := len(s) - maxBytes
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return s[start:]
-}
-
 func clipToolText(s string) string {
 	half := compactionToolTextMaxChars / 2
 	if len(s) <= compactionToolTextMaxChars {
 		return s
 	}
-	return trimPrefixUTF8(s, half) + "\n... [truncated] ...\n" + trimSuffixUTF8(s, half)
+	return textutil.TrimHeadUTF8(s, half) + "\n... [truncated] ...\n" + textutil.TrimTailUTF8(s, half)
 }
 
 func extractFileOps(messages []HistoryEntry, prevRead, prevModified []string) (readFiles, modifiedFiles []string) {

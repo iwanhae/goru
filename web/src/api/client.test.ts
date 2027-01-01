@@ -328,17 +328,19 @@ test('settings JSON errors map to SettingsApiError while non-JSON errors keep th
         { status: 409 },
       ),
     async () => {
-      const failure = await createProvider({
-        base_revision: 1,
-        name: 'p',
-        type: 'openai',
-        auth_method: 'api_key',
-        base_url: 'https://x.test/v1',
-        auto_discover: true,
-        header_timeout_sec: 0,
-        chunk_idle_timeout_sec: 0,
-        api_key: { action: 'clear' },
-      }).catch((err: unknown) => err);
+      const failure = await createProvider(
+        {
+          name: 'p',
+          type: 'openai',
+          auth_method: 'api_key',
+          base_url: 'https://x.test/v1',
+          auto_discover: true,
+          header_timeout_sec: 0,
+          chunk_idle_timeout_sec: 0,
+          api_key: { action: 'clear' },
+        },
+        1,
+      ).catch((err: unknown) => err);
       assert.ok(failure instanceof SettingsApiError);
       assert.equal(failure.code, 'in_use');
       assert.equal(failure.message, 'provider is referenced');
@@ -452,27 +454,32 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
     () => jsonResponse(200, { revision: 1 }),
     async (calls) => {
       await fetchSettings();
-      await createProvider({
-        base_revision: 1,
-        name: 'p',
-        type: 'openai',
-        auth_method: 'api_key',
-        base_url: 'https://x.test/v1',
-        auto_discover: true,
-        header_timeout_sec: 0,
-        chunk_idle_timeout_sec: 0,
-        api_key: { action: 'clear' },
-      });
-      await updateProvider('a b', {
-        base_revision: 2,
-        type: 'openai',
-        auth_method: 'api_key',
-        base_url: 'https://x.test/v1',
-        auto_discover: false,
-        header_timeout_sec: 0,
-        chunk_idle_timeout_sec: 0,
-        api_key: { action: 'keep' },
-      });
+      await createProvider(
+        {
+          name: 'p',
+          type: 'openai',
+          auth_method: 'api_key',
+          base_url: 'https://x.test/v1',
+          auto_discover: true,
+          header_timeout_sec: 0,
+          chunk_idle_timeout_sec: 0,
+          api_key: { action: 'clear' },
+        },
+        1,
+      );
+      await updateProvider(
+        'a b',
+        {
+          type: 'openai',
+          auth_method: 'api_key',
+          base_url: 'https://x.test/v1',
+          auto_discover: false,
+          header_timeout_sec: 0,
+          chunk_idle_timeout_sec: 0,
+          api_key: { action: 'keep' },
+        },
+        2,
+      );
       await deleteProvider('a b', 3);
       await testProvider({
         name: 'p',
@@ -485,42 +492,51 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
         api_key: { action: 'set', value: 'k' },
       });
       await discoverProvider('a b');
-      await createModelAlias({
-        base_revision: 4,
-        alias: 'fast',
-        provider: 'p',
-        model: 'm',
-        name: '',
-        context_window: 0,
-      });
-      await updateModelAlias('a/b', {
-        base_revision: 5,
-        provider: 'p',
-        model: 'm',
-        name: 'N',
-        context_window: 64000,
-      });
+      await createModelAlias(
+        {
+          alias: 'fast',
+          provider: 'p',
+          model: 'm',
+          name: '',
+          context_window: 0,
+        },
+        4,
+      );
+      await updateModelAlias(
+        'a/b',
+        {
+          provider: 'p',
+          model: 'm',
+          name: 'N',
+          context_window: 64000,
+        },
+        5,
+      );
       await deleteModelAlias('a/b', 6);
       await updateModelContextWindow('p/dynamic', 32000, 7);
-      await updateAgentSettings({
-        base_revision: 8,
-        default_model: '',
-        max_steps: 12,
-        system_prompt: 's',
-        append_system_prompt: 'a',
-        compaction: {
-          enabled: true,
-          reserve_tokens: 1,
-          keep_recent_tokens: 2,
-          model: '',
+      await updateAgentSettings(
+        {
+          default_model: '',
+          max_steps: 12,
+          system_prompt: 's',
+          append_system_prompt: 'a',
+          compaction: {
+            enabled: true,
+            reserve_tokens: 1,
+            keep_recent_tokens: 2,
+            model: '',
+          },
+          subagents: { max_depth: 2 },
         },
-        subagents: { max_depth: 2 },
-      });
-      await updateToolsSettings({
-        base_revision: 9,
-        shell: { default_timeout_sec: 1, max_timeout_sec: 2, spill_retention_days: 3 },
-      });
-      await updateServerSettings({ base_revision: 10, addr: '127.0.0.1:8080' });
+        8,
+      );
+      await updateToolsSettings(
+        {
+          shell: { default_timeout_sec: 1, max_timeout_sec: 2, spill_retention_days: 3 },
+        },
+        9,
+      );
+      await updateServerSettings({ addr: '127.0.0.1:8080' }, 10);
 
       assert.deepEqual(
         calls.map((call) => [
@@ -533,17 +549,17 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
         [
           ['/api/settings', 'GET', undefined, undefined, 'no-store'],
           [
-            '/api/settings/providers',
+            '/api/settings/providers?base_revision=1',
             'POST',
             json,
-            '{"base_revision":1,"name":"p","type":"openai","auth_method":"api_key","base_url":"https://x.test/v1","auto_discover":true,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"clear"}}',
+            '{"name":"p","type":"openai","auth_method":"api_key","base_url":"https://x.test/v1","auto_discover":true,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"clear"}}',
             undefined,
           ],
           [
-            '/api/settings/providers/a%20b',
+            '/api/settings/providers/a%20b?base_revision=2',
             'PATCH',
             json,
-            '{"base_revision":2,"type":"openai","auth_method":"api_key","base_url":"https://x.test/v1","auto_discover":false,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"keep"}}',
+            '{"type":"openai","auth_method":"api_key","base_url":"https://x.test/v1","auto_discover":false,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"keep"}}',
             undefined,
           ],
           ['/api/settings/providers/a%20b?base_revision=3', 'DELETE', undefined, undefined, undefined],
@@ -556,46 +572,46 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
           ],
           ['/api/settings/providers/a%20b/discover', 'POST', undefined, undefined, undefined],
           [
-            '/api/settings/models',
+            '/api/settings/models?base_revision=4',
             'POST',
             json,
-            '{"base_revision":4,"alias":"fast","provider":"p","model":"m","name":"","context_window":0}',
+            '{"alias":"fast","provider":"p","model":"m","name":"","context_window":0}',
             undefined,
           ],
           [
-            '/api/settings/models/a%2Fb',
+            '/api/settings/models/a%2Fb?base_revision=5',
             'PATCH',
             json,
-            '{"base_revision":5,"provider":"p","model":"m","name":"N","context_window":64000}',
+            '{"provider":"p","model":"m","name":"N","context_window":64000}',
             undefined,
           ],
           ['/api/settings/models/a%2Fb?base_revision=6', 'DELETE', undefined, undefined, undefined],
           [
-            '/api/settings/model-context',
+            '/api/settings/model-context?base_revision=7',
             'PATCH',
             json,
-            '{"base_revision":7,"model":"p/dynamic","context_window":32000}',
+            '{"model":"p/dynamic","context_window":32000}',
             undefined,
           ],
           [
-            '/api/settings/agent',
+            '/api/settings/agent?base_revision=8',
             'PATCH',
             json,
-            '{"base_revision":8,"default_model":"","max_steps":12,"system_prompt":"s","append_system_prompt":"a","compaction":{"enabled":true,"reserve_tokens":1,"keep_recent_tokens":2,"model":""},"subagents":{"max_depth":2}}',
+            '{"default_model":"","max_steps":12,"system_prompt":"s","append_system_prompt":"a","compaction":{"enabled":true,"reserve_tokens":1,"keep_recent_tokens":2,"model":""},"subagents":{"max_depth":2}}',
             undefined,
           ],
           [
-            '/api/settings/tools',
+            '/api/settings/tools?base_revision=9',
             'PATCH',
             json,
-            '{"base_revision":9,"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":3}}',
+            '{"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":3}}',
             undefined,
           ],
           [
-            '/api/settings/server',
+            '/api/settings/server?base_revision=10',
             'PATCH',
             json,
-            '{"base_revision":10,"addr":"127.0.0.1:8080"}',
+            '{"addr":"127.0.0.1:8080"}',
             undefined,
           ],
         ],

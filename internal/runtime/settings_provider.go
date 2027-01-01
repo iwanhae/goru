@@ -9,21 +9,19 @@ import (
 )
 
 func (r *Runtime) TestProvider(ctx context.Context, req ProviderTestRequest) (ProviderTestResult, error) {
-	authMethod, err := requestAuthMethod(req.AuthMethod)
+	if req.Name != "" {
+		if err := store.ValidateName(req.Name, "name"); err != nil {
+			return ProviderTestResult{}, settingsErrorFromField(err)
+		}
+	}
+	authMethod, err := store.NormalizeAuthMethod(req.AuthMethod, false)
 	if err != nil {
-		return ProviderTestResult{}, err
+		return ProviderTestResult{}, settingsErrorFromField(err)
 	}
 	if authMethod == store.ProviderAuthMethodOAuth {
 		return r.testOAuthProvider(ctx, req)
 	}
-	pcfg := store.ProviderConfig{
-		Type:                req.Type,
-		BaseURL:             req.BaseURL,
-		AuthMethod:          authMethod,
-		AutoDiscover:        req.AutoDiscover,
-		HeaderTimeoutSec:    req.HeaderTimeoutSec,
-		ChunkIdleTimeoutSec: req.ChunkIdleTimeoutSec,
-	}
+	pcfg := providerConfigFromRequest(req.Type, req.BaseURL, authMethod, req.AutoDiscover, req.HeaderTimeoutSec, req.ChunkIdleTimeoutSec)
 	normalized, err := store.ValidateProvider(req.Name, pcfg)
 	if err != nil {
 		return ProviderTestResult{}, settingsErrorFromField(err)
@@ -49,17 +47,7 @@ func (r *Runtime) TestProvider(ctx context.Context, req ProviderTestRequest) (Pr
 		}
 		rawKey = existing.APIKey
 	case "clear":
-		if req.Name != "" && !nameExists {
-			if err := store.ValidateName(req.Name, "name"); err != nil {
-				return ProviderTestResult{}, settingsErrorFromField(err)
-			}
-		}
 	case "set":
-		if req.Name != "" && !nameExists {
-			if err := store.ValidateName(req.Name, "name"); err != nil {
-				return ProviderTestResult{}, settingsErrorFromField(err)
-			}
-		}
 		normalizedKey, err := store.NormalizeAPIKeyValue(req.APIKey.value)
 		if err != nil {
 			return ProviderTestResult{}, settingsErrorFromField(err)

@@ -39,6 +39,20 @@ func ValidateName(raw, field string) error {
 	return nil
 }
 
+func NormalizeAuthMethod(raw string, required bool) (string, error) {
+	method := strings.TrimSpace(raw)
+	if method == "" {
+		if required {
+			return "", &FieldError{Field: "auth_method", Message: "auth_method is required"}
+		}
+		return ProviderAuthMethodAPIKey, nil
+	}
+	if method != ProviderAuthMethodAPIKey && method != ProviderAuthMethodOAuth {
+		return "", &FieldError{Field: "auth_method", Message: fmt.Sprintf("auth_method must be %q or %q", ProviderAuthMethodAPIKey, ProviderAuthMethodOAuth)}
+	}
+	return method, nil
+}
+
 func ValidateProvider(name string, p ProviderConfig) (ProviderConfig, error) {
 	switch p.Type {
 	case ProviderTypeOpenAI:
@@ -49,13 +63,11 @@ func ValidateProvider(name string, p ProviderConfig) (ProviderConfig, error) {
 			Message: fmt.Sprintf("provider %q has unsupported type %q (supported types: %q, %q)", name, p.Type, ProviderTypeOpenAI, ProviderTypeOpenCodeGo),
 		}
 	}
-	p.AuthMethod = strings.TrimSpace(p.AuthMethod)
-	if p.AuthMethod == "" {
-		p.AuthMethod = ProviderAuthMethodAPIKey
+	authMethod, err := NormalizeAuthMethod(p.AuthMethod, false)
+	if err != nil {
+		return ProviderConfig{}, err
 	}
-	if p.AuthMethod != ProviderAuthMethodAPIKey && p.AuthMethod != ProviderAuthMethodOAuth {
-		return ProviderConfig{}, &FieldError{Field: "auth_method", Message: fmt.Sprintf("provider %q auth_method must be %q or %q", name, ProviderAuthMethodAPIKey, ProviderAuthMethodOAuth)}
-	}
+	p.AuthMethod = authMethod
 	if p.AuthMethod == ProviderAuthMethodOAuth && p.Type != ProviderTypeOpenCodeGo {
 		return ProviderConfig{}, &FieldError{Field: "auth_method", Message: fmt.Sprintf("provider %q auth_method %q is only supported for %q providers", name, ProviderAuthMethodOAuth, ProviderTypeOpenCodeGo)}
 	}
@@ -152,10 +164,27 @@ func containsControlChar(value string) bool {
 	return false
 }
 
-func ValidateModelAlias(alias string, m ModelConfig, providers map[string]ProviderConfig) (ModelConfig, error) {
-	if strings.TrimSpace(alias) == "" {
-		return ModelConfig{}, &FieldError{Field: "alias", Message: "model alias cannot be empty"}
+func ValidateModelKey(alias string, providers map[string]ProviderConfig) error {
+	if ValidateName(alias, "alias") == nil {
+		return nil
 	}
+	prov, modelID, direct := strings.Cut(alias, "/")
+	if direct && modelID != "" && prov == strings.TrimSpace(prov) && modelID == strings.TrimSpace(modelID) && ValidateName(prov, "name") == nil {
+		if _, exists := providers[prov]; exists {
+			return nil
+		}
+	}
+	return ValidateName(alias, "alias")
+}
+
+func ValidateModelAlias(alias string, m ModelConfig, providers map[string]ProviderConfig) (ModelConfig, error) {
+	if err := ValidateModelKey(alias, providers); err != nil {
+		return ModelConfig{}, err
+	}
+	return validateModelConfig(alias, m, providers)
+}
+
+func validateModelConfig(alias string, m ModelConfig, providers map[string]ProviderConfig) (ModelConfig, error) {
 	if _, ok := providers[m.Provider]; !ok {
 		return ModelConfig{}, &FieldError{Field: "provider", Message: fmt.Sprintf("model %q references unknown provider %q", alias, m.Provider)}
 	}
@@ -263,9 +292,6 @@ func validateBaseURL(raw string) error {
 }
 
 func normalizeAndValidate(cfg *Config) error {
-	if strings.TrimSpace(cfg.Server.Addr) == "" {
-		cfg.Server.Addr = defaultServerAddr
-	}
 	addr, err := ValidateServerAddr(cfg.Server.Addr)
 	if err != nil {
 		return err
@@ -276,30 +302,13 @@ func normalizeAndValidate(cfg *Config) error {
 		return &FieldError{Field: "agent.max_steps", Message: "agent.max_steps must be >= 0"}
 	}
 	if cfg.Agent.Compaction.Enabled == nil {
-		enabled := true
-		cfg.Agent.Compaction.Enabled = &enabled
-	}
-	if cfg.Agent.Compaction.ReserveTokens == 0 {
-		cfg.Agent.Compaction.ReserveTokens = defaultCompactionReserveTokens
+		return &FieldError{Field: "agent.compaction.enabled", Message: "agent.compaction.enabled is required"}
 	}
 	if cfg.Agent.Compaction.ReserveTokens < 1 {
 		return &FieldError{Field: "agent.compaction.reserve_tokens", Message: "agent.compaction.reserve_tokens must be >= 1"}
 	}
-	if cfg.Agent.Compaction.KeepRecentTokens == 0 {
-		cfg.Agent.Compaction.KeepRecentTokens = defaultCompactionKeepRecentTokens
-	}
 	if cfg.Agent.Compaction.KeepRecentTokens < 1 {
 		return &FieldError{Field: "agent.compaction.keep_recent_tokens", Message: "agent.compaction.keep_recent_tokens must be >= 1"}
-	}
-
-	if cfg.Tools.Shell.DefaultTimeoutSec == 0 {
-		cfg.Tools.Shell.DefaultTimeoutSec = defaultShellTimeoutSec
-	}
-	if cfg.Tools.Shell.MaxTimeoutSec == 0 {
-		cfg.Tools.Shell.MaxTimeoutSec = defaultShellMaxTimeoutSec
-	}
-	if cfg.Tools.Shell.SpillRetentionDays == 0 {
-		cfg.Tools.Shell.SpillRetentionDays = defaultSpillRetentionDays
 	}
 	if err := ValidateShell(cfg.Tools.Shell); err != nil {
 		return err
@@ -313,14 +322,10 @@ func normalizeAndValidate(cfg *Config) error {
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(cfg.Providers)) {
-		if strings.TrimSpace(name) == "" {
-			return &FieldError{Field: "name", Message: "provider name cannot be empty"}
+		if err := ValidateName(name, "name"); err != nil {
+			return err
 		}
-		p := cfg.Providers[name]
-		if strings.TrimSpace(p.Type) == "" {
-			p.Type = ProviderTypeOpenAI
-		}
-		normalized, err := ValidateProvider(name, p)
+		normalized, err := ValidateProvider(name, cfg.Providers[name])
 		if err != nil {
 			return err
 		}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -87,10 +88,17 @@ func TestSubagentsConcurrencyValidation(t *testing.T) {
 	cfg := subagentTestConfig()
 	cfg.Agent.Subagents.Concurrency = -1
 	err := normalizeAndValidate(&cfg)
-	if err == nil || err.Error() != "agent.subagents.concurrency must be >= 0" {
+	var fieldErr *FieldError
+	if err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != "agent.subagents.concurrency" || err.Error() != "agent.subagents.concurrency must be >= 1" {
 		t.Fatalf("negative concurrency must be rejected with the documented error, got %v", err)
 	}
 
+	cfg = subagentTestConfig()
+	cfg.Agent.Subagents.Concurrency = 0
+	err = normalizeAndValidate(&cfg)
+	if err == nil || err.Error() != "agent.subagents.concurrency must be >= 1" {
+		t.Fatalf("explicit zero concurrency must be rejected with the documented error, got %v", err)
+	}
 	cfg = subagentTestConfig()
 	cfg.Agent.Subagents.Concurrency = 3
 	if err := normalizeAndValidate(&cfg); err != nil {
@@ -135,71 +143,85 @@ func TestSubagentsConfigValidation(t *testing.T) {
 	cases := []struct {
 		name   string
 		agents map[string]SubagentConfig
+		field  string
 		wantIn []string
 	}{
 		{
 			name:   "empty name",
 			agents: withAgent("", nil),
+			field:  "agent.subagents.agents",
 			wantIn: []string{"agent.subagents.agents", "empty"},
 		},
 		{
 			name:   "invalid name",
 			agents: withAgent(" general ", nil),
+			field:  "agent.subagents.agents",
 			wantIn: []string{"agent.subagents.agents", "invalid agent name", `" general "`},
 		},
 		{
 			name:   "general reserved",
 			agents: withAgent(GeneralSubagentName, nil),
+			field:  "agent.subagents.agents.general",
 			wantIn: []string{"agent.subagents.agents.general is reserved"},
 		},
 		{
 			name:   "missing description",
 			agents: withAgent("reviewer", func(ac *SubagentConfig) { ac.Description = "   " }),
+			field:  "agent.subagents.agents.reviewer.description",
 			wantIn: []string{"agent.subagents.agents.reviewer.description is required"},
 		},
 		{
 			name:   "missing prompt",
 			agents: withAgent("reviewer", func(ac *SubagentConfig) { ac.Prompt = " \n\t " }),
+			field:  "agent.subagents.agents.reviewer.prompt",
 			wantIn: []string{"agent.subagents.agents.reviewer.prompt is required"},
 		},
 		{
 			name:   "empty tools",
 			agents: withAgent("reviewer", func(ac *SubagentConfig) { ac.Tools = nil }),
+			field:  "agent.subagents.agents.reviewer.tools",
 			wantIn: []string{"agent.subagents.agents.reviewer.tools must not be empty"},
 		},
 		{
 			name:   "management tool",
 			agents: withAgent("reviewer", func(ac *SubagentConfig) { ac.Tools = []string{"read", "task_create"} }),
+			field:  "agent.subagents.agents.reviewer.tools",
 			wantIn: []string{"agent.subagents.agents.reviewer.tools", "management tool", "allowed base tools", "task_create"},
 		},
 		{
 			name:   "unknown tool",
 			agents: withAgent("reviewer", func(ac *SubagentConfig) { ac.Tools = []string{"grep"} }),
+			field:  "agent.subagents.agents.reviewer.tools",
 			wantIn: []string{"agent.subagents.agents.reviewer.tools", "allowed base tools", "grep"},
 		},
 		{
 			name:   "duplicate tool",
 			agents: withAgent("reviewer", func(ac *SubagentConfig) { ac.Tools = []string{"read", "read"} }),
+			field:  "agent.subagents.agents.reviewer.tools",
 			wantIn: []string{"agent.subagents.agents.reviewer.tools", "duplicate tool", `"read"`},
 		},
 		{
 			name:   "zero max steps",
 			agents: withAgent("reviewer", func(ac *SubagentConfig) { ac.MaxSteps = &zero }),
+			field:  "agent.subagents.agents.reviewer.max_steps",
 			wantIn: []string{"agent.subagents.agents.reviewer.max_steps must be positive"},
 		},
 		{
 			name:   "negative max steps",
 			agents: withAgent("reviewer", func(ac *SubagentConfig) { ac.MaxSteps = &negative }),
+			field:  "agent.subagents.agents.reviewer.max_steps",
 			wantIn: []string{"agent.subagents.agents.reviewer.max_steps must be positive"},
 		},
 		{
 			name:   "unknown model",
 			agents: withAgent("reviewer", func(ac *SubagentConfig) { ac.Model = "missing/model" }),
+			field:  "agent.subagents.agents.reviewer.model",
 			wantIn: []string{"agent.subagents.agents.reviewer.model", "unknown provider"},
 		},
 		{
 			name:   "unknown model alias",
 			agents: withAgent("reviewer", func(ac *SubagentConfig) { ac.Model = "nonexistent" }),
+			field:  "agent.subagents.agents.reviewer.model",
 			wantIn: []string{"agent.subagents.agents.reviewer.model", "unknown model"},
 		},
 	}
@@ -210,6 +232,10 @@ func TestSubagentsConfigValidation(t *testing.T) {
 			err := normalizeAndValidate(&cfg)
 			if err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+			var fieldErr *FieldError
+			if !errors.As(err, &fieldErr) || fieldErr.Field != tc.field {
+				t.Fatalf("expected FieldError %q for %s, got %#v", tc.field, tc.name, err)
 			}
 			for _, want := range tc.wantIn {
 				if !strings.Contains(err.Error(), want) {

@@ -1,20 +1,15 @@
 package server
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"reflect"
 	"strconv"
-	"strings"
 
 	"goru/internal/runtime"
 )
 
 func decodeSettingsJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	var raw json.RawMessage
-	if err := decodeJSON(w, r, &raw, false); err != nil {
+	if err := decodeJSON(w, r, dst, false); err != nil {
 		var reqErr *requestError
 		if errors.As(err, &reqErr) && reqErr.status == http.StatusBadRequest {
 			writeJSON(w, http.StatusBadRequest, runtime.SettingsErrorBody{
@@ -26,81 +21,7 @@ func decodeSettingsJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		writeError(w, err)
 		return false
 	}
-	if hasBaseRevisionField(dst) {
-		if rawRevision, ok := lastJSONField(raw, "base_revision"); ok && !validRevisionJSON(rawRevision) {
-			writeSettingsValidationError(w, "base_revision", "base_revision must be a non-negative integer")
-			return false
-		}
-	}
-	if err := json.Unmarshal(raw, dst); err != nil {
-		writeJSON(w, http.StatusBadRequest, runtime.SettingsErrorBody{
-			Code:    runtime.SettingsCodeValidationFailed,
-			Message: "invalid JSON body",
-		})
-		return false
-	}
 	return true
-}
-
-func hasBaseRevisionField(dst any) bool {
-	typ := reflect.TypeOf(dst)
-	if typ == nil {
-		return false
-	}
-	if typ.Kind() == reflect.Pointer {
-		typ = typ.Elem()
-	}
-	if typ.Kind() != reflect.Struct {
-		return false
-	}
-	for i := 0; i < typ.NumField(); i++ {
-		jsonName := strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]
-		if jsonName == "base_revision" {
-			return true
-		}
-	}
-	return false
-}
-
-func lastJSONField(raw json.RawMessage, name string) (json.RawMessage, bool) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, false
-	}
-	delim, ok := token.(json.Delim)
-	if !ok || delim != '{' {
-		return nil, false
-	}
-	var value json.RawMessage
-	found := false
-	for decoder.More() {
-		keyToken, keyErr := decoder.Token()
-		if keyErr != nil {
-			return nil, false
-		}
-		key, ok := keyToken.(string)
-		if !ok {
-			return nil, false
-		}
-		var fieldValue json.RawMessage
-		if decodeErr := decoder.Decode(&fieldValue); decodeErr != nil {
-			return nil, false
-		}
-		if strings.EqualFold(key, name) {
-			value = fieldValue
-			found = true
-		}
-	}
-	return value, found
-}
-
-func validRevisionJSON(raw json.RawMessage) bool {
-	var revision *uint64
-	if err := json.Unmarshal(raw, &revision); err != nil {
-		return false
-	}
-	return revision != nil
 }
 
 func writeSettingsValidationError(w http.ResponseWriter, field, message string) {
@@ -112,14 +33,18 @@ func writeSettingsValidationError(w http.ResponseWriter, field, message string) 
 }
 
 func parseBaseRevision(w http.ResponseWriter, r *http.Request) (uint64, bool) {
-	raw := r.URL.Query().Get("base_revision")
-	if raw == "" {
+	values := r.URL.Query()["base_revision"]
+	if len(values) == 0 || (len(values) == 1 && values[0] == "") {
 		writeSettingsValidationError(w, "base_revision", "base_revision is required")
 		return 0, false
 	}
-	revision, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil {
-		writeSettingsValidationError(w, "base_revision", "base_revision must be a non-negative integer")
+	if len(values) != 1 {
+		writeSettingsValidationError(w, "base_revision", "base_revision must be specified once")
+		return 0, false
+	}
+	revision, err := strconv.ParseUint(values[0], 10, 64)
+	if err != nil || revision == 0 {
+		writeSettingsValidationError(w, "base_revision", "base_revision must be a positive integer")
 		return 0, false
 	}
 	return revision, true
@@ -185,7 +110,11 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 	if !decodeSettingsJSON(w, r, &req) {
 		return
 	}
-	snapshot, err := s.svc.CreateProvider(r.Context(), req)
+	revision, ok := parseBaseRevision(w, r)
+	if !ok {
+		return
+	}
+	snapshot, err := s.svc.CreateProvider(r.Context(), req, revision)
 	writeSettingsSnapshot(w, snapshot, err)
 }
 
@@ -194,7 +123,11 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 	if !decodeSettingsJSON(w, r, &req) {
 		return
 	}
-	snapshot, err := s.svc.UpdateProvider(r.Context(), r.PathValue("name"), req)
+	revision, ok := parseBaseRevision(w, r)
+	if !ok {
+		return
+	}
+	snapshot, err := s.svc.UpdateProvider(r.Context(), r.PathValue("name"), req, revision)
 	writeSettingsSnapshot(w, snapshot, err)
 }
 
@@ -274,7 +207,11 @@ func (s *Server) handleCreateModelAlias(w http.ResponseWriter, r *http.Request) 
 	if !decodeSettingsJSON(w, r, &req) {
 		return
 	}
-	snapshot, err := s.svc.CreateModelAlias(r.Context(), req)
+	revision, ok := parseBaseRevision(w, r)
+	if !ok {
+		return
+	}
+	snapshot, err := s.svc.CreateModelAlias(r.Context(), req, revision)
 	writeSettingsSnapshot(w, snapshot, err)
 }
 
@@ -283,7 +220,11 @@ func (s *Server) handleUpdateModelAlias(w http.ResponseWriter, r *http.Request) 
 	if !decodeSettingsJSON(w, r, &req) {
 		return
 	}
-	snapshot, err := s.svc.UpdateModelAlias(r.Context(), r.PathValue("alias"), req)
+	revision, ok := parseBaseRevision(w, r)
+	if !ok {
+		return
+	}
+	snapshot, err := s.svc.UpdateModelAlias(r.Context(), r.PathValue("alias"), req, revision)
 	writeSettingsSnapshot(w, snapshot, err)
 }
 
@@ -301,7 +242,11 @@ func (s *Server) handleUpdateModelContext(w http.ResponseWriter, r *http.Request
 	if !decodeSettingsJSON(w, r, &req) {
 		return
 	}
-	snapshot, err := s.svc.UpdateModelContextWindow(r.Context(), req)
+	revision, ok := parseBaseRevision(w, r)
+	if !ok {
+		return
+	}
+	snapshot, err := s.svc.UpdateModelContextWindow(r.Context(), req, revision)
 	writeSettingsSnapshot(w, snapshot, err)
 }
 
@@ -310,7 +255,11 @@ func (s *Server) handleUpdateAgentSettings(w http.ResponseWriter, r *http.Reques
 	if !decodeSettingsJSON(w, r, &req) {
 		return
 	}
-	snapshot, err := s.svc.UpdateAgentSettings(r.Context(), req)
+	revision, ok := parseBaseRevision(w, r)
+	if !ok {
+		return
+	}
+	snapshot, err := s.svc.UpdateAgentSettings(r.Context(), req, revision)
 	writeSettingsSnapshot(w, snapshot, err)
 }
 
@@ -319,7 +268,11 @@ func (s *Server) handleUpdateToolsSettings(w http.ResponseWriter, r *http.Reques
 	if !decodeSettingsJSON(w, r, &req) {
 		return
 	}
-	snapshot, err := s.svc.UpdateToolsSettings(r.Context(), req)
+	revision, ok := parseBaseRevision(w, r)
+	if !ok {
+		return
+	}
+	snapshot, err := s.svc.UpdateToolsSettings(r.Context(), req, revision)
 	writeSettingsSnapshot(w, snapshot, err)
 }
 
@@ -328,6 +281,10 @@ func (s *Server) handleUpdateServerSettings(w http.ResponseWriter, r *http.Reque
 	if !decodeSettingsJSON(w, r, &req) {
 		return
 	}
-	snapshot, err := s.svc.UpdateServerSettings(r.Context(), req)
+	revision, ok := parseBaseRevision(w, r)
+	if !ok {
+		return
+	}
+	snapshot, err := s.svc.UpdateServerSettings(r.Context(), req, revision)
 	writeSettingsSnapshot(w, snapshot, err)
 }

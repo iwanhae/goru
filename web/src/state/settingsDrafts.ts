@@ -95,20 +95,20 @@ export type SettingsTestOutcome =
 export interface SettingsActions {
   testProvider: (body: ProviderTestBody) => Promise<SettingsTestOutcome>;
   discoverProvider: (name: string) => Promise<ProviderTestResult>;
-  createProvider: (body: ProviderCreateBody) => Promise<SettingsMutationResult>;
-  updateProvider: (name: string, body: ProviderUpdateBody) => Promise<SettingsMutationResult>;
+  createProvider: (body: ProviderCreateBody, baseRevision: number) => Promise<SettingsMutationResult>;
+  updateProvider: (name: string, body: ProviderUpdateBody, baseRevision: number) => Promise<SettingsMutationResult>;
   deleteProvider: (name: string, baseRevision: number) => Promise<SettingsMutationResult>;
   startProviderOAuth: (name: string) => Promise<OAuthStartOutcome>;
   pollProviderOAuth: (name: string, loginId: string) => Promise<OAuthPollOutcome>;
   selectProviderOAuthOrg: (name: string, loginId: string, orgId: string) => Promise<SettingsMutationResult>;
   cancelProviderOAuth: (name: string, loginId: string) => Promise<SettingsMutationFailure | null>;
   signOutProviderOAuth: (name: string, baseRevision: number) => Promise<SettingsMutationResult>;
-  createModel: (body: ModelCreateBody) => Promise<SettingsMutationResult>;
-  updateModel: (alias: string, body: ModelUpdateBody) => Promise<SettingsMutationResult>;
+  createModel: (body: ModelCreateBody, baseRevision: number) => Promise<SettingsMutationResult>;
+  updateModel: (alias: string, body: ModelUpdateBody, baseRevision: number) => Promise<SettingsMutationResult>;
   deleteModel: (alias: string, baseRevision: number) => Promise<SettingsMutationResult>;
-  saveAgent: (body: AgentUpdateBody) => Promise<SettingsMutationResult>;
-  saveTools: (body: ToolsUpdateBody) => Promise<SettingsMutationResult>;
-  saveServer: (body: ServerUpdateBody) => Promise<SettingsMutationResult>;
+  saveAgent: (body: AgentUpdateBody, baseRevision: number) => Promise<SettingsMutationResult>;
+  saveTools: (body: ToolsUpdateBody, baseRevision: number) => Promise<SettingsMutationResult>;
+  saveServer: (body: ServerUpdateBody, baseRevision: number) => Promise<SettingsMutationResult>;
 }
 
 export interface SettingsState {

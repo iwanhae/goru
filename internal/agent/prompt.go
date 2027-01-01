@@ -318,8 +318,7 @@ func readBoundedFile(path string) (string, bool) {
 	if err != nil || !info.Mode().IsRegular() {
 		return "", false
 	}
-	if info.Size() > maxInstructionFileBytes {
-		log.Printf("warning: skipping oversized instruction file %s (%d bytes > %d)", path, info.Size(), maxInstructionFileBytes)
+	if !instructionFileSizeWithinLimit(path, info.Size()) {
 		return "", false
 	}
 	f, err := os.Open(path)
@@ -331,8 +330,7 @@ func readBoundedFile(path string) (string, bool) {
 	if err != nil || !info.Mode().IsRegular() {
 		return "", false
 	}
-	if info.Size() > maxInstructionFileBytes {
-		log.Printf("warning: skipping oversized instruction file %s (%d bytes > %d)", path, info.Size(), maxInstructionFileBytes)
+	if !instructionFileSizeWithinLimit(path, info.Size()) {
 		return "", false
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxInstructionFileBytes+1))
@@ -348,4 +346,12 @@ func readBoundedFile(path string) (string, bool) {
 		return "", false
 	}
 	return content, true
+}
+
+func instructionFileSizeWithinLimit(path string, size int64) bool {
+	if size <= maxInstructionFileBytes {
+		return true
+	}
+	log.Printf("warning: skipping oversized instruction file %s (%d bytes > %d)", path, size, maxInstructionFileBytes)
+	return false
 }

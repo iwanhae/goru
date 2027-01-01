@@ -131,12 +131,36 @@ type ShellToolConfig struct {
 }
 
 func DefaultConfig() Config {
+	compactionEnabled := true
 	return Config{
+		Server: ServerConfig{Addr: defaultServerAddr},
 		Agent: AgentConfig{
-			Subagents: SubagentsConfig{MaxDepth: defaultSubagentMaxDepth},
+			Compaction: CompactionConfig{
+				Enabled:          &compactionEnabled,
+				ReserveTokens:    defaultCompactionReserveTokens,
+				KeepRecentTokens: defaultCompactionKeepRecentTokens,
+			},
+			Subagents: SubagentsConfig{
+				Concurrency: defaultSubagentConcurrency,
+				MaxDepth:    defaultSubagentMaxDepth,
+				Agents:      map[string]SubagentConfig{},
+			},
 		},
 		Providers: map[string]ProviderConfig{
-			"ollama": {BaseURL: defaultOllamaBaseURL, AutoDiscover: true},
+			"ollama": {
+				Type:         ProviderTypeOpenAI,
+				BaseURL:      defaultOllamaBaseURL,
+				AuthMethod:   ProviderAuthMethodAPIKey,
+				AutoDiscover: true,
+			},
+		},
+		Models: map[string]ModelConfig{},
+		Tools: ToolsConfig{
+			Shell: ShellToolConfig{
+				DefaultTimeoutSec:  defaultShellTimeoutSec,
+				MaxTimeoutSec:      defaultShellMaxTimeoutSec,
+				SpillRetentionDays: defaultSpillRetentionDays,
+			},
 		},
 	}
 }

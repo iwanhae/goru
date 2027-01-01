@@ -206,11 +206,10 @@ test('provider drafts map blank timeouts and validate URLs before building reque
     base_url: '  https://example.com/v1  ',
     api_key: { edit: 'replace', mode: 'value', value: '', env_var: '' },
   };
-  const created = providerCreateBody(create, 7);
+  const created = providerCreateBody(create);
   assert.equal(created.ok, true);
   if (created.ok) {
     assert.deepEqual(created.body, {
-      base_revision: 7,
       name: 'two',
       type: 'openai',
       auth_method: 'api_key',
@@ -228,30 +227,26 @@ test('provider drafts map blank timeouts and validate URLs before building reque
     type: 'opencode-go' as const,
     base_url: '',
   };
-  const goBody = providerCreateBody(goDraft, 1);
+  const goBody = providerCreateBody(goDraft);
   assert.equal(goBody.ok, true);
-  assert.equal(providerCreateBody({ ...goDraft, base_url: 'https://x.test/openai/v1' }, 1).ok, false);
-  assert.equal(providerCreateBody({ ...create, base_url: '' }, 1).ok, false);
-  assert.equal(providerCreateBody({ ...create, base_url: 'https://u:p@x.test/v1' }, 1).ok, false);
-  assert.equal(providerCreateBody({ ...create, base_url: 'https://x.test/v1?q=1' }, 1).ok, false);
-  assert.equal(providerCreateBody({ ...create, name: 'bad/name' }, 1).ok, false);
-  assert.equal(providerCreateBody({ ...create, header_timeout_sec: '-1' }, 1).ok, false);
-  assert.equal(providerCreateBody({ ...create, chunk_idle_timeout_sec: '1.5' }, 1).ok, false);
+  assert.equal(providerCreateBody({ ...goDraft, base_url: 'https://x.test/openai/v1' }).ok, false);
+  assert.equal(providerCreateBody({ ...create, base_url: '' }).ok, false);
+  assert.equal(providerCreateBody({ ...create, base_url: 'https://u:p@x.test/v1' }).ok, false);
+  assert.equal(providerCreateBody({ ...create, base_url: 'https://x.test/v1?q=1' }).ok, false);
+  assert.equal(providerCreateBody({ ...create, name: 'bad/name' }).ok, false);
+  assert.equal(providerCreateBody({ ...create, header_timeout_sec: '-1' }).ok, false);
+  assert.equal(providerCreateBody({ ...create, chunk_idle_timeout_sec: '1.5' }).ok, false);
   assert.equal(validateSettingsName('name_1.a-b'), null);
   assert.notEqual(validateSettingsName('..'), null);
   assert.notEqual(validateSettingsName('.'), null);
 
-  const update = providerUpdateBody(
-    { ...draft, base_url: 'https://example.com/v2' },
-    9,
-  );
+  const update = providerUpdateBody({ ...draft, base_url: 'https://example.com/v2' });
   assert.equal(update.ok, true);
   if (update.ok) {
     assert.equal('name' in update.body, false);
-    assert.equal(update.body.base_revision, 9);
     assert.deepEqual(update.body.api_key, { action: 'keep' });
   }
-  assert.equal(providerUpdateBody({ ...draft, api_key: { ...draft.api_key, edit: 'replace' } }, 9).ok, false);
+  assert.equal(providerUpdateBody({ ...draft, api_key: { ...draft.api_key, edit: 'replace' } }).ok, false);
   const testBody = providerTestBody({ ...emptyProviderDraft(), name: '', base_url: 'https://x.test/v1' }, false);
   assert.equal(testBody.ok, true);
   if (testBody.ok) assert.equal('name' in testBody.body, false);
@@ -294,11 +289,10 @@ test('oauth provider bodies emit null api_key and require the default endpoint',
     auth_method: 'oauth',
     base_url: '',
   };
-  const created = providerCreateBody(base, 3);
+  const created = providerCreateBody(base);
   assert.equal(created.ok, true);
   if (created.ok) {
     assert.deepEqual(created.body, {
-      base_revision: 3,
       name: 'go',
       type: 'opencode-go',
       auth_method: 'oauth',
@@ -310,10 +304,10 @@ test('oauth provider bodies emit null api_key and require the default endpoint',
     });
   }
   assert.equal(
-    providerCreateBody({ ...base, base_url: ' https://opencode.ai/inference/go/ ' }, 1).ok,
+    providerCreateBody({ ...base, base_url: ' https://opencode.ai/inference/go/ ' }).ok,
     true,
   );
-  const wrongUrl = providerCreateBody({ ...base, base_url: 'https://x.test/v1' }, 1);
+  const wrongUrl = providerCreateBody({ ...base, base_url: 'https://x.test/v1' });
   assert.equal(wrongUrl.ok, false);
   if (!wrongUrl.ok) {
     assert.equal(
@@ -321,10 +315,10 @@ test('oauth provider bodies emit null api_key and require the default endpoint',
       'OpenCode account sign-in requires https://opencode.ai/inference/go.',
     );
   }
-  const openaiOauth = providerCreateBody({ ...base, type: 'openai' }, 1);
+  const openaiOauth = providerCreateBody({ ...base, type: 'openai' });
   assert.equal(openaiOauth.ok, false);
   if (!openaiOauth.ok) assert.match(openaiOauth.errors.auth_method ?? '', /API key/);
-  const update = providerUpdateBody({ ...base, base_url: 'https://opencode.ai/inference/go' }, 5);
+  const update = providerUpdateBody({ ...base, base_url: 'https://opencode.ai/inference/go' });
   assert.equal(update.ok, true);
   if (update.ok) {
     assert.equal(update.body.auth_method, 'oauth');
@@ -400,14 +394,10 @@ test('model alias drafts default blank context window to zero and validate field
   assert.equal(isModelAliasDraftDirty(fresh, null, 'one'), false);
   assert.equal(isModelAliasDraftDirty({ ...fresh, provider: 'two' }, null, 'one'), true);
 
-  const created = modelAliasCreateBody(
-    { ...emptyModelAliasDraft('one'), alias: ' fast ', model: ' gpt-4o ', name: ' Fast ' },
-    3,
-  );
+  const created = modelAliasCreateBody({ ...emptyModelAliasDraft('one'), alias: ' fast ', model: ' gpt-4o ', name: ' Fast ' });
   assert.equal(created.ok, true);
   if (created.ok) {
     assert.deepEqual(created.body, {
-      base_revision: 3,
       alias: 'fast',
       provider: 'one',
       model: 'gpt-4o',
@@ -416,32 +406,33 @@ test('model alias drafts default blank context window to zero and validate field
     });
   }
   assert.equal(
-    modelAliasCreateBody({ ...emptyModelAliasDraft('one'), alias: 'fast', model: 'm', context_window: '4096' }, 1).ok,
+    modelAliasCreateBody({ ...emptyModelAliasDraft('one'), alias: 'fast', model: 'm', context_window: '4096' }).ok,
     true,
   );
   assert.equal(
-    modelAliasCreateBody({ ...emptyModelAliasDraft('one'), alias: 'fast', model: 'm', context_window: '0' }, 1).ok,
+    modelAliasCreateBody({ ...emptyModelAliasDraft('one'), alias: 'fast', model: 'm', context_window: '0' }).ok,
     false,
   );
-  const badAlias = modelAliasCreateBody(
-    { ...emptyModelAliasDraft('one'), alias: 'bad/alias', model: 'm' },
-    1,
-  );
+  const badAlias = modelAliasCreateBody({ ...emptyModelAliasDraft('one'), alias: 'bad/alias', model: 'm' });
   assert.equal(badAlias.ok, false);
   if (!badAlias.ok) {
     assert.match(badAlias.errors.alias, /^Alias must be/);
   }
-  assert.equal(modelAliasCreateBody({ ...emptyModelAliasDraft('one'), alias: 'fast', model: '' }, 1).ok, false);
-  assert.equal(modelAliasCreateBody({ ...emptyModelAliasDraft(''), alias: 'fast', model: 'm' }, 1).ok, false);
-  const updated = modelAliasUpdateBody(draft, 5);
+  assert.equal(modelAliasCreateBody({ ...emptyModelAliasDraft('one'), alias: 'fast', model: '' }).ok, false);
+  assert.equal(modelAliasCreateBody({ ...emptyModelAliasDraft(''), alias: 'fast', model: 'm' }).ok, false);
+  const updated = modelAliasUpdateBody(draft);
   assert.equal(updated.ok, true);
   if (updated.ok) assert.equal('alias' in updated.body, false);
-  const legacyTarget = model({ alias: 'p/dynamic', provider: 'p', model: 'dynamic' });
-  const legacy = modelAliasDraftFromAlias(legacyTarget);
-  assert.equal(isModelAliasDraftDirty(legacy, legacyTarget, 'one'), false);
-  const legacyBody = modelAliasUpdateBody(legacy, 5);
-  assert.equal(legacyBody.ok, true);
-  if (legacyBody.ok) assert.equal(legacyBody.body.model, 'dynamic');
+  const directTarget = model({ alias: 'p/dynamic', provider: 'p', model: 'dynamic' });
+  const direct = modelAliasDraftFromAlias(directTarget);
+  assert.equal(isModelAliasDraftDirty(direct, directTarget, 'one'), false);
+  const directBody = modelAliasUpdateBody(direct);
+  assert.equal(directBody.ok, true);
+  if (directBody.ok) {
+    assert.equal('alias' in directBody.body, false);
+    assert.equal(directBody.body.provider, 'p');
+    assert.equal(directBody.body.model, 'dynamic');
+  }
 });
 
 test('agent conversion keeps custom text isolated and validates numeric fields', () => {
@@ -452,60 +443,48 @@ test('agent conversion keeps custom text isolated and validates numeric fields',
     ...draft,
     default_model: { select: 'gpt-4o', custom: 'ignored/model' },
   };
-  const body = agentUpdateBody(withCustomLeftover, 2);
+  const body = agentUpdateBody(withCustomLeftover);
   assert.equal(body.ok, true);
   if (body.ok) assert.equal(body.body.default_model, 'gpt-4o');
 
-  const custom = agentUpdateBody(
-    {
-      ...draft,
-      default_model: { select: CUSTOM_MODEL_REF, custom: ' provider/model ' },
-      compaction: { ...draft.compaction, model: { select: CUSTOM_MODEL_REF, custom: 'p/m' } },
-    },
-    4,
-  );
+  const custom = agentUpdateBody({
+    ...draft,
+    default_model: { select: CUSTOM_MODEL_REF, custom: ' provider/model ' },
+    compaction: { ...draft.compaction, model: { select: CUSTOM_MODEL_REF, custom: 'p/m' } },
+  });
   assert.equal(custom.ok, true);
   if (custom.ok) {
     assert.equal(custom.body.default_model, 'provider/model');
     assert.equal(custom.body.compaction.model, 'p/m');
   }
   assert.equal(
-    agentUpdateBody({ ...draft, default_model: { select: CUSTOM_MODEL_REF, custom: '' } }, 1).ok,
+    agentUpdateBody({ ...draft, default_model: { select: CUSTOM_MODEL_REF, custom: '' } }).ok,
     false,
   );
   assert.equal(
-    agentUpdateBody({ ...draft, compaction: { ...draft.compaction, reserve_tokens: '0' } }, 1).ok,
+    agentUpdateBody({ ...draft, compaction: { ...draft.compaction, reserve_tokens: '0' } }).ok,
     false,
   );
   assert.equal(
-    agentUpdateBody({ ...draft, compaction: { ...draft.compaction, keep_recent_tokens: '1.5' } }, 1).ok,
+    agentUpdateBody({ ...draft, compaction: { ...draft.compaction, keep_recent_tokens: '1.5' } }).ok,
     false,
   );
-  assert.equal(agentUpdateBody({ ...draft, max_steps: '-1' }, 1).ok, false);
-  const maxDepth = agentUpdateBody(
-    { ...draft, subagents: { ...draft.subagents, max_depth: ' 3 ' } },
-    1,
-  );
+  assert.equal(agentUpdateBody({ ...draft, max_steps: '-1' }).ok, false);
+  const maxDepth = agentUpdateBody({ ...draft, subagents: { ...draft.subagents, max_depth: ' 3 ' } });
   assert.equal(maxDepth.ok, true);
   if (maxDepth.ok) assert.equal(maxDepth.body.subagents.max_depth, 3);
   for (const invalid of ['0', '-1', '', '1.5']) {
-    const result = agentUpdateBody(
-      { ...draft, subagents: { ...draft.subagents, max_depth: invalid } },
-      1,
-    );
+    const result = agentUpdateBody({ ...draft, subagents: { ...draft.subagents, max_depth: invalid } });
     assert.equal(result.ok, false, `max_depth ${JSON.stringify(invalid)} must be rejected`);
     if (!result.ok) {
       assert.notEqual(result.errors['agent.subagents.max_depth'], undefined);
     }
   }
-  const bothInvalid = agentUpdateBody(
-    {
-      ...draft,
-      subagents: { ...draft.subagents, max_depth: '0' },
-      compaction: { ...draft.compaction, reserve_tokens: '0' },
-    },
-    1,
-  );
+  const bothInvalid = agentUpdateBody({
+    ...draft,
+    subagents: { ...draft.subagents, max_depth: '0' },
+    compaction: { ...draft.compaction, reserve_tokens: '0' },
+  });
   assert.equal(bothInvalid.ok, false);
   if (!bothInvalid.ok) {
     assert.deepEqual(Object.keys(bothInvalid.errors), [
@@ -517,10 +496,7 @@ test('agent conversion keeps custom text isolated and validates numeric fields',
     isAgentDraftDirty({ ...draft, subagents: { max_depth: '2' } }, base),
     true,
   );
-  const disabled = agentUpdateBody(
-    { ...draft, compaction: { ...draft.compaction, enabled: false } },
-    1,
-  );
+  const disabled = agentUpdateBody({ ...draft, compaction: { ...draft.compaction, enabled: false } });
   assert.equal(disabled.ok, true);
   if (disabled.ok) {
     assert.equal(disabled.body.compaction.enabled, false);
@@ -544,19 +520,16 @@ test('tools drafts reject non-positive values and enforce maximum >= default', (
   const draft = toolsDraftFromSettings(base);
   assert.equal(isToolsDraftDirty(draft, base), false);
   assert.equal(isToolsDraftDirty({ ...draft, default_timeout_sec: '90' }, base), true);
-  assert.equal(toolsUpdateBody(draft, 1).ok, true);
-  const lessThanDefault = toolsUpdateBody(
-    { ...draft, default_timeout_sec: '600', max_timeout_sec: '120' },
-    1,
-  );
+  assert.equal(toolsUpdateBody(draft).ok, true);
+  const lessThanDefault = toolsUpdateBody({ ...draft, default_timeout_sec: '600', max_timeout_sec: '120' });
   assert.equal(lessThanDefault.ok, false);
   if (!lessThanDefault.ok) {
     assert.notEqual(lessThanDefault.errors['tools.shell.default_timeout_sec'], undefined);
     assert.equal(lessThanDefault.errors['tools.shell.max_timeout_sec'], undefined);
   }
-  assert.equal(toolsUpdateBody({ ...draft, default_timeout_sec: '0' }, 1).ok, false);
-  assert.equal(toolsUpdateBody({ ...draft, max_timeout_sec: '-2' }, 1).ok, false);
-  assert.equal(toolsUpdateBody({ ...draft, spill_retention_days: '1.5' }, 1).ok, false);
+  assert.equal(toolsUpdateBody({ ...draft, default_timeout_sec: '0' }).ok, false);
+  assert.equal(toolsUpdateBody({ ...draft, max_timeout_sec: '-2' }).ok, false);
+  assert.equal(toolsUpdateBody({ ...draft, spill_retention_days: '1.5' }).ok, false);
 });
 
 test('server address validation and loopback detection cover host and port edge cases', () => {
@@ -612,8 +585,8 @@ test('server address validation and loopback detection cover host and port edge 
   assert.equal(serverDraftFromSettings(current), '127.0.0.1:8080');
   assert.equal(isServerDraftDirty(' 127.0.0.1:8080 ', current), false);
   assert.equal(isServerDraftDirty('0.0.0.0:8080', current), true);
-  assert.equal(serverUpdateBody(' 127.0.0.1:9000 ', 8).ok, true);
-  assert.equal(serverUpdateBody('nope', 8).ok, false);
+  assert.equal(serverUpdateBody(' 127.0.0.1:9000 ').ok, true);
+  assert.equal(serverUpdateBody('nope').ok, false);
 });
 
 test('delete blockers distinguish hard references, last provider, and session warnings', () => {
@@ -703,76 +676,45 @@ test('model context updates use the snapshot model entry or the fallback value',
   });
 });
 
-test('legacy provider names bypass edit validation and keep raw leading and trailing spaces', () => {
+test('provider forms reject names outside the shared name rule', () => {
   const legacy = provider({ name: ' legacy ', base_url: 'https://example.com/v1' });
   const draft = providerDraftFromProvider(legacy);
   assert.equal(draft.name, ' legacy ');
   assert.equal(isProviderDraftDirty(draft, legacy), false);
 
-  const update = providerUpdateBody(draft, 4);
-  assert.equal(update.ok, true);
-  if (update.ok) {
-    assert.equal('name' in update.body, false);
-    assert.equal(update.body.base_revision, 4);
-  }
+  const update = providerUpdateBody(draft);
+  assert.equal(update.ok, false);
+  if (!update.ok) assert.notEqual(update.errors.name, undefined);
+  const testBody = providerTestBody(draft, true);
+  assert.equal(testBody.ok, false);
+  if (!testBody.ok) assert.notEqual(testBody.errors.name, undefined);
 
-  const editKeep = providerTestBody(draft, true);
-  assert.equal(editKeep.ok, true);
-  if (editKeep.ok) {
-    assert.equal(editKeep.body.name, ' legacy ');
-    assert.deepEqual(editKeep.body.api_key, { action: 'keep' });
+  for (const name of ['legacy provider', 'bad name', 'bad/name']) {
+    const newDraft: ProviderDraft = {
+      ...emptyProviderDraft(),
+      name,
+      base_url: 'https://example.com/v1',
+    };
+    assert.equal(providerTestBody(newDraft, false).ok, false);
+    assert.equal(providerCreateBody(newDraft).ok, false);
   }
-  const clearDraft: ProviderDraft = {
-    ...draft,
-    api_key: { edit: 'clear', mode: 'value', value: '', env_var: '' },
-  };
-  const editClear = providerTestBody(clearDraft, true);
-  assert.equal(editClear.ok, true);
-  if (editClear.ok) {
-    assert.equal(editClear.body.name, ' legacy ');
-    assert.deepEqual(editClear.body.api_key, { action: 'clear' });
-  }
-  const setDraft: ProviderDraft = {
-    ...draft,
-    api_key: { edit: 'replace', mode: 'value', value: 'key', env_var: '' },
-  };
-  const editSet = providerTestBody(setDraft, true);
-  assert.equal(editSet.ok, true);
-  if (editSet.ok) {
-    assert.equal(editSet.body.name, ' legacy ');
-    assert.deepEqual(editSet.body.api_key, { action: 'set', value: 'key' });
-  }
-
-  const spaced = providerDraftFromProvider(provider({ name: 'legacy provider' }));
-  const spacedTest = providerTestBody(spaced, true);
-  assert.equal(spacedTest.ok, true);
-  if (spacedTest.ok) assert.equal(spacedTest.body.name, 'legacy provider');
-
-  const newDraft: ProviderDraft = {
-    ...emptyProviderDraft(),
-    name: 'bad name',
-    base_url: 'https://example.com/v1',
-  };
-  const newTest = providerTestBody(newDraft, false);
-  assert.equal(newTest.ok, false);
-  if (!newTest.ok) assert.notEqual(newTest.errors.name, undefined);
-  assert.equal(providerCreateBody(newDraft, 1).ok, false);
 });
 
-test('model aliases preserve raw legacy provider keys with surrounding spaces', () => {
+test('model aliases reject invalid provider and alias names', () => {
   const target = model({ alias: 'fast', provider: ' legacy ', model: 'm' });
   const draft = modelAliasDraftFromAlias(target);
   assert.equal(isModelAliasDraftDirty(draft, target), false);
-  const updated = modelAliasUpdateBody(draft, 2);
-  assert.equal(updated.ok, true);
-  if (updated.ok) assert.equal(updated.body.provider, ' legacy ');
+  const updated = modelAliasUpdateBody(draft);
+  assert.equal(updated.ok, false);
+  if (!updated.ok) assert.notEqual(updated.errors.provider, undefined);
 
-  const created = modelAliasCreateBody(
-    { ...emptyModelAliasDraft(' legacy '), alias: 'fresh', model: 'm' },
-    3,
-  );
-  assert.equal(created.ok, true);
-  if (created.ok) assert.equal(created.body.provider, ' legacy ');
+  const created = modelAliasCreateBody({
+    ...emptyModelAliasDraft(' legacy '),
+    alias: 'fresh',
+    model: 'm',
+  });
+  assert.equal(created.ok, false);
+  if (!created.ok) assert.notEqual(created.errors.provider, undefined);
 });
 
 test('auth method switches reset hidden api key drafts and ignore oauth key fields', () => {
@@ -799,23 +741,20 @@ test('auth method switches reset hidden api key drafts and ignore oauth key fiel
   const hiddenKey = { edit: 'replace' as const, mode: 'env' as const, value: '', env_var: 'KEY' };
   const hiddenEdit = { ...oauthDraft, api_key: hiddenKey };
   assert.equal(isProviderDraftDirty(hiddenEdit, savedOAuth), false);
-  const update = providerUpdateBody(hiddenEdit, 2);
+  const update = providerUpdateBody(hiddenEdit);
   assert.equal(update.ok, true);
   if (update.ok) {
     assert.equal(update.body.auth_method, 'oauth');
     assert.equal(update.body.api_key, null);
   }
-  const created = providerCreateBody(
-    {
-      ...emptyProviderDraft(),
-      name: 'go',
-      type: 'opencode-go',
-      auth_method: 'oauth',
-      base_url: '',
-      api_key: hiddenKey,
-    },
-    1,
-  );
+  const created = providerCreateBody({
+    ...emptyProviderDraft(),
+    name: 'go',
+    type: 'opencode-go',
+    auth_method: 'oauth',
+    base_url: '',
+    api_key: hiddenKey,
+  });
   assert.equal(created.ok, true);
   if (created.ok) assert.equal(created.body.api_key, null);
 });
@@ -831,7 +770,7 @@ test('auth method and type changes enforce oauth endpoint and dirty transitions'
   assert.equal(isProviderDraftDirty(draft, goApiKey), false);
   const oauthDraft = withProviderAuthMethod(draft, 'oauth');
   assert.equal(isProviderDraftDirty(oauthDraft, goApiKey), true);
-  const blocked = providerCreateBody(oauthDraft, 1);
+  const blocked = providerCreateBody(oauthDraft);
   assert.equal(blocked.ok, false);
   if (!blocked.ok) {
     assert.equal(
@@ -839,11 +778,11 @@ test('auth method and type changes enforce oauth endpoint and dirty transitions'
       'OpenCode account sign-in requires https://opencode.ai/inference/go.',
     );
   }
-  assert.equal(providerUpdateBody(oauthDraft, 2).ok, false);
+  assert.equal(providerUpdateBody(oauthDraft).ok, false);
   assert.equal(providerTestBody(oauthDraft, true).ok, false);
   const emptyBase = { ...oauthDraft, base_url: '' };
-  assert.equal(providerCreateBody(emptyBase, 1).ok, true);
-  const update = providerUpdateBody(emptyBase, 2);
+  assert.equal(providerCreateBody(emptyBase).ok, true);
+  const update = providerUpdateBody(emptyBase);
   assert.equal(update.ok, true);
   if (update.ok) {
     assert.equal(update.body.auth_method, 'oauth');
@@ -856,7 +795,7 @@ test('auth method and type changes enforce oauth endpoint and dirty transitions'
     assert.equal(testBody.body.api_key, null);
   }
   assert.equal(
-    providerCreateBody({ ...oauthDraft, base_url: 'https://opencode.ai/inference/go/' }, 1).ok,
+    providerCreateBody({ ...oauthDraft, base_url: 'https://opencode.ai/inference/go/' }).ok,
     true,
   );
   const openaiDraft = { ...emptyProviderDraft(), name: 'x', base_url: 'https://x.test/v1' };
@@ -909,7 +848,7 @@ test('auth method and type changes enforce oauth endpoint and dirty transitions'
   assert.equal(isProviderDraftDirty(savedOauthOpenai, savedOauth), true);
 });
 
-test('legacy provider names survive oauth draft round-trips and bodies', () => {
+test('oauth provider forms reject legacy names', () => {
   const legacy = provider({
     name: ' legacy go ',
     type: 'opencode-go',
@@ -919,22 +858,11 @@ test('legacy provider names survive oauth draft round-trips and bodies', () => {
   });
   const draft = providerDraftFromProvider(legacy);
   assert.equal(draft.name, ' legacy go ');
-  assert.equal(draft.auth_method, 'oauth');
   assert.equal(isProviderDraftDirty(draft, legacy), false);
-  const update = providerUpdateBody(draft, 6);
-  assert.equal(update.ok, true);
-  if (update.ok) {
-    assert.equal('name' in update.body, false);
-    assert.equal(update.body.auth_method, 'oauth');
-    assert.equal(update.body.api_key, null);
-  }
+  assert.equal(providerUpdateBody(draft).ok, false);
   const testBody = providerTestBody(draft, true);
-  assert.equal(testBody.ok, true);
-  if (testBody.ok) {
-    assert.equal(testBody.body.name, ' legacy go ');
-    assert.equal(testBody.body.auth_method, 'oauth');
-    assert.equal(testBody.body.api_key, null);
-  }
+  assert.equal(testBody.ok, false);
+  if (!testBody.ok) assert.notEqual(testBody.errors.name, undefined);
 });
 
 test('oauth link, account summary, test failure routing, and snapshot guards enforce contracts', () => {

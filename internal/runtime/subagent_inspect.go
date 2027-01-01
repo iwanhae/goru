@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"goru/internal/store"
+	"goru/internal/textutil"
 	"goru/internal/tool"
 )
 
@@ -77,7 +78,7 @@ func (r *Runtime) inspectChildLocked(child *session, maxDepth, concurrency int) 
 		}
 		if res, ok := r.resultForTurnLocked(child, last); ok && last.rec.State == store.TurnCompleted {
 			idle.OutputBytes = len(res.RawContent)
-			idle.Last = trimTailUTF8(res.RawContent, idleLastMaxBytes)
+			idle.Last = textutil.TrimTailUTF8(res.RawContent, idleLastMaxBytes)
 		}
 	}
 	if idle.LastActivity.IsZero() {

@@ -20,9 +20,7 @@ func TestShellRecipeArgsAndHints(t *testing.T) {
 		"bash":       {"-c", "echo hi"},
 		"sh":         {"-c", "echo hi"},
 		"powershell": {"-NoProfile", "-NonInteractive", "-Command", "echo hi"},
-	}
-	if runtime.GOOS == "windows" {
-		wantArgs["cmd"] = []string{"/D", "/S", "/C", "echo hi"}
+		"cmd":        {"/D", "/S", "/C", "echo hi"},
 	}
 	if len(recipes) != len(wantArgs) {
 		t.Fatalf("shellRecipes() returned %d recipes, want %d", len(recipes), len(wantArgs))

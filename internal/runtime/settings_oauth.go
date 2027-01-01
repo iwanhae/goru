@@ -11,14 +11,7 @@ import (
 const oauthTestSignedOutMessage = "Sign in with your OpenCode account before testing this provider."
 
 func (r *Runtime) testOAuthProvider(ctx context.Context, req ProviderTestRequest) (ProviderTestResult, error) {
-	draft := store.ProviderConfig{
-		Type:                req.Type,
-		BaseURL:             req.BaseURL,
-		AuthMethod:          store.ProviderAuthMethodOAuth,
-		AutoDiscover:        req.AutoDiscover,
-		HeaderTimeoutSec:    req.HeaderTimeoutSec,
-		ChunkIdleTimeoutSec: req.ChunkIdleTimeoutSec,
-	}
+	draft := providerConfigFromRequest(req.Type, req.BaseURL, store.ProviderAuthMethodOAuth, req.AutoDiscover, req.HeaderTimeoutSec, req.ChunkIdleTimeoutSec)
 	if _, err := store.ValidateProvider(req.Name, draft); err != nil {
 		return ProviderTestResult{}, settingsErrorFromField(err)
 	}
@@ -33,7 +26,7 @@ func (r *Runtime) testOAuthProvider(ctx context.Context, req ProviderTestRequest
 	if !exists {
 		return ProviderTestResult{}, errSettingsValidation("oauth", oauthTestSignedOutMessage)
 	}
-	if effectiveAuthMethod(existing.AuthMethod) != store.ProviderAuthMethodOAuth {
+	if existing.AuthMethod != store.ProviderAuthMethodOAuth {
 		return ProviderTestResult{}, errSettingsValidation("auth_method", fmt.Sprintf("provider %q does not use auth_method oauth", req.Name))
 	}
 	if existing.OAuth == nil || existing.OAuth.AccessToken == "" {

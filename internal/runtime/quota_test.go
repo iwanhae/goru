@@ -195,11 +195,10 @@ func TestProviderQuotasCachesWithinTTLAndForceBypasses(t *testing.T) {
 	snapshot := settingsOf(t, h)
 	if _, err := h.rt.UpdateProvider(context.Background(), "alpha", ProviderUpdateRequest{
 		AuthMethod:       store.ProviderAuthMethodAPIKey,
-		BaseRevision:     u64Ptr(snapshot.Revision),
 		Type:             store.ProviderTypeOpenAI,
 		BaseURL:          "https://alpha.example/v1",
 		HeaderTimeoutSec: 42,
-	}); err != nil {
+	}, snapshot.Revision); err != nil {
 		t.Fatalf("update provider: %v", err)
 	}
 	reloaded, err := h.rt.ProviderQuotas(context.Background(), false)

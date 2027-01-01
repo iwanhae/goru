@@ -93,7 +93,7 @@ Decode tool arguments with `decodeArgs(raw, &args)` in `internal/tool/tool.go`. 
 - Registry: use `NewRegistry(tools...)`. `Names()` keeps the registration order. `Specs()` is the only source for tool descriptions in the system prompt.
 - Prompt: `buildSystemPrompt` in `internal/agent/prompt.go` builds the `<tools>` section from `Registry.Specs()`. Do not add a second description map.
 - Guidelines: `buildGuidelinesSection` selects a tool by its spec name. Add a guideline when a new tool replaces a shell command or overlaps with another tool.
-- Helpers: use `resolvePath`, `truncateHead`, `truncateTail`, `trimPrefixUTF8`, `trimSuffixUTF8`, and `decodeArgs` from `internal/tool/tool.go`. Do not write a new path or truncation helper in a tool file.
+- Helpers: use `resolvePath`, `truncateHead`, `truncateTail`, and `decodeArgs` from `internal/tool/tool.go`, and `TrimHeadUTF8`, `TrimTailUTF8`, `SliceUTF8`, and `UTF8PrefixLen` from `internal/textutil`. Do not write a new path, truncation, or bounded UTF-8 helper in a tool file.
 - Errors: use `Result{Output: ..., IsError: true}`. Do not return an empty output for a failure. Do not hide a failure in an error-free result.
 - Tests: extend the existing tool test file. Each test must cover one realistic failure. Check `IsError`, the message, and that the failure did not change any state.
 - Limits: Go code uses only the standard library. Keep each file and module under the repository lint limits.

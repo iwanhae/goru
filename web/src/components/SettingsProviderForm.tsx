@@ -175,23 +175,23 @@ export function SettingsProviderForm({
     setFieldErrors({});
     setServerError(null);
     if (provider) {
-      const result = providerUpdateBody(draft, snapshot.revision);
+      const result = providerUpdateBody(draft);
       if (!result.ok) {
         setFieldErrors(result.errors);
         focusFirstInvalidField(result.errors, fieldIds());
         return;
       }
-      const outcome = await actions.updateProvider(provider.name, result.body);
+      const outcome = await actions.updateProvider(provider.name, result.body, snapshot.revision);
       handleResult(outcome, provider.name, draft.auto_discover);
       return;
     }
-    const result = providerCreateBody(draft, snapshot.revision);
+    const result = providerCreateBody(draft);
     if (!result.ok) {
       setFieldErrors(result.errors);
       focusFirstInvalidField(result.errors, fieldIds());
       return;
     }
-    const outcome = await actions.createProvider(result.body);
+    const outcome = await actions.createProvider(result.body, snapshot.revision);
     handleResult(outcome, result.body.name, draft.auto_discover);
   };
 

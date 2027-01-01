@@ -66,8 +66,8 @@ func TestResolveAPIKey(t *testing.T) {
 	if got := ResolveAPIKey("plain-key"); got != "plain-key" {
 		t.Fatalf("plain = %q", got)
 	}
-	if got := ResolveAPIKey("$GORU_TEST_KEY"); got != "secret-123" {
-		t.Fatalf("$VAR = %q", got)
+	if got := ResolveAPIKey("$GORU_TEST_KEY"); got != "$GORU_TEST_KEY" {
+		t.Fatalf("$VAR must remain literal = %q", got)
 	}
 	if got := ResolveAPIKey("${GORU_TEST_KEY}"); got != "secret-123" {
 		t.Fatalf("${VAR} = %q", got)
@@ -79,7 +79,7 @@ func TestResolveAPIKey(t *testing.T) {
 		t.Fatalf("non-env = %q", got)
 	}
 	t.Setenv("GORU_TEST_UNSET_KEY", "")
-	if got := ResolveAPIKey("$GORU_TEST_UNSET_KEY"); got != "" {
+	if got := ResolveAPIKey("${GORU_TEST_UNSET_KEY}"); got != "" {
 		t.Fatalf("unset env = %q", got)
 	}
 }
@@ -114,72 +114,80 @@ func TestEnsureConfigFailsFastOnCorruptOrInvalidConfigWithoutOverwriting(t *test
 func TestNormalizeAndValidateErrors(t *testing.T) {
 	cases := []struct {
 		name   string
-		cfg    Config
+		mutate func(*Config)
 		wantIn string
 	}{
 		{
-			name: "no providers",
-			cfg:  Config{},
+			name:   "no providers",
+			mutate: func(cfg *Config) { cfg.Providers = nil },
 		},
 		{
 			name: "unsupported provider type",
-			cfg: Config{
-				Providers: map[string]ProviderConfig{"x": {Type: "anthropic", BaseURL: "http://x"}},
+			mutate: func(cfg *Config) {
+				cfg.Providers = map[string]ProviderConfig{"x": {Type: "anthropic", BaseURL: "http://x"}}
 			},
 		},
 		{
+			name: "missing provider type",
+			mutate: func(cfg *Config) {
+				cfg.Providers = map[string]ProviderConfig{"x": {BaseURL: "http://x"}}
+			},
+			wantIn: `provider "x" has unsupported type ""`,
+		},
+		{
 			name: "missing base_url",
-			cfg: Config{
-				Providers: map[string]ProviderConfig{"x": {Type: "openai"}},
+			mutate: func(cfg *Config) {
+				cfg.Providers = map[string]ProviderConfig{"x": {Type: "openai"}}
 			},
 		},
 		{
 			name: "model references unknown provider",
-			cfg: Config{
-				Providers: map[string]ProviderConfig{"a": {BaseURL: "http://a"}},
-				Models:    map[string]ModelConfig{"fast": {Provider: "missing", Model: "m"}},
+			mutate: func(cfg *Config) {
+				cfg.Providers = map[string]ProviderConfig{"a": {Type: "openai", BaseURL: "http://a"}}
+				cfg.Models = map[string]ModelConfig{"fast": {Provider: "missing", Model: "m"}}
 			},
 		},
 		{
-			name: "default_model unknown",
-			cfg: Config{
-				Agent:     AgentConfig{DefaultModel: "nope"},
-				Providers: map[string]ProviderConfig{"a": {BaseURL: "http://a"}},
-			},
+			name:   "default_model unknown",
+			mutate: func(cfg *Config) { cfg.Agent.DefaultModel = "nope" },
 		},
 		{
-			name: "negative max_steps",
-			cfg: Config{
-				Agent:     AgentConfig{MaxSteps: -1},
-				Providers: map[string]ProviderConfig{"a": {BaseURL: "http://a"}},
-			},
+			name:   "negative max_steps",
+			mutate: func(cfg *Config) { cfg.Agent.MaxSteps = -1 },
 		},
 		{
-			name: "compaction model unknown",
-			cfg: Config{
-				Agent:     AgentConfig{Compaction: CompactionConfig{Model: "nonexistent/model"}},
-				Providers: map[string]ProviderConfig{"a": {BaseURL: "http://a"}},
-			},
+			name:   "compaction model unknown",
+			mutate: func(cfg *Config) { cfg.Agent.Compaction.Model = "nonexistent/model" },
 		},
 		{
 			name: "negative header_timeout_sec",
-			cfg: Config{
-				Providers: map[string]ProviderConfig{"p": {BaseURL: "http://a", HeaderTimeoutSec: -1}},
+			mutate: func(cfg *Config) {
+				p := cfg.Providers["ollama"]
+				p.HeaderTimeoutSec = -1
+				cfg.Providers["ollama"] = p
 			},
-			wantIn: `provider "p" header_timeout_sec must be >= 0`,
+			wantIn: `provider "ollama" header_timeout_sec must be >= 0`,
 		},
 		{
 			name: "negative chunk_idle_timeout_sec",
-			cfg: Config{
-				Providers: map[string]ProviderConfig{"p": {BaseURL: "http://a", ChunkIdleTimeoutSec: -1}},
+			mutate: func(cfg *Config) {
+				p := cfg.Providers["ollama"]
+				p.ChunkIdleTimeoutSec = -1
+				cfg.Providers["ollama"] = p
 			},
-			wantIn: `provider "p" chunk_idle_timeout_sec must be >= 0`,
+			wantIn: `provider "ollama" chunk_idle_timeout_sec must be >= 0`,
+		},
+		{
+			name:   "missing compaction enabled",
+			mutate: func(cfg *Config) { cfg.Agent.Compaction.Enabled = nil },
+			wantIn: "agent.compaction.enabled is required",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := tc.cfg
+			cfg := DefaultConfig()
+			tc.mutate(&cfg)
 			err := normalizeAndValidate(&cfg)
 			if err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
@@ -217,14 +225,14 @@ func TestNormalizeAndValidateOpenCodeGoBaseURL(t *testing.T) {
 	}
 }
 
-func TestNormalizeAndValidateFillsZeroShellNumbersWithDefaults(t *testing.T) {
+func TestNormalizeAndValidateRequiresShellNumbers(t *testing.T) {
 	cfg := DefaultConfig()
 	if err := normalizeAndValidate(&cfg); err != nil {
 		t.Fatal(err)
 	}
 	want := ShellToolConfig{DefaultTimeoutSec: defaultShellTimeoutSec, MaxTimeoutSec: defaultShellMaxTimeoutSec, SpillRetentionDays: defaultSpillRetentionDays}
 	if cfg.Tools.Shell != want {
-		t.Fatalf("zero or missing shell numbers must receive the defaults, got %+v", cfg.Tools.Shell)
+		t.Fatalf("default shell numbers mismatch, got %+v", cfg.Tools.Shell)
 	}
 
 	explicit := ShellToolConfig{DefaultTimeoutSec: 30, MaxTimeoutSec: 45, SpillRetentionDays: 2}
@@ -236,16 +244,39 @@ func TestNormalizeAndValidateFillsZeroShellNumbersWithDefaults(t *testing.T) {
 	if cfg.Tools.Shell != explicit {
 		t.Fatalf("positive shell numbers must be kept, got %+v", cfg.Tools.Shell)
 	}
+
+	for _, field := range []string{"default", "max", "retention"} {
+		cfg = DefaultConfig()
+		switch field {
+		case "default":
+			cfg.Tools.Shell.DefaultTimeoutSec = 0
+		case "max":
+			cfg.Tools.Shell.MaxTimeoutSec = 0
+		case "retention":
+			cfg.Tools.Shell.SpillRetentionDays = 0
+		}
+		var fieldErr *FieldError
+		if err := normalizeAndValidate(&cfg); err == nil || !errors.As(err, &fieldErr) {
+			t.Fatalf("explicit zero %s shell number must be rejected, got %v", field, err)
+		}
+	}
 }
 
-func TestLoadConfigRejectsNegativeShellNumbers(t *testing.T) {
-	for field, shell := range map[string]ShellToolConfig{
-		"tools.shell.default_timeout_sec":  {DefaultTimeoutSec: -5},
-		"tools.shell.max_timeout_sec":      {MaxTimeoutSec: -600},
-		"tools.shell.spill_retention_days": {SpillRetentionDays: -7},
-	} {
+func TestLoadConfigRejectsInvalidShellNumbers(t *testing.T) {
+	cases := []struct {
+		field string
+		set   func(*ShellToolConfig)
+	}{
+		{"tools.shell.default_timeout_sec", func(s *ShellToolConfig) { s.DefaultTimeoutSec = -5 }},
+		{"tools.shell.max_timeout_sec", func(s *ShellToolConfig) { s.MaxTimeoutSec = -600 }},
+		{"tools.shell.spill_retention_days", func(s *ShellToolConfig) { s.SpillRetentionDays = -7 }},
+		{"tools.shell.default_timeout_sec", func(s *ShellToolConfig) { s.DefaultTimeoutSec = 0 }},
+		{"tools.shell.max_timeout_sec", func(s *ShellToolConfig) { s.MaxTimeoutSec = 0 }},
+		{"tools.shell.spill_retention_days", func(s *ShellToolConfig) { s.SpillRetentionDays = 0 }},
+	}
+	for _, tc := range cases {
 		cfg := DefaultConfig()
-		cfg.Tools.Shell = shell
+		tc.set(&cfg.Tools.Shell)
 		raw, err := json.Marshal(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -255,8 +286,8 @@ func TestLoadConfigRejectsNegativeShellNumbers(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, err := loadConfigFile(path); err == nil || !strings.Contains(err.Error(), field+" must be >= 1") {
-			t.Errorf("%s: a negative value must fail loading the config by naming the field, got %v", field, err)
+		if _, err := loadConfigFile(path); err == nil || !strings.Contains(err.Error(), tc.field+" must be >= 1") {
+			t.Errorf("%s: invalid value must fail loading the config by naming the field, got %v", tc.field, err)
 		}
 	}
 }
@@ -750,42 +781,72 @@ func TestConfigManagerUpdateRefusesBrokenExternalFile(t *testing.T) {
 	}
 }
 
-func TestLoadConfigAcceptsLegacyProviderAndModelKeys(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.Providers = map[string]ProviderConfig{
-		"legacy provider": {Type: ProviderTypeOpenAI, BaseURL: "http://legacy/v1"},
-		"p":               {Type: ProviderTypeOpenAI, BaseURL: "http://p/v1"},
+func TestLoadConfigRejectsLegacyProviderAndModelKeys(t *testing.T) {
+	cases := []struct {
+		name  string
+		cfg   func(*Config)
+		field string
+	}{
+		{
+			name: "legacy provider name",
+			cfg: func(cfg *Config) {
+				cfg.Providers["legacy provider"] = ProviderConfig{Type: ProviderTypeOpenAI, BaseURL: "http://legacy/v1"}
+			},
+			field: "name",
+		},
+		{
+			name: "legacy provider slash name",
+			cfg: func(cfg *Config) {
+				cfg.Providers["legacy/provider"] = ProviderConfig{Type: ProviderTypeOpenAI, BaseURL: "http://legacy/v1"}
+			},
+			field: "name",
+		},
+		{
+			name: "blank provider name",
+			cfg: func(cfg *Config) {
+				cfg.Providers["   "] = ProviderConfig{Type: ProviderTypeOpenAI, BaseURL: "http://p/v1"}
+			},
+			field: "name",
+		},
+		{
+			name: "legacy model alias with spaces",
+			cfg: func(cfg *Config) {
+				cfg.Models[" spaced "] = ModelConfig{Provider: "ollama", Model: "m"}
+			},
+			field: "alias",
+		},
+		{
+			name: "legacy model alias with slash",
+			cfg: func(cfg *Config) {
+				cfg.Models["legacy/dyn%"] = ModelConfig{Provider: "missing", Model: "dyn"}
+			},
+			field: "alias",
+		},
+		{
+			name: "blank model alias",
+			cfg: func(cfg *Config) {
+				cfg.Models["   "] = ModelConfig{Provider: "ollama", Model: "m"}
+			},
+			field: "alias",
+		},
 	}
-	cfg.Models = map[string]ModelConfig{
-		"p/m":                  {Provider: "p", Model: "m", ContextWindow: 32000},
-		"legacy provider/dyn%": {Provider: "legacy provider", Model: "dyn", Name: "Legacy"},
-	}
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := loadConfigFile(path)
-	if err != nil {
-		t.Fatalf("legacy provider/model keys must load: %v", err)
-	}
-	if loaded.Models["p/m"].ContextWindow != 32000 || loaded.Models["legacy provider/dyn%"].Provider != "legacy provider" {
-		t.Fatalf("legacy keys were not preserved: %+v", loaded.Models)
-	}
-
-	blank := DefaultConfig()
-	blank.Providers["   "] = ProviderConfig{Type: ProviderTypeOpenAI, BaseURL: "http://p/v1"}
-	var fieldErr *FieldError
-	if err := normalizeAndValidate(&blank); err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != "name" {
-		t.Fatalf("blank provider name must be rejected, got %v", err)
-	}
-	blank = DefaultConfig()
-	blank.Models = map[string]ModelConfig{"   ": {Provider: "ollama", Model: "m"}}
-	if err := normalizeAndValidate(&blank); err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != "alias" {
-		t.Fatalf("blank model alias must be rejected, got %v", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			tc.cfg(&cfg)
+			raw, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var fieldErr *FieldError
+			if _, err := loadConfigFile(path); err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != tc.field {
+				t.Fatalf("expected load rejection with FieldError %q, got %v", tc.field, err)
+			}
+		})
 	}
 }
 
@@ -804,6 +865,22 @@ func TestValidateName(t *testing.T) {
 		var fieldErr *FieldError
 		if !errors.As(err, &fieldErr) || fieldErr.Field != "name" || fieldErr.Message != nameRuleMessage {
 			t.Errorf("unexpected error for %q: %#v", invalid, err)
+		}
+	}
+}
+
+func TestValidateModelKey(t *testing.T) {
+	providers := map[string]ProviderConfig{"p": {Type: ProviderTypeOpenAI, BaseURL: "http://p/v1"}}
+	for _, key := range []string{"fast", "my-alias_1.2", "p/dynamic", "p/org/model"} {
+		if err := ValidateModelKey(key, providers); err != nil {
+			t.Errorf("ValidateModelKey(%q) unexpected error: %v", key, err)
+		}
+	}
+	for _, key := range []string{"", " spaced ", "p/", "/model", "ghost/model", "p/ dynamic", "p /dynamic", "bad/name"} {
+		err := ValidateModelKey(key, providers)
+		var fieldErr *FieldError
+		if err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != "alias" {
+			t.Errorf("ValidateModelKey(%q) expected alias FieldError, got %v", key, err)
 		}
 	}
 }
@@ -879,18 +956,17 @@ func TestValidateShellErrors(t *testing.T) {
 
 func TestValidateCompactionAndTimeoutOverflow(t *testing.T) {
 	cfg := DefaultConfig()
-	if err := normalizeAndValidate(&cfg); err != nil {
-		t.Fatal(err)
-	}
 	if cfg.Agent.Compaction.ReserveTokens != defaultCompactionReserveTokens || cfg.Agent.Compaction.KeepRecentTokens != defaultCompactionKeepRecentTokens {
-		t.Fatalf("zero compaction tokens must use defaults, got %+v", cfg.Agent.Compaction)
+		t.Fatalf("default compaction tokens mismatch, got %+v", cfg.Agent.Compaction)
 	}
 	for _, tc := range []struct {
 		name  string
 		set   func(*Config)
 		field string
 	}{
+		{name: "reserve zero", set: func(c *Config) { c.Agent.Compaction.ReserveTokens = 0 }, field: "agent.compaction.reserve_tokens"},
 		{name: "reserve negative", set: func(c *Config) { c.Agent.Compaction.ReserveTokens = -1 }, field: "agent.compaction.reserve_tokens"},
+		{name: "keep zero", set: func(c *Config) { c.Agent.Compaction.KeepRecentTokens = 0 }, field: "agent.compaction.keep_recent_tokens"},
 		{name: "keep negative", set: func(c *Config) { c.Agent.Compaction.KeepRecentTokens = -1 }, field: "agent.compaction.keep_recent_tokens"},
 		{name: "header overflow", set: func(c *Config) {
 			p := c.Providers["ollama"]
@@ -917,31 +993,30 @@ func TestValidateCompactionAndTimeoutOverflow(t *testing.T) {
 
 func TestAPIKeyEnvVarAndNormalize(t *testing.T) {
 	for _, tc := range []struct{ raw, want string }{
-		{"$GORU_KEY", "GORU_KEY"},
 		{"${GORU_KEY}", "GORU_KEY"},
-		{" $GORU_KEY ", "GORU_KEY"},
+		{" ${GORU_KEY} ", "GORU_KEY"},
 	} {
 		name, ok := APIKeyEnvVar(tc.raw)
 		if !ok || name != tc.want {
 			t.Errorf("APIKeyEnvVar(%q) = %q, %v; want %q, true", tc.raw, name, ok, tc.want)
 		}
 	}
-	for _, raw := range []string{"", "plain", "$", "${}", "$1BAD", "$BAD-NAME", "${A-B}", "${NAME}x", "$NAME/x"} {
+	for _, raw := range []string{"", "plain", "$", "${}", "$GORU_KEY", " $GORU_KEY ", "$1BAD", "$BAD-NAME", "${A-B}", "${NAME}x", "$NAME/x"} {
 		if name, ok := APIKeyEnvVar(raw); ok {
 			t.Errorf("APIKeyEnvVar(%q) = %q, true; want false", raw, name)
 		}
 	}
 	for _, tc := range []struct{ raw, want string }{
 		{" key ", "key"},
-		{"$GORU_KEY", "${GORU_KEY}"},
 		{"${GORU_KEY}", "${GORU_KEY}"},
+		{" ${GORU_KEY} ", "${GORU_KEY}"},
 	} {
 		got, err := NormalizeAPIKeyValue(tc.raw)
 		if err != nil || got != tc.want {
 			t.Errorf("NormalizeAPIKeyValue(%q) = %q, %v; want %q", tc.raw, got, err, tc.want)
 		}
 	}
-	for _, raw := range []string{"", "   ", "$", "$BAD-NAME", "line\nbreak", "bell\x7f"} {
+	for _, raw := range []string{"", "   ", "$", "$GORU_KEY", "$BAD-NAME", "${A-B}", "line\nbreak", "bell\x7f"} {
 		_, err := NormalizeAPIKeyValue(raw)
 		var fieldErr *FieldError
 		if err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != "api_key" {

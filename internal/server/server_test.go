@@ -114,13 +114,13 @@ func (f *fakeService) GetSettings(context.Context) (runtime.SettingsSnapshot, er
 	return f.settings, f.settingsErr
 }
 
-func (f *fakeService) CreateProvider(_ context.Context, req runtime.ProviderCreateRequest) (runtime.SettingsSnapshot, error) {
-	f.record(recordedCall{path: "createProvider", settingsReq: req})
+func (f *fakeService) CreateProvider(_ context.Context, req runtime.ProviderCreateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error) {
+	f.record(recordedCall{path: "createProvider", baseRevision: baseRevision, settingsReq: req})
 	return f.settings, f.settingsErr
 }
 
-func (f *fakeService) UpdateProvider(_ context.Context, name string, req runtime.ProviderUpdateRequest) (runtime.SettingsSnapshot, error) {
-	f.record(recordedCall{path: "updateProvider", name: name, settingsReq: req})
+func (f *fakeService) UpdateProvider(_ context.Context, name string, req runtime.ProviderUpdateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error) {
+	f.record(recordedCall{path: "updateProvider", name: name, baseRevision: baseRevision, settingsReq: req})
 	return f.settings, f.settingsErr
 }
 
@@ -164,13 +164,13 @@ func (f *fakeService) SignOutProviderOAuth(_ context.Context, name string, baseR
 	return f.settings, f.oauthSignOutErr
 }
 
-func (f *fakeService) CreateModelAlias(_ context.Context, req runtime.ModelCreateRequest) (runtime.SettingsSnapshot, error) {
-	f.record(recordedCall{path: "createModelAlias", settingsReq: req})
+func (f *fakeService) CreateModelAlias(_ context.Context, req runtime.ModelCreateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error) {
+	f.record(recordedCall{path: "createModelAlias", baseRevision: baseRevision, settingsReq: req})
 	return f.settings, f.settingsErr
 }
 
-func (f *fakeService) UpdateModelAlias(_ context.Context, alias string, req runtime.ModelUpdateRequest) (runtime.SettingsSnapshot, error) {
-	f.record(recordedCall{path: "updateModelAlias", name: alias, settingsReq: req})
+func (f *fakeService) UpdateModelAlias(_ context.Context, alias string, req runtime.ModelUpdateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error) {
+	f.record(recordedCall{path: "updateModelAlias", name: alias, baseRevision: baseRevision, settingsReq: req})
 	return f.settings, f.settingsErr
 }
 
@@ -179,23 +179,23 @@ func (f *fakeService) DeleteModelAlias(_ context.Context, alias string, baseRevi
 	return f.settings, f.settingsErr
 }
 
-func (f *fakeService) UpdateModelContextWindow(_ context.Context, req runtime.ModelContextUpdateRequest) (runtime.SettingsSnapshot, error) {
-	f.record(recordedCall{path: "updateModelContextWindow", settingsReq: req})
+func (f *fakeService) UpdateModelContextWindow(_ context.Context, req runtime.ModelContextUpdateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error) {
+	f.record(recordedCall{path: "updateModelContextWindow", baseRevision: baseRevision, settingsReq: req})
 	return f.settings, f.settingsErr
 }
 
-func (f *fakeService) UpdateAgentSettings(_ context.Context, req runtime.AgentUpdateRequest) (runtime.SettingsSnapshot, error) {
-	f.record(recordedCall{path: "updateAgentSettings", settingsReq: req})
+func (f *fakeService) UpdateAgentSettings(_ context.Context, req runtime.AgentUpdateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error) {
+	f.record(recordedCall{path: "updateAgentSettings", baseRevision: baseRevision, settingsReq: req})
 	return f.settings, f.settingsErr
 }
 
-func (f *fakeService) UpdateToolsSettings(_ context.Context, req runtime.ToolsUpdateRequest) (runtime.SettingsSnapshot, error) {
-	f.record(recordedCall{path: "updateToolsSettings", settingsReq: req})
+func (f *fakeService) UpdateToolsSettings(_ context.Context, req runtime.ToolsUpdateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error) {
+	f.record(recordedCall{path: "updateToolsSettings", baseRevision: baseRevision, settingsReq: req})
 	return f.settings, f.settingsErr
 }
 
-func (f *fakeService) UpdateServerSettings(_ context.Context, req runtime.ServerUpdateRequest) (runtime.SettingsSnapshot, error) {
-	f.record(recordedCall{path: "updateServerSettings", settingsReq: req})
+func (f *fakeService) UpdateServerSettings(_ context.Context, req runtime.ServerUpdateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error) {
+	f.record(recordedCall{path: "updateServerSettings", baseRevision: baseRevision, settingsReq: req})
 	return f.settings, f.settingsErr
 }
 
@@ -1026,21 +1026,21 @@ func TestSettingsRoutesDelegateToService(t *testing.T) {
 	routes := []routeCase{
 		{name: "get settings", method: http.MethodGet, path: "/api/settings", call: "getSettings"},
 		{
-			name: "create provider", method: http.MethodPost, path: "/api/settings/providers", call: "createProvider",
-			body: `{"base_revision":7,"name":"p","type":"openai","base_url":"http://p/v1","auto_discover":true,"header_timeout_sec":1,"chunk_idle_timeout_sec":2,"api_key":{"action":"set","value":"secret"}}`,
+			name: "create provider", method: http.MethodPost, path: "/api/settings/providers?base_revision=7", call: "createProvider",
+			body: `{"name":"p","type":"openai","base_url":"http://p/v1","auto_discover":true,"header_timeout_sec":1,"chunk_idle_timeout_sec":2,"api_key":{"action":"set","value":"secret"}}`,
 			verify: func(t *testing.T, call recordedCall) {
 				req, ok := call.settingsReq.(runtime.ProviderCreateRequest)
-				if !ok || req.BaseRevision == nil || *req.BaseRevision != 7 || req.Name != "p" || req.Type != "openai" || req.BaseURL != "http://p/v1" || !req.AutoDiscover || req.HeaderTimeoutSec != 1 || req.ChunkIdleTimeoutSec != 2 || req.APIKey == nil {
-					t.Fatalf("unexpected create provider request: %+v", call.settingsReq)
+				if !ok || call.baseRevision != 7 || req.Name != "p" || req.Type != "openai" || req.BaseURL != "http://p/v1" || !req.AutoDiscover || req.HeaderTimeoutSec != 1 || req.ChunkIdleTimeoutSec != 2 || req.APIKey == nil {
+					t.Fatalf("unexpected create provider request: %+v", call)
 				}
 			},
 		},
 		{
-			name: "update provider", method: http.MethodPatch, path: "/api/settings/providers/p", call: "updateProvider",
-			body: `{"base_revision":7,"type":"openai","base_url":"http://p2/v1","auto_discover":false,"header_timeout_sec":3,"chunk_idle_timeout_sec":4,"api_key":{"action":"keep"}}`,
+			name: "update provider", method: http.MethodPatch, path: "/api/settings/providers/p?base_revision=7", call: "updateProvider",
+			body: `{"type":"openai","base_url":"http://p2/v1","auto_discover":false,"header_timeout_sec":3,"chunk_idle_timeout_sec":4,"api_key":{"action":"keep"}}`,
 			verify: func(t *testing.T, call recordedCall) {
 				req, ok := call.settingsReq.(runtime.ProviderUpdateRequest)
-				if !ok || call.name != "p" || req.BaseRevision == nil || *req.BaseRevision != 7 || req.BaseURL != "http://p2/v1" || req.HeaderTimeoutSec != 3 || req.ChunkIdleTimeoutSec != 4 || req.APIKey == nil {
+				if !ok || call.name != "p" || call.baseRevision != 7 || req.BaseURL != "http://p2/v1" || req.HeaderTimeoutSec != 3 || req.ChunkIdleTimeoutSec != 4 || req.APIKey == nil {
 					t.Fatalf("unexpected update provider request: %+v", call)
 				}
 			},
@@ -1054,21 +1054,21 @@ func TestSettingsRoutesDelegateToService(t *testing.T) {
 			},
 		},
 		{
-			name: "create model alias", method: http.MethodPost, path: "/api/settings/models", call: "createModelAlias",
-			body: `{"base_revision":7,"alias":"fast","provider":"p","model":"m","name":"Fast","context_window":1000}`,
+			name: "create model alias", method: http.MethodPost, path: "/api/settings/models?base_revision=7", call: "createModelAlias",
+			body: `{"alias":"fast","provider":"p","model":"m","name":"Fast","context_window":1000}`,
 			verify: func(t *testing.T, call recordedCall) {
 				req, ok := call.settingsReq.(runtime.ModelCreateRequest)
-				if !ok || req.BaseRevision == nil || *req.BaseRevision != 7 || req.Alias != "fast" || req.Provider != "p" || req.Model != "m" || req.Name != "Fast" || req.ContextWindow != 1000 {
-					t.Fatalf("unexpected create alias request: %+v", call.settingsReq)
+				if !ok || call.baseRevision != 7 || req.Alias != "fast" || req.Provider != "p" || req.Model != "m" || req.Name != "Fast" || req.ContextWindow != 1000 {
+					t.Fatalf("unexpected create alias request: %+v", call)
 				}
 			},
 		},
 		{
-			name: "update model alias", method: http.MethodPatch, path: "/api/settings/models/fast", call: "updateModelAlias",
-			body: `{"base_revision":7,"provider":"p","model":"m2","name":"","context_window":0}`,
+			name: "update model alias", method: http.MethodPatch, path: "/api/settings/models/fast?base_revision=7", call: "updateModelAlias",
+			body: `{"provider":"p","model":"m2","name":"","context_window":0}`,
 			verify: func(t *testing.T, call recordedCall) {
 				req, ok := call.settingsReq.(runtime.ModelUpdateRequest)
-				if !ok || call.name != "fast" || req.BaseRevision == nil || *req.BaseRevision != 7 || req.Provider != "p" || req.Model != "m2" || req.ContextWindow != 0 {
+				if !ok || call.name != "fast" || call.baseRevision != 7 || req.Provider != "p" || req.Model != "m2" || req.ContextWindow != 0 {
 					t.Fatalf("unexpected update alias request: %+v", call)
 				}
 			},
@@ -1082,42 +1082,42 @@ func TestSettingsRoutesDelegateToService(t *testing.T) {
 			},
 		},
 		{
-			name: "update model context", method: http.MethodPatch, path: "/api/settings/model-context", call: "updateModelContextWindow",
-			body: `{"base_revision":7,"model":"p/dynamic","context_window":4096}`,
+			name: "update model context", method: http.MethodPatch, path: "/api/settings/model-context?base_revision=7", call: "updateModelContextWindow",
+			body: `{"model":"p/dynamic","context_window":4096}`,
 			verify: func(t *testing.T, call recordedCall) {
 				req, ok := call.settingsReq.(runtime.ModelContextUpdateRequest)
-				if !ok || req.BaseRevision == nil || *req.BaseRevision != 7 || req.Model != "p/dynamic" || req.ContextWindow != 4096 {
-					t.Fatalf("unexpected model context request: %+v", call.settingsReq)
+				if !ok || call.baseRevision != 7 || req.Model != "p/dynamic" || req.ContextWindow != 4096 {
+					t.Fatalf("unexpected model context request: %+v", call)
 				}
 			},
 		},
 		{
-			name: "update agent", method: http.MethodPatch, path: "/api/settings/agent", call: "updateAgentSettings",
-			body: `{"base_revision":7,"default_model":"fast","max_steps":5,"system_prompt":"s","append_system_prompt":"a","compaction":{"enabled":true,"reserve_tokens":10,"keep_recent_tokens":20,"model":""},"subagents":{"max_depth":2}}`,
+			name: "update agent", method: http.MethodPatch, path: "/api/settings/agent?base_revision=7", call: "updateAgentSettings",
+			body: `{"default_model":"fast","max_steps":5,"system_prompt":"s","append_system_prompt":"a","compaction":{"enabled":true,"reserve_tokens":10,"keep_recent_tokens":20,"model":""},"subagents":{"max_depth":2}}`,
 			verify: func(t *testing.T, call recordedCall) {
 				req, ok := call.settingsReq.(runtime.AgentUpdateRequest)
-				if !ok || req.BaseRevision == nil || *req.BaseRevision != 7 || req.DefaultModel != "fast" || req.MaxSteps != 5 || req.SystemPrompt != "s" || req.AppendSystemPrompt != "a" || req.Compaction.Enabled == nil || !*req.Compaction.Enabled || req.Compaction.ReserveTokens != 10 || req.Compaction.KeepRecentTokens != 20 || req.Subagents.MaxDepth != 2 {
-					t.Fatalf("unexpected update agent request: %+v", call.settingsReq)
+				if !ok || call.baseRevision != 7 || req.DefaultModel != "fast" || req.MaxSteps != 5 || req.SystemPrompt != "s" || req.AppendSystemPrompt != "a" || req.Compaction.Enabled == nil || !*req.Compaction.Enabled || req.Compaction.ReserveTokens != 10 || req.Compaction.KeepRecentTokens != 20 || req.Subagents.MaxDepth != 2 {
+					t.Fatalf("unexpected update agent request: %+v", call)
 				}
 			},
 		},
 		{
-			name: "update tools", method: http.MethodPatch, path: "/api/settings/tools", call: "updateToolsSettings",
-			body: `{"base_revision":7,"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":3}}`,
+			name: "update tools", method: http.MethodPatch, path: "/api/settings/tools?base_revision=7", call: "updateToolsSettings",
+			body: `{"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":3}}`,
 			verify: func(t *testing.T, call recordedCall) {
 				req, ok := call.settingsReq.(runtime.ToolsUpdateRequest)
-				if !ok || req.BaseRevision == nil || *req.BaseRevision != 7 || req.Shell.DefaultTimeoutSec != 1 || req.Shell.MaxTimeoutSec != 2 || req.Shell.SpillRetentionDays != 3 {
-					t.Fatalf("unexpected update tools request: %+v", call.settingsReq)
+				if !ok || call.baseRevision != 7 || req.Shell.DefaultTimeoutSec != 1 || req.Shell.MaxTimeoutSec != 2 || req.Shell.SpillRetentionDays != 3 {
+					t.Fatalf("unexpected update tools request: %+v", call)
 				}
 			},
 		},
 		{
-			name: "update server", method: http.MethodPatch, path: "/api/settings/server", call: "updateServerSettings",
-			body: `{"base_revision":7,"addr":":8080"}`,
+			name: "update server", method: http.MethodPatch, path: "/api/settings/server?base_revision=7", call: "updateServerSettings",
+			body: `{"addr":":8080"}`,
 			verify: func(t *testing.T, call recordedCall) {
 				req, ok := call.settingsReq.(runtime.ServerUpdateRequest)
-				if !ok || req.BaseRevision == nil || *req.BaseRevision != 7 || req.Addr != ":8080" {
-					t.Fatalf("unexpected update server request: %+v", call.settingsReq)
+				if !ok || call.baseRevision != 7 || req.Addr != ":8080" {
+					t.Fatalf("unexpected update server request: %+v", call)
 				}
 			},
 		},
@@ -1203,22 +1203,46 @@ func TestSettingsRoutesDelegateToService(t *testing.T) {
 	}
 }
 
-func TestSettingsDeleteBaseRevisionValidation(t *testing.T) {
+func TestSettingsMutationBaseRevisionValidation(t *testing.T) {
 	svc := &fakeService{}
 	ts := newTestServer(t, svc)
-	for _, path := range []string{"/api/settings/providers/p", "/api/settings/models/fast"} {
-		for _, tc := range []struct {
-			name  string
-			query string
-		}{
-			{name: "missing", query: ""},
-			{name: "non-numeric", query: "?base_revision=abc"},
-			{name: "negative", query: "?base_revision=-1"},
-			{name: "overflow", query: "?base_revision=18446744073709551616"},
-		} {
-			t.Run(path+"/"+tc.name, func(t *testing.T) {
+	routes := []struct {
+		name     string
+		method   string
+		basePath string
+		body     string
+	}{
+		{name: "create provider", method: http.MethodPost, basePath: "/api/settings/providers", body: `{"name":"p","type":"openai","base_url":"http://p/v1","api_key":{"action":"clear"}}`},
+		{name: "update provider", method: http.MethodPatch, basePath: "/api/settings/providers/p", body: `{"type":"openai","base_url":"http://p/v1","api_key":{"action":"keep"}}`},
+		{name: "delete provider", method: http.MethodDelete, basePath: "/api/settings/providers/p"},
+		{name: "sign out oauth", method: http.MethodDelete, basePath: "/api/settings/providers/p/oauth"},
+		{name: "create model alias", method: http.MethodPost, basePath: "/api/settings/models", body: `{"alias":"fast","provider":"p","model":"m"}`},
+		{name: "update model alias", method: http.MethodPatch, basePath: "/api/settings/models/fast", body: `{"provider":"p","model":"m"}`},
+		{name: "delete model alias", method: http.MethodDelete, basePath: "/api/settings/models/fast"},
+		{name: "update model context", method: http.MethodPatch, basePath: "/api/settings/model-context", body: `{"model":"p/dynamic","context_window":4096}`},
+		{name: "update agent", method: http.MethodPatch, basePath: "/api/settings/agent", body: `{"default_model":"","max_steps":1,"compaction":{"enabled":true,"reserve_tokens":1,"keep_recent_tokens":2,"model":""},"subagents":{"max_depth":1}}`},
+		{name: "update tools", method: http.MethodPatch, basePath: "/api/settings/tools", body: `{"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":3}}`},
+		{name: "update server", method: http.MethodPatch, basePath: "/api/settings/server", body: `{"addr":":8080"}`},
+	}
+	invalidQueries := []struct {
+		name  string
+		query string
+	}{
+		{name: "missing", query: ""},
+		{name: "empty", query: "?base_revision="},
+		{name: "zero", query: "?base_revision=0"},
+		{name: "duplicate", query: "?base_revision=1&base_revision=2"},
+		{name: "duplicate same", query: "?base_revision=1&base_revision=1"},
+		{name: "non-numeric", query: "?base_revision=abc"},
+		{name: "negative", query: "?base_revision=-1"},
+		{name: "decimal", query: "?base_revision=1.5"},
+		{name: "overflow", query: "?base_revision=18446744073709551616"},
+	}
+	for _, route := range routes {
+		for _, tc := range invalidQueries {
+			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
 				before := svc.callCount()
-				resp := doRequest(t, ts, http.MethodDelete, path+tc.query, "")
+				resp := doRequest(t, ts, route.method, route.basePath+tc.query, route.body)
 				if resp.Status != http.StatusUnprocessableEntity {
 					t.Fatalf("status=%d body=%s", resp.Status, resp.Body)
 				}
@@ -1237,14 +1261,15 @@ func TestSettingsDeleteBaseRevisionValidation(t *testing.T) {
 				}
 			})
 		}
-	}
-
-	resp := doRequest(t, ts, http.MethodDelete, "/api/settings/providers/p?base_revision=12", "")
-	if resp.Status != http.StatusOK {
-		t.Fatalf("valid base_revision status=%d body=%s", resp.Status, resp.Body)
-	}
-	if last := svc.lastCall(); last.path != "deleteProvider" || last.name != "p" || last.baseRevision != 12 {
-		t.Fatalf("unexpected delete provider call: %+v", last)
+		t.Run(route.name+"/valid", func(t *testing.T) {
+			resp := doRequest(t, ts, route.method, route.basePath+"?base_revision=12", route.body)
+			if resp.Status != http.StatusOK {
+				t.Fatalf("valid base_revision status=%d body=%s", resp.Status, resp.Body)
+			}
+			if last := svc.lastCall(); last.baseRevision != 12 {
+				t.Fatalf("service did not receive base_revision: %+v", last)
+			}
+		})
 	}
 }
 
@@ -1262,8 +1287,8 @@ func TestSettingsEncodedLegacyPathNames(t *testing.T) {
 		baseRev uint64
 	}{
 		{
-			name: "update provider", method: http.MethodPatch, path: "/api/settings/providers/" + encoded, call: "updateProvider",
-			body: `{"base_revision":1,"type":"openai","base_url":"http://p/v1","api_key":{"action":"keep"}}`,
+			name: "update provider", method: http.MethodPatch, path: "/api/settings/providers/" + encoded + "?base_revision=1", call: "updateProvider",
+			body: `{"type":"openai","base_url":"http://p/v1","api_key":{"action":"keep"}}`, baseRev: 1,
 		},
 		{
 			name: "delete provider", method: http.MethodDelete, path: "/api/settings/providers/" + encoded + "?base_revision=2", call: "deleteProvider", baseRev: 2,
@@ -1272,8 +1297,8 @@ func TestSettingsEncodedLegacyPathNames(t *testing.T) {
 			name: "discover provider", method: http.MethodPost, path: "/api/settings/providers/" + encoded + "/discover", call: "discoverProvider",
 		},
 		{
-			name: "update model", method: http.MethodPatch, path: "/api/settings/models/" + encoded, call: "updateModelAlias",
-			body: `{"base_revision":1,"provider":"p","model":"m"}`,
+			name: "update model", method: http.MethodPatch, path: "/api/settings/models/" + encoded + "?base_revision=1", call: "updateModelAlias",
+			body: `{"provider":"p","model":"m"}`, baseRev: 1,
 		},
 		{
 			name: "delete model", method: http.MethodDelete, path: "/api/settings/models/" + encoded + "?base_revision=3", call: "deleteModelAlias", baseRev: 3,
@@ -1305,7 +1330,7 @@ func TestSettingsErrorsAndMalformedJSON(t *testing.T) {
 			{name: "trailing data", body: `{} {}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				resp := doRequest(t, ts, http.MethodPost, "/api/settings/providers", tc.body)
+				resp := doRequest(t, ts, http.MethodPost, "/api/settings/providers?base_revision=1", tc.body)
 				if resp.Status != http.StatusBadRequest {
 					t.Fatalf("status=%d body=%s", resp.Status, resp.Body)
 				}
@@ -1326,76 +1351,48 @@ func TestSettingsErrorsAndMalformedJSON(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid base_revision values are validation errors", func(t *testing.T) {
+	t.Run("body base_revision fields are ignored", func(t *testing.T) {
 		svc := &fakeService{}
 		ts := newTestServer(t, svc)
-		for _, value := range []string{"-1", `"x"`, "1.5", "18446744073709551616", "null"} {
-			t.Run(value, func(t *testing.T) {
-				body := fmt.Sprintf(`{"base_revision":%s,"name":"p","type":"openai","base_url":"http://p/v1","api_key":{"action":"clear"}}`, value)
-				resp := doRequest(t, ts, http.MethodPost, "/api/settings/providers", body)
-				if resp.Status != http.StatusUnprocessableEntity {
-					t.Fatalf("status=%d body=%s", resp.Status, resp.Body)
-				}
-				if resp.Header.Get("Cache-Control") != "no-store" || !strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
-					t.Fatalf("unexpected headers: %v", resp.Header)
-				}
-				var decoded runtime.SettingsErrorBody
-				if err := json.Unmarshal([]byte(resp.Body), &decoded); err != nil {
-					t.Fatalf("decode error body: %v", err)
-				}
-				if decoded.Code != runtime.SettingsCodeValidationFailed || decoded.Field != "base_revision" || decoded.Message == "" {
-					t.Fatalf("unexpected error body: %+v", decoded)
-				}
-			})
-		}
-		body := `{"base_revision":"bad","model":"p/dynamic","context_window":4096}`
-		resp := doRequest(t, ts, http.MethodPatch, "/api/settings/model-context", body)
-		if resp.Status != http.StatusUnprocessableEntity {
-			t.Fatalf("model-context invalid revision status=%d body=%s", resp.Status, resp.Body)
-		}
-		var decoded runtime.SettingsErrorBody
-		if err := json.Unmarshal([]byte(resp.Body), &decoded); err != nil || decoded.Field != "base_revision" {
-			t.Fatalf("model-context invalid revision body: %s err=%v", resp.Body, err)
-		}
-		if svc.callCount() != 0 {
-			t.Fatalf("invalid base_revision must not reach the service, calls=%d", svc.callCount())
-		}
-	})
-
-	t.Run("base_revision key matching and request types", func(t *testing.T) {
-		svc := &fakeService{providerTest: runtime.ProviderTestResult{OK: true, Models: []runtime.DiscoveredModel{}}}
-		ts := newTestServer(t, svc)
-
-		resp := doRequest(t, ts, http.MethodPost, "/api/settings/providers",
-			`{"BASE_REVISION":-1,"name":"p","type":"openai","base_url":"http://p/v1","api_key":{"action":"clear"}}`)
-		if resp.Status != http.StatusUnprocessableEntity {
-			t.Fatalf("uppercase invalid base_revision status=%d body=%s", resp.Status, resp.Body)
-		}
-		var decoded runtime.SettingsErrorBody
-		if err := json.Unmarshal([]byte(resp.Body), &decoded); err != nil || decoded.Code != runtime.SettingsCodeValidationFailed || decoded.Field != "base_revision" {
-			t.Fatalf("uppercase invalid base_revision body=%s err=%v", resp.Body, err)
-		}
-		if svc.callCount() != 0 {
-			t.Fatal("uppercase invalid base_revision must not reach the service")
-		}
-
-		resp = doRequest(t, ts, http.MethodPost, "/api/settings/providers",
-			`{"base_revision":1,"BASE_REVISION":7,"name":"p","type":"openai","base_url":"http://p/v1","api_key":{"action":"clear"}}`)
+		resp := doRequest(t, ts, http.MethodPost, "/api/settings/providers?base_revision=7",
+			`{"base_revision":"bad","BASE_REVISION":-1,"name":"p","type":"openai","base_url":"http://p/v1","api_key":{"action":"clear"}}`)
 		if resp.Status != http.StatusOK {
-			t.Fatalf("mixed valid uppercase status=%d body=%s", resp.Status, resp.Body)
+			t.Fatalf("body base_revision must not be scanned, status=%d body=%s", resp.Status, resp.Body)
 		}
-		createReq, ok := svc.lastCall().settingsReq.(runtime.ProviderCreateRequest)
-		if !ok || createReq.BaseRevision == nil || *createReq.BaseRevision != 7 {
-			t.Fatalf("last duplicate base_revision must win, got %+v", svc.lastCall().settingsReq)
+		if last := svc.lastCall(); last.path != "createProvider" || last.baseRevision != 7 {
+			t.Fatalf("unexpected create provider call: %+v", last)
 		}
 
+		svc = &fakeService{providerTest: runtime.ProviderTestResult{OK: true, Models: []runtime.DiscoveredModel{}}}
+		ts = newTestServer(t, svc)
 		resp = doRequest(t, ts, http.MethodPost, "/api/settings/providers/test",
-			`{"name":"p","type":"openai","base_url":"http://p/v1","api_key":{"action":"clear"},"base_revision":-1,"BASE_REVISION":"bad"}`)
+			`{"name":"p","type":"openai","base_url":"http://p/v1","api_key":{"action":"clear"},"base_revision":-1}`)
 		if resp.Status != http.StatusOK {
-			t.Fatalf("provider test must ignore extra base_revision fields, status=%d body=%s", resp.Status, resp.Body)
+			t.Fatalf("provider test must not require base_revision, status=%d body=%s", resp.Status, resp.Body)
 		}
 		if last := svc.lastCall(); last.path != "testProvider" {
 			t.Fatalf("unexpected provider test call: %+v", last)
+		}
+	})
+
+	t.Run("subagent validation errors map to field 422", func(t *testing.T) {
+		svc := &fakeService{settingsErr: &runtime.SettingsError{
+			Code:    runtime.SettingsCodeValidationFailed,
+			Message: "agent.subagents.agents.reviewer.description is required",
+			Field:   "agent.subagents.agents.reviewer.description",
+		}}
+		ts := newTestServer(t, svc)
+		resp := doRequest(t, ts, http.MethodPatch, "/api/settings/agent?base_revision=3",
+			`{"default_model":"","max_steps":1,"compaction":{"enabled":true,"reserve_tokens":1,"keep_recent_tokens":2,"model":""},"subagents":{"max_depth":0}}`)
+		if resp.Status != http.StatusUnprocessableEntity {
+			t.Fatalf("status=%d body=%s", resp.Status, resp.Body)
+		}
+		var body runtime.SettingsErrorBody
+		if err := json.Unmarshal([]byte(resp.Body), &body); err != nil {
+			t.Fatalf("decode error body: %v", err)
+		}
+		if body.Code != runtime.SettingsCodeValidationFailed || body.Field != "agent.subagents.agents.reviewer.description" {
+			t.Fatalf("unexpected subagent error body: %+v", body)
 		}
 	})
 
