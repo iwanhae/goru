@@ -291,7 +291,7 @@ func (r *Runtime) newCompactRequest(sessionID string, cfg store.Config, compacti
 		PreviousCompaction: previous,
 		KeepRecentTokens:   cfg.Agent.Compaction.KeepRecentTokens,
 		Trigger:            trigger,
-		CustomInstructions: strings.TrimSpace(instructions),
+		CustomInstructions: r.redactRunText(cfg, compactionModel.Key, strings.TrimSpace(instructions)),
 		TokensBefore:       tokensBefore(records, baseSeq, latestSeq),
 		Redact:             func(text string) string { return r.redactRunText(cfg, compactionModel.Key, text) },
 	}, nil

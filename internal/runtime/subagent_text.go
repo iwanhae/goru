@@ -13,7 +13,6 @@ const (
 	liveLatestMaxBytes         = 400
 	liveActivityMaxBytes       = 240
 	liveArgumentMaxBytes       = 160
-	idleLastMaxBytes           = 500
 	idleErrorMaxBytes          = 1000
 	subagentToolActivityFormat = "tool %s: %s"
 )

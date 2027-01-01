@@ -49,8 +49,6 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
   let defaultMaxSteps = 0;
   let runVersion = 0;
   let snapshotVersion = 0;
-  let recordVersion = 0;
-  const recentUserRecords: Array<{ version: number; text: string }> = [];
   const retiredQueuedIds = new Set<string>();
   const submissions = createSubmissionStore();
 
@@ -93,20 +91,9 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
     submissions.settleIdleWaiters(sessionId, idle(), runVersion, snapshotVersion);
   };
 
-  const applyAcceptedInput = (
-    target: string,
-    accepted: AcceptedInput,
-    recordVersionBeforePost: number,
-  ) => {
+  const applyAcceptedInput = (target: string, accepted: AcceptedInput) => {
     if (sessionId !== target) return;
     if (accepted.state === 'queued') {
-      if (
-        recentUserRecords.some(
-          (item) => item.version > recordVersionBeforePost && item.text === accepted.text,
-        )
-      ) {
-        retiredQueuedIds.add(accepted.id);
-      }
       update((prev) => {
         if (prev.queuedInputs.some((item) => item.id === accepted.id)) return prev;
         if (retiredQueuedIds.has(accepted.id)) return prev;
@@ -162,28 +149,7 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
   };
 
   const handleRecord = (record: SessionRecord) => {
-    recordVersion += 1;
-    if (record.kind === 'user') {
-      recentUserRecords.push({ version: recordVersion, text: record.text });
-      if (recentUserRecords.length > 64) recentUserRecords.shift();
-    }
-    update((prev) => {
-      let next = applyRecords(prev, [record], now());
-      if (record.kind === 'user') {
-        const index = next.queuedInputs.findIndex(
-          (item) => item.kind === 'chat' && item.text === record.text,
-        );
-        if (index >= 0) {
-          const removed = next.queuedInputs[index];
-          retiredQueuedIds.add(removed.id);
-          next = {
-            ...next,
-            queuedInputs: next.queuedInputs.filter((_, itemIndex) => itemIndex !== index),
-          };
-        }
-      }
-      return next;
-    });
+    update((prev) => applyRecords(prev, [record], now()));
   };
 
   const handleRun = (event: SessionEvent & { type: 'run' }) => {
@@ -306,7 +272,6 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
       onBeforeStart?.();
       submission.posted = true;
       submission.baseRunVersion = runVersion;
-      const recordVersionBeforePost = recordVersion;
       const acceptedOrNull = await Promise.race([
         start(target),
         submission.done.then(() => null),
@@ -314,7 +279,7 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
       if (!acceptedOrNull || submission.canceled || submission.settled) return;
       submission.accepted = true;
       submission.baseSnapshotVersion = snapshotVersion;
-      applyAcceptedInput(target, acceptedOrNull, recordVersionBeforePost);
+      applyAcceptedInput(target, acceptedOrNull);
       if (submission.cancelAfterPost) {
         submission.cancelAfterPost = false;
         void cancelTracker.cancel(target);
@@ -361,7 +326,6 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
     submissions.settleOthers(detail.id);
     cancelTracker.clear();
     retiredQueuedIds.clear();
-    recentUserRecords.length = 0;
     sessionId = detail.id;
     applyDetail(detail);
     void openStream(detail.id);
@@ -377,7 +341,6 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
     sessionId = null;
     activeRun = undefined;
     retiredQueuedIds.clear();
-    recentUserRecords.length = 0;
     cancelTracker.clear();
     submissions.settleAll();
     commit(createInitialTimelineState());
@@ -387,7 +350,6 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
     closeStream();
     sessionId = null;
     retiredQueuedIds.clear();
-    recentUserRecords.length = 0;
     cancelTracker.clear();
     submissions.settleAll(false);
   };

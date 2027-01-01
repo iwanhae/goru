@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 
-	"goru/internal/textutil"
 	"goru/internal/tool"
 )
 
@@ -67,7 +66,6 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 		last := results[len(results)-1]
 		idle.LastStatus = last.Status
 		idle.OutputBytes = len(last.Content)
-		idle.Last = textutil.TrimTailUTF8(last.Content, idleLastMaxBytes)
 		if last.Status.IsError() {
 			idle.LastError = boundLastError(last.Content)
 		}

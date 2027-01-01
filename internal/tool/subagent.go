@@ -79,7 +79,6 @@ type SubagentRunningState struct {
 type SubagentIdleState struct {
 	LastActivity time.Time
 	LastStatus   record.SubagentResultStatus
-	Last         string
 	LastError    string
 	OutputBytes  int
 	Trace        []SubagentTraceEntry

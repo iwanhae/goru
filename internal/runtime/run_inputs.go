@@ -94,18 +94,17 @@ func (r *Runtime) StartCompact(id, instructions string) (AcceptedInput, error) {
 		return AcceptedInput{}, fmt.Errorf("%w: subagent session %q is read-only; use send from the parent session", ErrInvalidInput, id)
 	}
 	cfg, _ := r.config.CurrentWithGeneration()
-	instructions = strings.TrimSpace(instructions)
+	instructions = r.redactRunText(cfg, "", strings.TrimSpace(instructions))
 	item := mailboxItem{
 		kind:       mailboxCompact,
 		id:         newInputID(),
 		text:       instructions,
 		arrivalSeq: r.nextArrivalSeqLocked(),
 	}
-	text := r.redactRunText(cfg, "", instructions)
 	if sess.active != nil || len(sess.mailbox) > 0 {
 		sess.mailbox = append(sess.mailbox, item)
 		r.publishMailboxLocked(sess)
-		return AcceptedInput{ID: item.id, Kind: InputKindCompact, Text: text, Seq: item.arrivalSeq, State: InputStateQueued}, nil
+		return AcceptedInput{ID: item.id, Kind: InputKindCompact, Text: instructions, Seq: item.arrivalSeq, State: InputStateQueued}, nil
 	}
 	if _, _, err := r.appendRecordLocked(sess, compactRequestRecord(instructions, time.Now().UTC())); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -116,5 +115,5 @@ func (r *Runtime) StartCompact(id, instructions string) (AcceptedInput, error) {
 	if err := r.startCompactRunLocked(sess, instructions); err != nil {
 		return AcceptedInput{}, err
 	}
-	return AcceptedInput{ID: item.id, Kind: InputKindCompact, Text: text, Seq: item.arrivalSeq, State: InputStateRunning}, nil
+	return AcceptedInput{ID: item.id, Kind: InputKindCompact, Text: instructions, Seq: item.arrivalSeq, State: InputStateRunning}, nil
 }

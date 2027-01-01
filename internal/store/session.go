@@ -123,17 +123,40 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	if _, err := f.Write(line); err != nil {
 		_ = f.Close()
 		_ = os.Remove(p)
+		s.clearAppendState(meta.ID)
 		return fmt.Errorf("write session file %s: %w", p, err)
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		_ = os.Remove(p)
+		s.clearAppendState(meta.ID)
 		return fmt.Errorf("sync session file %s: %w", p, err)
 	}
+	writtenInfo, statErr := f.Stat()
 	if err := f.Close(); err != nil {
+		s.clearAppendState(meta.ID)
 		return fmt.Errorf("close session file %s: %w", p, err)
 	}
-	return syncDir(s.SessionsDir())
+	if err := syncDir(s.SessionsDir()); err != nil {
+		s.clearAppendState(meta.ID)
+		return err
+	}
+	s.cacheCreatedSession(meta.ID, rec, writtenInfo, statErr)
+	return nil
+}
+
+func (s *Store) cacheCreatedSession(id string, rec record.Record, info os.FileInfo, infoErr error) {
+	if infoErr != nil {
+		s.clearAppendState(id)
+		return
+	}
+	var validation sessionValidation
+	validation.id = id
+	if _, err := validation.apply(rec, 0); err != nil {
+		s.clearAppendState(id)
+		return
+	}
+	s.setAppendState(id, appendState{info: info, seq: 1, validation: validation})
 }
 
 func ptrMeta(meta record.Meta) *record.Meta {
@@ -145,6 +168,12 @@ type sessionValidation struct {
 	seenMeta bool
 	headMeta record.Meta
 	sequence record.SequenceValidator
+}
+
+func (v sessionValidation) clone() sessionValidation {
+	out := v
+	out.sequence = v.sequence.Clone()
+	return out
 }
 
 func (v *sessionValidation) apply(rec record.Record, seq int) (record.Record, error) {
@@ -268,38 +297,76 @@ func (s *Store) AppendRecord(id string, rec record.Record) (record.Record, int, 
 	defer mu.Unlock()
 	f, err := os.OpenFile(p, os.O_RDWR, 0o600)
 	if err != nil {
+		s.clearAppendState(id)
 		return record.Record{}, 0, fmt.Errorf("open session file %s: %w", p, err)
 	}
-	seq, validation, err := scanSessionForAppend(id, f)
+	info, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return record.Record{}, 0, err
+		s.clearAppendState(id)
+		return record.Record{}, 0, fmt.Errorf("stat session file %s: %w", p, err)
 	}
-	validated, err := validation.apply(rec, seq)
-	if err != nil {
-		_ = f.Close()
-		return record.Record{}, 0, err
+	var seq int
+	var validation sessionValidation
+	if cached, ok := s.appendStateFor(id); ok && sameFileIdentity(cached.info, info) {
+		working := cached.validation.clone()
+		validated, err := working.apply(rec, cached.seq)
+		if err != nil {
+			_ = f.Close()
+			return record.Record{}, 0, err
+		}
+		seq = cached.seq
+		validation = working
+		rec = validated
+	} else {
+		scannedSeq, scannedValidation, err := scanSessionForAppend(id, f)
+		if err != nil {
+			_ = f.Close()
+			s.clearAppendState(id)
+			return record.Record{}, 0, err
+		}
+		working := scannedValidation.clone()
+		validated, err := working.apply(rec, scannedSeq)
+		if err != nil {
+			s.setAppendState(id, appendState{info: info, seq: scannedSeq, validation: scannedValidation})
+			_ = f.Close()
+			return record.Record{}, 0, err
+		}
+		seq = scannedSeq
+		validation = working
+		rec = validated
 	}
-	rec = validated
 	if err := repairTornTail(f); err != nil {
 		_ = f.Close()
+		s.clearAppendState(id)
 		return record.Record{}, 0, err
 	}
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
 		_ = f.Close()
+		s.clearAppendState(id)
 		return record.Record{}, 0, fmt.Errorf("seek session file %s: %w", p, err)
 	}
 	if _, err := f.Write(line); err != nil {
 		_ = f.Close()
+		s.clearAppendState(id)
 		return record.Record{}, 0, fmt.Errorf("append session record %s: %w", p, err)
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
+		s.clearAppendState(id)
 		return record.Record{}, 0, fmt.Errorf("sync session file %s: %w", p, err)
 	}
+	writtenInfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		s.clearAppendState(id)
+		return record.Record{}, 0, fmt.Errorf("stat session file %s: %w", p, err)
+	}
 	if err := f.Close(); err != nil {
+		s.clearAppendState(id)
 		return record.Record{}, 0, fmt.Errorf("close session file %s: %w", p, err)
 	}
+	s.setAppendState(id, appendState{info: writtenInfo, seq: seq + 1, validation: validation})
 	return rec, seq, nil
 }
 

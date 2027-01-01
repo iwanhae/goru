@@ -803,8 +803,14 @@ func TestTaskInspectIsReadOnly(t *testing.T) {
 		if inspection.Status != tool.SubagentIdle || inspection.Idle == nil || inspection.Running != nil {
 			t.Fatalf("unexpected idle inspection: %+v", inspection)
 		}
-		if inspection.Idle.LastStatus != record.SubagentStatusCompleted || inspection.Idle.OutputBytes != len("fast done") || !strings.Contains(inspection.Idle.Last, "fast done") {
+		if inspection.Idle.LastStatus != record.SubagentStatusCompleted || inspection.Idle.OutputBytes != len("fast done") || inspection.Idle.LastError != "" {
 			t.Fatalf("unexpected idle state: %+v", inspection.Idle)
+		}
+		inspectCtx := tool.WithSubagentService(context.Background(), h.rt)
+		inspectCtx = tool.WithCallerSessionID(inspectCtx, parent.ID)
+		inspectRes := tool.NewInspectTool().Execute(inspectCtx, json.RawMessage(fmt.Sprintf(`{"task_id":%q}`, fastID)))
+		if inspectRes.IsError || strings.Contains(inspectRes.Output, "fast done") || strings.Contains(inspectRes.Output, "last:") {
+			t.Fatalf("task_inspect must not preview result content: %+v", inspectRes)
 		}
 	}
 	afterDetail := mustSession(t, h, fastID)

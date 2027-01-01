@@ -723,6 +723,220 @@ func TestAppendRecordEnforcesToolSequence(t *testing.T) {
 	}
 }
 
+func TestAppendRecordRejectsInvalidAfterCachedAppends(t *testing.T) {
+	st, path := newSessionStore(t, "eeee6666")
+	loaded, err := st.loadSession("eeee6666")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := loaded.Meta.CreatedAt
+	base := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	if _, seq := mustAppendRecord(t, st, "eeee6666", userRecord("one")); seq != 1 {
+		t.Fatalf("first user seq = %d, want 1", seq)
+	}
+	if _, seq := mustAppendRecord(t, st, "eeee6666", modelRecord(base, record.ToolCall{ID: "c1", Name: "read", Arguments: "{}"})); seq != 2 {
+		t.Fatalf("model seq = %d, want 2", seq)
+	}
+	before := readTranscript(t, path)
+	if _, _, err := st.AppendRecord("eeee6666", userRecord("blocked")); err == nil || !strings.Contains(err.Error(), "not allowed while 1 tool call(s) are pending") {
+		t.Fatalf("cached sequence rejection error = %v", err)
+	}
+	if _, _, err := st.AppendRecord("eeee6666", laterMetaRecord("bbbb2222", created, "wrong id")); err == nil || !strings.Contains(err.Error(), "session id mismatch") {
+		t.Fatalf("cached meta id rejection error = %v", err)
+	}
+	if _, _, err := st.AppendRecord("eeee6666", laterMetaRecord("eeee6666", created.Add(time.Second), "wrong created")); err == nil || !strings.Contains(err.Error(), "created_at mismatch") {
+		t.Fatalf("cached meta created_at rejection error = %v", err)
+	}
+	if _, _, err := st.AppendRecord("eeee6666", record.Record{Kind: record.KindCompaction, Compaction: &record.CompactionEntry{ID: "cmp1", Trigger: "manual", Summary: "s", FirstKept: 10}}); err == nil || !strings.Contains(err.Error(), "compaction first_kept 10 exceeds record seq 3") {
+		t.Fatalf("cached compaction rejection error = %v", err)
+	}
+	if _, _, err := st.AppendRecord("eeee6666", toolRecord(base.Add(time.Second), "c2", "read")); err == nil || !strings.Contains(err.Error(), "does not match a pending tool call") {
+		t.Fatalf("cached tool rejection error = %v", err)
+	}
+	if got := readTranscript(t, path); !bytes.Equal(before, got) {
+		t.Fatal("records rejected by cached validation must not append")
+	}
+	if _, seq := mustAppendRecord(t, st, "eeee6666", toolRecord(base.Add(2*time.Second), "c1", "read")); seq != 3 {
+		t.Fatalf("tool after rejected appends seq = %d, want 3", seq)
+	}
+	if _, seq := mustAppendRecord(t, st, "eeee6666", userRecord("two")); seq != 4 {
+		t.Fatalf("user after tool seq = %d, want 4", seq)
+	}
+	final, err := st.loadSession("eeee6666")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(final.Records) != 5 {
+		t.Fatalf("expected five records, got %d", len(final.Records))
+	}
+	if got, want := strings.Join(transcriptKinds(t, path), ","), "meta,user,model,tool,user"; got != want {
+		t.Fatalf("transcript kinds = %q, want %q", got, want)
+	}
+}
+
+func TestAppendRecordDetectsExternalFileChanges(t *testing.T) {
+	t.Run("external append advances seq", func(t *testing.T) {
+		st, path := newSessionStore(t, "eeee1111")
+		if _, seq := mustAppendRecord(t, st, "eeee1111", userRecord("cached")); seq != 1 {
+			t.Fatalf("cached append seq = %d, want 1", seq)
+		}
+		external := record.Record{Kind: record.KindUser, TS: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), User: &record.User{Text: "external"}}
+		appendRaw(t, path, encodeRecordLine(t, external))
+		if _, seq := mustAppendRecord(t, st, "eeee1111", userRecord("next")); seq != 3 {
+			t.Fatalf("append after external edit seq = %d, want 3", seq)
+		}
+		loaded, err := st.loadSession("eeee1111")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(loaded.Records) != 4 || loaded.Records[1].User.Text != "cached" || loaded.Records[2].User.Text != "external" || loaded.Records[3].User.Text != "next" {
+			t.Fatalf("external append ordering mismatch: %+v", loaded.Records)
+		}
+	})
+
+	t.Run("external truncate resets seq", func(t *testing.T) {
+		st, path := newSessionStore(t, "eeee2222")
+		mustAppendRecord(t, st, "eeee2222", userRecord("one"))
+		mustAppendRecord(t, st, "eeee2222", userRecord("two"))
+		raw := readTranscript(t, path)
+		firstLine := raw[:bytes.IndexByte(raw, '\n')+1]
+		if err := os.WriteFile(path, firstLine, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, seq := mustAppendRecord(t, st, "eeee2222", userRecord("after truncate")); seq != 1 {
+			t.Fatalf("append after external truncate seq = %d, want 1", seq)
+		}
+		loaded, err := st.loadSession("eeee2222")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(loaded.Records) != 2 || loaded.Records[1].User.Text != "after truncate" {
+			t.Fatalf("truncated session reload mismatch: %+v", loaded.Records)
+		}
+	})
+
+	t.Run("external malformed line fails", func(t *testing.T) {
+		st, path := newSessionStore(t, "eeee3333")
+		mustAppendRecord(t, st, "eeee3333", userRecord("one"))
+		appendRaw(t, path, `{"kind":"user","ts":"2027-01-02T03:04:05Z","text":"tor`+"\n")
+		corrupt := readTranscript(t, path)
+		if _, _, err := st.AppendRecord("eeee3333", userRecord("must not land")); err == nil || !strings.Contains(err.Error(), "decode record") {
+			t.Fatalf("append over externally corrupted line error = %v", err)
+		}
+		if after := readTranscript(t, path); !bytes.Equal(corrupt, after) {
+			t.Fatal("failed append over corrupted file must not modify it")
+		}
+		if _, err := st.loadSession("eeee3333"); err == nil || !strings.Contains(err.Error(), "decode record") {
+			t.Fatalf("load of externally corrupted file error = %v", err)
+		}
+	})
+
+	t.Run("external replace resets seq", func(t *testing.T) {
+		st, path := newSessionStore(t, "eeee4444")
+		mustAppendRecord(t, st, "eeee4444", userRecord("cached"))
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		schema := sessionSchemaVersion
+		created := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+		fresh := record.Record{Kind: record.KindMeta, TS: created, Meta: &record.Meta{Schema: &schema, ID: "eeee4444", Title: "fresh meta", Shell: "auto", CreatedAt: created}}
+		if err := os.WriteFile(path, []byte(encodeRecordLine(t, fresh)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, seq := mustAppendRecord(t, st, "eeee4444", userRecord("after replace")); seq != 1 {
+			t.Fatalf("append after external replace seq = %d, want 1", seq)
+		}
+		loaded, err := st.loadSession("eeee4444")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.Meta.Title != "fresh meta" || len(loaded.Records) != 2 || loaded.Records[1].User.Text != "after replace" {
+			t.Fatalf("replaced session mismatch: meta=%+v records=%+v", loaded.Meta, loaded.Records)
+		}
+	})
+
+	t.Run("external remove and recreate", func(t *testing.T) {
+		st, path := newSessionStore(t, "eeee8888")
+		mustAppendRecord(t, st, "eeee8888", userRecord("cached"))
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.AppendRecord("eeee8888", userRecord("missing")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("append to removed session error = %v, want os.ErrNotExist", err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("failed append must not recreate session file: %v", err)
+		}
+		schema := sessionSchemaVersion
+		created := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+		fresh := record.Record{Kind: record.KindMeta, TS: created, Meta: &record.Meta{Schema: &schema, ID: "eeee8888", Title: "recreated externally", Shell: "auto", CreatedAt: created}}
+		if err := os.WriteFile(path, []byte(encodeRecordLine(t, fresh)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, seq := mustAppendRecord(t, st, "eeee8888", userRecord("after")); seq != 1 {
+			t.Fatalf("append after external recreate seq = %d, want 1", seq)
+		}
+		loaded, err := st.loadSession("eeee8888")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.Meta.Title != "recreated externally" || len(loaded.Records) != 2 || loaded.Records[1].User.Text != "after" {
+			t.Fatalf("externally recreated session mismatch: meta=%+v records=%+v", loaded.Meta, loaded.Records)
+		}
+	})
+
+	t.Run("torn tail after cached state", func(t *testing.T) {
+		st, path := newSessionStore(t, "eeee5555")
+		mustAppendRecord(t, st, "eeee5555", userRecord("before"))
+		appendRaw(t, path, `{"kind":"user","ts":"2027-01-02T03:04:05Z","text":"tor`)
+		if _, seq := mustAppendRecord(t, st, "eeee5555", userRecord("after")); seq != 2 {
+			t.Fatalf("append after torn tail seq = %d, want 2", seq)
+		}
+		loaded, err := st.loadSession("eeee5555")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(loaded.Records) != 3 || loaded.Records[1].User.Text != "before" || loaded.Records[2].User.Text != "after" {
+			t.Fatalf("torn tail repair mismatch: %+v", loaded.Records)
+		}
+		if got, want := strings.Join(transcriptKinds(t, path), ","), "meta,user,user"; got != want {
+			t.Fatalf("transcript kinds = %q, want %q", got, want)
+		}
+		if got := transcriptLines(t, path); got != 3 {
+			t.Fatalf("torn tail must be truncated before append, got %d lines", got)
+		}
+	})
+}
+
+func TestDeleteSessionEvictsCachedAppendState(t *testing.T) {
+	st, path := newSessionStore(t, "eeee7777")
+	if _, seq := mustAppendRecord(t, st, "eeee7777", modelRecord(time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), record.ToolCall{ID: "c1", Name: "read", Arguments: "{}"})); seq != 1 {
+		t.Fatalf("model seq = %d, want 1", seq)
+	}
+	if err := st.DeleteSession("eeee7777"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deleted session file still exists: %v", err)
+	}
+	if err := st.CreateSession(SessionMeta{ID: "eeee7777", Title: "recreated"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, seq := mustAppendRecord(t, st, "eeee7777", userRecord("fresh")); seq != 1 {
+		t.Fatalf("append after recreate seq = %d, want 1", seq)
+	}
+	loaded, err := st.loadSession("eeee7777")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.Title != "recreated" || len(loaded.Records) != 2 || loaded.Records[1].User.Text != "fresh" {
+		t.Fatalf("recreated session mismatch: meta=%+v records=%+v", loaded.Meta, loaded.Records)
+	}
+	if got, want := strings.Join(transcriptKinds(t, path), ","), "meta,user"; got != want {
+		t.Fatalf("transcript kinds = %q, want %q", got, want)
+	}
+}
+
 func TestCompactionFirstKeptBounds(t *testing.T) {
 	st, path := newSessionStore(t, "cccc3333")
 	mustAppendRecord(t, st, "cccc3333", userRecord("seed"))

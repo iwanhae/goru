@@ -10,6 +10,17 @@ func NewSequenceValidator() *SequenceValidator {
 	return &SequenceValidator{pending: map[string]string{}}
 }
 
+func (v SequenceValidator) Clone() SequenceValidator {
+	if len(v.pending) == 0 {
+		return SequenceValidator{}
+	}
+	pending := make(map[string]string, len(v.pending))
+	for id, name := range v.pending {
+		pending[id] = name
+	}
+	return SequenceValidator{pending: pending}
+}
+
 func (v *SequenceValidator) Apply(rec Record) error {
 	if err := rec.Validate(); err != nil {
 		return err

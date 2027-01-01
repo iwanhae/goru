@@ -311,22 +311,30 @@ test('chat submits and queues multiple inputs while a run is active', async () =
   assert.deepEqual(h.current.queuedInputs, []);
 });
 
-test('a matching user record removes the queued chat input', () => {
+test('duplicate-text queued inputs are reconciled by server input id, not user record text', async () => {
+  const accepted = deferred<AcceptedInput>();
   const h = createHarness();
-  const session = runningSession({
-    queued_inputs: [
-      { id: 'q1', kind: 'chat', text: 'hello', seq: 1 },
-      { id: 'q2', kind: 'chat', text: 'later', seq: 2 },
-    ],
-  });
+  const session = runningSession();
   h.controller.loadSession(session);
   h.emit({ type: 'snapshot', session });
-  h.emit({ type: 'record', record: userRecord('hello') });
-  assert.deepEqual(
-    h.current.queuedInputs.map((input) => [input.id, input.text]),
-    [['q2', 'later']],
-  );
-  assert.ok(h.current.items.some((item) => item.kind === 'user' && item.text === 'hello'));
+  h.setChatHandler(() => accepted.promise);
+  const promise = h.controller.send('same', context());
+  await flush();
+  const first = { id: 'in-1', kind: 'chat' as const, text: 'same', seq: 1 };
+  const second = { id: 'in-2', kind: 'chat' as const, text: 'same', seq: 2 };
+
+  h.emit({ type: 'mailbox', queued_inputs: [first, second] });
+  h.emit({ type: 'mailbox', queued_inputs: [second] });
+  h.emit({ type: 'record', record: userRecord('same') });
+  assert.deepEqual(h.current.queuedInputs, [second]);
+
+  accepted.resolve({ ...first, state: 'queued' });
+  await promise;
+  assert.deepEqual(h.current.queuedInputs, [second]);
+
+  h.emit({ type: 'mailbox', queued_inputs: [] });
+  h.emit({ type: 'record', record: userRecord('same') });
+  assert.deepEqual(h.current.queuedInputs, []);
 });
 
 test('snapshot and mailbox events restore queued inputs after reconnect', () => {
@@ -433,8 +441,8 @@ test('provider failure renders exactly one error card from the terminal system r
   if (errors[0].kind === 'error') assert.equal(errors[0].text, 'provider failed');
 });
 
-test('reordered mailbox and record events before HTTP 202 do not resurrect a dequeued accepted input', async () => {
-  for (const mode of ['mailbox', 'record-only'] as const) {
+test('reordered mailbox and snapshot events before HTTP 202 do not duplicate or resurrect an accepted input', async () => {
+  for (const mode of ['present', 'mailbox', 'snapshot'] as const) {
     const accepted = deferred<AcceptedInput>();
     const h = createHarness();
     const session = runningSession();
@@ -444,15 +452,15 @@ test('reordered mailbox and record events before HTTP 202 do not resurrect a deq
     const promise = h.controller.send('hello', context());
     await flush();
     const queued = { id: 'in-late', kind: 'chat' as const, text: 'hello', seq: 42 };
+    h.emit({ type: 'mailbox', queued_inputs: [queued] });
     if (mode === 'mailbox') {
-      h.emit({ type: 'mailbox', queued_inputs: [queued] });
       h.emit({ type: 'mailbox', queued_inputs: [] });
-    } else {
-      h.emit({ type: 'record', record: userRecord('hello') });
+    } else if (mode === 'snapshot') {
+      h.emit({ type: 'snapshot', session: { ...session, queued_inputs: [] } });
     }
     accepted.resolve({ ...queued, state: 'queued' });
     await promise;
-    assert.deepEqual(h.current.queuedInputs, [], mode);
+    assert.deepEqual(h.current.queuedInputs, mode === 'present' ? [queued] : [], mode);
   }
 });
 

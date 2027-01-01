@@ -98,9 +98,6 @@ func formatSubagentInspectionLines(inspection SubagentInspection) []string {
 		if idle.OutputBytes > 0 {
 			lines = append(lines, fmt.Sprintf("output_bytes: %d", idle.OutputBytes))
 		}
-		if idle.Last != "" {
-			lines = append(lines, "last: "+idle.Last)
-		}
 		if idle.LastError != "" {
 			lines = append(lines, "last_error: "+idle.LastError)
 		}

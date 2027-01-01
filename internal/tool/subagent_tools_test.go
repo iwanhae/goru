@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"goru/internal/llm"
+	"goru/internal/record"
 )
 
 type subagentScheduleCall struct {
@@ -456,9 +457,9 @@ func TestInspectToolFormatsStates(t *testing.T) {
 				Agent:  "coder",
 				Title:  "Fix bug",
 				Status: SubagentIdle,
-				Idle:   &SubagentIdleState{LastActivity: activity, Last: "waiting for user", LastError: "step failed"},
+				Idle:   &SubagentIdleState{LastActivity: activity, LastStatus: record.SubagentStatusFailed, OutputBytes: 12, LastError: "step failed"},
 			},
-			want: "id: task-1\nagent: coder\ntitle: Fix bug\nstatus: idle\nlast_activity: 2026-01-02T19:05:06Z\nlast: waiting for user\nlast_error: step failed",
+			want: "id: task-1\nagent: coder\ntitle: Fix bug\nstatus: idle\nlast_activity: 2026-01-02T19:05:06Z\nlast_status: failed\noutput_bytes: 12\nlast_error: step failed",
 		},
 	}
 	for _, tc := range cases {
