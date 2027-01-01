@@ -10,7 +10,7 @@ import {
 } from './timeline.ts';
 import { failureText } from './timelineItems.ts';
 import { formatTokensCompact } from './contextMetrics.ts';
-import { appendTurnInputs, runStatusFromTurn } from './recordProjection.ts';
+import { appendTurnInputs, applyRecordMessages, runStatusFromTurn } from './recordProjection.ts';
 import type {
   AgentEvent,
   ClosedThinkingItem,
@@ -707,137 +707,14 @@ test('a restored tool call that never received a result is an error, while answe
   );
 });
 
-test('a legacy step recorded with empty call ids pairs each call with the result at its position and interrupts only the unanswered calls', () => {
-  const legacy: StoredMessage[] = [
-    { role: 'user', content: 'run three tools', ts: stamp(10) },
-    {
-      role: 'assistant',
-      content: 'running',
-      tool_calls: [
-        { id: '', name: 'bash', arguments: '{"command":"echo smoke"}' },
-        { id: '', name: 'read', arguments: '{"path":"missing.go"}' },
-        { id: '', name: 'write', arguments: '{"path":"b.go"}' },
-      ],
-      ts: stamp(12),
-    },
-    { role: 'tool', tool_call_id: 'call_1_1', tool_name: 'bash', content: 'smoke', duration_ms: 3, ts: stamp(13) },
-    {
-      role: 'tool',
-      tool_call_id: 'call_1_2',
-      tool_name: 'read',
-      content: 'open missing.go: no such file',
-      is_error: true,
-      ts: stamp(14),
-    },
-    { role: 'user', content: 'continue', ts: stamp(20) },
-    {
-      role: 'assistant',
-      content: 'done',
-      tool_calls: [{ id: '', name: 'bash', arguments: '{"command":"true"}' }],
-      ts: stamp(22),
-    },
-    { role: 'tool', tool_call_id: 'call_3_1', tool_name: 'bash', content: '', duration_ms: 1, ts: stamp(23) },
-  ];
-
-  const items = restoredItems(legacy);
-  const tools = items.flatMap((item) => (item.kind === 'tool' ? [item] : []));
-  assert.equal(tools.length, 4, 'exactly one tool item per recorded call and none for a paired result');
-  assert.deepEqual(
-    tools.map((tool) => [tool.toolCallId, tool.toolName, tool.status, tool.output, tool.durationMs]),
-    [
-      ['call_1_1', 'bash', 'ok', 'smoke', 3],
-      ['call_1_2', 'read', 'error', 'open missing.go: no such file', undefined],
-      ['', 'write', 'error', TOOL_NEVER_RAN_NOTE, undefined],
-      ['call_3_1', 'bash', 'ok', '', 1],
-    ],
-  );
-  assert.deepEqual(
-    items.map((item) => item.kind),
-    ['user', 'assistant', 'tool', 'tool', 'tool', 'user', 'assistant', 'tool'],
-  );
-});
-
-test('an id-less call adopts the id of the result at its position only while no other call of the step holds it', () => {
-  const step = (ids: string[], results: Array<[string, string]>): StoredMessage[] => [
-    {
-      role: 'assistant',
-      tool_calls: ids.map((id) => ({ id, name: 'read', arguments: '{}' })),
-    },
-    ...results.map(([tool_call_id, content]) => ({
-      role: 'tool' as const,
-      tool_call_id,
-      tool_name: 'read',
-      content,
-    })),
-  ];
-  const shifted: StoredMessage[] = [
-    {
-      role: 'assistant',
-      tool_calls: [
-        { id: '', name: 'bash', arguments: '{}' },
-        { id: '', name: 'read', arguments: '{}' },
-      ],
-    },
-    { role: 'tool', tool_call_id: '', tool_name: 'bash', content: 'id-less result', ts: stamp(30) },
-    { role: 'tool', tool_call_id: 'call_2_2', tool_name: 'read', content: 'paired by position', ts: stamp(31) },
-  ];
-  const restored = (messages: StoredMessage[]) =>
-    restoredItems(messages)
-      .flatMap((item) => (item.kind === 'tool' ? [item] : []))
-      .map((tool) => [tool.toolCallId, tool.toolName, tool.status, tool.output]);
-  const cases: Array<[string, StoredMessage[], Array<[string | null, string, string, string]>]> = [
-    [
-      'a call takes the id of the result at its own position and never shifts onto a later one',
-      shifted,
-      [
-        ['', 'bash', 'error', TOOL_NEVER_RAN_NOTE],
-        ['call_2_2', 'read', 'ok', 'paired by position'],
-        [null, 'bash', 'ok', 'id-less result'],
-      ],
-    ],
-    [
-      'an id a named call holds is not adopted: the id-less call stays interrupted and the named call keeps the result',
-      step(['', 'x'], [['x', 'write ran']]),
-      [
-        ['', 'read', 'error', TOOL_NEVER_RAN_NOTE],
-        ['x', 'read', 'ok', 'write ran'],
-      ],
-    ],
-    [
-      'an id an earlier id-less call adopted is not adopted again',
-      step(['', ''], [
-        ['x', 'first'],
-        ['x', 'second'],
-      ]),
-      [
-        ['x', 'read', 'ok', 'second'],
-        ['', 'read', 'error', TOOL_NEVER_RAN_NOTE],
-      ],
-    ],
-  ];
-  for (const [name, messages, expected] of cases) {
-    const actual = restored(messages);
-    assert.equal(actual.length, expected.length, name);
-    for (const [index, [expectedId, ...rest]] of expected.entries()) {
-      const tool = actual[index];
-      if (expectedId === null) {
-        assert.ok(tool[0].length > 0 && tool[0] !== 'call_2_2', name);
-      } else {
-        assert.equal(tool[0], expectedId, name);
-      }
-      assert.deepEqual(tool.slice(1), rest, name);
-    }
-  }
-});
-
 test('a user message after the first result ends the step: a later tool message pairs with none of its remaining calls', () => {
   const split: StoredMessage[] = [
     {
       role: 'assistant',
       content: 'running',
       tool_calls: [
-        { id: '', name: 'bash', arguments: '{}' },
-        { id: '', name: 'read', arguments: '{}' },
+        { id: 'call_1_1', name: 'bash', arguments: '{}' },
+        { id: 'call_1_2', name: 'read', arguments: '{}' },
       ],
       ts: stamp(12),
     },
@@ -856,10 +733,10 @@ test('a user message after the first result ends the step: a later tool message 
     items.flatMap((item) => (item.kind === 'tool' ? [[item.toolCallId, item.status, item.output]] : [])),
     [
       ['call_1_1', 'ok', 'smoke'],
-      ['', 'error', TOOL_NEVER_RAN_NOTE],
+      ['call_1_2', 'error', TOOL_NEVER_RAN_NOTE],
       ['call_1_2', 'ok', 'late result'],
     ],
-    'the second id-less call stays interrupted instead of adopting the id beyond the user message',
+    'the unanswered call is interrupted instead of pairing with the result beyond the user message',
   );
 });
 
@@ -1239,4 +1116,71 @@ test('subagent notifications preserve failed, interrupted, and truncated metadat
   );
   assert.ok(items[2].kind === 'user');
   assert.equal(items[2].text, 'ordinary message');
+});
+
+
+test('live record projection shares the restored rule set and leaves malformed id-less calls unrepaired', () => {
+  const messages: StoredMessage[] = [
+    { role: 'user', content: 'run', ts: stamp(10) },
+    {
+      subagent_result: {
+        task_id: 'child-1',
+        agent: 'general',
+        title: 'Child',
+        status: 'completed',
+        content: 'done',
+      },
+      ts: stamp(11),
+    },
+    {
+      role: 'assistant',
+      reasoning: 'plan',
+      content: 'calling',
+      tool_calls: [
+        { id: 'tc-1', name: 'read', arguments: '{"path":"a"}' },
+        { id: 'tc-open', name: 'bash', arguments: '{"command":"sleep"}' },
+      ],
+      usage: { total_tokens: 321 },
+      ts: stamp(12),
+    },
+    {
+      role: 'tool',
+      tool_call_id: 'tc-1',
+      tool_name: 'read',
+      content: 'content',
+      duration_ms: 4,
+      ts: stamp(13),
+    },
+  ];
+  const restored = createTimelineFromSession(messages, [], 500, true);
+  const live = applyRecordMessages(createInitialTimelineState(), messages, 500);
+  assert.deepEqual(live, restored);
+  assert.equal(live.contextTokens, 321);
+  assert.equal(live.items.filter((item) => item.kind === 'tool').length, 2);
+
+  const malformed: StoredMessage[] = [
+    {
+      role: 'assistant',
+      reasoning: 'legacy',
+      content: 'calling',
+      tool_calls: [{ id: '', name: 'read', arguments: '{}' }],
+      ts: stamp(20),
+    },
+    { role: 'tool', tool_call_id: 'call_1_1', tool_name: 'read', content: 'historic', ts: stamp(21) },
+  ];
+  const restoredMalformed = createTimelineFromSession(malformed, [], 500, false);
+  const liveMalformed = applyRecordMessages(createInitialTimelineState(), malformed, 500);
+  const malformedTools = restoredMalformed.items.filter((item) => item.kind === 'tool');
+  assert.equal(malformedTools.length, 1);
+  if (malformedTools[0].kind === 'tool') {
+    assert.equal(malformedTools[0].toolCallId, 'call_1_1');
+    assert.equal(malformedTools[0].status, 'ok');
+    assert.equal(malformedTools[0].output, 'historic');
+  }
+  const liveTools = liveMalformed.items.filter((item) => item.kind === 'tool');
+  assert.equal(liveTools.length, 1);
+  if (liveTools[0].kind === 'tool') {
+    assert.equal(liveTools[0].toolCallId, 'call_1_1');
+    assert.equal(liveTools[0].status, 'ok');
+  }
 });
