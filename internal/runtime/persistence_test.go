@@ -139,7 +139,7 @@ func TestChatLeavesNothingBehindWhenTheFirstTurnCannotBePersisted(t *testing.T) 
 	if len(list) != 1 || list[0].ID != detail.ID || list[0].Title != "" {
 		t.Fatalf("a reload must show no title and zero messages: %+v", list)
 	}
-	persisted, err := restarted.st.LoadSession(detail.ID)
+	persisted, err := loadStoredSession(restarted.st, detail.ID)
 	if err != nil || persisted.Meta.Title != "" || len(persisted.Messages) != 0 {
 		t.Fatalf("a reload must show no title and zero messages: %+v err=%v", persisted, err)
 	}
@@ -609,7 +609,7 @@ func TestPersistedMalformedToolHistoryFailsTheTurnExplicitly(t *testing.T) {
 	if again.err == nil || !strings.Contains(again.err.Error(), "has no matching tool result") || strings.Contains(again.err.Error(), "does not match any assistant tool call") {
 		t.Fatalf("reloaded malformed history must keep reporting the original validation error, got %v", again.err)
 	}
-	stored, err := restarted.st.LoadSession(sessionID)
+	stored, err := loadStoredSession(restarted.st, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +636,7 @@ func TestManualCompactRejectsMalformedPersistedHistory(t *testing.T) {
 	if len(detail.Compactions) != 0 || detail.LastTurn == nil || detail.LastTurn.State != string(store.TurnFailed) || !strings.Contains(detail.LastTurn.Error, "has no matching tool result") {
 		t.Fatalf("failed manual compaction must persist nothing and stay visible: %+v last=%+v", detail.Compactions, detail.LastTurn)
 	}
-	persisted, err := h.st.LoadSession(sessionID)
+	persisted, err := loadStoredSession(h.st, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}

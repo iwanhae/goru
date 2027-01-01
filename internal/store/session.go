@@ -373,7 +373,7 @@ func repairTornTail(f *os.File) error {
 	return fmt.Errorf("session file %s holds one unterminated record of %d bytes; refusing to append after it", f.Name(), size)
 }
 
-func (s *Store) LoadSession(id string) (*StoredSession, error) {
+func (s *Store) loadSession(id string) (*StoredSession, error) {
 	p, err := s.sessionPath(id)
 	if err != nil {
 		return nil, err

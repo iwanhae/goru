@@ -103,7 +103,7 @@ func TestPatchSessionAdvancesUpdatedAtSoTheSessionMovesToFront(t *testing.T) {
 		t.Fatalf("a rename must advance updated_at past the latest turn, got %v want after %v", summary.UpdatedAt, latestTurn)
 	}
 	assertSessionOrder(t, h, "after the rename", renamed.ID, chatted.ID)
-	persisted, err := h.st.LoadSession(renamed.ID)
+	persisted, err := loadStoredSession(h.st, renamed.ID)
 	if err != nil {
 		t.Fatalf("load session: %v", err)
 	}

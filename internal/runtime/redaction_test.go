@@ -100,7 +100,7 @@ func TestPersistedHistoryRecordsAndCompactionRedactConfiguredSecrets(t *testing.
 		t.Fatal(err)
 	}
 	assertNoKey(t, "GetSession", detailAfter, key)
-	persisted, err := h.st.LoadSession(detail.ID)
+	persisted, err := loadStoredSession(h.st, detail.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestRedactionCoversDefaultModelAndInactiveProviderSecrets(t *testing.T) {
 	}
 	assertNoKey(t, "default-model GetSession", detail, "active-key")
 	assertNoKey(t, "default-model GetSession", detail, "inactive-key")
-	persisted, err := h.st.LoadSession(sessionID)
+	persisted, err := loadStoredSession(h.st, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}

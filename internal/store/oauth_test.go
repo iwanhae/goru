@@ -32,7 +32,7 @@ func oauthConfig() Config {
 func TestLoadConfigLegacyProviderDefaultsToAPIKey(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	raw := `{"version":1,"server":{"addr":"127.0.0.1:8080"},"agent":{"max_steps":1},"providers":{"p":{"type":"openai","base_url":"http://p/v1","api_key":"k"}},"models":{},"tools":{"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":1}}}`
+	raw := `{"server":{"addr":"127.0.0.1:8080"},"agent":{"max_steps":1},"providers":{"p":{"type":"openai","base_url":"http://p/v1","api_key":"k"}},"models":{},"tools":{"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":1}}}`
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}

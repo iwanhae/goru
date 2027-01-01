@@ -118,7 +118,7 @@ func TestChatCancelMidStepKeepsEveryToolCallAnswered(t *testing.T) {
 		t.Fatalf("get session: %v", err)
 	}
 	assertInterruptedTurn("in memory", stored.Messages)
-	persisted, err := h.st.LoadSession(detail.ID)
+	persisted, err := loadStoredSession(h.st, detail.ID)
 	if err != nil {
 		t.Fatalf("load session: %v", err)
 	}

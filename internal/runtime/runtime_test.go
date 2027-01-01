@@ -510,7 +510,7 @@ func TestCreateSessionResolvesDefaultAndExplicitModel(t *testing.T) {
 	if err != nil || got.Shell != runner.AutoChoice {
 		t.Fatalf("loaded session must expose auto shell, got %+v err=%v", got, err)
 	}
-	persisted, err := h.st.LoadSession(implicit.ID)
+	persisted, err := loadStoredSession(h.st, implicit.ID)
 	if err != nil || persisted.Meta.Shell != runner.AutoChoice {
 		t.Fatalf("persisted session must store auto shell, got %+v err=%v", persisted, err)
 	}
@@ -561,7 +561,7 @@ func TestPatchSessionUpdatesMetaAndValidatesModel(t *testing.T) {
 		t.Fatalf("failed patch mutated session: %+v", got)
 	}
 
-	persisted, err := h.st.LoadSession(detail.ID)
+	persisted, err := loadStoredSession(h.st, detail.ID)
 	if err != nil {
 		t.Fatalf("load session: %v", err)
 	}
@@ -644,7 +644,7 @@ func TestPatchSessionShellSelectionPersistsAndAppliesToNextRun(t *testing.T) {
 	if summary.Shell != "sh" {
 		t.Fatalf("expected canonical shell sh in summary, got %q", summary.Shell)
 	}
-	persisted, err := h.st.LoadSession(detail.ID)
+	persisted, err := loadStoredSession(h.st, detail.ID)
 	if err != nil || persisted.Meta.Shell != "sh" {
 		t.Fatalf("expected persisted shell sh, got %+v err=%v", persisted, err)
 	}

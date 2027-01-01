@@ -33,7 +33,7 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit"; got != want {
 		t.Fatalf("a multi-entry turn with meta must write one turn record, got %q", got)
 	}
-	loaded, err := st.LoadSession(id)
+	loaded, err := st.loadSession(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit,commit"; got != want {
 		t.Fatalf("a multi-entry turn without meta must write one messages record, got %q", got)
 	}
-	loaded, err = st.LoadSession(id)
+	loaded, err = st.loadSession(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 	if _, err := st.AppendCommit(id, Commit{Meta: &SessionMeta{ID: id, Title: "subagent", ParentID: "22222222", Depth: 2, Agent: "coder"}}); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err = st.LoadSession(id)
+	loaded, err = st.loadSession(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestAppendCommitMultiEntryTornTailDropsWholeTurn(t *testing.T) {
 	if err := os.Truncate(p, int64(cut)); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := st.LoadSession("abcd9012")
+	loaded, err := st.loadSession("abcd9012")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestAppendCommitMultiEntryEncodingFailureLeavesNoPartialWrite(t *testing.T)
 	if got := readTranscript(t, p); !bytes.Equal(got, before) {
 		t.Fatalf("a failed multi-entry turn must leave no record behind, got %q", got)
 	}
-	loaded, err := st.LoadSession("abcd5678")
+	loaded, err := st.loadSession("abcd5678")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestSubagentResultAndTurnCommitRoundTrip(t *testing.T) {
 	if _, err := st.AppendCommit("cafe1234", Commit{Turn: &completed, Consumed: []ResultRef{ref}}); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := st.LoadSession("cafe1234")
+	loaded, err := st.loadSession("cafe1234")
 	if err != nil {
 		t.Fatal(err)
 	}

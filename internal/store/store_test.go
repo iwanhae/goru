@@ -388,7 +388,7 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 	if err := st.CreateSession(SessionMeta{ID: "../escape"}); err == nil {
 		t.Fatalf("expected invalid session id error")
 	}
-	if _, err := st.LoadSession("UPPERCASE"); err == nil {
+	if _, err := st.loadSession("UPPERCASE"); err == nil {
 		t.Fatalf("expected uppercase session id error")
 	}
 
@@ -419,7 +419,7 @@ func TestSessionJSONLCRUDLargeAndRecovery(t *testing.T) {
 	_, _ = f.WriteString(`{"type":"commit","message":{"role":"assistant","con`)
 	_ = f.Close()
 
-	loaded, err := st.LoadSession("aaaa1111")
+	loaded, err := st.loadSession("aaaa1111")
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
@@ -498,7 +498,7 @@ func TestSessionCompactionRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loaded, err := st.LoadSession("cccc3333")
+	loaded, err := st.loadSession("cccc3333")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +544,7 @@ func TestLoadSessionRejectsCorruptCompleteRecord(t *testing.T) {
 	}
 	_, _ = f.WriteString(`{"type":"commit","messages":[{"role":"user","content":"tor` + "\n")
 	_ = f.Close()
-	if _, err := st.LoadSession("cccc3333"); err == nil {
+	if _, err := st.loadSession("cccc3333"); err == nil {
 		t.Fatal("a corrupt complete record must fail load explicitly")
 	}
 }
@@ -1042,7 +1042,7 @@ func TestAppendCommitEdgeCases(t *testing.T) {
 		t.Fatalf("compaction commit zero ts: %v", err)
 	}
 
-	loaded, err := st.LoadSession("aaaa1111")
+	loaded, err := st.loadSession("aaaa1111")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1096,7 +1096,7 @@ func TestAppendCommitWritesOneAtomicTurnRecordAndRejectsUnknownSessions(t *testi
 		t.Fatalf("expected a turn without meta to append one commit record, got %q", got)
 	}
 
-	loaded, err := st.LoadSession("aaaa1111")
+	loaded, err := st.loadSession("aaaa1111")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1117,7 +1117,7 @@ func TestAppendCommitWritesOneAtomicTurnRecordAndRejectsUnknownSessions(t *testi
 	if got := readTranscript(t, p); !bytes.Equal(got, before) {
 		t.Fatalf("a rejected metadata update must leave the transcript unchanged, got %q", got)
 	}
-	afterMismatch, err := st.LoadSession("aaaa1111")
+	afterMismatch, err := st.loadSession("aaaa1111")
 	if err != nil {
 		t.Fatalf("LoadSession after rejected mismatches: %v", err)
 	}
@@ -1172,7 +1172,7 @@ func TestAppendCommitWritesTheMetaAndTheMessageAllOrNothing(t *testing.T) {
 			if got := readTranscript(t, p); !bytes.Equal(got, before) {
 				t.Fatalf("a turn whose %s must leave no record behind, got %q", tc.name, got)
 			}
-			loaded, err := st.LoadSession("aaaa1111")
+			loaded, err := st.loadSession("aaaa1111")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1197,7 +1197,7 @@ func TestAppendCommitWritesTheMetaAndTheMessageAllOrNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		loaded, err := st.LoadSession("aaaa1111")
+		loaded, err := st.loadSession("aaaa1111")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1250,7 +1250,7 @@ func TestDeleteSessionCleansUpSessionLock(t *testing.T) {
 	if _, err := st.AppendCommit("dddd4444", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "again"}}}}); err != nil {
 		t.Fatalf("append recreated session: %v", err)
 	}
-	loaded, err := st.LoadSession("dddd4444")
+	loaded, err := st.loadSession("dddd4444")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1311,7 +1311,7 @@ func TestDeleteSessionConcurrentAccess(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, _ = st.LoadSession("ffff6666")
+			_, _ = st.loadSession("ffff6666")
 		}()
 		go func() {
 			defer wg.Done()
@@ -1399,7 +1399,7 @@ func TestAppendRecordsKeepsATornTailFromFusingWithNewRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loaded, err := st.LoadSession("dddd4444")
+	loaded, err := st.loadSession("dddd4444")
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
