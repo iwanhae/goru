@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -169,7 +170,7 @@ type ServerOptions struct {
 	GoruHome           string
 	Workdir            string
 	Addr               string
-	Config             *ConfigSpec
+	Config             map[string]any
 	RawConfig          string
 	SkipWriteConfig    bool
 	OverridePATH       string
@@ -273,10 +274,17 @@ func launchServer(t *testing.T, opts ServerOptions) *TestServer {
 				t.Fatalf("write raw config.json: %v", err)
 			}
 		case opts.Config != nil:
-			cfgCopy := *opts.Config
-			if cfgCopy.Server.Addr == "" {
-				cfgCopy.Server.Addr = addr
+			cfgCopy := maps.Clone(opts.Config)
+			serverCfg, _ := cfgCopy["server"].(map[string]any)
+			if serverCfg == nil {
+				serverCfg = map[string]any{}
+			} else {
+				serverCfg = maps.Clone(serverCfg)
 			}
+			if addrValue, _ := serverCfg["addr"].(string); addrValue == "" {
+				serverCfg["addr"] = addr
+			}
+			cfgCopy["server"] = serverCfg
 			raw, err := json.MarshalIndent(cfgCopy, "", "  ")
 			if err != nil {
 				t.Fatalf("marshal config.json: %v", err)
@@ -431,14 +439,19 @@ func (ts *TestServer) Restart(t *testing.T) *TestServer {
 	if err != nil {
 		t.Fatalf("read config.json for restart: %v", err)
 	}
-	var cfg ConfigSpec
+	var cfg map[string]any
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("unmarshal config.json for restart: %v", err)
 	}
-	cfg.Server = ServerConfigSpec{}
+	serverCfg, _ := cfg["server"].(map[string]any)
+	if serverCfg == nil {
+		serverCfg = map[string]any{}
+		cfg["server"] = serverCfg
+	}
+	serverCfg["addr"] = ""
 	return startServer(t, ServerOptions{
 		GoruHome: ts.GoruHome,
 		Workdir:  ts.Workdir,
-		Config:   &cfg,
+		Config:   cfg,
 	})
 }

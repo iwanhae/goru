@@ -41,21 +41,7 @@ func TestTier1_GoLint_GolangciLintGosecRuleFiresUnderInternalTool(t *testing.T) 
 
 func writeMakeLintFixture(t *testing.T) string {
 	t.Helper()
-	golangciConfig, err := os.ReadFile(filepath.Join(findRepoRoot(t), ".golangci.yml"))
-	if err != nil {
-		t.Fatalf("read .golangci.yml: %v", err)
-	}
-	dir := t.TempDir()
-	writeFixtureFiles(t, dir, map[string]string{
-		"Makefile":                    readMakefile(t),
-		".golangci.yml":               string(golangciConfig),
-		"go.mod":                      "module goru\n\ngo 1.26\n",
-		"ARCHITECTURE.md":             "# Architecture\n\nLayers: server -> runtime.\n",
-		"main.go":                     "package main\n\nfunc main() {}\n",
-		"internal/runtime/runtime.go": "package runtime\n\nconst X = 1\n",
-		"e2e/doc.go":                  "package e2e\n\nconst X = 1\n",
-	})
-	copyGorulintSources(t, dir)
+	dir := writeMakeBaseFixture(t)
 	writeFakeWebFixture(t, dir)
 	return dir
 }
