@@ -58,7 +58,7 @@ func TestMissingHostIsRejectedBeforeRouting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/sessions", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:8080/api/sessions", nil)
 	req.Host = ""
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
