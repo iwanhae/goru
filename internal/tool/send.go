@@ -18,7 +18,7 @@ func NewSendTool() Tool {
 func (t *sendTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "task_send",
-		Description: "Send a message to an existing subagent by task_id. If the subagent is idle, this starts a new child run. If the subagent is still running, the message is queued in memory for its next run; queued delivery is best-effort and not durable because it is lost if the process restarts. Use task_list to see task IDs and task_inspect to check activity.",
+		Description: "Send a message to an existing subagent by task_id. If the subagent is idle, this starts a new child run; " + SubagentResultDelivery + " If the subagent is still running, the message is queued in memory for its next run; queued delivery is best-effort and not durable because it is lost if the process restarts. Use task_list to see task IDs.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

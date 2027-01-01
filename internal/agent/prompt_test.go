@@ -292,7 +292,9 @@ func TestBuildSystemPromptIncludesSubagentManagementGuidelines(t *testing.T) {
 		"Use task_send to deliver follow-up instructions to a subagent by task_id.",
 		"Use task_stop to cancel a subagent that is no longer needed.",
 		"Use task_list to see subagents and their status.",
-		"Use task_inspect to check a subagent's status, execution trace, and latest activity.",
+		"Use task_inspect to observe a long-running subagent's progress, execution trace, and latest activity, not to wait for it to finish.",
+		"delivered to you automatically as a <subagent-result> message",
+		"do not poll task_list or task_inspect",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected management guideline %q, got:\n%s", want, got)
@@ -310,7 +312,7 @@ func TestBuildSystemPromptIncludesSubagentManagementGuidelines(t *testing.T) {
 		"Use task_send to deliver",
 		"Use task_stop to cancel",
 		"Use task_list to see",
-		"Use task_inspect to check",
+		"Use task_inspect to observe",
 	} {
 		if strings.Contains(partial, absent) {
 			t.Fatalf("guideline %q must be absent when its tool is not registered, got:\n%s", absent, partial)

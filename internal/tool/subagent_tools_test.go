@@ -132,7 +132,7 @@ func TestTaskToolSpecListsAgentsDynamically(t *testing.T) {
 	if spec.Name != "task_create" {
 		t.Fatalf("name = %q, want task_create", spec.Name)
 	}
-	for _, phrase := range []string{"immediately", "task_id", "task_inspect", "task_send", "fresh context", "no parent conversation history", "prompt", "child session title", "max_depth (currently 1)"} {
+	for _, phrase := range []string{"immediately", "task_id", "task_inspect", "task_send", "fresh context", "no parent conversation history", "prompt", "child session title", "max_depth (currently 1)", "subagent-result", "do not poll"} {
 		if !strings.Contains(spec.Description, phrase) {
 			t.Fatalf("description %q does not contain %q", spec.Description, phrase)
 		}
@@ -584,6 +584,9 @@ func TestInspectToolIsReadOnlyAndFormatsTrace(t *testing.T) {
 	spec := inspect.Spec()
 	if spec.Description == "" {
 		t.Fatal("task_inspect description must not be empty")
+	}
+	if !strings.Contains(spec.Description, "not a wait mechanism") {
+		t.Fatalf("task_inspect description must state it is not a wait mechanism:\n%s", spec.Description)
 	}
 	for _, removed := range []string{"include_output", "output_offset", "output_limit", "task_wait", "consume"} {
 		if strings.Contains(spec.Description, removed) {
