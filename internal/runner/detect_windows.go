@@ -10,30 +10,26 @@ import (
 	"syscall"
 )
 
-func shellExecutables(id string) []string {
-	switch id {
-	case "bash":
-		return windowsBashExecutables()
-	case "sh":
-		return lookPaths("sh", "sh.exe")
-	case "powershell":
-		return lookPaths("pwsh", "powershell", "powershell.exe")
-	case "cmd":
-		return lookPaths("cmd.exe", "cmd")
-	}
-	return nil
+func bashExecutables() []string {
+	return windowsBashExecutables()
 }
 
-func lookPaths(names ...string) []string {
-	var paths []string
-	for _, name := range names {
-		path, err := exec.LookPath(name)
-		if err != nil {
-			continue
-		}
-		paths = appendUniquePath(paths, path)
+func shExecutables() []string {
+	return lookPathExecutables("sh", "sh.exe")
+}
+
+func powerShellExecutables() []string {
+	return lookPathExecutables("pwsh", "powershell", "powershell.exe")
+}
+
+func cmdExecutables() []string {
+	return lookPathExecutables("cmd.exe", "cmd")
+}
+
+func cmdConfigure(cmd *exec.Cmd, exe, command string) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CmdLine: syscall.EscapeArg(exe) + ` /D /S /C "` + command + `"`,
 	}
-	return paths
 }
 
 func windowsBashExecutables() []string {
@@ -65,23 +61,4 @@ func isWSLBashPath(path string) bool {
 		}
 	}
 	return strings.EqualFold(filepath.Base(filepath.Dir(clean)), "WindowsApps")
-}
-
-func platformShellRecipes() []shellRecipe {
-	return []shellRecipe{{
-		id:        "cmd",
-		args:      cmdArgs,
-		hint:      cmdHint,
-		configure: configureCmdCommand,
-	}}
-}
-
-func cmdArgs(command string) []string {
-	return []string{"/D", "/S", "/C", command}
-}
-
-func configureCmdCommand(cmd *exec.Cmd, exe, command string) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CmdLine: syscall.EscapeArg(exe) + ` /D /S /C "` + command + `"`,
-	}
 }
