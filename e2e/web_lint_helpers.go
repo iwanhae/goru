@@ -40,6 +40,13 @@ func stageWebLintCopy(t *testing.T, webDir string, violations map[string]string)
 	if err := os.CopyFS(filepath.Join(lintCopy, "src"), source); err != nil {
 		t.Fatalf("copy the web/src tree: %v", err)
 	}
+	tests, err := fs.Sub(os.DirFS(webDir), "test")
+	if err != nil {
+		t.Fatalf("open the web/test tree: %v", err)
+	}
+	if err := os.CopyFS(filepath.Join(lintCopy, "test"), tests); err != nil {
+		t.Fatalf("copy the web/test tree: %v", err)
+	}
 	stampInfo, err := os.Stat(filepath.Join(webDir, "node_modules", ".package-lock.json"))
 	if err != nil {
 		t.Fatalf("stat node_modules install stamp: %v", err)
