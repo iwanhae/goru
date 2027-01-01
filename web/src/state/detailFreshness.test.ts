@@ -5,200 +5,259 @@ import {
   applyContextWindowUpdate,
 } from './contextMetrics.ts';
 import {
-  INITIAL_DETAIL_REVISION,
-  bumpDetailRevision,
+  INITIAL_DETAIL_FRESHNESS,
+  beginContextSave,
   captureDetailRevision,
-  freshDetailFields,
+  endContextSave,
+  freshFieldsForDetail,
+  recordDetailContextUpdate,
+  recordLocalContextUpdate,
+  recordModelChange,
+  recordShellChange,
 } from './detailFreshness.ts';
 import {
   settlePersistedField,
+  settlementEffect,
   type FieldView,
 } from './optimisticField.ts';
 
-const NO_PENDING = { model: false, shell: false, context: false };
+const NO_PENDING = { model: false, shell: false };
 
-test('a stale poll detail cannot revert an optimistic model or shell patch or its persisted baseline', () => {
-  let revisions = INITIAL_DETAIL_REVISION;
-  let modelView: FieldView<string> = {
-    shown: { sessionId: 's1', value: 'old' },
-    persisted: 'old',
-  };
-  let shellView: FieldView<string> = {
-    shown: { sessionId: 's1', value: 'bash' },
-    persisted: 'bash',
-  };
+test('initial and later reconnect snapshots on one subscription apply model and paired context coherently', () => {
+  const initialTarget = { sessionId: 's1', model: 'old' };
+  const reconnectTarget = { sessionId: 's1', model: 'new' };
+  let freshness = INITIAL_DETAIL_FRESHNESS;
+  const subscriptionRevision = captureDetailRevision(freshness);
+  let contextState = EMPTY_CONTEXT_WINDOW_STATE;
 
-  const staleRevision = captureDetailRevision(revisions);
-  revisions = bumpDetailRevision(revisions, 'model', 'context');
-  modelView = { ...modelView, shown: { sessionId: 's1', value: 'new' } };
-  const modelPatch = { sessionId: 's1', value: 'new' };
-  const modelSettlement = settlePersistedField(modelView, modelPatch, 'new', true);
-  modelView = {
-    shown: { sessionId: 's1', value: modelSettlement.shown ?? modelView.shown.value },
-    persisted: modelSettlement.persisted ?? modelView.persisted,
-  };
-  revisions = bumpDetailRevision(revisions, 'shell');
-  shellView = { ...shellView, shown: { sessionId: 's1', value: 'sh' } };
-  const shellPatch = { sessionId: 's1', value: 'sh' };
-  const shellSettlement = settlePersistedField(shellView, shellPatch, 'sh', true, true);
-  shellView = {
-    shown: { sessionId: 's1', value: shellSettlement.shown ?? shellView.shown.value },
-    persisted: shellSettlement.persisted ?? shellView.persisted,
-  };
+  const initial = recordDetailContextUpdate(
+    freshness,
+    { contextWindow: 128000, isDefault: true },
+    { ...initialTarget },
+    { ...initialTarget },
+  );
+  assert.equal(initial.apply, true);
+  freshness = initial.freshness;
+  contextState = applyContextWindowUpdate(
+    contextState,
+    { update: { contextWindow: 128000, isDefault: true }, target: { ...initialTarget } },
+    initialTarget,
+  );
+  assert.deepEqual(captureDetailRevision(freshness), subscriptionRevision);
+  assert.deepEqual(contextState.update, { contextWindow: 128000, isDefault: true });
 
-  const staleFields = freshDetailFields(staleRevision, revisions, NO_PENDING);
-  assert.deepEqual(staleFields, { model: false, shell: false, context: false });
-  if (staleFields.model) modelView.persisted = 'old';
-  if (staleFields.shell) shellView.persisted = 'bash';
-  assert.deepEqual(modelView, { shown: { sessionId: 's1', value: 'new' }, persisted: 'new' });
-  assert.deepEqual(shellView, { shown: { sessionId: 's1', value: 'sh' }, persisted: 'sh' });
+  assert.deepEqual(
+    freshFieldsForDetail(freshness, 's1', subscriptionRevision, NO_PENDING),
+    { model: true, shell: true, context: true },
+  );
+  const reconnect = recordDetailContextUpdate(
+    freshness,
+    { contextWindow: 64000, isDefault: false },
+    { ...reconnectTarget },
+    { ...reconnectTarget },
+  );
+  assert.equal(reconnect.apply, true);
+  freshness = reconnect.freshness;
+  contextState = applyContextWindowUpdate(
+    contextState,
+    { update: { contextWindow: 64000, isDefault: false }, target: { ...reconnectTarget } },
+    reconnectTarget,
+  );
+  assert.deepEqual(contextState.update, { contextWindow: 64000, isDefault: false });
 
-  const freshRevision = captureDetailRevision(revisions);
-  const freshFields = freshDetailFields(freshRevision, revisions, NO_PENDING);
-  assert.deepEqual(freshFields, { model: true, shell: true, context: true });
+  const freshRevision = captureDetailRevision(freshness);
+  assert.deepEqual(
+    freshFieldsForDetail(freshness, 's1', freshRevision, NO_PENDING),
+    { model: true, shell: true, context: true },
+  );
+});
+
+test('detail captured before usage, config, or save context updates is rejected and fresh detail applies', () => {
+  const active = { sessionId: 's1', model: 'fast' };
+  for (const kind of ['usage', 'config', 'save'] as const) {
+    let freshness = INITIAL_DETAIL_FRESHNESS;
+    let contextState = EMPTY_CONTEXT_WINDOW_STATE;
+    const staleRevision = captureDetailRevision(freshness);
+    const staleWindow = { contextWindow: 128000, isDefault: true };
+    const savedWindow = { contextWindow: 32000, isDefault: false };
+    contextState = applyContextWindowUpdate(
+      contextState,
+      { update: staleWindow, target: { ...active } },
+      active,
+    );
+
+    let updateResult;
+    if (kind === 'save') {
+      const saveTarget = { ...active };
+      freshness = beginContextSave(freshness, saveTarget);
+      updateResult = recordLocalContextUpdate(
+        freshness,
+        savedWindow,
+        saveTarget,
+        { ...active },
+      );
+      freshness = endContextSave(updateResult.freshness, saveTarget);
+    } else {
+      updateResult = recordLocalContextUpdate(
+        freshness,
+        savedWindow,
+        { ...active },
+        { ...active },
+      );
+      freshness = updateResult.freshness;
+    }
+    assert.equal(updateResult.apply, true);
+    contextState = applyContextWindowUpdate(
+      contextState,
+      { update: savedWindow, target: { ...active } },
+      active,
+    );
+
+    const staleFields = freshFieldsForDetail(freshness, 's1', staleRevision, NO_PENDING);
+    assert.equal(staleFields.context, false, kind);
+    if (staleFields.context) {
+      contextState = applyContextWindowUpdate(
+        contextState,
+        { update: staleWindow, target: { ...active } },
+        active,
+      );
+    }
+    assert.deepEqual(contextState.update, savedWindow, kind);
+
+    const freshRevision = captureDetailRevision(freshness);
+    assert.equal(
+      freshFieldsForDetail(freshness, 's1', freshRevision, NO_PENDING).context,
+      true,
+      kind,
+    );
+    const detailWindow = { contextWindow: 64000, isDefault: false };
+    contextState = applyContextWindowUpdate(
+      contextState,
+      { update: detailWindow, target: { ...active } },
+      active,
+    );
+    assert.deepEqual(contextState.update, detailWindow, kind);
+  }
 });
 
 test('a detail requested while a model or shell patch is pending cannot overwrite the optimistic value', () => {
-  let revisions = INITIAL_DETAIL_REVISION;
-  const pendingRevision = captureDetailRevision(revisions);
-  revisions = bumpDetailRevision(revisions, 'model', 'shell', 'context');
+  let freshness = INITIAL_DETAIL_FRESHNESS;
+  const beforePatch = captureDetailRevision(freshness);
+  freshness = recordModelChange(freshness, 'local');
+  freshness = recordShellChange(freshness, 'local');
 
   assert.deepEqual(
-    freshDetailFields(pendingRevision, revisions, { model: true, shell: true, context: true }),
+    freshFieldsForDetail(freshness, 's1', beforePatch, { model: true, shell: true }),
     { model: false, shell: false, context: false },
   );
 
-  const midPatchRevision = captureDetailRevision(revisions);
+  const duringPatch = captureDetailRevision(freshness);
   assert.deepEqual(
-    freshDetailFields(midPatchRevision, revisions, { model: true, shell: true, context: false }),
+    freshFieldsForDetail(freshness, 's1', duringPatch, { model: true, shell: true }),
     { model: false, shell: false, context: false },
   );
   assert.deepEqual(
-    freshDetailFields(midPatchRevision, revisions, { model: false, shell: false, context: true }),
-    { model: true, shell: true, context: false },
+    freshFieldsForDetail(freshness, 's1', duringPatch, { model: false, shell: false }),
+    { model: true, shell: true, context: true },
   );
 });
 
-test('a stale poll detail cannot overwrite a saved context window while a fresh poll can', () => {
-  const active = { sessionId: 's1', model: 'fast' };
-  let revisions = INITIAL_DETAIL_REVISION;
-  const staleRevision = captureDetailRevision(revisions);
-  revisions = bumpDetailRevision(revisions, 'context');
-  let contextState = applyContextWindowUpdate(
-    EMPTY_CONTEXT_WINDOW_STATE,
-    { update: { contextWindow: 32000, isDefault: false }, target: active },
-    active,
+test('settlement with unchanged shown value invalidates detail captured during a pending patch', () => {
+  let freshness = INITIAL_DETAIL_FRESHNESS;
+  let modelView: FieldView<string> = {
+    shown: { sessionId: 's1', value: 'new' },
+    persisted: 'old',
+  };
+  freshness = recordModelChange(freshness, 'local');
+  const modelRevision = captureDetailRevision(freshness);
+  const modelSettlement = settlePersistedField(
+    modelView,
+    { sessionId: 's1', value: 'new' },
+    'new',
+    true,
   );
-
-  const staleFields = freshDetailFields(staleRevision, revisions, NO_PENDING);
-  assert.equal(staleFields.context, false);
-  if (staleFields.context) {
-    contextState = applyContextWindowUpdate(
-      contextState,
-      { update: { contextWindow: 128000, isDefault: true }, target: active },
-      active,
-    );
+  assert.deepEqual(modelSettlement, { persisted: 'new' });
+  const modelEffect = settlementEffect(modelSettlement);
+  assert.equal(modelEffect.notifyUnchanged, true);
+  modelView = {
+    ...modelView,
+    persisted: modelEffect.persisted ?? modelView.persisted,
+  };
+  if (modelEffect.notifyUnchanged) {
+    freshness = recordModelChange(freshness, 'settlement');
   }
-  assert.deepEqual(contextState.update, { contextWindow: 32000, isDefault: false });
-
-  const freshRevision = captureDetailRevision(revisions);
-  assert.equal(freshDetailFields(freshRevision, revisions, NO_PENDING).context, true);
-  contextState = applyContextWindowUpdate(
-    contextState,
-    { update: { contextWindow: 64000, isDefault: false }, target: active },
-    active,
+  const active = { sessionId: 's1', model: 'new' };
+  const contextResult = recordLocalContextUpdate(
+    freshness,
+    { contextWindow: 64000, isDefault: false },
+    { ...active },
+    { ...active },
   );
-  assert.deepEqual(contextState.update, { contextWindow: 64000, isDefault: false });
-});
+  freshness = contextResult.freshness;
+  assert.deepEqual(modelView, {
+    shown: { sessionId: 's1', value: 'new' },
+    persisted: 'new',
+  });
+  const staleModel = freshFieldsForDetail(freshness, 's1', modelRevision, NO_PENDING);
+  assert.equal(staleModel.model, false);
+  assert.equal(staleModel.context, false);
+  const freshModel = captureDetailRevision(freshness);
+  assert.deepEqual(
+    freshFieldsForDetail(freshness, 's1', freshModel, NO_PENDING),
+    { model: true, shell: true, context: true },
+  );
 
-test('an SSE snapshot captured at subscription start is dropped after a newer local mutation', () => {
-  let revisions = INITIAL_DETAIL_REVISION;
-  const subscriptionRevision = captureDetailRevision(revisions);
-  revisions = bumpDetailRevision(revisions, 'context');
+  let shellFreshness = INITIAL_DETAIL_FRESHNESS;
+  let shellView: FieldView<string> = {
+    shown: { sessionId: 's1', value: 'sh' },
+    persisted: 'bash',
+  };
+  shellFreshness = recordShellChange(shellFreshness, 'local');
+  const shellRevision = captureDetailRevision(shellFreshness);
+  const shellSettlement = settlePersistedField(
+    shellView,
+    { sessionId: 's1', value: 'sh' },
+    'sh',
+    true,
+    true,
+  );
+  assert.deepEqual(shellSettlement, { persisted: 'sh', shown: 'sh' });
+  const shellEffect = settlementEffect(shellSettlement);
+  assert.equal(shellEffect.shown, 'sh');
+  shellView = {
+    shown: { sessionId: 's1', value: shellEffect.shown ?? shellView.shown.value },
+    persisted: shellEffect.persisted ?? shellView.persisted,
+  };
+  if (shellEffect.shown !== undefined || shellEffect.notifyUnchanged) {
+    shellFreshness = recordShellChange(shellFreshness, 'settlement');
+  }
+  assert.deepEqual(shellView, {
+    shown: { sessionId: 's1', value: 'sh' },
+    persisted: 'sh',
+  });
   assert.equal(
-    freshDetailFields(subscriptionRevision, revisions, NO_PENDING).context,
+    freshFieldsForDetail(shellFreshness, 's1', shellRevision, NO_PENDING).shell,
     false,
   );
-
-  const nextSubscriptionRevision = captureDetailRevision(revisions);
+  const freshShell = captureDetailRevision(shellFreshness);
   assert.equal(
-    freshDetailFields(nextSubscriptionRevision, revisions, NO_PENDING).context,
+    freshFieldsForDetail(shellFreshness, 's1', freshShell, NO_PENDING).shell,
     true,
   );
 });
 
-test('a detail captured before a usage or config context update cannot overwrite and a fresh detail can', () => {
-  const active = { sessionId: 's1', model: 'fast' };
-  for (const newerWindow of [
-    { contextWindow: 32000, isDefault: false },
-    { contextWindow: 64000, isDefault: true },
-  ]) {
-    let revisions = INITIAL_DETAIL_REVISION;
-    const staleRevision = captureDetailRevision(revisions);
-    const staleDetail = { contextWindow: 128000, isDefault: false };
-    let contextState = applyContextWindowUpdate(
-      EMPTY_CONTEXT_WINDOW_STATE,
-      { update: staleDetail, target: { ...active } },
-      active,
-    );
-
-    revisions = bumpDetailRevision(revisions, 'context');
-    contextState = applyContextWindowUpdate(
-      contextState,
-      { update: newerWindow, target: { ...active } },
-      active,
-    );
-    const staleFields = freshDetailFields(staleRevision, revisions, NO_PENDING);
-    assert.equal(staleFields.context, false);
-    if (staleFields.context) {
-      contextState = applyContextWindowUpdate(
-        contextState,
-        { update: staleDetail, target: { ...active } },
-        active,
-      );
-    }
-    assert.deepEqual(contextState.update, newerWindow);
-
-    const freshRevision = captureDetailRevision(revisions);
-    assert.equal(freshDetailFields(freshRevision, revisions, NO_PENDING).context, true);
-    contextState = applyContextWindowUpdate(
-      contextState,
-      { update: staleDetail, target: { ...active } },
-      active,
-    );
-    assert.deepEqual(contextState.update, staleDetail);
-  }
-});
-
-test('settlement invalidates a detail captured during a pending patch even when the shown value is unchanged', () => {
-  let revisions = INITIAL_DETAIL_REVISION;
-  let view: FieldView<string> = {
-    shown: { sessionId: 's1', value: 'new' },
-    persisted: 'old',
-  };
-  revisions = bumpDetailRevision(revisions, 'model', 'context');
-  const capturedDuringPending = captureDetailRevision(revisions);
-  const patch = { sessionId: 's1', value: 'new' };
-  const settlement = settlePersistedField(view, patch, 'new', true);
-  assert.deepEqual(settlement, { persisted: 'new' });
-  view = { ...view, persisted: settlement.persisted ?? view.persisted };
-  revisions = bumpDetailRevision(revisions, 'model', 'context');
-
-  const staleFields = freshDetailFields(capturedDuringPending, revisions, NO_PENDING);
-  assert.equal(staleFields.model, false);
-  assert.equal(staleFields.context, false);
-  if (staleFields.model) {
-    view = { shown: { sessionId: 's1', value: 'old' }, persisted: 'old' };
-  }
-  assert.deepEqual(view, {
-    shown: { sessionId: 's1', value: 'new' },
-    persisted: 'new',
-  });
-
-  const freshRevision = captureDetailRevision(revisions);
-  assert.deepEqual(freshDetailFields(freshRevision, revisions, NO_PENDING), {
-    model: true,
-    shell: true,
-    context: true,
-  });
+test('a rejected patch rolls back the shown value without accepting stale detail captured before it', () => {
+  let freshness = INITIAL_DETAIL_FRESHNESS;
+  freshness = recordModelChange(freshness, 'local');
+  const revision = captureDetailRevision(freshness);
+  freshness = recordModelChange(freshness, 'settlement');
+  assert.deepEqual(
+    freshFieldsForDetail(freshness, 's1', revision, NO_PENDING),
+    { model: false, shell: true, context: false },
+  );
+  const freshRevision = captureDetailRevision(freshness);
+  assert.deepEqual(
+    freshFieldsForDetail(freshness, 's1', freshRevision, NO_PENDING),
+    { model: true, shell: true, context: true },
+  );
 });

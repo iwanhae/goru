@@ -5,10 +5,16 @@ import {
   type ContextWindowState,
 } from '../state/contextMetrics';
 import {
-  INITIAL_DETAIL_REVISION,
-  bumpDetailRevision,
+  INITIAL_DETAIL_FRESHNESS,
+  beginContextSave,
   captureDetailRevision,
-  freshDetailFields,
+  endContextSave,
+  freshFieldsForDetail,
+  recordDetailContextUpdate,
+  recordLocalContextUpdate,
+  recordModelChange,
+  recordShellChange,
+  type DetailFreshness,
   type DetailRevision,
   type FreshDetailFields,
 } from '../state/detailFreshness';
@@ -31,18 +37,40 @@ interface UseWorkspaceContextOptions {
 export function useWorkspaceContext(options: UseWorkspaceContextOptions) {
   const { sessionIdRef, sessionModelRef, configRef, isModelPending, isShellPending } = options;
   const [contextState, setContextState] = useState<ContextWindowState>(EMPTY_CONTEXT_WINDOW_STATE);
-  const revisionRef = useRef<DetailRevision>(INITIAL_DETAIL_REVISION);
-  const pendingSaveRef = useRef<SessionTarget | null>(null);
+  const freshnessRef = useRef<DetailFreshness>(INITIAL_DETAIL_FRESHNESS);
 
   const currentTarget = useCallback(
     () => sessionTargetFor(sessionIdRef.current, sessionModelRef.current, configRef.current),
     [configRef, sessionModelRef, sessionIdRef],
   );
 
-  const applyContextUpdate = useCallback(
+  const applyLocalContextUpdate = useCallback(
     (update: ContextWindowUpdate | null, target: SessionTarget, activeTarget: SessionTarget) => {
-      if (!update || !sameSessionTarget(target, activeTarget)) return;
-      revisionRef.current = bumpDetailRevision(revisionRef.current, 'context');
+      const recorded = recordLocalContextUpdate(
+        freshnessRef.current,
+        update,
+        target,
+        activeTarget,
+      );
+      freshnessRef.current = recorded.freshness;
+      if (!recorded.apply) return;
+      setContextState((current) =>
+        applyContextWindowUpdate(current, { update, target }, activeTarget),
+      );
+    },
+    [],
+  );
+
+  const applyDetailContextUpdate = useCallback(
+    (update: ContextWindowUpdate | null, target: SessionTarget, activeTarget: SessionTarget) => {
+      const recorded = recordDetailContextUpdate(
+        freshnessRef.current,
+        update,
+        target,
+        activeTarget,
+      );
+      freshnessRef.current = recorded.freshness;
+      if (!recorded.apply) return;
       setContextState((current) =>
         applyContextWindowUpdate(current, { update, target }, activeTarget),
       );
@@ -52,46 +80,44 @@ export function useWorkspaceContext(options: UseWorkspaceContextOptions) {
 
   const applyConfigContext = useCallback(
     (update: ContextWindowUpdate | null, target: SessionTarget) => {
-      applyContextUpdate(update, target, currentTarget());
+      applyLocalContextUpdate(update, target, currentTarget());
     },
-    [applyContextUpdate, currentTarget],
+    [applyLocalContextUpdate, currentTarget],
   );
 
   const applyModelContextWindow = useCallback(
     (update: ContextWindowUpdate | null, target: SessionTarget, source: SessionFieldChangeSource) => {
       if (source === 'persisted') return;
-      revisionRef.current = bumpDetailRevision(revisionRef.current, 'model');
-      applyContextUpdate(update, target, currentTarget());
+      freshnessRef.current = recordModelChange(freshnessRef.current, source);
+      applyLocalContextUpdate(update, target, currentTarget());
     },
-    [applyContextUpdate, currentTarget],
+    [applyLocalContextUpdate, currentTarget],
   );
 
   const markShellChange = useCallback((source: SessionFieldChangeSource) => {
-    if (source === 'persisted') return;
-    revisionRef.current = bumpDetailRevision(revisionRef.current, 'shell');
+    freshnessRef.current = recordShellChange(freshnessRef.current, source);
   }, []);
 
-  const beginContextSave = useCallback((target: SessionTarget) => {
-    revisionRef.current = bumpDetailRevision(revisionRef.current, 'context');
-    pendingSaveRef.current = target;
+  const beginContextSaveState = useCallback((target: SessionTarget) => {
+    freshnessRef.current = beginContextSave(freshnessRef.current, target);
   }, []);
 
-  const endContextSave = useCallback((target: SessionTarget) => {
-    if (pendingSaveRef.current === target) pendingSaveRef.current = null;
+  const endContextSaveState = useCallback((target: SessionTarget) => {
+    freshnessRef.current = endContextSave(freshnessRef.current, target);
   }, []);
 
   const applySavedContextWindow = useCallback(
     (update: ContextWindowUpdate, target: SessionTarget) => {
-      applyContextUpdate(update, target, currentTarget());
+      applyLocalContextUpdate(update, target, currentTarget());
     },
-    [applyContextUpdate, currentTarget],
+    [applyLocalContextUpdate, currentTarget],
   );
 
   const applyDetailContextWindow = useCallback(
     (update: ContextWindowUpdate | null, target: SessionTarget) => {
-      applyContextUpdate(update, target, currentTarget());
+      applyDetailContextUpdate(update, target, currentTarget());
     },
-    [applyContextUpdate, currentTarget],
+    [applyDetailContextUpdate, currentTarget],
   );
 
   const applyUsageContextWindow = useCallback(
@@ -99,23 +125,21 @@ export function useWorkspaceContext(options: UseWorkspaceContextOptions) {
       if (sessionId && sessionId !== sessionIdRef.current) return;
       const activeTarget = currentTarget();
       const target = { sessionId: activeTarget.sessionId, model: activeTarget.model };
-      applyContextUpdate(update, target, activeTarget);
+      applyLocalContextUpdate(update, target, activeTarget);
     },
-    [applyContextUpdate, currentTarget, sessionIdRef],
+    [applyLocalContextUpdate, currentTarget, sessionIdRef],
   );
 
   const captureRevision = useCallback(
-    () => captureDetailRevision(revisionRef.current),
+    () => captureDetailRevision(freshnessRef.current),
     [],
   );
 
   const freshFieldsFor = useCallback(
     (detail: SessionDetail, captured: DetailRevision): FreshDetailFields =>
-      freshDetailFields(captured, revisionRef.current, {
+      freshFieldsForDetail(freshnessRef.current, detail.id, captured, {
         model: isModelPending(detail.id),
         shell: isShellPending(detail.id),
-        context:
-          pendingSaveRef.current !== null && pendingSaveRef.current.sessionId === detail.id,
       }),
     [isModelPending, isShellPending],
   );
@@ -134,8 +158,8 @@ export function useWorkspaceContext(options: UseWorkspaceContextOptions) {
     applyConfigContext,
     applyModelContextWindow,
     markShellChange,
-    beginContextSave,
-    endContextSave,
+    beginContextSave: beginContextSaveState,
+    endContextSave: endContextSaveState,
     applySavedContextWindow,
     applyDetailContextWindow,
     applyUsageContextWindow,

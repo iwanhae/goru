@@ -4,6 +4,7 @@ import {
   createFieldPatchQueue,
   settleFailedField,
   settlePersistedField,
+  settlementEffect,
   type FieldPatch,
   type FieldPatchQueue,
   type FieldSettlement,
@@ -49,10 +50,11 @@ export function useOptimisticSessionField<T extends string>(
 
   const applySettlement = useCallback(
     (settlement: FieldSettlement<T>) => {
-      if (settlement.persisted !== undefined) persistedRef.current = settlement.persisted;
-      if (settlement.shown !== undefined) {
-        show(settlement.shown, 'settlement');
-      } else if (settlement.persisted !== undefined) {
+      const effect = settlementEffect(settlement);
+      if (effect.persisted !== undefined) persistedRef.current = effect.persisted;
+      if (effect.shown !== undefined) {
+        show(effect.shown, 'settlement');
+      } else if (effect.notifyUnchanged) {
         optionsRef.current.onValueChange?.(valueRef.current, 'settlement');
       }
     },

@@ -66,6 +66,24 @@ export interface FieldSettlement<T extends string> {
   shown?: T;
 }
 
+export interface SettlementEffect<T extends string> {
+  persisted?: T;
+  shown?: T;
+  notifyUnchanged: boolean;
+}
+
+export function settlementEffect<T extends string>(
+  settlement: FieldSettlement<T>,
+): SettlementEffect<T> {
+  if (settlement.shown !== undefined) {
+    return { persisted: settlement.persisted, shown: settlement.shown, notifyUnchanged: false };
+  }
+  if (settlement.persisted !== undefined) {
+    return { persisted: settlement.persisted, notifyUnchanged: true };
+  }
+  return { notifyUnchanged: false };
+}
+
 export function settlePersistedField<T extends string>(
   view: FieldView<T>,
   patch: FieldPatch<T>,
