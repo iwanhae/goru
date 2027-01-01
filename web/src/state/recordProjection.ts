@@ -1,20 +1,27 @@
+import {
+  appendErrorMessage,
+  createTimelineFromSession,
+  setRunStatus,
+} from './timeline.ts';
+import {
+  allocId,
+  assistantItem,
+  closedThinkingItem,
+  notificationItem,
+  toolItem,
+  updateThinkingItem,
+  updateToolItem,
+  usageTotal,
+  userItem,
+} from './timelineItems.ts';
 import type {
   RunStatus,
+  SessionDetail,
   StoredMessage,
-  SubagentResult,
-  SubagentResultStatus,
   TimelineItem,
   TimelineState,
   TurnView,
 } from './types.ts';
-
-export function subagentStatusIsError(status: SubagentResultStatus | undefined): boolean {
-  return status === 'failed' || status === 'interrupted';
-}
-
-export function subagentResultIsError(res: SubagentResult): boolean {
-  return subagentStatusIsError(res.status);
-}
 
 export function runStatusFromTurn(
   turn: TurnView | undefined,
@@ -44,23 +51,15 @@ export function appendTurnInputs(
   const appended: TimelineItem[] = [];
   for (const msg of messages) {
     if (msg.subagent_result) {
-      const res = msg.subagent_result;
-      appended.push({
-        id: `notif-${nextSeq++}`,
-        kind: 'notification',
-        text: res.content ?? '',
-        childId: res.task_id || undefined,
-        agent: res.agent || undefined,
-        title: res.title || undefined,
-        status: res.status,
-        outputBytes: res.output_bytes,
-        truncated: res.truncated === true,
-        isError: subagentResultIsError(res),
-      });
+      const [id, next] = allocId(nextSeq, 'notif');
+      nextSeq = next;
+      appended.push(notificationItem(id, msg.subagent_result));
       continue;
     }
     if (msg.role === 'user') {
-      appended.push({ id: `user-${nextSeq++}`, kind: 'user', text: msg.content ?? '' });
+      const [id, next] = allocId(nextSeq, 'user');
+      nextSeq = next;
+      appended.push(userItem(id, msg.content ?? ''));
     }
   }
   if (appended.length === 0) return state;
@@ -79,29 +78,30 @@ export function applyRecordMessages(
   const toolMap = { ...state.toolItemIdByCallId };
   let nextSeq = state.nextSeq;
   let contextTokens = state.contextTokens;
-  const alloc = (prefix: string): string => `${prefix}-${nextSeq++}`;
+  const alloc = (prefix: string): string => {
+    const [id, next] = allocId(nextSeq, prefix);
+    nextSeq = next;
+    return id;
+  };
   for (const msg of messages) {
     if (msg.role === 'assistant') {
       if (msg.usage) {
-        const total =
-          msg.usage.total_tokens ||
-          (msg.usage.prompt_tokens || 0) + (msg.usage.completion_tokens || 0);
+        const total = usageTotal(msg.usage);
         if (total > 0) contextTokens = total;
       }
       if (msg.reasoning) {
+        const reasoning = msg.reasoning;
         if (activeThinkingId) {
           const id = activeThinkingId;
-          items = items.map((it) =>
-            it.kind === 'thinking' && it.id === id
-              ? { ...it, text: msg.reasoning ?? it.text, active: false, endedAt: now }
-              : it,
+          items = updateThinkingItem(items, id, (item) =>
+            closedThinkingItem(item.id, reasoning, item.startedAt, now),
           );
-        } else if (!items.some((it) => it.kind === 'thinking' && !it.active && it.text === msg.reasoning)) {
-          const id = alloc('think');
-          items = [
-            ...items,
-            { id, kind: 'thinking', text: msg.reasoning, active: false, startedAt: now, endedAt: now },
-          ];
+        } else if (
+          !items.some(
+            (item) => item.kind === 'thinking' && !item.active && item.text === reasoning,
+          )
+        ) {
+          items = [...items, closedThinkingItem(alloc('think'), reasoning, now, now)];
         }
         activeThinkingId = null;
       }
@@ -109,18 +109,19 @@ export function applyRecordMessages(
         const content = msg.content;
         if (activeAssistantId) {
           const id = activeAssistantId;
-          items = items.map((it) =>
-            it.kind === 'assistant' && it.id === id ? { ...it, text: content, streaming: false } : it,
+          items = items.map((item) =>
+            item.kind === 'assistant' && item.id === id
+              ? { ...item, text: content, streaming: false }
+              : item,
           );
           activeAssistantId = null;
         } else {
-          const id = alloc('asst');
-          items = [...items, { id, kind: 'assistant', text: content, streaming: false }];
+          items = [...items, assistantItem(alloc('asst'), content, false)];
         }
       } else if (activeAssistantId) {
         const id = activeAssistantId;
-        items = items.map((it) =>
-          it.kind === 'assistant' && it.id === id ? { ...it, streaming: false } : it,
+        items = items.map((item) =>
+          item.kind === 'assistant' && item.id === id ? { ...item, streaming: false } : item,
         );
         activeAssistantId = null;
       }
@@ -128,27 +129,25 @@ export function applyRecordMessages(
         if (!call.id) continue;
         const existingId = toolMap[call.id];
         if (existingId) {
-          items = items.map((it) =>
-            it.kind === 'tool' && it.id === existingId
-              ? { ...it, toolName: call.name, arguments: call.arguments || it.arguments }
-              : it,
-          );
+          items = updateToolItem(items, existingId, (item) => ({
+            ...item,
+            toolName: call.name,
+            arguments: call.arguments || item.arguments,
+          }));
           continue;
         }
         const id = alloc('tool');
         toolMap[call.id] = id;
         items = [
           ...items,
-          {
-            id,
-            kind: 'tool',
+          toolItem(id, {
             toolCallId: call.id,
             toolName: call.name,
             arguments: call.arguments || '{}',
             output: '',
             status: 'running',
             startedAt: now,
-          },
+          }),
         ];
       }
       continue;
@@ -157,33 +156,26 @@ export function applyRecordMessages(
     const callId = msg.tool_call_id || '';
     const existingId = callId ? toolMap[callId] : undefined;
     if (existingId) {
-      items = items.map((it) =>
-        it.kind === 'tool' && it.id === existingId
-          ? {
-              ...it,
-              output: msg.content ?? '',
-              status: msg.is_error ? 'error' : 'ok',
-              durationMs: typeof msg.duration_ms === 'number' ? msg.duration_ms : it.durationMs,
-            }
-          : it,
-      );
+      items = updateToolItem(items, existingId, (item) => ({
+        ...item,
+        output: msg.content ?? '',
+        status: msg.is_error ? 'error' : 'ok',
+        durationMs: typeof msg.duration_ms === 'number' ? msg.duration_ms : item.durationMs,
+      }));
       continue;
     }
     const id = alloc('tool');
     if (callId) toolMap[callId] = id;
     items = [
       ...items,
-      {
-        id,
-        kind: 'tool',
+      toolItem(id, {
         toolCallId: callId || alloc('call'),
         toolName: msg.tool_name || 'tool',
-        arguments: '{}',
         output: msg.content ?? '',
         status: msg.is_error ? 'error' : 'ok',
         durationMs: msg.duration_ms,
         startedAt: now,
-      },
+      }),
     ];
   }
   return {
@@ -195,4 +187,31 @@ export function applyRecordMessages(
     contextTokens,
     nextSeq,
   };
+}
+
+interface DetailTimeline {
+  state: TimelineState;
+  active: TurnView | undefined;
+  queued: TurnView[];
+}
+
+export function timelineFromDetail(
+  detail: SessionDetail,
+  now: number,
+  maxSteps: number = 0,
+): DetailTimeline {
+  const active = detail.active_turn;
+  const queued = detail.queued_turns ?? [];
+  let state = createTimelineFromSession(
+    detail.messages || [],
+    detail.compactions || [],
+    now,
+    Boolean(active) || queued.length > 0,
+  );
+  state = setRunStatus(state, runStatusFromTurn(active ?? queued[0], now, maxSteps));
+  const last = detail.last_turn;
+  if (last && (last.state === 'failed' || last.state === 'interrupted') && last.error) {
+    state = appendErrorMessage(state, last.error);
+  }
+  return { state, active, queued };
 }

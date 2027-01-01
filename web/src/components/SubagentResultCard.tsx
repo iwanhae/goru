@@ -1,6 +1,6 @@
 import { Bot, ChevronRight, CircleAlert } from 'lucide-react';
 import { MarkdownView } from './MarkdownView';
-import { subagentStatusIsError } from '../state/recordProjection';
+import { subagentStatusIsError } from '../state/timelineItems';
 import type { NotificationItem } from '../state/types';
 
 interface SubagentResultCardProps {

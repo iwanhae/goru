@@ -1,16 +1,29 @@
-import { subagentResultIsError } from './recordProjection.ts';
+import {
+  TOOL_NEVER_RAN_NOTE,
+  allocId,
+  allocateCompactionId,
+  assistantItem,
+  closedThinkingItem,
+  compactionItem,
+  notificationItem,
+  toolItem,
+  usageTotal,
+  userItem,
+} from './timelineItems.ts';
 import type {
   ClosedThinkingItem,
   CompactionEntry,
-  CompactionItem,
   StoredMessage,
   StoredToolCall,
   TimelineItem,
   ToolItem,
-  Usage,
 } from './types.ts';
 
-const TOOL_NEVER_RAN_NOTE = '[Interrupted before the tool ran]';
+interface RestoredTimeline {
+  items: TimelineItem[];
+  nextSeq: number;
+  contextTokens: number;
+}
 
 function timestampOf(msg: StoredMessage): number | null {
   if (!msg.ts) return null;
@@ -54,26 +67,9 @@ function recordedCallId(
   return recorded && !heldIds.has(recorded) ? recorded : '';
 }
 
-export function compactionEntryToItem(entry: CompactionEntry, id: string): CompactionItem {
-  return {
-    id,
-    kind: 'compaction',
-    trigger: entry.trigger || 'manual',
-    tokensBefore: entry.tokens_before || 0,
-    summary: entry.summary || '',
-    readFiles: entry.read_files,
-    modifiedFiles: entry.modified_files,
-  };
-}
-
-export function usageTotal(u: Usage | undefined): number {
-  if (!u) return 0;
-  return u.total_tokens || (u.prompt_tokens || 0) + (u.completion_tokens || 0);
-}
-
-export function extractLatestUsageTokens(
+function extractLatestUsageTokens(
   messages: StoredMessage[],
-  compactions: CompactionEntry[] = [],
+  compactions: CompactionEntry[],
 ): number {
   let start = 0;
   const latest = compactions[compactions.length - 1];
@@ -87,14 +83,18 @@ export function extractLatestUsageTokens(
   return 0;
 }
 
-export function messagesToTimeline(
+export function restoreTimeline(
   messages: StoredMessage[],
   compactions: CompactionEntry[] = [],
   now: number = Date.now(),
   running = false,
-): TimelineItem[] {
-  let restoreSeq = 1;
-  const makeRestoreId = (prefix: string): string => `${prefix}-r-${restoreSeq++}`;
+): RestoredTimeline {
+  let nextSeq = 1;
+  const nextId = (prefix: string): string => {
+    const [id, next] = allocId(nextSeq, prefix);
+    nextSeq = next;
+    return id;
+  };
   const items: TimelineItem[] = [];
   let toolByCallId = new Map<string, ToolItem>();
   const unansweredTools = new Set<ToolItem>();
@@ -113,7 +113,9 @@ export function messagesToTimeline(
     const list = cmpByIndex.get(idx);
     if (!list) return;
     for (const cmp of list) {
-      items.push(compactionEntryToItem(cmp, makeRestoreId(`cmp-${cmp.id || 'x'}`)));
+      const [id, next] = allocateCompactionId(nextSeq, cmp);
+      nextSeq = next;
+      items.push(compactionItem(id, cmp));
     }
   };
 
@@ -128,44 +130,24 @@ export function messagesToTimeline(
     }
 
     if (msg.subagent_result) {
-      const res = msg.subagent_result;
-      items.push({
-        id: makeRestoreId('notif'),
-        kind: 'notification',
-        text: res.content ?? '',
-        childId: res.task_id || undefined,
-        agent: res.agent || undefined,
-        title: res.title || undefined,
-        status: res.status,
-        outputBytes: res.output_bytes,
-        truncated: res.truncated === true,
-        isError: subagentResultIsError(res),
-      });
+      items.push(notificationItem(nextId('notif'), msg.subagent_result));
       continue;
     }
 
     if (msg.role === 'user') {
-      items.push({ id: makeRestoreId('user'), kind: 'user', text: msg.content ?? '' });
+      items.push(userItem(nextId('user'), msg.content ?? ''));
       continue;
     }
 
     if (msg.role === 'assistant') {
       if (msg.reasoning) {
-        items.push({
-          id: makeRestoreId('think'),
-          kind: 'thinking',
-          text: msg.reasoning,
-          active: false,
-          ...restoredThinkingBounds(stamps, i, now),
-        });
+        const bounds = restoredThinkingBounds(stamps, i, now);
+        items.push(
+          closedThinkingItem(nextId('think'), msg.reasoning, bounds.startedAt, bounds.endedAt),
+        );
       }
       if (msg.content) {
-        items.push({
-          id: makeRestoreId('asst'),
-          kind: 'assistant',
-          text: msg.content,
-          streaming: false,
-        });
+        items.push(assistantItem(nextId('asst'), msg.content, false));
       }
       const results = toolResultsFollowing(messages, i);
       const calls = msg.tool_calls ?? [];
@@ -173,19 +155,16 @@ export function messagesToTimeline(
       for (const [position, tc] of calls.entries()) {
         const callId = recordedCallId(tc, results[position], heldIds);
         if (callId) heldIds.add(callId);
-        const toolItem: ToolItem = {
-          id: makeRestoreId('tool'),
-          kind: 'tool',
+        const item = toolItem(nextId('tool'), {
           toolCallId: callId,
           toolName: tc.name,
           arguments: tc.arguments || '{}',
-          output: '',
           status: 'ok',
           startedAt: stampedAt,
-        };
-        if (callId) toolByCallId.set(callId, toolItem);
-        unansweredTools.add(toolItem);
-        items.push(toolItem);
+        });
+        if (callId) toolByCallId.set(callId, item);
+        unansweredTools.add(item);
+        items.push(item);
       }
       continue;
     }
@@ -198,17 +177,18 @@ export function messagesToTimeline(
         target.status = msg.is_error ? 'error' : 'ok';
         if (typeof msg.duration_ms === 'number') target.durationMs = msg.duration_ms;
       } else {
-        items.push({
-          id: makeRestoreId('tool'),
-          kind: 'tool',
-          toolCallId: msg.tool_call_id || makeRestoreId('call'),
-          toolName: msg.tool_name || 'tool',
-          arguments: '{}',
-          output: msg.content ?? '',
-          status: msg.is_error ? 'error' : 'ok',
-          durationMs: msg.duration_ms,
-          startedAt: stampedAt,
-        });
+        const id = nextId('tool');
+        const callId = msg.tool_call_id || nextId('call');
+        items.push(
+          toolItem(id, {
+            toolCallId: callId,
+            toolName: msg.tool_name || 'tool',
+            output: msg.content ?? '',
+            status: msg.is_error ? 'error' : 'ok',
+            durationMs: msg.duration_ms,
+            startedAt: stampedAt,
+          }),
+        );
       }
     }
   }
@@ -227,5 +207,9 @@ export function messagesToTimeline(
   }
 
   pushCompactionsAt(messages.length);
-  return items;
+  return {
+    items,
+    nextSeq,
+    contextTokens: extractLatestUsageTokens(messages, compactions),
+  };
 }

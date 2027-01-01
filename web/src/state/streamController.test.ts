@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStreamController, type SendChatContext, type StreamControllerDeps } from './streamController.ts';
 import { createInitialTimelineState } from './timeline.ts';
-import type { SessionDetail, SessionEvent, TurnView } from './types.ts';
+import type { ContextWindowUpdate, SessionDetail, SessionEvent, TurnView } from './types.ts';
 
 const SESSION: SessionDetail = {
   id: 's1',
@@ -25,19 +25,28 @@ const RUNNING_TURN: TurnView = {
   started_at: '2026-01-01T00:00:00.000Z',
 };
 
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  let reject: (error: Error) => void = () => undefined;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 function createHarness(overrides: Partial<StreamControllerDeps> = {}) {
-  let listener: ((event: SessionEvent) => void) | null = null;
+  let activeListener: ((event: SessionEvent) => void) | null = null;
   let closeCount = 0;
-  const subscriptions: Array<{ sessionId: string; emit: (event: SessionEvent) => void; closed: boolean }> = [];
   let current = createInitialTimelineState();
-  let streaming = false;
   const chats: Array<[string, string]> = [];
   const compacts: Array<[string, string | undefined]> = [];
   const cancels: string[] = [];
-  let nextTurn: TurnView = RUNNING_TURN;
+  const nextTurn: TurnView = RUNNING_TURN;
   let chatError: Error | null = null;
   let compactError: Error | null = null;
   let cancelError: Error | null = null;
+  let cancelHandler: (sessionId: string) => Promise<boolean> = () => Promise.resolve(true);
   const deps: StreamControllerDeps = {
     startChat(sessionId, message) {
       chats.push([sessionId, message]);
@@ -52,36 +61,34 @@ function createHarness(overrides: Partial<StreamControllerDeps> = {}) {
     cancelSession(sessionId) {
       cancels.push(sessionId);
       if (cancelError) return Promise.reject(cancelError);
-      return Promise.resolve(true);
+      return cancelHandler(sessionId);
     },
-    subscribeSession(sessionId, onEvent) {
-      listener = onEvent;
-      const entry = { sessionId, emit: onEvent, closed: false };
-      subscriptions.push(entry);
+    subscribeSession(_sessionId, onEvent) {
+      activeListener = onEvent;
       return () => {
-        entry.closed = true;
         closeCount += 1;
-        if (listener === onEvent) listener = null;
+        if (activeListener === onEvent) activeListener = null;
       };
     },
     commit(state) {
       current = state;
-    },
-    setStreaming(next) {
-      streaming = next;
     },
     now: () => 1000,
     ...overrides,
   };
   const controller = createStreamController(deps);
   const emit = (event: SessionEvent) => {
-    assert.ok(listener, 'expected an active session subscription');
-    listener(event);
+    assert.ok(activeListener, 'expected an active session subscription');
+    activeListener(event);
+  };
+  const lastListener = () => {
+    assert.ok(activeListener, 'expected an active session subscription');
+    return activeListener;
   };
   return {
     controller,
     emit,
-    subscriptions,
+    lastListener,
     chats,
     compacts,
     cancels,
@@ -89,13 +96,10 @@ function createHarness(overrides: Partial<StreamControllerDeps> = {}) {
       return current;
     },
     get streaming() {
-      return streaming;
+      return current.runStatus !== null;
     },
     get closeCount() {
       return closeCount;
-    },
-    setNextTurn(turn: TurnView) {
-      nextTurn = turn;
     },
     setChatError(err: Error | null) {
       chatError = err;
@@ -106,21 +110,26 @@ function createHarness(overrides: Partial<StreamControllerDeps> = {}) {
     setCancelError(err: Error | null) {
       cancelError = err;
     },
+    setCancelHandler(handler: (sessionId: string) => Promise<boolean>) {
+      cancelHandler = handler;
+    },
   };
 }
 
-function context(overrides: Partial<SendChatContext> = {}): SendChatContext & { completions: number; contextUpdates: unknown[] } {
+function context(
+  overrides: Partial<SendChatContext> = {},
+): SendChatContext & { completions: number; contextUpdates: ContextWindowUpdate[] } {
   const ctx = {
     sessionId: 's1',
     maxSteps: 5,
     ensureSession: () => Promise.resolve('s1'),
-    onContextWindow: (update: unknown) => ctx.contextUpdates.push(update),
+    onContextWindow: (update: ContextWindowUpdate) => ctx.contextUpdates.push(update),
     onComplete: () => {
       ctx.completions += 1;
       return Promise.resolve();
     },
     completions: 0,
-    contextUpdates: [] as unknown[],
+    contextUpdates: [] as ContextWindowUpdate[],
     ...overrides,
   };
   return ctx;
@@ -131,13 +140,10 @@ const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 test('loadSession restores the snapshot, subscribes, and applies active turn state', async () => {
   const h = createHarness();
   h.controller.loadSession({ ...SESSION, active_turn: RUNNING_TURN });
-  assert.equal(h.closeCount, 0);
   assert.equal(h.streaming, true);
   assert.equal(h.current.runStatus?.step, 1);
-  h.emit({
-    type: 'snapshot',
-    session: { ...SESSION, active_turn: RUNNING_TURN },
-  });
+  const snapshot = { ...SESSION, active_turn: RUNNING_TURN };
+  h.emit({ type: 'snapshot', session: snapshot });
   assert.equal(h.streaming, true);
   h.emit({ type: 'turn', turn: { ...RUNNING_TURN, state: 'completed' } });
   assert.equal(h.streaming, false);
@@ -163,12 +169,15 @@ test('send waits for the session snapshot before starting the turn and applies s
   if (h.current.items[0].kind === 'user') assert.equal(h.current.items[0].text, 'hello');
   h.emit({ type: 'agent', event: { type: 'step_start', step: 1, max_steps: 5 } });
   h.emit({ type: 'agent', event: { type: 'assistant_delta', text: 'hi' } });
+  h.emit({ type: 'agent', event: { type: 'usage', context_tokens: 123, context_window: 64000, context_window_default: false } });
   h.emit({ type: 'agent', event: { type: 'done' } });
   h.emit({ type: 'turn', turn: { ...RUNNING_TURN, state: 'completed' } });
   await promise;
   assert.equal(h.streaming, false);
   assert.equal(ctx.completions, 1);
   assert.equal(h.current.runStatus, null);
+  assert.equal(h.current.contextTokens, 123);
+  assert.deepEqual(ctx.contextUpdates, [{ contextWindow: 64000, isDefault: false }]);
   assert.ok(h.current.items.some((item) => item.kind === 'assistant' && item.text === 'hi'));
 });
 
@@ -200,6 +209,7 @@ test('cancel calls the explicit endpoint and reports failures without changing s
   h.setCancelError(new Error('HTTP 500: boom'));
   await h.controller.cancel('s1');
   assert.ok(h.current.items.some((item) => item.kind === 'error' && item.text === 'HTTP 500: boom'));
+  assert.equal(h.streaming, true);
 });
 
 test('/compact starts a compact turn and terminal events settle the timeline', async () => {
@@ -231,10 +241,12 @@ test('startChat failure reports one error card and leaves streaming idle', async
   const h = createHarness();
   h.controller.loadSession(SESSION);
   h.setChatError(new Error('HTTP 409: run already active'));
-  const promise = h.controller.send('hello', context());
+  const ctx = context();
+  const promise = h.controller.send('hello', ctx);
   h.emit({ type: 'snapshot', session: SESSION });
   await promise;
   assert.equal(h.streaming, false);
+  assert.equal(ctx.completions, 1);
   const errors = h.current.items.filter((item) => item.kind === 'error');
   assert.equal(errors.length, 1);
   if (errors[0].kind === 'error') assert.equal(errors[0].text, 'HTTP 409: run already active');
@@ -255,27 +267,27 @@ test('reconnect snapshot with no active turn settles a pending send and drops st
   assert.equal(h.current.items.length, 0);
 });
 
-test('reset closes the subscription and restores an idle empty timeline', () => {
+test('reset closes the subscription and restores an idle empty timeline without canceling the run', () => {
   const h = createHarness();
   h.controller.loadSession({ ...SESSION, active_turn: RUNNING_TURN });
+  const oldListener = h.lastListener();
   h.controller.reset();
   assert.equal(h.closeCount, 1);
+  assert.deepEqual(h.cancels, []);
   assert.equal(h.streaming, false);
   assert.deepEqual(h.current.items, []);
+  oldListener({ type: 'turn', turn: RUNNING_TURN, messages: [{ role: 'user', content: 'stale' }] });
+  assert.deepEqual(h.current.items, []);
+  assert.equal(h.streaming, false);
 });
-
 
 test('switching sessions closes the old subscription and ignores its events', () => {
   const h = createHarness();
   h.controller.loadSession(SESSION);
   h.emit({ type: 'snapshot', session: SESSION });
+  const oldListener = h.lastListener();
   h.controller.loadSession({ ...SESSION, id: 's2' });
-  assert.equal(h.subscriptions.length, 2);
-  assert.equal(h.subscriptions[0].closed, true);
-  assert.equal(h.subscriptions[1].sessionId, 's2');
-  assert.equal(h.closeCount, 1);
   h.emit({ type: 'snapshot', session: { ...SESSION, id: 's2' } });
-  const oldListener = h.subscriptions[0].emit;
   oldListener({ type: 'turn', turn: { ...RUNNING_TURN, id: 'old-turn' }, messages: [{ role: 'user', content: 'stale' }] });
   assert.equal(h.current.items.length, 0);
   assert.equal(h.streaming, false);
@@ -349,12 +361,10 @@ test('reconnect snapshot with a different active turn settles the waiter once an
 });
 
 test('reconnect snapshot with no active turn before the chat POST resolves does not settle the waiter early', async () => {
-  const chat: { resolve: ((turn: TurnView) => void) | null } = { resolve: null };
+  const chat = deferred<TurnView>();
   const h = createHarness({
     startChat() {
-      return new Promise<TurnView>((resolve) => {
-        chat.resolve = resolve;
-      });
+      return chat.promise;
     },
   });
   const ctx = context();
@@ -362,7 +372,6 @@ test('reconnect snapshot with no active turn before the chat POST resolves does 
   h.emit({ type: 'snapshot', session: SESSION });
   const promise = h.controller.send('hello', ctx);
   await flush();
-  assert.ok(chat.resolve);
   h.emit({ type: 'snapshot', session: { ...SESSION, active_turn: undefined, messages: [] } });
   await flush();
   assert.equal(ctx.completions, 0);
@@ -400,8 +409,7 @@ test('snapshot shows queued turns and replayable failure errors, and terminal er
   if (errors[0].kind === 'error') assert.equal(errors[0].text, 'provider failed');
 });
 
-
-test('loadSession and syncSession preserve replayable terminal errors', () => {
+test('loadSession, syncSession, and snapshot preserve replayable terminal errors only while idle on that session', () => {
   const h = createHarness();
   const failed = {
     ...SESSION,
@@ -413,15 +421,18 @@ test('loadSession and syncSession preserve replayable terminal errors', () => {
   assert.equal(h.current.items.some((item) => item.kind === 'error'), false);
   h.controller.syncSession(failed);
   assert.ok(h.current.items.some((item) => item.kind === 'error' && item.text === 'build request: nope'));
+  h.controller.syncSession({ ...failed, id: 'other' });
+  assert.ok(h.current.items.some((item) => item.kind === 'error'));
+  h.emit({ type: 'turn', turn: RUNNING_TURN });
+  h.controller.syncSession(failed);
+  assert.ok(h.current.items.some((item) => item.kind === 'error'));
 });
 
 test('POST failure while a live turn is active keeps server-derived streaming state', async () => {
-  const chat: { reject: ((err: Error) => void) | null } = { reject: null };
+  const chat = deferred<TurnView>();
   const h = createHarness({
     startChat() {
-      return new Promise<TurnView>((_resolve, reject) => {
-        chat.reject = reject;
-      });
+      return chat.promise;
     },
   });
   h.controller.loadSession(SESSION);
@@ -429,7 +440,6 @@ test('POST failure while a live turn is active keeps server-derived streaming st
   const ctx = context();
   const promise = h.controller.send('hello', ctx);
   await flush();
-  assert.ok(chat.reject);
   h.emit({
     type: 'snapshot',
     session: { ...SESSION, active_turn: { ...RUNNING_TURN, id: 'other-turn' } },
@@ -442,13 +452,11 @@ test('POST failure while a live turn is active keeps server-derived streaming st
 
 test('a second submit while the first POST is in flight is ignored', async () => {
   let calls = 0;
-  const chat: { resolve: ((turn: TurnView) => void) | null } = { resolve: null };
+  const chat = deferred<TurnView>();
   const h = createHarness({
     startChat() {
       calls += 1;
-      return new Promise<TurnView>((resolve) => {
-        chat.resolve = resolve;
-      });
+      return chat.promise;
     },
   });
   h.controller.loadSession(SESSION);
@@ -457,7 +465,6 @@ test('a second submit while the first POST is in flight is ignored', async () =>
   const second = h.controller.send('two', context());
   await flush();
   assert.equal(calls, 1);
-  assert.ok(chat.resolve);
   chat.resolve(RUNNING_TURN);
   await flush();
   h.emit({ type: 'turn', turn: RUNNING_TURN, messages: [{ role: 'user', content: 'one' }] });
@@ -465,13 +472,11 @@ test('a second submit while the first POST is in flight is ignored', async () =>
   await Promise.all([first, second]);
 });
 
-test('switching sessions while a POST is in flight settles the old waiter', async () => {
-  const chat: { resolve: ((turn: TurnView) => void) | null } = { resolve: null };
+test('switching sessions while a POST is in flight settles the old waiter and drops its late result', async () => {
+  const chat = deferred<TurnView>();
   const h = createHarness({
     startChat() {
-      return new Promise<TurnView>((resolve) => {
-        chat.resolve = resolve;
-      });
+      return chat.promise;
     },
   });
   h.controller.loadSession(SESSION);
@@ -483,9 +488,48 @@ test('switching sessions while a POST is in flight settles the old waiter', asyn
   await promise;
   assert.equal(ctx.completions, 1);
   h.emit({ type: 'snapshot', session: { ...SESSION, id: 's2' } });
-  chat.resolve?.(RUNNING_TURN);
+  chat.resolve(RUNNING_TURN);
   await flush();
   assert.equal(h.current.items.length, 0);
+  assert.equal(h.streaming, false);
+});
+
+test('canceling a send during session creation cancels the request before chat starts', async () => {
+  const created = deferred<string>();
+  const h = createHarness();
+  const ctx = context({ sessionId: null, ensureSession: () => created.promise });
+  const run = h.controller.send('hello', ctx);
+  await flush();
+  assert.equal(h.chats.length, 0);
+  await h.controller.cancel(null);
+  created.resolve('s1');
+  await flush();
+  await run;
+  assert.equal(h.chats.length, 0);
+  assert.equal(ctx.completions, 1);
+  assert.deepEqual(h.current.items, []);
+  assert.equal(h.streaming, false);
+});
+
+test('a cancel posted while session creation is pending settles the send and still answers the stop', async () => {
+  const created = deferred<string>();
+  const cancel = deferred<boolean>();
+  const h = createHarness();
+  h.setCancelHandler(() => cancel.promise);
+  const ctx = context({ sessionId: null, ensureSession: () => created.promise });
+  const run = h.controller.send('hello', ctx);
+  await flush();
+  const stop = h.controller.cancel('s1');
+  assert.deepEqual(h.cancels, ['s1']);
+  created.resolve('s1');
+  await flush();
+  await run;
+  assert.equal(h.chats.length, 0);
+  assert.equal(ctx.completions, 1);
+  cancel.reject(new Error('HTTP 500: cancel failed'));
+  await stop;
+  assert.deepEqual(h.current.items, []);
+  assert.equal(h.streaming, false);
 });
 
 test('active and queued turns coexist until both settle', async () => {
@@ -519,4 +563,97 @@ test('snapshot events report the session detail to the single active-session app
   const snapshot = { ...SESSION, title: 'Renamed' };
   h.emit({ type: 'snapshot', session: snapshot });
   assert.deepEqual(seen, [snapshot]);
+});
+
+test('an accepted cancel swallows cancel-induced agent errors and lets the canceled turn settle silently', async () => {
+  const h = createHarness();
+  const ctx = context();
+  const promise = h.controller.send('hello', ctx);
+  h.emit({ type: 'snapshot', session: SESSION });
+  await flush();
+  h.emit({ type: 'turn', turn: RUNNING_TURN, messages: [{ role: 'user', content: 'hello' }] });
+  h.emit({ type: 'agent', event: { type: 'assistant_delta', text: 'working' } });
+  await h.controller.cancel('s1');
+  h.emit({ type: 'agent', event: { type: 'error', error: 'run: context canceled' } });
+  assert.equal(h.current.items.some((item) => item.kind === 'error'), false);
+  const assistant = h.current.items.find((item) => item.kind === 'assistant');
+  assert.ok(assistant && assistant.kind === 'assistant' && !assistant.streaming);
+  h.emit({ type: 'turn', turn: { ...RUNNING_TURN, state: 'canceled', error: 'canceled' } });
+  await promise;
+  assert.equal(ctx.completions, 1);
+  assert.equal(h.streaming, false);
+  assert.equal(h.current.items.some((item) => item.kind === 'error'), false);
+});
+
+test('a pending cancel swallows a failure and releases it only if the same run is still active', async () => {
+  for (const movedOn of [false, true]) {
+    const h = createHarness();
+    const cancel = deferred<boolean>();
+    h.setCancelHandler(() => cancel.promise);
+    const ctx = context();
+    const promise = h.controller.send('hello', ctx);
+    h.emit({ type: 'snapshot', session: SESSION });
+    await flush();
+    h.emit({ type: 'turn', turn: RUNNING_TURN, messages: [{ role: 'user', content: 'hello' }] });
+    const stop = h.controller.cancel('s1');
+    h.emit({ type: 'turn', turn: { ...RUNNING_TURN, state: 'failed', error: 'upstream failed' } });
+    await promise;
+    assert.equal(h.current.items.some((item) => item.kind === 'error'), false);
+    if (movedOn) {
+      h.controller.loadSession({ ...SESSION, id: 's2' });
+      h.emit({ type: 'snapshot', session: { ...SESSION, id: 's2' } });
+    }
+    cancel.reject(new Error('HTTP 500: cancel failed'));
+    await stop;
+    assert.equal(
+      h.current.items.some((item) => item.kind === 'error' && item.text === 'upstream failed'),
+      !movedOn,
+    );
+  }
+});
+
+test('an accepted cancel swallows a start failure while the chat POST is still in flight', async () => {
+  const chat = deferred<TurnView>();
+  const h = createHarness({
+    startChat() {
+      return chat.promise;
+    },
+  });
+  h.controller.loadSession(SESSION);
+  h.emit({ type: 'snapshot', session: SESSION });
+  const ctx = context();
+  const promise = h.controller.send('hello', ctx);
+  await flush();
+  await h.controller.cancel('s1');
+  chat.reject(new Error('HTTP 499: canceled'));
+  await promise;
+  assert.equal(ctx.completions, 1);
+  assert.equal(h.current.items.some((item) => item.kind === 'error'), false);
+  assert.equal(h.streaming, false);
+});
+
+test('a rejected cancel after switching sessions does not report into the new session', async () => {
+  const h = createHarness();
+  const cancel = deferred<boolean>();
+  h.setCancelHandler(() => cancel.promise);
+  h.controller.loadSession({ ...SESSION, active_turn: RUNNING_TURN });
+  const stop = h.controller.cancel('s1');
+  h.controller.loadSession({ ...SESSION, id: 's2' });
+  h.emit({ type: 'snapshot', session: { ...SESSION, id: 's2' } });
+  cancel.reject(new Error('HTTP 500: cancel failed'));
+  await stop;
+  assert.deepEqual(h.current.items, []);
+  assert.equal(h.streaming, false);
+});
+
+test('dispose unsubscribes without canceling the run and ignores later events', () => {
+  const h = createHarness();
+  h.controller.loadSession({ ...SESSION, active_turn: RUNNING_TURN });
+  const oldListener = h.lastListener();
+  h.controller.dispose();
+  assert.equal(h.closeCount, 1);
+  assert.deepEqual(h.cancels, []);
+  oldListener({ type: 'turn', turn: { ...RUNNING_TURN, state: 'completed' } });
+  assert.equal(h.streaming, true);
+  assert.equal(h.current.items.length, 0);
 });

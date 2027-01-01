@@ -12,10 +12,8 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const [timeline, setTimeline] = useState<TimelineState>(createInitialTimelineState);
-  const [streaming, setStreamingState] = useState(false);
 
   const commit = useCallback((next: TimelineState) => setTimeline(next), []);
-  const setStreaming = useCallback((next: boolean) => setStreamingState(next), []);
   const [controller] = useState(() =>
     createStreamController({
       startChat,
@@ -23,7 +21,6 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
       cancelSession,
       subscribeSession,
       commit,
-      setStreaming,
       onSnapshotDetail: (detail) => optionsRef.current.onSnapshotDetail?.(detail),
     }),
   );
@@ -36,7 +33,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     items: timeline.items,
     runStatus: timeline.runStatus,
     contextTokens: timeline.contextTokens,
-    streaming,
+    streaming: timeline.runStatus !== null,
     loadSession,
     syncSession,
     reset,
