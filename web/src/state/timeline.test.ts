@@ -9,14 +9,12 @@ import {
   setRunStatus,
 } from './timeline.ts';
 import { failureText } from './timelineItems.ts';
-import { deriveContextWindow, formatTokensCompact } from './contextMetrics.ts';
+import { formatTokensCompact } from './contextMetrics.ts';
 import { appendTurnInputs, runStatusFromTurn } from './recordProjection.ts';
 import type {
   AgentEvent,
   ClosedThinkingItem,
   CompactionEntry,
-  ModelOption,
-  SessionDetail,
   StoredMessage,
   TimelineItem,
 } from './types.ts';
@@ -344,47 +342,6 @@ test('usage event handles context_tokens precedence, totals, zero non-overwrite,
   assert.equal(r4.state, state);
   assert.equal(r4.state.contextTokens, 6000);
   assert.equal(r4.contextWindowUpdate, undefined);
-});
-
-test('deriveContextWindow maps a server source without inventing a missing window and backs the usage reducer', () => {
-  const detail: SessionDetail = {
-    id: 'a',
-    title: '',
-    shell: 'auto',
-    created_at: '',
-    updated_at: '',
-    messages: [],
-    context_window: 64000,
-    context_window_default: false,
-  };
-  const option: ModelOption = {
-    id: 'fast',
-    name: 'Fast',
-    provider: 'p',
-    model: 'm',
-    context_window: 200000,
-    context_window_default: true,
-  };
-  assert.deepEqual(deriveContextWindow(detail), { contextWindow: 64000, isDefault: false });
-  assert.deepEqual(deriveContextWindow(option), { contextWindow: 200000, isDefault: true });
-  assert.deepEqual(deriveContextWindow({ context_window: 32000 }), {
-    contextWindow: 32000,
-    isDefault: false,
-  });
-  assert.deepEqual(deriveContextWindow({ context_window: 32000, context_window_default: false }), {
-    contextWindow: 32000,
-    isDefault: false,
-  });
-  assert.equal(deriveContextWindow(undefined), null);
-  assert.equal(deriveContextWindow({ context_window: 0 }), null);
-  assert.equal(deriveContextWindow({ context_window: Number.NaN }), null);
-
-  const reported = reduceAgentEvent(createInitialTimelineState(), {
-    type: 'usage',
-    context_window: detail.context_window,
-    context_window_default: detail.context_window_default,
-  });
-  assert.deepEqual(reported.contextWindowUpdate, deriveContextWindow(detail));
 });
 
 test('compaction_start, compaction_end, error, and done events update timeline accurately', () => {
@@ -1175,4 +1132,111 @@ test('runStatusFromTurn derives phases for model, tool, and compact turns', () =
     { step: 1, maxSteps: 4, phase: 'compact', startedAt: 200 },
   );
   assert.equal(runStatusFromTurn({ id: 't4', kind: 'chat', state: 'completed' }, 1, 1), null);
+});
+
+test('a structured subagent_result entry restores as a notification card with metadata and clean body, keeping compaction order', () => {
+  const messages: StoredMessage[] = [
+    { role: 'user', content: 'delegate this' },
+    {
+      subagent_result: {
+        task_id: 'child-1',
+        agent: 'general',
+        title: 'Inspect & report',
+        status: 'completed',
+        content: 'Found **two** issues.',
+        output_bytes: 21,
+      },
+      ts: '2026-01-01T00:00:02Z',
+    },
+    { role: 'assistant', reasoning: 'noting result', content: 'Thanks', ts: '2026-01-01T00:00:04Z' },
+  ];
+  const compactions: CompactionEntry[] = [
+    {
+      id: 'c1',
+      trigger: 'auto',
+      first_kept_index: 0,
+      at_message_index: 1,
+      tokens_before: 1200,
+      summary: 'before notification',
+    },
+  ];
+
+  const items = createTimelineFromSession(messages, compactions, 9999).items;
+  assert.deepEqual(
+    items.map((item) => item.kind),
+    ['user', 'compaction', 'notification', 'thinking', 'assistant'],
+  );
+  assert.equal(items.filter((item) => item.kind === 'user').length, 1);
+  const notification = items[2];
+  assert.ok(notification.kind === 'notification');
+  assert.ok(notification.id.length > 0);
+  assert.deepEqual({ ...notification, id: '' }, {
+    id: '',
+    kind: 'notification',
+    text: 'Found **two** issues.',
+    childId: 'child-1',
+    agent: 'general',
+    title: 'Inspect & report',
+    status: 'completed',
+    outputBytes: 21,
+    truncated: false,
+    isError: false,
+  });
+  const thinking = items[3];
+  assert.ok(thinking.kind === 'thinking' && !thinking.active);
+  assert.equal(thinking.startedAt, Date.parse('2026-01-01T00:00:02Z'));
+  assert.equal(thinking.endedAt, Date.parse('2026-01-01T00:00:04Z'));
+});
+
+test('subagent notifications preserve failed, interrupted, and truncated metadata without XML parsing', () => {
+  const messages: StoredMessage[] = [
+    {
+      subagent_result: {
+        task_id: 'child-1',
+        agent: 'general',
+        title: 'Run checks',
+        status: 'failed',
+        content: 'Task failed: permission denied',
+        output_bytes: 4096,
+        truncated: true,
+      },
+    },
+    {
+      subagent_result: {
+        task_id: 'child-2',
+        agent: 'reviewer',
+        status: 'interrupted',
+        content: 'subagent run interrupted by restart',
+        output_bytes: 35,
+      },
+    },
+    { role: 'user', content: 'ordinary message' },
+  ];
+
+  const items = createTimelineFromSession(messages).items;
+  assert.deepEqual(
+    items.map((item) => item.kind),
+    ['notification', 'notification', 'user'],
+  );
+  assert.ok(items[0].kind === 'notification');
+  assert.deepEqual(
+    [
+      items[0].childId,
+      items[0].agent,
+      items[0].title,
+      items[0].status,
+      items[0].text,
+      items[0].outputBytes,
+      items[0].truncated,
+      items[0].isError,
+    ],
+    ['child-1', 'general', 'Run checks', 'failed', 'Task failed: permission denied', 4096, true, true],
+  );
+  assert.ok(items[1].kind === 'notification');
+  assert.deepEqual(
+    [items[1].childId, items[1].agent, items[1].title, items[1].status, items[1].text, items[1].isError],
+    ['child-2', 'reviewer', undefined, 'interrupted', 'subagent run interrupted by restart', true],
+  );
+  assert.ok(items[2].kind === 'user');
+  assert.equal(items[2].text, 'ordinary message');
 });

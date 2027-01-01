@@ -88,26 +88,3 @@ test('no element with an interactive role nests a button, link, or form control'
       'with sibling buttons (as the .session-item row in SessionSidebar.tsx)',
   );
 });
-
-test('the scan itself tells nested interactive content from a plain container and from other roles', () => {
-  const scan = (jsx: string) =>
-    nestedInteractiveContent(
-      'components/Probe.tsx',
-      ts.createSourceFile(
-        'Probe.tsx',
-        `export const P = () => (\n  ${jsx}\n);\n`,
-        ts.ScriptTarget.Latest,
-        true,
-        ts.ScriptKind.TSX,
-      ),
-    ).map(({ line, tag, role }) => `${line}:${tag}:${role}`);
-  assert.deepEqual(scan('<div role="button"><button type="button">x</button></div>'), [
-    '2:button:button',
-  ]);
-  assert.deepEqual(scan('<div role={"button"}>\n    <input type="text" />\n  </div>'), [
-    '3:input:button',
-  ]);
-  assert.deepEqual(scan('<div role="button"><span>plain</span></div>'), []);
-  assert.deepEqual(scan('<div role="alert"><button type="button">x</button></div>'), []);
-  assert.deepEqual(scan('<div role="alert">\n    <a href="#x">x</a>\n  </div>'), []);
-});

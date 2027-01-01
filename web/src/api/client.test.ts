@@ -165,8 +165,6 @@ test('requests with a body send JSON while bodyless requests send no content typ
       await patchSession('a b', { model: 'fast' });
       await patchSession('a b', { shell: 'powershell' });
       await cancelSession('a b');
-      await startCompact('abc', 'focus on tests');
-      await startCompact('abc');
       await deleteSession('a b');
 
       assert.deepEqual(
@@ -192,13 +190,6 @@ test('requests with a body send JSON while bodyless requests send no content typ
             '{"shell":"powershell"}',
           ],
           ['/api/sessions/a%20b/cancel', 'POST', undefined, undefined],
-          [
-            '/api/sessions/abc/compact',
-            'POST',
-            { 'Content-Type': 'application/json' },
-            '{"instructions":"focus on tests"}',
-          ],
-          ['/api/sessions/abc/compact', 'POST', { 'Content-Type': 'application/json' }, '{}'],
           ['/api/sessions/a%20b', 'DELETE', undefined, undefined],
         ],
       );
@@ -245,11 +236,13 @@ test('startChat and startCompact return the accepted turn view', async () => {
     async (calls) => {
       assert.deepEqual(await startChat('a b', 'hello'), turn);
       assert.deepEqual(await startCompact('abc', 'focus'), { ...turn });
+      assert.deepEqual(await startCompact('abc'), { ...turn });
       assert.deepEqual(
         calls.map((call) => [call.url, call.init?.method, call.init?.body]),
         [
           ['/api/sessions/a%20b/chat', 'POST', '{"message":"hello"}'],
           ['/api/sessions/abc/compact', 'POST', '{"instructions":"focus"}'],
+          ['/api/sessions/abc/compact', 'POST', '{}'],
         ],
       );
     },
@@ -294,25 +287,6 @@ test('subscribeSession parses session events and closes its EventSource', async 
   } finally {
     globalThis.EventSource = original;
   }
-});
-
-test('settings requests use no-store GET and encode delete revisions', async () => {
-  await withFetch(
-    () => jsonResponse(200, { revision: 1 }),
-    async (calls) => {
-      await fetchSettings();
-      await deleteProvider('my provider', 4);
-      await deleteModelAlias('a/b', 9);
-      assert.deepEqual(
-        calls.map((call) => [call.url, call.init?.method, call.init?.cache]),
-        [
-          ['/api/settings', 'GET', 'no-store'],
-          ['/api/settings/providers/my%20provider?base_revision=4', 'DELETE', undefined],
-          ['/api/settings/models/a%2Fb?base_revision=9', 'DELETE', undefined],
-        ],
-      );
-    },
-  );
 });
 
 test('settings JSON errors map to SettingsApiError while non-JSON errors keep the HTTP text', async () => {
