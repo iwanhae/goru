@@ -1,4 +1,4 @@
-import type { DiscoveredModel } from '../state/types';
+import type { DiscoveredModel } from '../state/settingsTypes';
 import { Notice } from './SettingsForm';
 
 export type ProviderTestState =

@@ -1,12 +1,7 @@
-import type { ToolsSettings, ToolsUpdateBody } from './types.ts';
+import type { ToolsSettings, ToolsUpdateBody } from './settingsTypes.ts';
 import type { DraftResult, FieldErrors, ToolsDraft } from './settingsDrafts.ts';
-
-function parseInteger(raw: string): number | null {
-  const value = raw.trim();
-  if (!/^-?\d+$/.test(value)) return null;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) ? parsed : null;
-}
+import { draftFieldsDiffer } from './settingsForm.ts';
+import { requireInteger } from './settingsNumbers.ts';
 
 export function toolsDraftFromSettings(tools: ToolsSettings): ToolsDraft {
   return {
@@ -18,21 +13,31 @@ export function toolsDraftFromSettings(tools: ToolsSettings): ToolsDraft {
 
 export function toolsUpdateBody(draft: ToolsDraft): DraftResult<ToolsUpdateBody> {
   const errors: FieldErrors = {};
-  const defaults = parseInteger(draft.default_timeout_sec);
-  if (defaults === null || defaults < 1) {
-    errors['tools.shell.default_timeout_sec'] = 'Enter a whole number, 1 or greater.';
-  }
-  const max = parseInteger(draft.max_timeout_sec);
-  if (max === null || max < 1) {
-    errors['tools.shell.max_timeout_sec'] = 'Enter a whole number, 1 or greater.';
-  } else if (defaults !== null && defaults >= 1 && max < defaults) {
+  const defaults = requireInteger(
+    errors,
+    'tools.shell.default_timeout_sec',
+    draft.default_timeout_sec,
+    1,
+    'Enter a whole number, 1 or greater.',
+  );
+  const max = requireInteger(
+    errors,
+    'tools.shell.max_timeout_sec',
+    draft.max_timeout_sec,
+    1,
+    'Enter a whole number, 1 or greater.',
+  );
+  if (defaults !== null && max !== null && max < defaults) {
     errors['tools.shell.default_timeout_sec'] =
       'Default timeout must be less than or equal to the maximum timeout.';
   }
-  const days = parseInteger(draft.spill_retention_days);
-  if (days === null || days < 1) {
-    errors['tools.shell.spill_retention_days'] = 'Enter a whole number, 1 or greater.';
-  }
+  const days = requireInteger(
+    errors,
+    'tools.shell.spill_retention_days',
+    draft.spill_retention_days,
+    1,
+    'Enter a whole number, 1 or greater.',
+  );
   if (Object.keys(errors).length > 0 || defaults === null || max === null || days === null) {
     return { ok: false, errors };
   }
@@ -48,11 +53,17 @@ export function toolsUpdateBody(draft: ToolsDraft): DraftResult<ToolsUpdateBody>
   };
 }
 
+function normalizedToolsDraft(draft: ToolsDraft): Record<string, string> {
+  return {
+    default_timeout_sec: draft.default_timeout_sec.trim(),
+    max_timeout_sec: draft.max_timeout_sec.trim(),
+    spill_retention_days: draft.spill_retention_days.trim(),
+  };
+}
+
 export function isToolsDraftDirty(draft: ToolsDraft, tools: ToolsSettings): boolean {
-  const baseline = toolsDraftFromSettings(tools);
-  return (
-    draft.default_timeout_sec.trim() !== baseline.default_timeout_sec ||
-    draft.max_timeout_sec.trim() !== baseline.max_timeout_sec ||
-    draft.spill_retention_days.trim() !== baseline.spill_retention_days
+  return draftFieldsDiffer(
+    normalizedToolsDraft(draft),
+    normalizedToolsDraft(toolsDraftFromSettings(tools)),
   );
 }

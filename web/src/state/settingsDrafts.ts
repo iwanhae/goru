@@ -16,7 +16,7 @@ import type {
   SettingsMutationResult,
   SettingsSnapshot,
   ToolsUpdateBody,
-} from './types.ts';
+} from './settingsTypes.ts';
 
 export type FieldErrors = Record<string, string>;
 export type DraftResult<T> = { ok: true; body: T } | { ok: false; errors: FieldErrors };
@@ -54,14 +54,14 @@ export interface ModelRefDraft {
   custom: string;
 }
 
-export interface CompactionDraft {
+interface CompactionDraft {
   enabled: boolean;
   reserve_tokens: string;
   keep_recent_tokens: string;
   model: ModelRefDraft;
 }
 
-export interface SubagentsDraft {
+interface SubagentsDraft {
   max_depth: string;
 }
 
@@ -88,7 +88,7 @@ export interface DeleteBlocker {
   actions: DeleteBlockerAction[];
 }
 
-export type SettingsTestOutcome =
+type SettingsTestOutcome =
   | { ok: true; result: ProviderTestResult }
   | { ok: false; failure: SettingsMutationFailure };
 
@@ -111,6 +111,58 @@ export interface SettingsActions {
   saveServer: (body: ServerUpdateBody, baseRevision: number) => Promise<SettingsMutationResult>;
 }
 
+export interface FormFeedback {
+  fieldErrors: FieldErrors;
+  serverError: SettingsMutationFailure | null;
+  saved: boolean;
+}
+
+export type FormFeedbackUpdate =
+  | FormFeedback
+  | ((current: FormFeedback) => FormFeedback);
+
+export interface FormState<TDraft> {
+  draft: TDraft;
+  feedback: FormFeedback;
+}
+
+export interface ProviderEditorState extends FormState<ProviderDraft> {
+  target: string | null;
+}
+
+export interface ModelEditorState extends FormState<ModelAliasDraft> {
+  target: string | null;
+}
+
+export interface SettingsDraftState {
+  providers: ProviderEditorState | null;
+  models: ModelEditorState | null;
+  agent: FormState<AgentDraft>;
+  tools: FormState<ToolsDraft>;
+  server: FormState<string>;
+}
+
+export type SettingsDraftAction =
+  | { type: 'openProviderEditor'; target: string | null }
+  | { type: 'closeProviderEditor' }
+  | { type: 'updateProviderDraft'; draft: ProviderDraft }
+  | { type: 'discardProviderDraft' }
+  | { type: 'updateProviderFeedback'; update: FormFeedbackUpdate }
+  | { type: 'openModelEditor'; target: string | null }
+  | { type: 'closeModelEditor' }
+  | { type: 'updateModelDraft'; draft: ModelAliasDraft }
+  | { type: 'discardModelDraft' }
+  | { type: 'updateModelFeedback'; update: FormFeedbackUpdate }
+  | { type: 'updateAgentDraft'; draft: AgentDraft }
+  | { type: 'discardAgentDraft' }
+  | { type: 'updateAgentFeedback'; update: FormFeedbackUpdate }
+  | { type: 'updateToolsDraft'; draft: ToolsDraft }
+  | { type: 'discardToolsDraft' }
+  | { type: 'updateToolsFeedback'; update: FormFeedbackUpdate }
+  | { type: 'updateServerDraft'; draft: string }
+  | { type: 'discardServerDraft' }
+  | { type: 'updateServerFeedback'; update: FormFeedbackUpdate };
+
 export interface SettingsState {
   snapshot: SettingsSnapshot | null;
   status: 'idle' | 'loading' | 'ready' | 'error';
@@ -118,7 +170,9 @@ export interface SettingsState {
   stale: boolean;
   pending: boolean;
   pendingKind: SettingsChangeKind | null;
-  resetKey: number;
+  loadGeneration: number;
+  drafts: SettingsDraftState | null;
+  dispatchDraft: (action: SettingsDraftAction) => void;
   actions: SettingsActions;
   load: () => Promise<void>;
 }

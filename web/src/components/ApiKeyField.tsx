@@ -1,7 +1,7 @@
 import { AlertTriangle } from 'lucide-react';
-import { apiKeySummary } from '../state/settings';
+import { apiKeySummary } from '../state/settingsDelete';
 import type { ApiKeyDraft, ApiKeyEditAction, ApiKeyMode } from '../state/settingsDrafts';
-import type { ApiKeyView } from '../state/types';
+import type { ApiKeyView } from '../state/settingsTypes';
 import { Field, Notice, Segmented, TextInput } from './SettingsForm';
 
 interface ApiKeyFieldProps {

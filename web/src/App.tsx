@@ -13,6 +13,7 @@ import { useComposerFocus } from './hooks/useComposerFocus';
 import { useProviderQuotas } from './hooks/useProviderQuotas';
 import { useSessionActivity } from './hooks/useSessionActivity';
 import { useSettingsDialog } from './hooks/useSettingsDialog';
+import { useSettingsInvalidation } from './hooks/useSettingsInvalidation';
 import { useTheme } from './hooks/useTheme';
 import { useWorkspace } from './hooks/useWorkspace';
 import { errorMessage } from './state/errors';
@@ -123,24 +124,18 @@ export default function App() {
   const readOnly = Boolean(activeSummary?.parent_id);
   const interaction = sessionLock(streaming, busy, readOnly);
 
+  const onSettingsChanged = useSettingsInvalidation({
+    refreshConfig: workspace.refreshConfig,
+    refreshQuotas: refreshProviderQuotas,
+  });
+
   const {
     open: settingsOpen,
     section: settingsSection,
     settings,
     openSettings,
     closeSettings,
-  } = useSettingsDialog({
-    onChanged: (kind) => {
-      if (kind === 'provider') {
-        void workspace.refreshConfig({ refreshModels: true });
-        void refreshProviderQuotas(true);
-      } else if (kind === 'model') {
-        void workspace.refreshConfig({ refreshModels: true });
-      } else if (kind === 'agent') {
-        void workspace.refreshConfig({ refreshModels: false });
-      }
-    },
-  });
+  } = useSettingsDialog({ onChanged: onSettingsChanged });
 
   const { scrollResetKey, resetScroll, requestFocus, finishTurnFocus } = useComposerFocus({
     locked: interaction.chatLocked,

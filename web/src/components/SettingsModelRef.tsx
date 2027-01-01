@@ -1,4 +1,4 @@
-import { CUSTOM_MODEL_REF } from '../state/settings';
+import { CUSTOM_MODEL_REF } from '../state/settingsAgent';
 import type { ModelRefDraft } from '../state/settingsDrafts';
 import type { ModelOption } from '../state/types';
 import { Field, Select, TextInput, type SelectOption } from './SettingsForm';

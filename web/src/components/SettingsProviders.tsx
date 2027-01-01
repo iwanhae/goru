@@ -1,179 +1,67 @@
-import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
-import {
-  apiKeySummary,
-  oauthAccountSummary,
-  providerDeleteBlocker,
-  providerDeleteSessionWarning,
-} from '../state/settings';
-import type { DeleteBlocker, SettingsActions } from '../state/settingsDrafts';
-import type {
-  DiscoveryError,
-  ProviderSettings,
-  SettingsSection,
-  SettingsSnapshot,
-} from '../state/types';
-import { ConfirmDialog, type ConfirmAction } from './ConfirmDialog';
-import { Notice } from './SettingsForm';
+import { apiKeySummary, deleteSessionWarning, providerDeleteBlocker } from '../state/settingsDelete';
+import { oauthAccountSummary } from '../state/settingsOAuth';
+import type { ProviderSettings, SettingsSection } from '../state/settingsTypes';
+import type { DiscoveryError } from '../state/types';
 import { SettingsProviderForm } from './SettingsProviderForm';
+import {
+  SettingsDeleteDialog,
+  SettingsResourceBanner,
+} from './SettingsResourceSurface';
+import { useSettingsContext } from './SettingsContext';
+import { useSettingsResourceList } from './useSettingsResourceList';
 
 interface SettingsProvidersProps {
-  snapshot: SettingsSnapshot;
-  actions: SettingsActions;
-  pending: boolean;
-  saving: boolean;
-  stale: boolean;
-  canMutate: boolean;
   discoveryErrors: DiscoveryError[];
-  onDirtyChange: (dirty: boolean) => void;
   onNavigate: (section: SettingsSection) => void;
 }
 
-type View = { kind: 'list' } | { kind: 'create' } | { kind: 'edit'; name: string };
-type DeleteDialog =
-  | { kind: 'blocker'; provider: ProviderSettings; blocker: DeleteBlocker }
-  | { kind: 'confirm'; provider: ProviderSettings; warning: string | null };
-
-interface Banner {
-  message: string;
-  hint?: string;
-}
-
-export function SettingsProviders({
-  snapshot,
-  actions,
-  pending,
-  saving,
-  stale,
-  canMutate,
-  discoveryErrors,
-  onDirtyChange,
-  onNavigate,
-}: SettingsProvidersProps) {
-  const [view, setView] = useState<View>({ kind: 'list' });
-  const [banner, setBanner] = useState<Banner | null>(null);
-  const [deleteDialog, setDeleteDialog] = useState<DeleteDialog | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [focusListTick, setFocusListTick] = useState(0);
-  const headingRef = useRef<HTMLHeadingElement | null>(null);
-  const prevViewRef = useRef(view.kind);
+export function SettingsProviders({ discoveryErrors, onNavigate }: SettingsProvidersProps) {
+  const { state, dispatchDraft, snapshot, actions, pending, stale, canMutate } =
+    useSettingsContext();
+  const editor = state.providers;
   const editing =
-    view.kind === 'edit' ? snapshot.providers.find((item) => item.name === view.name) ?? null : null;
+    editor?.target ? snapshot.providers.find((item) => item.name === editor.target) ?? null : null;
+  const formOpen = Boolean(editor && (editor.target === null || editing));
+  const resource = useSettingsResourceList<ProviderSettings>({
+    editorOpen: formOpen,
+    noun: 'provider',
+    fallbackMessage: 'This removes the provider from your settings.',
+    getKey: (provider) => provider.name,
+    blockerFor: (provider) => providerDeleteBlocker(provider, snapshot.providers),
+    warningFor: (provider) => deleteSessionWarning(provider.session_count, 'provider'),
+    deleteResource: (provider, revision) => actions.deleteProvider(provider.name, revision),
+    onNavigate,
+  });
 
-  useEffect(() => {
-    const previousKind = prevViewRef.current;
-    prevViewRef.current = view.kind;
-    if (view.kind === 'list' && (previousKind !== 'list' || focusListTick > 0)) {
-      headingRef.current?.focus();
-    }
-  }, [view.kind, focusListTick]);
-
-  if (view.kind === 'create' || (view.kind === 'edit' && editing)) {
+  if (formOpen && editor) {
     return (
       <SettingsProviderForm
-        key={view.kind === 'edit' ? `edit-${view.name}` : 'create'}
-        provider={view.kind === 'edit' ? editing : null}
-        snapshot={snapshot}
-        actions={actions}
-        pending={pending}
-        saving={saving}
-        stale={stale}
-        canMutate={canMutate}
-        onCancel={() => setView({ kind: 'list' })}
-        onDirtyChange={onDirtyChange}
+        provider={editor.target === null ? null : editing}
+        editor={editor}
+        onCancel={() => dispatchDraft({ type: 'closeProviderEditor' })}
         onSaved={({ name, autoDiscover, authMethod, needsOAuthSignIn }) => {
           if (authMethod === 'oauth' && needsOAuthSignIn) {
-            setBanner({
+            resource.showBanner({
               message: `Provider "${name}" saved. Edit it and sign in with your OpenCode account before model discovery works.`,
             });
           } else {
-            setBanner({
+            resource.showBanner({
               message: `Provider "${name}" saved. Refreshing models…`,
               hint: autoDiscover
                 ? undefined
                 : 'Auto-discover is off. Add model aliases in Models to use this provider.',
             });
           }
-          setView({ kind: 'list' });
+          dispatchDraft({ type: 'closeProviderEditor' });
         }}
       />
     );
   }
 
-  const askDelete = (provider: ProviderSettings) => {
-    setDeleteError(null);
-    const blocker = providerDeleteBlocker(provider, snapshot.providers);
-    if (blocker) {
-      setDeleteDialog({ kind: 'blocker', provider, blocker });
-      return;
-    }
-    setDeleteDialog({
-      kind: 'confirm',
-      provider,
-      warning: providerDeleteSessionWarning(provider),
-    });
-  };
-
-  const deleteActions = (): ConfirmAction[] => {
-    if (!deleteDialog) return [];
-    if (deleteDialog.kind === 'blocker') {
-      const actions: ConfirmAction[] = deleteDialog.blocker.actions.map((action) =>
-        action === 'models'
-          ? {
-              label: 'Open Models',
-              variant: 'secondary',
-              onClick: () => {
-                setDeleteDialog(null);
-                onNavigate('models');
-              },
-            }
-          : {
-              label: 'Open Agent settings',
-              variant: 'secondary',
-              onClick: () => {
-                setDeleteDialog(null);
-                onNavigate('agent');
-              },
-            },
-      );
-      actions.push({
-        label: 'Close',
-        variant: 'primary',
-        onClick: () => setDeleteDialog(null),
-      });
-      return actions;
-    }
-    const provider = deleteDialog.provider;
-    return [
-      { label: 'Cancel', variant: 'secondary', onClick: () => setDeleteDialog(null) },
-      {
-        label: 'Delete provider',
-        variant: 'danger',
-        disabled: stale,
-        onClick: () => void confirmDelete(provider),
-      },
-    ];
-  };
-
-  const confirmDelete = async (provider: ProviderSettings) => {
-    if (deleting || pending || stale) return;
-    setDeleting(true);
-    setDeleteError(null);
-    const outcome = await actions.deleteProvider(provider.name, snapshot.revision);
-    setDeleting(false);
-    if (outcome.ok) {
-      setDeleteDialog(null);
-      setBanner({ message: `Provider "${provider.name}" deleted.` });
-      setFocusListTick((tick) => tick + 1);
-      return;
-    }
-    if (outcome.failure.code === 'revision_conflict') {
-      setDeleteDialog(null);
-      setDeleteError(null);
-      return;
-    }
-    setDeleteError(outcome.failure.message);
+  const startCreate = () => {
+    resource.clearBanner();
+    dispatchDraft({ type: 'openProviderEditor', target: null });
   };
 
   return (
@@ -181,7 +69,7 @@ export function SettingsProviders({
       <div className="settings-list-scroll">
         <div className="settings-view-header">
           <h2
-            ref={headingRef}
+            ref={resource.headingRef}
             id="settings-heading-providers"
             className="settings-section-title"
             tabIndex={-1}
@@ -193,22 +81,14 @@ export function SettingsProviders({
               type="button"
               className="settings-btn settings-btn-primary"
               disabled={pending || stale}
-              onClick={() => {
-                setBanner(null);
-                setView({ kind: 'create' });
-              }}
+              onClick={startCreate}
             >
               Add provider
             </button>
           )}
         </div>
 
-        {banner && (
-          <div className="settings-banner-stack">
-            <Notice tone="success">{banner.message}</Notice>
-            {banner.hint && <Notice tone="info">{banner.hint}</Notice>}
-          </div>
-        )}
+        <SettingsResourceBanner banner={resource.banner} />
 
         {snapshot.providers.length === 0 ? (
           <div className="settings-empty">
@@ -217,10 +97,7 @@ export function SettingsProviders({
               type="button"
               className="settings-btn settings-btn-primary"
               disabled={pending || stale}
-              onClick={() => {
-                setBanner(null);
-                setView({ kind: 'create' });
-              }}
+              onClick={startCreate}
             >
               Add provider
             </button>
@@ -272,8 +149,8 @@ export function SettingsProviders({
                     className="settings-btn settings-btn-ghost"
                     disabled={pending || stale}
                     onClick={() => {
-                      setBanner(null);
-                      setView({ kind: 'edit', name: provider.name });
+                      resource.clearBanner();
+                      dispatchDraft({ type: 'openProviderEditor', target: provider.name });
                     }}
                   >
                     Edit
@@ -282,7 +159,7 @@ export function SettingsProviders({
                     type="button"
                     className="settings-btn settings-btn-ghost settings-btn-danger-text"
                     disabled={pending || stale || !canMutate}
-                    onClick={() => askDelete(provider)}
+                    onClick={() => resource.askDelete(provider)}
                   >
                     Delete
                   </button>
@@ -293,27 +170,13 @@ export function SettingsProviders({
         )}
       </div>
 
-      {deleteDialog && (
-        <ConfirmDialog
-          title={
-            deleteDialog.kind === 'blocker'
-              ? deleteDialog.blocker.title
-              : `Delete provider "${deleteDialog.provider.name}"?`
-          }
-          message={
-            deleteDialog.kind === 'blocker'
-              ? deleteDialog.blocker.message
-              : deleteDialog.warning ?? 'This removes the provider from your settings.'
-          }
-          actions={deleteActions()}
-          pending={deleteDialog.kind === 'confirm' ? deleting || pending : pending}
-          error={deleteDialog.kind === 'confirm' ? deleteError : null}
-          onClose={() => {
-            setDeleteDialog(null);
-            setDeleteError(null);
-          }}
-        />
-      )}
+      <SettingsDeleteDialog
+        dialog={resource.deleteDialog}
+        actions={resource.deleteActions()}
+        pending={resource.deletePending}
+        error={resource.deleteError}
+        onClose={resource.closeDelete}
+      />
     </div>
   );
 }

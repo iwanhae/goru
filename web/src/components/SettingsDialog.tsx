@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, RefreshCw, X } from 'lucide-react';
+import { settingsDialogDirty } from '../state/settingsDraftStore';
 import type { SettingsState } from '../state/settingsDrafts';
-import type {
-  DiscoveryError,
-  ModelOption,
-  SettingsSection,
-} from '../state/types';
+import type { SettingsSection } from '../state/settingsTypes';
+import type { DiscoveryError, ModelOption } from '../state/types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SettingsAgent } from './SettingsAgent';
+import { SettingsProvider } from './SettingsContext';
 import { SettingsModels } from './SettingsModels';
 import { SettingsProviders } from './SettingsProviders';
 import { SettingsServer } from './SettingsServer';
@@ -30,14 +29,6 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'server', label: 'Server' },
 ];
 
-const EMPTY_DIRTY: Record<SettingsSection, boolean> = {
-  providers: false,
-  models: false,
-  agent: false,
-  tools: false,
-  server: false,
-};
-
 type ConfirmKind = 'close' | 'reload';
 
 export function SettingsDialog({
@@ -49,7 +40,6 @@ export function SettingsDialog({
   onClose,
 }: SettingsDialogProps) {
   const [active, setActive] = useState<SettingsSection>(initialSection);
-  const [dirtyMap, setDirtyMap] = useState<Record<SettingsSection, boolean>>(EMPTY_DIRTY);
   const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
 
@@ -63,13 +53,11 @@ export function SettingsDialog({
     };
   }, []);
 
-  const markDirty = useCallback((section: SettingsSection, value: boolean) => {
-    setDirtyMap((prev) =>
-      prev[section] === value ? prev : { ...prev, [section]: value },
-    );
-  }, []);
-
-  const anyDirty = Object.values(dirtyMap).some(Boolean);
+  const snapshot = settings.snapshot;
+  const drafts = settings.drafts;
+  const ready = settings.status === 'ready' && snapshot !== null && drafts !== null;
+  const dirty = settingsDialogDirty(ready, drafts, snapshot);
+  const anyDirty = Object.values(dirty).some(Boolean);
 
   const requestClose = () => {
     if (settings.pending) return;
@@ -81,7 +69,6 @@ export function SettingsDialog({
   };
 
   const reloadNow = () => {
-    setDirtyMap(EMPTY_DIRTY);
     setConfirm(null);
     void settings.load();
   };
@@ -95,9 +82,6 @@ export function SettingsDialog({
     reloadNow();
   };
 
-  const ready = settings.status === 'ready' && settings.snapshot !== null;
-  const snapshot = settings.snapshot;
-
   useEffect(() => {
     if (!ready) return;
     const heading = document.getElementById(`settings-heading-${active}`);
@@ -107,7 +91,7 @@ export function SettingsDialog({
     }
     const section = document.querySelector<HTMLElement>('.settings-section:not([hidden])');
     section?.querySelector<HTMLElement>('button, input, select, textarea, [tabindex]')?.focus();
-  }, [active, ready, settings.resetKey]);
+  }, [active, ready]);
 
   return (
     <>
@@ -172,150 +156,104 @@ export function SettingsDialog({
             </div>
           )}
 
-          {ready && snapshot && (
-            <div className="settings-body">
-              <nav className="settings-nav" aria-label="Settings sections">
-                {SECTIONS.map((section) => {
-                  const current = active === section.id;
-                  const showRestart =
-                    section.id === 'server' && snapshot.server.restart_required;
-                  return (
-                    <button
-                      key={section.id}
-                      type="button"
-                      className={`settings-tab${current ? ' active' : ''}`}
-                      aria-current={current ? 'page' : undefined}
-                      disabled={settings.pending}
-                      onClick={() => setActive(section.id)}
-                    >
-                      <span className="settings-tab-label">{section.label}</span>
-                      {showRestart && (
-                        <span className="settings-tab-warning">
-                          <AlertTriangle size={13} aria-hidden="true" />
-                          <span className="settings-sr-only">Restart required</span>
-                        </span>
-                      )}
-                      {dirtyMap[section.id] && (
-                        <>
-                          <span className="settings-tab-dot" aria-hidden="true" />
-                          <span className="settings-sr-only">Unsaved changes</span>
-                        </>
-                      )}
-                    </button>
-                  );
-                })}
-              </nav>
-
-              <div className="settings-content">
-                {settings.stale && (
-                  <div className="settings-stale">
-                    <div className="settings-stale-banner">
-                      <AlertTriangle
-                        size={14}
-                        className="settings-notice-icon"
-                        aria-hidden="true"
-                      />
-                      <span className="settings-stale-text" role="status">
-                        Settings changed on disk or in another tab. Reload to continue.
-                      </span>
+          {ready && snapshot && drafts && (
+            <SettingsProvider
+              value={{
+                state: drafts,
+                dispatchDraft: settings.dispatchDraft,
+                dirty,
+                loadGeneration: settings.loadGeneration,
+                snapshot,
+                actions: settings.actions,
+                pending: settings.pending,
+                pendingKind: settings.pendingKind,
+                stale: settings.stale,
+                canMutate,
+              }}
+            >
+              <div className="settings-body">
+                <nav className="settings-nav" aria-label="Settings sections">
+                  {SECTIONS.map((section) => {
+                    const current = active === section.id;
+                    const showRestart =
+                      section.id === 'server' && snapshot.server.restart_required;
+                    return (
                       <button
+                        key={section.id}
                         type="button"
-                        className="settings-btn settings-btn-secondary"
+                        className={`settings-tab${current ? ' active' : ''}`}
+                        aria-current={current ? 'page' : undefined}
                         disabled={settings.pending}
-                        onClick={requestReload}
+                        onClick={() => setActive(section.id)}
                       >
-                        Reload settings
+                        <span className="settings-tab-label">{section.label}</span>
+                        {showRestart && (
+                          <span className="settings-tab-warning">
+                            <AlertTriangle size={13} aria-hidden="true" />
+                            <span className="settings-sr-only">Restart required</span>
+                          </span>
+                        )}
+                        {dirty[section.id] && (
+                          <>
+                            <span className="settings-tab-dot" aria-hidden="true" />
+                            <span className="settings-sr-only">Unsaved changes</span>
+                          </>
+                        )}
                       </button>
-                    </div>
-                  </div>
-                )}
-                {!canMutate && (
-                  <div className="settings-stream-notice" role="status">
-                    Settings can&apos;t be changed while a response is streaming.
-                  </div>
-                )}
+                    );
+                  })}
+                </nav>
 
-                <div
-                  className="settings-section"
-                  hidden={active !== 'providers'}
-                  key={`providers-${settings.resetKey}`}
-                >
-                  <SettingsProviders
-                    snapshot={snapshot}
-                    actions={settings.actions}
-                    pending={settings.pending}
-                    saving={settings.pendingKind === 'provider'}
-                    stale={settings.stale}
-                    canMutate={canMutate}
-                    discoveryErrors={discoveryErrors}
-                    onDirtyChange={(dirty) => markDirty('providers', dirty)}
-                    onNavigate={setActive}
-                  />
-                </div>
-                <div
-                  className="settings-section"
-                  hidden={active !== 'models'}
-                  key={`models-${settings.resetKey}`}
-                >
-                  <SettingsModels
-                    snapshot={snapshot}
-                    actions={settings.actions}
-                    pending={settings.pending}
-                    saving={settings.pendingKind === 'model'}
-                    stale={settings.stale}
-                    canMutate={canMutate}
-                    onDirtyChange={(dirty) => markDirty('models', dirty)}
-                    onNavigate={setActive}
-                  />
-                </div>
-                <div
-                  className="settings-section"
-                  hidden={active !== 'agent'}
-                  key={`agent-${settings.resetKey}`}
-                >
-                  <SettingsAgent
-                    snapshot={snapshot}
-                    modelOptions={modelOptions}
-                    actions={settings.actions}
-                    pending={settings.pending}
-                    saving={settings.pendingKind === 'agent'}
-                    stale={settings.stale}
-                    canMutate={canMutate}
-                    onDirtyChange={(dirty) => markDirty('agent', dirty)}
-                  />
-                </div>
-                <div
-                  className="settings-section"
-                  hidden={active !== 'tools'}
-                  key={`tools-${settings.resetKey}`}
-                >
-                  <SettingsTools
-                    snapshot={snapshot}
-                    actions={settings.actions}
-                    pending={settings.pending}
-                    saving={settings.pendingKind === 'tools'}
-                    stale={settings.stale}
-                    canMutate={canMutate}
-                    onDirtyChange={(dirty) => markDirty('tools', dirty)}
-                  />
-                </div>
-                <div
-                  className="settings-section"
-                  hidden={active !== 'server'}
-                  key={`server-${settings.resetKey}`}
-                >
-                  <SettingsServer
-                    snapshot={snapshot}
-                    actions={settings.actions}
-                    pending={settings.pending}
-                    saving={settings.pendingKind === 'server'}
-                    stale={settings.stale}
-                    canMutate={canMutate}
-                    onDirtyChange={(dirty) => markDirty('server', dirty)}
-                  />
+                <div className="settings-content">
+                  {settings.stale && (
+                    <div className="settings-stale">
+                      <div className="settings-stale-banner">
+                        <AlertTriangle
+                          size={14}
+                          className="settings-notice-icon"
+                          aria-hidden="true"
+                        />
+                        <span className="settings-stale-text" role="status">
+                          Settings changed on disk or in another tab. Reload to continue.
+                        </span>
+                        <button
+                          type="button"
+                          className="settings-btn settings-btn-secondary"
+                          disabled={settings.pending}
+                          onClick={requestReload}
+                        >
+                          Reload settings
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {!canMutate && (
+                    <div className="settings-stream-notice" role="status">
+                      Settings can&apos;t be changed while a response is streaming.
+                    </div>
+                  )}
+
+                  <div className="settings-section" hidden={active !== 'providers'}>
+                    <SettingsProviders
+                      discoveryErrors={discoveryErrors}
+                      onNavigate={setActive}
+                    />
+                  </div>
+                  <div className="settings-section" hidden={active !== 'models'}>
+                    <SettingsModels onNavigate={setActive} />
+                  </div>
+                  <div className="settings-section" hidden={active !== 'agent'}>
+                    <SettingsAgent modelOptions={modelOptions} />
+                  </div>
+                  <div className="settings-section" hidden={active !== 'tools'}>
+                    <SettingsTools />
+                  </div>
+                  <div className="settings-section" hidden={active !== 'server'}>
+                    <SettingsServer />
+                  </div>
                 </div>
               </div>
-            </div>
+            </SettingsProvider>
           )}
         </div>
       </dialog>

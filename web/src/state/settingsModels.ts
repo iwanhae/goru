@@ -1,13 +1,18 @@
-import type { ModelAliasSettings, ModelCreateBody, ModelUpdateBody } from './types.ts';
-import type { DraftResult, FieldErrors, ModelAliasDraft } from './settingsDrafts.ts';
+import type {
+  ModelAliasSettings,
+  ModelCreateBody,
+  ModelUpdateBody,
+  SettingsMutationResult,
+} from './settingsTypes.ts';
+import type {
+  DraftResult,
+  FieldErrors,
+  ModelAliasDraft,
+  SettingsActions,
+} from './settingsDrafts.ts';
+import { draftFieldsDiffer } from './settingsForm.ts';
+import { parseInteger } from './settingsNumbers.ts';
 import { validateSettingsName } from './settingsSecrets.ts';
-
-function parseInteger(raw: string): number | null {
-  const value = raw.trim();
-  if (!/^-?\d+$/.test(value)) return null;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) ? parsed : null;
-}
 
 export function modelAliasDraftFromAlias(model: ModelAliasSettings): ModelAliasDraft {
   return {
@@ -61,13 +66,13 @@ function modelAliasFields(
   };
 }
 
-export function modelAliasCreateBody(draft: ModelAliasDraft): DraftResult<ModelCreateBody> {
+function modelAliasCreateBody(draft: ModelAliasDraft): DraftResult<ModelCreateBody> {
   const { errors, fields } = modelAliasFields(draft, false);
   if (!fields) return { ok: false, errors };
   return { ok: true, body: fields };
 }
 
-export function modelAliasUpdateBody(draft: ModelAliasDraft): DraftResult<ModelUpdateBody> {
+function modelAliasUpdateBody(draft: ModelAliasDraft): DraftResult<ModelUpdateBody> {
   const { errors, fields } = modelAliasFields(draft, true);
   if (!fields) return { ok: false, errors };
   return {
@@ -81,19 +86,64 @@ export function modelAliasUpdateBody(draft: ModelAliasDraft): DraftResult<ModelU
   };
 }
 
+type ModelAliasWrite =
+  | { kind: 'create'; body: ModelCreateBody }
+  | { kind: 'update'; alias: string; body: ModelUpdateBody };
+
+export function modelAliasWriteFromDraft(
+  draft: ModelAliasDraft,
+  existingAlias: string | null,
+  models: readonly ModelAliasSettings[],
+): DraftResult<ModelAliasWrite> {
+  if (existingAlias !== null) {
+    const updated = modelAliasUpdateBody(draft);
+    if (!updated.ok) return updated;
+    return { ok: true, body: { kind: 'update', alias: existingAlias, body: updated.body } };
+  }
+  const created = modelAliasCreateBody(draft);
+  if (!created.ok) {
+    const errors: FieldErrors = { ...created.errors };
+    const trimmedAlias = draft.alias.trim();
+    if (!errors.alias && models.some((item) => item.alias === trimmedAlias)) {
+      errors.alias = 'A model alias with this name already exists.';
+    }
+    return { ok: false, errors };
+  }
+  const trimmedAlias = draft.alias.trim();
+  if (models.some((item) => item.alias === trimmedAlias)) {
+    return {
+      ok: false,
+      errors: { alias: 'A model alias with this name already exists.' },
+    };
+  }
+  return { ok: true, body: { kind: 'create', body: created.body } };
+}
+
+export function submitModelWrite(
+  actions: Pick<SettingsActions, 'createModel' | 'updateModel'>,
+  write: ModelAliasWrite,
+  baseRevision: number,
+): Promise<SettingsMutationResult> {
+  return write.kind === 'create'
+    ? actions.createModel(write.body, baseRevision)
+    : actions.updateModel(write.alias, write.body, baseRevision);
+}
+
+function normalizedModelAliasDraft(draft: ModelAliasDraft): Record<string, string> {
+  return {
+    alias: draft.alias.trim(),
+    name: draft.name.trim(),
+    provider: draft.provider,
+    model: draft.model.trim(),
+    context_window: draft.context_window.trim(),
+  };
+}
+
 export function isModelAliasDraftDirty(
   draft: ModelAliasDraft,
   model: ModelAliasSettings | null,
   defaultProvider = '',
 ): boolean {
   const baseline = model ? modelAliasDraftFromAlias(model) : emptyModelAliasDraft(defaultProvider);
-  const compare = (value: ModelAliasDraft) => [
-    value.alias.trim(),
-    value.name.trim(),
-    value.provider,
-    value.model.trim(),
-    value.context_window.trim(),
-  ];
-  const initial = compare(baseline);
-  return compare(draft).some((value, index) => value !== initial[index]);
+  return draftFieldsDiffer(normalizedModelAliasDraft(draft), normalizedModelAliasDraft(baseline));
 }

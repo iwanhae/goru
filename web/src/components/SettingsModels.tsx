@@ -1,170 +1,56 @@
-import { useEffect, useRef, useState } from 'react';
-import {
-  modelDeleteBlocker,
-  modelDeleteSessionWarning,
-} from '../state/settings';
-import type { DeleteBlocker, SettingsActions } from '../state/settingsDrafts';
-import type {
-  ModelAliasSettings,
-  SettingsSection,
-  SettingsSnapshot,
-} from '../state/types';
-import { ConfirmDialog, type ConfirmAction } from './ConfirmDialog';
-import { Notice } from './SettingsForm';
+import { deleteSessionWarning, modelDeleteBlocker } from '../state/settingsDelete';
+import type { ModelAliasSettings, SettingsSection } from '../state/settingsTypes';
 import { SettingsModelForm } from './SettingsModelForm';
+import {
+  SettingsDeleteDialog,
+  SettingsResourceBanner,
+} from './SettingsResourceSurface';
+import { useSettingsContext } from './SettingsContext';
+import { useSettingsResourceList } from './useSettingsResourceList';
 
 interface SettingsModelsProps {
-  snapshot: SettingsSnapshot;
-  actions: SettingsActions;
-  pending: boolean;
-  saving: boolean;
-  stale: boolean;
-  canMutate: boolean;
-  onDirtyChange: (dirty: boolean) => void;
   onNavigate: (section: SettingsSection) => void;
-}
-
-type View = { kind: 'list' } | { kind: 'create' } | { kind: 'edit'; alias: string };
-type DeleteDialog =
-  | { kind: 'blocker'; model: ModelAliasSettings; blocker: DeleteBlocker }
-  | { kind: 'confirm'; model: ModelAliasSettings; warning: string | null };
-
-interface Banner {
-  message: string;
 }
 
 function contextLabel(value: number): string {
   return value === 0 ? 'Auto' : value.toLocaleString('en-US');
 }
 
-export function SettingsModels({
-  snapshot,
-  actions,
-  pending,
-  saving,
-  stale,
-  canMutate,
-  onDirtyChange,
-  onNavigate,
-}: SettingsModelsProps) {
-  const [view, setView] = useState<View>({ kind: 'list' });
-  const [banner, setBanner] = useState<Banner | null>(null);
-  const [deleteDialog, setDeleteDialog] = useState<DeleteDialog | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [focusListTick, setFocusListTick] = useState(0);
-  const headingRef = useRef<HTMLHeadingElement | null>(null);
-  const prevViewRef = useRef(view.kind);
+export function SettingsModels({ onNavigate }: SettingsModelsProps) {
+  const { state, dispatchDraft, snapshot, actions, pending, stale, canMutate } =
+    useSettingsContext();
+  const editor = state.models;
   const editing =
-    view.kind === 'edit' ? snapshot.models.find((item) => item.alias === view.alias) ?? null : null;
+    editor?.target ? snapshot.models.find((item) => item.alias === editor.target) ?? null : null;
+  const formOpen = Boolean(editor && (editor.target === null || editing));
+  const resource = useSettingsResourceList<ModelAliasSettings>({
+    editorOpen: formOpen,
+    noun: 'model alias',
+    fallbackMessage: 'This removes the model alias from your settings.',
+    getKey: (model) => model.alias,
+    blockerFor: (model) => modelDeleteBlocker(model),
+    warningFor: (model) => deleteSessionWarning(model.session_count, 'model'),
+    deleteResource: (model, revision) => actions.deleteModel(model.alias, revision),
+    onNavigate,
+  });
 
-  useEffect(() => {
-    const previousKind = prevViewRef.current;
-    prevViewRef.current = view.kind;
-    if (view.kind === 'list' && (previousKind !== 'list' || focusListTick > 0)) {
-      headingRef.current?.focus();
-    }
-  }, [view.kind, focusListTick]);
-
-  if (view.kind === 'create' || (view.kind === 'edit' && editing)) {
+  if (formOpen && editor) {
     return (
       <SettingsModelForm
-        key={view.kind === 'edit' ? `edit-${view.alias}` : 'create'}
-        model={view.kind === 'edit' ? editing : null}
-        snapshot={snapshot}
-        actions={actions}
-        pending={pending}
-        saving={saving}
-        stale={stale}
-        canMutate={canMutate}
-        onCancel={() => setView({ kind: 'list' })}
-        onDirtyChange={onDirtyChange}
+        model={editor.target === null ? null : editing}
+        editor={editor}
+        onCancel={() => dispatchDraft({ type: 'closeModelEditor' })}
         onSaved={(alias) => {
-          setBanner({ message: `Model alias "${alias}" saved.` });
-          setView({ kind: 'list' });
+          resource.showBanner({ message: `Model alias "${alias}" saved.` });
+          dispatchDraft({ type: 'closeModelEditor' });
         }}
       />
     );
   }
 
-  const askDelete = (model: ModelAliasSettings) => {
-    setDeleteError(null);
-    const blocker = modelDeleteBlocker(model);
-    if (blocker) {
-      setDeleteDialog({ kind: 'blocker', model, blocker });
-      return;
-    }
-    setDeleteDialog({
-      kind: 'confirm',
-      model,
-      warning: modelDeleteSessionWarning(model),
-    });
-  };
-
-  const confirmDelete = async (model: ModelAliasSettings) => {
-    if (deleting || pending || stale) return;
-    setDeleting(true);
-    setDeleteError(null);
-    const outcome = await actions.deleteModel(model.alias, snapshot.revision);
-    setDeleting(false);
-    if (outcome.ok) {
-      setDeleteDialog(null);
-      setBanner({ message: `Model alias "${model.alias}" deleted.` });
-      setFocusListTick((tick) => tick + 1);
-      return;
-    }
-    if (outcome.failure.code === 'revision_conflict') {
-      setDeleteDialog(null);
-      setDeleteError(null);
-      return;
-    }
-    setDeleteError(outcome.failure.message);
-  };
-
-  const deleteActions = (): ConfirmAction[] => {
-    if (!deleteDialog) return [];
-    if (deleteDialog.kind === 'blocker') {
-      const actionsList: ConfirmAction[] = deleteDialog.blocker.actions.map((action) =>
-        action === 'models'
-          ? {
-              label: 'Open Models',
-              variant: 'secondary',
-              onClick: () => {
-                setDeleteDialog(null);
-                onNavigate('models');
-              },
-            }
-          : {
-              label: 'Open Agent settings',
-              variant: 'secondary',
-              onClick: () => {
-                setDeleteDialog(null);
-                onNavigate('agent');
-              },
-            },
-      );
-      actionsList.push({
-        label: 'Close',
-        variant: 'primary',
-        onClick: () => setDeleteDialog(null),
-      });
-      return actionsList;
-    }
-    const target = deleteDialog.model;
-    return [
-      { label: 'Cancel', variant: 'secondary', onClick: () => setDeleteDialog(null) },
-      {
-        label: 'Delete model alias',
-        variant: 'danger',
-        disabled: stale,
-        onClick: () => void confirmDelete(target),
-      },
-    ];
-  };
-
   const startCreate = () => {
-    setBanner(null);
-    setView({ kind: 'create' });
+    resource.clearBanner();
+    dispatchDraft({ type: 'openModelEditor', target: null });
   };
 
   const hasProviders = snapshot.providers.length > 0;
@@ -174,7 +60,7 @@ export function SettingsModels({
       <div className="settings-list-scroll">
         <div className="settings-view-header">
           <h2
-            ref={headingRef}
+            ref={resource.headingRef}
             id="settings-heading-models"
             className="settings-section-title"
             tabIndex={-1}
@@ -193,11 +79,7 @@ export function SettingsModels({
           )}
         </div>
 
-        {banner && (
-          <div className="settings-banner-stack">
-            <Notice tone="success">{banner.message}</Notice>
-          </div>
-        )}
+        <SettingsResourceBanner banner={resource.banner} />
 
         {!hasProviders ? (
           <div className="settings-empty">
@@ -250,8 +132,8 @@ export function SettingsModels({
                     className="settings-btn settings-btn-ghost"
                     disabled={pending || stale}
                     onClick={() => {
-                      setBanner(null);
-                      setView({ kind: 'edit', alias: model.alias });
+                      resource.clearBanner();
+                      dispatchDraft({ type: 'openModelEditor', target: model.alias });
                     }}
                   >
                     Edit
@@ -260,7 +142,7 @@ export function SettingsModels({
                     type="button"
                     className="settings-btn settings-btn-ghost settings-btn-danger-text"
                     disabled={pending || stale || !canMutate}
-                    onClick={() => askDelete(model)}
+                    onClick={() => resource.askDelete(model)}
                   >
                     Delete
                   </button>
@@ -271,27 +153,13 @@ export function SettingsModels({
         )}
       </div>
 
-      {deleteDialog && (
-        <ConfirmDialog
-          title={
-            deleteDialog.kind === 'blocker'
-              ? deleteDialog.blocker.title
-              : `Delete model alias "${deleteDialog.model.alias}"?`
-          }
-          message={
-            deleteDialog.kind === 'blocker'
-              ? deleteDialog.blocker.message
-              : deleteDialog.warning ?? 'This removes the model alias from your settings.'
-          }
-          actions={deleteActions()}
-          pending={deleteDialog.kind === 'confirm' ? deleting || pending : pending}
-          error={deleteDialog.kind === 'confirm' ? deleteError : null}
-          onClose={() => {
-            setDeleteDialog(null);
-            setDeleteError(null);
-          }}
-        />
-      )}
+      <SettingsDeleteDialog
+        dialog={resource.deleteDialog}
+        actions={resource.deleteActions()}
+        pending={resource.deletePending}
+        error={resource.deleteError}
+        onClose={resource.closeDelete}
+      />
     </div>
   );
 }

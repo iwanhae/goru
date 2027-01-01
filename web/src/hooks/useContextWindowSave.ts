@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { fetchConfig, fetchSettings, updateModelContextWindow } from '../api/client';
 import { errorMessage } from '../state/errors';
-import { modelContextUpdate } from '../state/settings';
+import { modelContextUpdate } from '../state/settingsContext';
 import { sameSessionTarget, type SessionTarget } from '../state/sessionTarget';
 import { applyIfNewest } from '../state/workspace';
 import type { Config, ContextWindowUpdate } from '../state/types';

@@ -58,7 +58,7 @@ export type ProviderTestResult = { ok: true; models: DiscoveredModel[] } | { ok:
 export interface SettingsErrorBody { code: SettingsErrorCode; message: string; field?: string; used_by?: string[]; }
 export interface SettingsMutationFailure { message: string; code?: SettingsErrorCode; field?: string; usedBy?: string[]; }
 export type SettingsMutationResult =
-  | { ok: true; snapshot: SettingsSnapshot }
+  | { ok: true }
   | { ok: false; failure: SettingsMutationFailure };
 
 export interface ProviderCreateBody {

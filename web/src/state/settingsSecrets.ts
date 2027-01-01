@@ -1,10 +1,10 @@
-import type { SecretWrite } from './types.ts';
+import type { SecretWrite } from './settingsTypes.ts';
 import type { ApiKeyDraft } from './settingsDrafts.ts';
 
 const NAME_RULE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-export interface SecretWriteResult {
+interface SecretWriteResult {
   ok: boolean;
   value?: SecretWrite;
   error?: string;

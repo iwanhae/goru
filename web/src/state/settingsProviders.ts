@@ -6,8 +6,16 @@ import type {
   ProviderType,
   ProviderUpdateBody,
   SecretWrite,
-} from './types.ts';
-import type { DraftResult, FieldErrors, ProviderDraft } from './settingsDrafts.ts';
+  SettingsMutationResult,
+} from './settingsTypes.ts';
+import type {
+  DraftResult,
+  FieldErrors,
+  ProviderDraft,
+  SettingsActions,
+} from './settingsDrafts.ts';
+import { draftFieldsDiffer } from './settingsForm.ts';
+import { parseOptionalNonNegativeInteger } from './settingsNumbers.ts';
 import { secretWriteForDraft, validateSettingsName } from './settingsSecrets.ts';
 
 const BASE_URL_ERROR = 'Enter an http:// or https:// URL without a username, query, or fragment.';
@@ -60,14 +68,6 @@ export function withProviderAuthMethod(
     auth_method: 'api_key',
     api_key: { edit: 'replace', mode: 'value', value: '', env_var: '' },
   };
-}
-
-function parseOptionalNonNegativeInt(raw: string): number | null {
-  const value = raw.trim();
-  if (!value) return 0;
-  if (!/^\d+$/.test(value)) return null;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
 function baseUrlError(type: ProviderType, raw: string): string | null {
@@ -136,9 +136,9 @@ function providerFieldsFromDraft(
     const urlError = baseUrlError(draft.type, draft.base_url);
     if (urlError) errors.base_url = urlError;
   }
-  const header = parseOptionalNonNegativeInt(draft.header_timeout_sec);
+  const header = parseOptionalNonNegativeInteger(draft.header_timeout_sec);
   if (header === null) errors.header_timeout_sec = 'Enter a whole number of seconds, 0 or greater.';
-  const idle = parseOptionalNonNegativeInt(draft.chunk_idle_timeout_sec);
+  const idle = parseOptionalNonNegativeInteger(draft.chunk_idle_timeout_sec);
   if (idle === null) errors.chunk_idle_timeout_sec = 'Enter a whole number of seconds, 0 or greater.';
   let apiKey: SecretWrite | null = null;
   if (draft.auth_method === 'api_key') {
@@ -165,13 +165,13 @@ function providerFieldsFromDraft(
   };
 }
 
-export function providerCreateBody(draft: ProviderDraft): DraftResult<ProviderCreateBody> {
+function providerCreateBody(draft: ProviderDraft): DraftResult<ProviderCreateBody> {
   const { errors, fields } = providerFieldsFromDraft(draft, false, true);
   if (!fields || !fields.name) return { ok: false, errors };
   return { ok: true, body: { name: fields.name, ...fields } };
 }
 
-export function providerUpdateBody(draft: ProviderDraft): DraftResult<ProviderUpdateBody> {
+function providerUpdateBody(draft: ProviderDraft): DraftResult<ProviderUpdateBody> {
   const { errors, fields } = providerFieldsFromDraft(draft, true, false);
   if (!fields) return { ok: false, errors };
   return {
@@ -195,6 +195,34 @@ export function providerTestBody(draft: ProviderDraft, isEdit: boolean): DraftRe
   return { ok: true, body: name ? { name, ...rest } : rest };
 }
 
+type ProviderWrite =
+  | { kind: 'create'; body: ProviderCreateBody }
+  | { kind: 'update'; name: string; body: ProviderUpdateBody };
+
+export function providerDraftWrite(
+  draft: ProviderDraft,
+  existingName: string | null,
+): DraftResult<ProviderWrite> {
+  if (existingName === null) {
+    const created = providerCreateBody(draft);
+    if (!created.ok) return created;
+    return { ok: true, body: { kind: 'create', body: created.body } };
+  }
+  const updated = providerUpdateBody(draft);
+  if (!updated.ok) return updated;
+  return { ok: true, body: { kind: 'update', name: existingName, body: updated.body } };
+}
+
+export function submitProviderWrite(
+  actions: Pick<SettingsActions, 'createProvider' | 'updateProvider'>,
+  write: ProviderWrite,
+  baseRevision: number,
+): Promise<SettingsMutationResult> {
+  return write.kind === 'create'
+    ? actions.createProvider(write.body, baseRevision)
+    : actions.updateProvider(write.name, write.body, baseRevision);
+}
+
 function normalizedProviderDraft(draft: ProviderDraft): Record<string, unknown> {
   const ignoringKey = draft.auth_method === 'oauth' || draft.api_key.edit === 'keep';
   return {
@@ -213,12 +241,15 @@ function normalizedProviderDraft(draft: ProviderDraft): Record<string, unknown> 
 
 export function isProviderDraftDirty(draft: ProviderDraft, provider: ProviderSettings | null): boolean {
   if (!provider) {
-    const initial = normalizedProviderDraft(emptyProviderDraft());
-    const current = normalizedProviderDraft(draft);
-    return Object.keys(initial).some((key) => initial[key] !== current[key]);
+    return draftFieldsDiffer(
+      normalizedProviderDraft(emptyProviderDraft()),
+      normalizedProviderDraft(draft),
+    );
   }
-  const initial = normalizedProviderDraft(providerDraftFromProvider(provider));
-  const current = normalizedProviderDraft(draft);
-  if (Object.keys(initial).some((key) => initial[key] !== current[key])) return true;
+  const changed = draftFieldsDiffer(
+    normalizedProviderDraft(providerDraftFromProvider(provider)),
+    normalizedProviderDraft(draft),
+  );
+  if (changed) return true;
   return draft.auth_method !== 'oauth' && draft.api_key.edit !== 'keep';
 }
