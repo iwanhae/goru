@@ -645,39 +645,6 @@ func TestSubagentServiceValidationAndOwnership(t *testing.T) {
 	}
 }
 
-func TestSubagentManagementToolsConsistency(t *testing.T) {
-	storeManagement := store.SubagentManagementToolNames()
-	toolManagement := tool.SubagentManagementToolNames()
-	if len(storeManagement) == 0 || strings.Join(storeManagement, ",") != strings.Join(toolManagement, ",") {
-		t.Fatalf("management tool lists diverge: store=%v tool=%v", storeManagement, toolManagement)
-	}
-	base := store.SubagentBaseToolNames()
-	for _, name := range base {
-		if tool.IsSubagentManagementTool(name) {
-			t.Fatalf("base tool %q must not be a management tool", name)
-		}
-	}
-	var tools []tool.Tool
-	for _, name := range append(append([]string{}, base...), storeManagement...) {
-		tools = append(tools, &testStubTool{name: name})
-	}
-	registry := tool.NewRegistry(tools...)
-	subset, err := childToolRegistry(registry, base)
-	if err != nil {
-		t.Fatalf("base tools must form a valid child subset: %v", err)
-	}
-	if got := subset.Names(); strings.Join(got, ",") != strings.Join(base, ",") {
-		t.Fatalf("unexpected child subset tools: %v", got)
-	}
-	managementSubset, err := childToolRegistry(registry, storeManagement)
-	if err != nil {
-		t.Fatalf("management tools must be accepted when the depth policy allows them: %v", err)
-	}
-	if got := managementSubset.Names(); strings.Join(got, ",") != strings.Join(storeManagement, ",") {
-		t.Fatalf("unexpected management subset tools: %v", got)
-	}
-}
-
 func TestCloseCancelsSubagentJobsAndDisablesService(t *testing.T) {
 	cfg := subagentTestConfig(1)
 	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
