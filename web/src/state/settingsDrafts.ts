@@ -54,14 +54,14 @@ export interface ModelRefDraft {
   custom: string;
 }
 
-export interface CompactionDraft {
+interface CompactionDraft {
   enabled: boolean;
   reserve_tokens: string;
   keep_recent_tokens: string;
   model: ModelRefDraft;
 }
 
-export interface SubagentsDraft {
+interface SubagentsDraft {
   max_depth: string;
 }
 
@@ -88,7 +88,7 @@ export interface DeleteBlocker {
   actions: DeleteBlockerAction[];
 }
 
-export type SettingsTestOutcome =
+type SettingsTestOutcome =
   | { ok: true; result: ProviderTestResult }
   | { ok: false; failure: SettingsMutationFailure };
 
@@ -117,6 +117,10 @@ export interface FormFeedback {
   saved: boolean;
 }
 
+export type FormFeedbackUpdate =
+  | FormFeedback
+  | ((current: FormFeedback) => FormFeedback);
+
 export interface FormState<TDraft> {
   draft: TDraft;
   feedback: FormFeedback;
@@ -143,21 +147,21 @@ export type SettingsDraftAction =
   | { type: 'closeProviderEditor' }
   | { type: 'updateProviderDraft'; draft: ProviderDraft }
   | { type: 'discardProviderDraft' }
-  | { type: 'setProviderFeedback'; feedback: FormFeedback }
+  | { type: 'updateProviderFeedback'; update: FormFeedbackUpdate }
   | { type: 'openModelEditor'; target: string | null }
   | { type: 'closeModelEditor' }
   | { type: 'updateModelDraft'; draft: ModelAliasDraft }
   | { type: 'discardModelDraft' }
-  | { type: 'setModelFeedback'; feedback: FormFeedback }
+  | { type: 'updateModelFeedback'; update: FormFeedbackUpdate }
   | { type: 'updateAgentDraft'; draft: AgentDraft }
   | { type: 'discardAgentDraft' }
-  | { type: 'setAgentFeedback'; feedback: FormFeedback }
+  | { type: 'updateAgentFeedback'; update: FormFeedbackUpdate }
   | { type: 'updateToolsDraft'; draft: ToolsDraft }
   | { type: 'discardToolsDraft' }
-  | { type: 'setToolsFeedback'; feedback: FormFeedback }
+  | { type: 'updateToolsFeedback'; update: FormFeedbackUpdate }
   | { type: 'updateServerDraft'; draft: string }
   | { type: 'discardServerDraft' }
-  | { type: 'setServerFeedback'; feedback: FormFeedback };
+  | { type: 'updateServerFeedback'; update: FormFeedbackUpdate };
 
 export interface SettingsState {
   snapshot: SettingsSnapshot | null;
@@ -166,6 +170,7 @@ export interface SettingsState {
   stale: boolean;
   pending: boolean;
   pendingKind: SettingsChangeKind | null;
+  loadGeneration: number;
   drafts: SettingsDraftState | null;
   dispatchDraft: (action: SettingsDraftAction) => void;
   actions: SettingsActions;

@@ -4,8 +4,6 @@ import type {
   OAuthLoginStatus,
   OAuthOrg,
   OAuthView,
-  ProviderAuthMethod,
-  ProviderType,
   SettingsMutationFailure,
 } from './settingsTypes.ts';
 
@@ -35,7 +33,7 @@ type OAuthPollStep =
   | { kind: 'complete' }
   | { kind: 'expired'; flow: OAuthFlow };
 
-export type OAuthFlowActions = Pick<
+type OAuthFlowActions = Pick<
   SettingsActions,
   | 'startProviderOAuth'
   | 'pollProviderOAuth'
@@ -44,15 +42,9 @@ export type OAuthFlowActions = Pick<
   | 'signOutProviderOAuth'
 >;
 
-export interface OAuthFlowContext {
-  name: string;
-  type: ProviderType;
-  authMethod: ProviderAuthMethod;
-}
-
 export interface OAuthFlowControllerOptions {
   actions: OAuthFlowActions;
-  context: OAuthFlowContext | null;
+  providerName: string | null;
   onChange: (state: OAuthFlowState) => void;
   onError: (failure: SettingsMutationFailure | null) => void;
   now?: () => number;
@@ -140,7 +132,7 @@ export class OAuthFlowController {
 
   constructor(options: OAuthFlowControllerOptions) {
     this.actions = options.actions;
-    this.providerName = options.context?.name ?? null;
+    this.providerName = options.providerName;
     this.onChange = options.onChange;
     this.onError = options.onError;
     this.now = options.now ?? (() => Date.now());

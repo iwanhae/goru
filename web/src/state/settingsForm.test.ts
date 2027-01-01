@@ -7,31 +7,14 @@ import {
   fieldError,
   formStatus,
   savedFeedback,
+  serverErrorUpdate,
   serverFailureFeedback,
   submitSettingsForm,
   validationFeedback,
 } from './settingsForm.ts';
 import { toolsDraftFromSettings, toolsUpdateBody } from './settingsTools.ts';
-import type {
-  AgentSettings,
-  SettingsMutationResult,
-  ToolsSettings,
-} from './settingsTypes.ts';
-
-function agent(): AgentSettings {
-  return {
-    default_model: '',
-    max_steps: 12,
-    system_prompt: '',
-    append_system_prompt: '',
-    compaction: { enabled: true, reserve_tokens: 16384, keep_recent_tokens: 20000, model: '' },
-    subagents: { max_depth: 1 },
-  };
-}
-
-function tools(): ToolsSettings {
-  return { shell: { default_timeout_sec: 120, max_timeout_sec: 600, spill_retention_days: 7 } };
-}
+import { agent, tools } from './settingsFixtures.ts';
+import type { SettingsMutationResult } from './settingsTypes.ts';
 
 test('form status and field errors share one precedence and mapping contract', () => {
   const failure = { message: 'key rejected', code: 'validation_failed' as const, field: 'api_key' };
@@ -46,11 +29,36 @@ test('form status and field errors share one precedence and mapping contract', (
   assert.equal(formStatus(savedFeedback(), true, false), 'dirty');
   assert.equal(fieldError(failed, 'api_key'), 'key rejected');
   assert.equal(fieldError(failed, 'name'), undefined);
+  const both = {
+    fieldErrors: { name: 'Field name error' },
+    serverError: { message: 'Server name error', field: 'name' },
+    saved: false,
+  };
+  assert.equal(fieldError(both, 'name'), 'Field name error');
   const validation = validationFeedback({ name: 'Name is required.', api_key: 'bad key' });
   assert.equal(fieldError(validation, 'name'), 'Name is required.');
   assert.equal(fieldError(validation, 'api_key'), 'bad key');
   const generalFailure = serverFailureFeedback({ message: 'network down' });
   assert.equal(fieldError(generalFailure, 'name'), undefined);
+});
+
+test('server error updates preserve feedback changed while an operation is in flight', () => {
+  const oauthUpdate = serverErrorUpdate({
+    message: 'oauth failed',
+    code: 'auth_failed',
+    field: 'oauth',
+  });
+  const newer = validationFeedback({ name: 'Name is required.' });
+  assert.deepEqual(oauthUpdate(newer), {
+    fieldErrors: { name: 'Name is required.' },
+    serverError: { message: 'oauth failed', code: 'auth_failed', field: 'oauth' },
+    saved: false,
+  });
+  assert.deepEqual(serverErrorUpdate(null)(savedFeedback()), {
+    fieldErrors: {},
+    serverError: null,
+    saved: true,
+  });
 });
 
 test('form submit guards pending, stale, and read-only states before validation', async () => {
@@ -134,11 +142,11 @@ test('form submit maps validation errors, server failures, and successful saves'
   }
 });
 
-test('agent and tools forms validate and submit normalized bodies', async () => {
-  const draft = { ...agentDraftFromSettings(agent()), max_steps: ' 24 ' };
+test('agent and tools forms submit normalized bodies', async () => {
+  const agentDraft = { ...agentDraftFromSettings(agent()), max_steps: ' 24 ' };
   let savedAgent: unknown = null;
   const agentOutcome = await submitSettingsForm({
-    draft,
+    draft: agentDraft,
     guard: { pending: false, stale: false, canMutate: true },
     validate: agentUpdateBody,
     submit: async (body) => {
@@ -149,22 +157,10 @@ test('agent and tools forms validate and submit normalized bodies', async () => 
   assert.equal(agentOutcome.kind, 'saved');
   assert.equal((savedAgent as { max_steps: number }).max_steps, 24);
 
-  const toolDraft = toolsDraftFromSettings(tools());
-  let toolSubmitted = 0;
-  const invalidTools = await submitSettingsForm({
-    draft: { ...toolDraft, default_timeout_sec: '900' },
-    guard: { pending: false, stale: false, canMutate: true },
-    validate: toolsUpdateBody,
-    submit: async () => {
-      toolSubmitted += 1;
-      return { ok: true };
-    },
-  });
-  assert.equal(invalidTools.kind, 'invalid');
-  assert.equal(toolSubmitted, 0);
+  const toolDraft = { ...toolsDraftFromSettings(tools()), spill_retention_days: ' 14 ' };
   let savedTools: unknown = null;
   const toolsOutcome = await submitSettingsForm({
-    draft: { ...toolDraft, spill_retention_days: ' 14 ' },
+    draft: toolDraft,
     guard: { pending: false, stale: false, canMutate: true },
     validate: toolsUpdateBody,
     submit: async (body) => {
@@ -173,5 +169,5 @@ test('agent and tools forms validate and submit normalized bodies', async () => 
     },
   });
   assert.equal(toolsOutcome.kind, 'saved');
-  assert.deepEqual((savedTools as { shell: { spill_retention_days: number } }).shell.spill_retention_days, 14);
+  assert.equal((savedTools as { shell: { spill_retention_days: number } }).shell.spill_retention_days, 14);
 });

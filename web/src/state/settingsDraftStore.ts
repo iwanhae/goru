@@ -1,7 +1,4 @@
-import {
-  agentDraftFromSettings,
-  isAgentDraftDirty,
-} from './settingsAgent.ts';
+import { agentDraftFromSettings, isAgentDraftDirty } from './settingsAgent.ts';
 import { emptyFormFeedback } from './settingsForm.ts';
 import {
   emptyModelAliasDraft,
@@ -13,16 +10,11 @@ import {
   isProviderDraftDirty,
   providerDraftFromProvider,
 } from './settingsProviders.ts';
-import {
-  isServerDraftDirty,
-  serverDraftFromSettings,
-} from './settingsServer.ts';
-import {
-  isToolsDraftDirty,
-  toolsDraftFromSettings,
-} from './settingsTools.ts';
+import { isServerDraftDirty, serverDraftFromSettings } from './settingsServer.ts';
+import { isToolsDraftDirty, toolsDraftFromSettings } from './settingsTools.ts';
 import type {
   FormFeedback,
+  FormFeedbackUpdate,
   FormState,
   ModelEditorState,
   ProviderEditorState,
@@ -30,6 +22,8 @@ import type {
   SettingsDraftState,
 } from './settingsDrafts.ts';
 import type {
+  ModelAliasSettings,
+  ProviderSettings,
   SettingsChangeKind,
   SettingsSection,
   SettingsSnapshot,
@@ -37,6 +31,26 @@ import type {
 
 function formState<TDraft>(draft: TDraft): FormState<TDraft> {
   return { draft, feedback: emptyFormFeedback() };
+}
+
+function providerBaseline(
+  snapshot: SettingsSnapshot,
+  target: string | null,
+): ProviderSettings | null {
+  if (target === null) return null;
+  return snapshot.providers.find((item) => item.name === target) ?? null;
+}
+
+function modelBaseline(
+  snapshot: SettingsSnapshot,
+  target: string | null,
+): ModelAliasSettings | null {
+  if (target === null) return null;
+  return snapshot.models.find((item) => item.alias === target) ?? null;
+}
+
+function defaultProviderName(snapshot: SettingsSnapshot): string {
+  return snapshot.providers[0]?.name ?? '';
 }
 
 function providerEditor(
@@ -47,7 +61,7 @@ function providerEditor(
   if (target === null) {
     return { target, draft: emptyProviderDraft(), feedback };
   }
-  const provider = snapshot.providers.find((item) => item.name === target);
+  const provider = providerBaseline(snapshot, target);
   if (!provider) return null;
   return { target, draft: providerDraftFromProvider(provider), feedback };
 }
@@ -57,13 +71,23 @@ function modelEditor(
   target: string | null,
   feedback: FormFeedback = emptyFormFeedback(),
 ): ModelEditorState | null {
-  const defaultProvider = snapshot.providers[0]?.name ?? '';
   if (target === null) {
-    return { target, draft: emptyModelAliasDraft(defaultProvider), feedback };
+    return {
+      target,
+      draft: emptyModelAliasDraft(defaultProviderName(snapshot)),
+      feedback,
+    };
   }
-  const model = snapshot.models.find((item) => item.alias === target);
+  const model = modelBaseline(snapshot, target);
   if (!model) return null;
   return { target, draft: modelAliasDraftFromAlias(model), feedback };
+}
+
+function resolveFeedbackUpdate(
+  current: FormFeedback,
+  update: FormFeedbackUpdate,
+): FormFeedback {
+  return typeof update === 'function' ? update(current) : update;
 }
 
 export function createSettingsDrafts(snapshot: SettingsSnapshot): SettingsDraftState {
@@ -86,10 +110,7 @@ export function syncDraftsForMutation(
     case 'provider': {
       const editor = state.providers;
       if (!editor) return state;
-      const previous =
-        editor.target === null
-          ? null
-          : previousSnapshot.providers.find((item) => item.name === editor.target) ?? null;
+      const previous = providerBaseline(previousSnapshot, editor.target);
       if (isProviderDraftDirty(editor.draft, previous)) return state;
       return {
         ...state,
@@ -99,12 +120,16 @@ export function syncDraftsForMutation(
     case 'model': {
       const editor = state.models;
       if (!editor) return state;
-      const previous =
-        editor.target === null
-          ? null
-          : previousSnapshot.models.find((item) => item.alias === editor.target) ?? null;
-      const previousDefaultProvider = previousSnapshot.providers[0]?.name ?? '';
-      if (isModelAliasDraftDirty(editor.draft, previous, previousDefaultProvider)) return state;
+      const previous = modelBaseline(previousSnapshot, editor.target);
+      if (
+        isModelAliasDraftDirty(
+          editor.draft,
+          previous,
+          defaultProviderName(previousSnapshot),
+        )
+      ) {
+        return state;
+      }
       return {
         ...state,
         models: modelEditor(snapshot, editor.target, editor.feedback),
@@ -166,11 +191,14 @@ export function reduceSettingsDrafts(
         ...state,
         providers: providerEditor(snapshot, state.providers.target) ?? state.providers,
       };
-    case 'setProviderFeedback':
+    case 'updateProviderFeedback':
       if (!state.providers) return state;
       return {
         ...state,
-        providers: { ...state.providers, feedback: action.feedback },
+        providers: {
+          ...state.providers,
+          feedback: resolveFeedbackUpdate(state.providers.feedback, action.update),
+        },
       };
     case 'openModelEditor':
       return {
@@ -195,11 +223,14 @@ export function reduceSettingsDrafts(
         ...state,
         models: modelEditor(snapshot, state.models.target) ?? state.models,
       };
-    case 'setModelFeedback':
+    case 'updateModelFeedback':
       if (!state.models) return state;
       return {
         ...state,
-        models: { ...state.models, feedback: action.feedback },
+        models: {
+          ...state.models,
+          feedback: resolveFeedbackUpdate(state.models.feedback, action.update),
+        },
       };
     case 'updateAgentDraft':
       return {
@@ -208,8 +239,14 @@ export function reduceSettingsDrafts(
       };
     case 'discardAgentDraft':
       return { ...state, agent: formState(agentDraftFromSettings(snapshot.agent)) };
-    case 'setAgentFeedback':
-      return { ...state, agent: { ...state.agent, feedback: action.feedback } };
+    case 'updateAgentFeedback':
+      return {
+        ...state,
+        agent: {
+          ...state.agent,
+          feedback: resolveFeedbackUpdate(state.agent.feedback, action.update),
+        },
+      };
     case 'updateToolsDraft':
       return {
         ...state,
@@ -217,8 +254,14 @@ export function reduceSettingsDrafts(
       };
     case 'discardToolsDraft':
       return { ...state, tools: formState(toolsDraftFromSettings(snapshot.tools)) };
-    case 'setToolsFeedback':
-      return { ...state, tools: { ...state.tools, feedback: action.feedback } };
+    case 'updateToolsFeedback':
+      return {
+        ...state,
+        tools: {
+          ...state.tools,
+          feedback: resolveFeedbackUpdate(state.tools.feedback, action.update),
+        },
+      };
     case 'updateServerDraft':
       return {
         ...state,
@@ -226,8 +269,14 @@ export function reduceSettingsDrafts(
       };
     case 'discardServerDraft':
       return { ...state, server: formState(serverDraftFromSettings(snapshot.server)) };
-    case 'setServerFeedback':
-      return { ...state, server: { ...state.server, feedback: action.feedback } };
+    case 'updateServerFeedback':
+      return {
+        ...state,
+        server: {
+          ...state.server,
+          feedback: resolveFeedbackUpdate(state.server.feedback, action.update),
+        },
+      };
   }
 }
 
@@ -235,23 +284,22 @@ export function settingsDirtySections(
   drafts: SettingsDraftState,
   snapshot: SettingsSnapshot,
 ): Record<SettingsSection, boolean> {
-  const providerTarget = drafts.providers?.target ?? null;
   const provider =
-    providerTarget === null
+    drafts.providers === null
       ? null
-      : snapshot.providers.find((item) => item.name === providerTarget) ?? null;
-  const modelTarget = drafts.models?.target ?? null;
+      : providerBaseline(snapshot, drafts.providers.target);
   const model =
-    modelTarget === null
-      ? null
-      : snapshot.models.find((item) => item.alias === modelTarget) ?? null;
-  const defaultProvider = snapshot.providers[0]?.name ?? '';
+    drafts.models === null ? null : modelBaseline(snapshot, drafts.models.target);
   return {
     providers: drafts.providers
       ? isProviderDraftDirty(drafts.providers.draft, provider)
       : false,
     models: drafts.models
-      ? isModelAliasDraftDirty(drafts.models.draft, model, defaultProvider)
+      ? isModelAliasDraftDirty(
+          drafts.models.draft,
+          model,
+          defaultProviderName(snapshot),
+        )
       : false,
     agent: isAgentDraftDirty(drafts.agent.draft, snapshot.agent),
     tools: isToolsDraftDirty(drafts.tools.draft, snapshot.tools),
@@ -259,3 +307,19 @@ export function settingsDirtySections(
   };
 }
 
+const EMPTY_SETTINGS_DIRTY: Record<SettingsSection, boolean> = {
+  providers: false,
+  models: false,
+  agent: false,
+  tools: false,
+  server: false,
+};
+
+export function settingsDialogDirty(
+  ready: boolean,
+  drafts: SettingsDraftState | null,
+  snapshot: SettingsSnapshot | null,
+): Record<SettingsSection, boolean> {
+  if (!ready || !drafts || !snapshot) return EMPTY_SETTINGS_DIRTY;
+  return settingsDirtySections(drafts, snapshot);
+}

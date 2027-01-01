@@ -1,25 +1,14 @@
 import { deleteSessionWarning, modelDeleteBlocker } from '../state/settingsDelete';
-import type { SettingsActions } from '../state/settingsDrafts';
-import type {
-  ModelAliasSettings,
-  SettingsSection,
-  SettingsSnapshot,
-} from '../state/settingsTypes';
+import type { ModelAliasSettings, SettingsSection } from '../state/settingsTypes';
 import { SettingsModelForm } from './SettingsModelForm';
 import {
   SettingsDeleteDialog,
   SettingsResourceBanner,
 } from './SettingsResourceSurface';
-import { useSettingsDrafts } from './SettingsDraftContext';
+import { useSettingsContext } from './SettingsContext';
 import { useSettingsResourceList } from './useSettingsResourceList';
 
 interface SettingsModelsProps {
-  snapshot: SettingsSnapshot;
-  actions: SettingsActions;
-  pending: boolean;
-  saving: boolean;
-  stale: boolean;
-  canMutate: boolean;
   onNavigate: (section: SettingsSection) => void;
 }
 
@@ -27,24 +16,14 @@ function contextLabel(value: number): string {
   return value === 0 ? 'Auto' : value.toLocaleString('en-US');
 }
 
-export function SettingsModels({
-  snapshot,
-  actions,
-  pending,
-  saving,
-  stale,
-  canMutate,
-  onNavigate,
-}: SettingsModelsProps) {
-  const { state, dispatchDraft } = useSettingsDrafts();
+export function SettingsModels({ onNavigate }: SettingsModelsProps) {
+  const { state, dispatchDraft, snapshot, actions, pending, stale, canMutate } =
+    useSettingsContext();
   const editor = state.models;
   const editing =
     editor?.target ? snapshot.models.find((item) => item.alias === editor.target) ?? null : null;
   const formOpen = Boolean(editor && (editor.target === null || editing));
   const resource = useSettingsResourceList<ModelAliasSettings>({
-    revision: snapshot.revision,
-    pending,
-    stale,
     editorOpen: formOpen,
     noun: 'model alias',
     fallbackMessage: 'This removes the model alias from your settings.',
@@ -60,12 +39,6 @@ export function SettingsModels({
       <SettingsModelForm
         model={editor.target === null ? null : editing}
         editor={editor}
-        snapshot={snapshot}
-        actions={actions}
-        pending={pending}
-        saving={saving}
-        stale={stale}
-        canMutate={canMutate}
         onCancel={() => dispatchDraft({ type: 'closeModelEditor' })}
         onSaved={(alias) => {
           resource.showBanner({ message: `Model alias "${alias}" saved.` });

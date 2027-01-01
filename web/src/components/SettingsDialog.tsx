@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, RefreshCw, X } from 'lucide-react';
-import { settingsDirtySections } from '../state/settingsDraftStore';
+import { settingsDialogDirty } from '../state/settingsDraftStore';
 import type { SettingsState } from '../state/settingsDrafts';
 import type { SettingsSection } from '../state/settingsTypes';
 import type { DiscoveryError, ModelOption } from '../state/types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SettingsAgent } from './SettingsAgent';
-import { SettingsDraftsProvider } from './SettingsDraftContext';
+import { SettingsProvider } from './SettingsContext';
 import { SettingsModels } from './SettingsModels';
 import { SettingsProviders } from './SettingsProviders';
 import { SettingsServer } from './SettingsServer';
@@ -28,14 +28,6 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'tools', label: 'Tools' },
   { id: 'server', label: 'Server' },
 ];
-
-const EMPTY_DIRTY: Record<SettingsSection, boolean> = {
-  providers: false,
-  models: false,
-  agent: false,
-  tools: false,
-  server: false,
-};
 
 type ConfirmKind = 'close' | 'reload';
 
@@ -64,7 +56,7 @@ export function SettingsDialog({
   const snapshot = settings.snapshot;
   const drafts = settings.drafts;
   const ready = settings.status === 'ready' && snapshot !== null && drafts !== null;
-  const dirty = snapshot && drafts ? settingsDirtySections(drafts, snapshot) : EMPTY_DIRTY;
+  const dirty = settingsDialogDirty(ready, drafts, snapshot);
   const anyDirty = Object.values(dirty).some(Boolean);
 
   const requestClose = () => {
@@ -165,8 +157,19 @@ export function SettingsDialog({
           )}
 
           {ready && snapshot && drafts && (
-            <SettingsDraftsProvider
-              value={{ state: drafts, dispatchDraft: settings.dispatchDraft, dirty }}
+            <SettingsProvider
+              value={{
+                state: drafts,
+                dispatchDraft: settings.dispatchDraft,
+                dirty,
+                loadGeneration: settings.loadGeneration,
+                snapshot,
+                actions: settings.actions,
+                pending: settings.pending,
+                pendingKind: settings.pendingKind,
+                stale: settings.stale,
+                canMutate,
+              }}
             >
               <div className="settings-body">
                 <nav className="settings-nav" aria-label="Settings sections">
@@ -232,61 +235,25 @@ export function SettingsDialog({
 
                   <div className="settings-section" hidden={active !== 'providers'}>
                     <SettingsProviders
-                      snapshot={snapshot}
-                      actions={settings.actions}
-                      pending={settings.pending}
-                      saving={settings.pendingKind === 'provider'}
-                      stale={settings.stale}
-                      canMutate={canMutate}
                       discoveryErrors={discoveryErrors}
                       onNavigate={setActive}
                     />
                   </div>
                   <div className="settings-section" hidden={active !== 'models'}>
-                    <SettingsModels
-                      snapshot={snapshot}
-                      actions={settings.actions}
-                      pending={settings.pending}
-                      saving={settings.pendingKind === 'model'}
-                      stale={settings.stale}
-                      canMutate={canMutate}
-                      onNavigate={setActive}
-                    />
+                    <SettingsModels onNavigate={setActive} />
                   </div>
                   <div className="settings-section" hidden={active !== 'agent'}>
-                    <SettingsAgent
-                      snapshot={snapshot}
-                      modelOptions={modelOptions}
-                      actions={settings.actions}
-                      pending={settings.pending}
-                      saving={settings.pendingKind === 'agent'}
-                      stale={settings.stale}
-                      canMutate={canMutate}
-                    />
+                    <SettingsAgent modelOptions={modelOptions} />
                   </div>
                   <div className="settings-section" hidden={active !== 'tools'}>
-                    <SettingsTools
-                      snapshot={snapshot}
-                      actions={settings.actions}
-                      pending={settings.pending}
-                      saving={settings.pendingKind === 'tools'}
-                      stale={settings.stale}
-                      canMutate={canMutate}
-                    />
+                    <SettingsTools />
                   </div>
                   <div className="settings-section" hidden={active !== 'server'}>
-                    <SettingsServer
-                      snapshot={snapshot}
-                      actions={settings.actions}
-                      pending={settings.pending}
-                      saving={settings.pendingKind === 'server'}
-                      stale={settings.stale}
-                      canMutate={canMutate}
-                    />
+                    <SettingsServer />
                   </div>
                 </div>
               </div>
-            </SettingsDraftsProvider>
+            </SettingsProvider>
           )}
         </div>
       </dialog>

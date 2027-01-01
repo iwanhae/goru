@@ -26,6 +26,7 @@ import type {
   SettingsState,
 } from '../state/settingsDrafts';
 import {
+  drainAcceptedMutations,
   INITIAL_SETTINGS_STORE,
   settingsStoreReducer,
 } from '../state/settingsStore';
@@ -60,14 +61,17 @@ export function useSettings({ onChanged }: UseSettingsOptions): SettingsState {
   const [pendingKind, setPendingKind] = useState<SettingsChangeKind | null>(null);
   const pendingRef = useRef(false);
   const loadSeqRef = useRef(0);
+  const notifiedMutationSeqRef = useRef(0);
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
 
   useEffect(() => {
-    const accepted = store.acceptedMutation;
-    if (!accepted) return;
-    onChangedRef.current(accepted.kind);
-  }, [store.acceptedMutation]);
+    notifiedMutationSeqRef.current = drainAcceptedMutations(
+      store.acceptedMutations,
+      notifiedMutationSeqRef.current,
+      (kind) => onChangedRef.current(kind),
+    );
+  }, [store.acceptedMutations]);
 
   const load = useCallback(async () => {
     const seq = loadSeqRef.current + 1;
@@ -190,6 +194,7 @@ export function useSettings({ onChanged }: UseSettingsOptions): SettingsState {
     stale: store.stale,
     pending,
     pendingKind,
+    loadGeneration: store.loadGeneration,
     drafts: store.drafts,
     dispatchDraft,
     actions,

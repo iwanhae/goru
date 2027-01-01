@@ -1,9 +1,14 @@
 import type { SettingsChangeKind } from './settingsTypes.ts';
 
-export interface SettingsInvalidation {
+interface SettingsInvalidation {
   refreshConfig: boolean;
   refreshModels: boolean;
   refreshQuotas: boolean;
+}
+
+interface SettingsInvalidationHandlers {
+  refreshConfig: (options?: { refreshModels?: boolean }) => Promise<void> | void;
+  refreshQuotas: (force?: boolean) => Promise<void> | void;
 }
 
 const INVALIDATION_BY_KIND: Record<SettingsChangeKind, SettingsInvalidation> = {
@@ -16,4 +21,16 @@ const INVALIDATION_BY_KIND: Record<SettingsChangeKind, SettingsInvalidation> = {
 
 export function settingsInvalidation(kind: SettingsChangeKind): SettingsInvalidation {
   return INVALIDATION_BY_KIND[kind];
+}
+
+export function runSettingsInvalidation(
+  plan: SettingsInvalidation,
+  handlers: SettingsInvalidationHandlers,
+): void {
+  if (plan.refreshConfig) {
+    void handlers.refreshConfig({ refreshModels: plan.refreshModels });
+  }
+  if (plan.refreshQuotas) {
+    void handlers.refreshQuotas(true);
+  }
 }

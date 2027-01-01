@@ -1,93 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  settingsDialogDirty,
   settingsDirtySections,
 } from './settingsDraftStore.ts';
-import { formStatus, savedFeedback, serverFailureFeedback } from './settingsForm.ts';
 import {
+  formStatus,
+  savedFeedback,
+  serverErrorUpdate,
+  serverFailureFeedback,
+  validationFeedback,
+} from './settingsForm.ts';
+import { settingsInvalidation, runSettingsInvalidation } from './settingsInvalidation.ts';
+import {
+  drainAcceptedMutations,
   INITIAL_SETTINGS_STORE,
   settingsStoreReducer,
-  type SettingsStoreState,
 } from './settingsStore.ts';
-import type {
-  AgentSettings,
-  ModelAliasSettings,
-  ProviderSettings,
-  ServerSettings,
-  SettingsSnapshot,
-  ToolsSettings,
-} from './settingsTypes.ts';
+import { agent, model, provider, server, settingsSnapshot } from './settingsFixtures.ts';
+import type { SettingsSnapshot } from './settingsTypes.ts';
 
-function provider(overrides: Partial<ProviderSettings> = {}): ProviderSettings {
-  return {
-    name: 'one',
-    type: 'openai',
-    auth_method: 'api_key',
-    base_url: 'http://localhost:11434/v1',
-    auto_discover: true,
-    header_timeout_sec: 0,
-    chunk_idle_timeout_sec: 30,
-    api_key: { configured: true, source: 'inline' },
-    model_aliases: [],
-    referenced_by: [],
-    session_count: 0,
-    ...overrides,
-  };
-}
-
-function model(overrides: Partial<ModelAliasSettings> = {}): ModelAliasSettings {
-  return {
-    alias: 'fast',
-    provider: 'one',
-    model: 'gpt-4o-mini',
-    name: '',
-    context_window: 0,
-    effective_context_window: 128000,
-    referenced_by: [],
-    session_count: 0,
-    ...overrides,
-  };
-}
-
-function agent(overrides: Partial<AgentSettings> = {}): AgentSettings {
-  return {
-    default_model: '',
-    max_steps: 12,
-    system_prompt: '',
-    append_system_prompt: '',
-    compaction: { enabled: true, reserve_tokens: 16384, keep_recent_tokens: 20000, model: '' },
-    subagents: { max_depth: 1 },
-    ...overrides,
-  };
-}
-
-function tools(): ToolsSettings {
-  return { shell: { default_timeout_sec: 120, max_timeout_sec: 600, spill_retention_days: 7 } };
-}
-
-function server(overrides: Partial<ServerSettings> = {}): ServerSettings {
-  return { addr: '127.0.0.1:8080', active_addr: '127.0.0.1:8080', restart_required: false, ...overrides };
-}
-
-function snapshot(revision: number, overrides: Partial<SettingsSnapshot> = {}): SettingsSnapshot {
-  return {
-    revision,
-    server: server(),
-    providers: [provider()],
-    models: [model()],
-    agent: agent(),
-    tools: tools(),
-    ...overrides,
-  };
-}
-
-function dirtyOf(state: SettingsStoreState, snap: SettingsSnapshot) {
+function dirtyOf(state: ReturnType<typeof settingsStoreReducer>, snap: SettingsSnapshot) {
   assert.ok(state.drafts);
   return settingsDirtySections(state.drafts, snap);
 }
 
-test('revision acceptance ignores older snapshots, accepts equal or newer ones, and clears stale', () => {
-  const rev2 = snapshot(2);
+test('revision acceptance ignores older snapshots and counts only accepted loads', () => {
+  const rev2 = settingsSnapshot(2);
   let state = settingsStoreReducer(INITIAL_SETTINGS_STORE, {
     type: 'loadAccepted',
     snapshot: rev2,
@@ -95,16 +34,18 @@ test('revision acceptance ignores older snapshots, accepts equal or newer ones, 
   assert.equal(state.snapshot?.revision, 2);
   assert.ok(state.drafts);
   assert.equal(state.stale, false);
-  assert.equal(state.acceptedMutation, null);
+  assert.deepEqual(state.acceptedMutations, []);
+  assert.equal(state.loadGeneration, 1);
 
   state = settingsStoreReducer(state, { type: 'revisionConflict' });
   assert.equal(state.stale, true);
   const rejectedLoad = settingsStoreReducer(state, {
     type: 'loadAccepted',
-    snapshot: snapshot(1),
+    snapshot: settingsSnapshot(1),
   });
-  assert.equal(rejectedLoad, state);
+  assert.equal(rejectedLoad.snapshot?.revision, 2);
   assert.equal(rejectedLoad.stale, true);
+  assert.equal(rejectedLoad.loadGeneration, 1);
 
   state = settingsStoreReducer(state, {
     type: 'mutationAccepted',
@@ -112,37 +53,115 @@ test('revision acceptance ignores older snapshots, accepts equal or newer ones, 
     kind: 'provider',
   });
   assert.equal(state.stale, false);
-  assert.deepEqual(state.acceptedMutation, { seq: 1, kind: 'provider' });
+  assert.deepEqual(state.acceptedMutations, [{ seq: 1, kind: 'provider' }]);
+  assert.equal(state.loadGeneration, 1);
   const rejectedMutation = settingsStoreReducer(state, {
     type: 'mutationAccepted',
-    snapshot: snapshot(1),
+    snapshot: settingsSnapshot(1),
     kind: 'model',
   });
-  assert.equal(rejectedMutation, state);
+  assert.equal(rejectedMutation.snapshot?.revision, 2);
+  assert.deepEqual(rejectedMutation.acceptedMutations, [{ seq: 1, kind: 'provider' }]);
 
   state = settingsStoreReducer(state, { type: 'revisionConflict' });
-  assert.equal(state.stale, true);
   state = settingsStoreReducer(state, { type: 'loadAccepted', snapshot: rev2 });
   assert.equal(state.stale, false);
   assert.equal(state.snapshot?.revision, 2);
-  assert.equal(state.acceptedMutation?.seq, 1);
+  assert.equal(state.loadGeneration, 2);
+  assert.deepEqual(state.acceptedMutations, [{ seq: 1, kind: 'provider' }]);
 
   state = settingsStoreReducer(state, {
     type: 'mutationAccepted',
-    snapshot: snapshot(3),
+    snapshot: settingsSnapshot(3),
     kind: 'model',
   });
-  assert.deepEqual(state.acceptedMutation, { seq: 2, kind: 'model' });
+  assert.deepEqual(state.acceptedMutations, [
+    { seq: 1, kind: 'provider' },
+    { seq: 2, kind: 'model' },
+  ]);
+  assert.equal(state.loadGeneration, 2);
   const newerLoad = settingsStoreReducer(state, {
     type: 'loadAccepted',
-    snapshot: snapshot(4),
+    snapshot: settingsSnapshot(4),
   });
   assert.equal(newerLoad.snapshot?.revision, 4);
-  assert.deepEqual(newerLoad.acceptedMutation, { seq: 2, kind: 'model' });
+  assert.equal(newerLoad.loadGeneration, 3);
+  assert.deepEqual(newerLoad.acceptedMutations, [
+    { seq: 1, kind: 'provider' },
+    { seq: 2, kind: 'model' },
+  ]);
+});
+
+test('two accepted mutations coalesced before drain both run invalidation in order', () => {
+  let state = settingsStoreReducer(INITIAL_SETTINGS_STORE, {
+    type: 'loadAccepted',
+    snapshot: settingsSnapshot(2),
+  });
+  state = settingsStoreReducer(state, {
+    type: 'mutationAccepted',
+    snapshot: settingsSnapshot(3),
+    kind: 'provider',
+  });
+  state = settingsStoreReducer(state, {
+    type: 'mutationAccepted',
+    snapshot: settingsSnapshot(4),
+    kind: 'agent',
+  });
+  state = settingsStoreReducer(state, {
+    type: 'mutationAccepted',
+    snapshot: settingsSnapshot(1),
+    kind: 'model',
+  });
+  assert.deepEqual(state.acceptedMutations, [
+    { seq: 1, kind: 'provider' },
+    { seq: 2, kind: 'agent' },
+  ]);
+  const kinds: string[] = [];
+  const configCalls: Array<{ refreshModels?: boolean } | undefined> = [];
+  const quotaCalls: Array<boolean | undefined> = [];
+  const lastSeen = drainAcceptedMutations(state.acceptedMutations, 0, (kind) => {
+    kinds.push(kind);
+    runSettingsInvalidation(settingsInvalidation(kind), {
+      refreshConfig: (options) => {
+        configCalls.push(options);
+      },
+      refreshQuotas: (force) => {
+        quotaCalls.push(force);
+      },
+    });
+  });
+  assert.equal(lastSeen, 2);
+  assert.deepEqual(kinds, ['provider', 'agent']);
+  assert.deepEqual(configCalls, [{ refreshModels: true }, { refreshModels: false }]);
+  assert.deepEqual(quotaCalls, [true]);
+  const repeated = drainAcceptedMutations(state.acceptedMutations, lastSeen, (kind) => {
+    kinds.push(kind);
+  });
+  assert.equal(repeated, 2);
+  assert.deepEqual(kinds, ['provider', 'agent']);
+});
+
+test('rejected mutations trigger no invalidation callbacks', () => {
+  let state = settingsStoreReducer(INITIAL_SETTINGS_STORE, {
+    type: 'loadAccepted',
+    snapshot: settingsSnapshot(5),
+  });
+  state = settingsStoreReducer(state, {
+    type: 'mutationAccepted',
+    snapshot: settingsSnapshot(4),
+    kind: 'provider',
+  });
+  assert.deepEqual(state.acceptedMutations, []);
+  const kinds: string[] = [];
+  const lastSeen = drainAcceptedMutations(state.acceptedMutations, 0, (kind) => {
+    kinds.push(kind);
+  });
+  assert.equal(lastSeen, 0);
+  assert.deepEqual(kinds, []);
 });
 
 test('accepted mutations refresh only affected draft baselines and keep hidden tab edits', () => {
-  const rev1 = snapshot(1);
+  const rev1 = settingsSnapshot(1);
   let state = settingsStoreReducer(INITIAL_SETTINGS_STORE, {
     type: 'loadAccepted',
     snapshot: rev1,
@@ -166,7 +185,7 @@ test('accepted mutations refresh only affected draft baselines and keep hidden t
     server: false,
   });
 
-  const rev2 = snapshot(2, { agent: agent({ max_steps: 20 }) });
+  const rev2 = settingsSnapshot(2, { agent: agent({ max_steps: 20 }) });
   state = settingsStoreReducer(state, {
     type: 'mutationAccepted',
     snapshot: rev2,
@@ -181,7 +200,7 @@ test('accepted mutations refresh only affected draft baselines and keep hidden t
     type: 'draft',
     action: { type: 'updateServerDraft', draft: ' 127.0.0.1:9090 ' },
   });
-  const rev3 = snapshot(3, {
+  const rev3 = settingsSnapshot(3, {
     agent: agent({ max_steps: 20 }),
     server: server({ addr: '127.0.0.1:9090' }),
   });
@@ -194,7 +213,7 @@ test('accepted mutations refresh only affected draft baselines and keep hidden t
   assert.equal(dirtyOf(state, rev3).server, false);
   state = settingsStoreReducer(state, {
     type: 'draft',
-    action: { type: 'setServerFeedback', feedback: savedFeedback() },
+    action: { type: 'updateServerFeedback', update: savedFeedback() },
   });
   assert.equal(formStatus(state.drafts!.server.feedback, false, false), 'saved');
 
@@ -220,7 +239,7 @@ test('accepted mutations refresh only affected draft baselines and keep hidden t
       draft: { ...state.drafts!.models!.draft, model: 'draft-model' },
     },
   });
-  const rev4 = snapshot(4, {
+  const rev4 = settingsSnapshot(4, {
     agent: agent({ max_steps: 20 }),
     server: server({ addr: '127.0.0.1:9090' }),
     models: [model({ model: 'gpt-4o' })],
@@ -244,7 +263,7 @@ test('accepted mutations refresh only affected draft baselines and keep hidden t
   assert.equal(dirtyOf(state, rev4).tools, true);
   assert.equal(state.drafts!.server.feedback.saved, true);
 
-  const rev5 = snapshot(5, {
+  const rev5 = settingsSnapshot(5, {
     agent: agent({ max_steps: 20 }),
     server: server({ addr: '127.0.0.1:9090' }),
     models: [model({ model: 'gpt-4o' })],
@@ -263,7 +282,8 @@ test('accepted mutations refresh only affected draft baselines and keep hidden t
   });
   assert.equal(state.drafts!.providers!.draft.base_url, 'https://saved.test/v1');
   assert.equal(dirtyOf(state, rev5).providers, false);
-  const rev6 = snapshot(6, {
+
+  const rev6 = settingsSnapshot(6, {
     agent: agent({ max_steps: 20 }),
     server: server({ addr: '127.0.0.1:9090' }),
     models: [model({ model: 'gpt-4o' })],
@@ -284,7 +304,7 @@ test('accepted mutations refresh only affected draft baselines and keep hidden t
 });
 
 test('draft actions track tabs, discard one section, and reload resets every draft and editor', () => {
-  const rev1 = snapshot(1);
+  const rev1 = settingsSnapshot(1);
   let state = settingsStoreReducer(INITIAL_SETTINGS_STORE, {
     type: 'loadAccepted',
     snapshot: rev1,
@@ -354,8 +374,8 @@ test('draft actions track tabs, discard one section, and reload resets every dra
   state = settingsStoreReducer(state, {
     type: 'draft',
     action: {
-      type: 'setToolsFeedback',
-      feedback: serverFailureFeedback({ message: 'failed', field: 'x' }),
+      type: 'updateToolsFeedback',
+      update: serverFailureFeedback({ message: 'failed', field: 'x' }),
     },
   });
   state = settingsStoreReducer(state, {
@@ -378,7 +398,7 @@ test('draft actions track tabs, discard one section, and reload resets every dra
   assert.equal(dirtyOf(state, rev1).tools, false);
   state = settingsStoreReducer(state, {
     type: 'draft',
-    action: { type: 'setAgentFeedback', feedback: savedFeedback() },
+    action: { type: 'updateAgentFeedback', update: savedFeedback() },
   });
   assert.equal(state.drafts!.agent.feedback.saved, true);
   state = settingsStoreReducer(state, {
@@ -425,7 +445,7 @@ test('draft actions track tabs, discard one section, and reload resets every dra
   assert.equal(state.drafts!.providers!.draft.auto_discover, true);
   assert.equal(dirtyOf(state, rev1).providers, false);
 
-  const rev2 = snapshot(2, {
+  const rev2 = settingsSnapshot(2, {
     agent: agent({ max_steps: 30 }),
     server: server({ addr: '0.0.0.0:9000' }),
   });
@@ -436,6 +456,72 @@ test('draft actions track tabs, discard one section, and reload resets every dra
   assert.equal(state.drafts!.server.draft, '0.0.0.0:9000');
   assert.equal(state.drafts!.agent.feedback.saved, false);
   assert.deepEqual(dirtyOf(state, rev2), {
+    providers: false,
+    models: false,
+    agent: false,
+    tools: false,
+    server: false,
+  });
+});
+
+test('feedback updaters reduce against current feedback instead of a stale render snapshot', () => {
+  let state = settingsStoreReducer(INITIAL_SETTINGS_STORE, {
+    type: 'loadAccepted',
+    snapshot: settingsSnapshot(1),
+  });
+  state = settingsStoreReducer(state, {
+    type: 'draft',
+    action: { type: 'openProviderEditor', target: 'one' },
+  });
+  const inFlightOAuthUpdate = serverErrorUpdate({
+    message: 'oauth failed',
+    code: 'auth_failed',
+    field: 'oauth',
+  });
+  state = settingsStoreReducer(state, {
+    type: 'draft',
+    action: {
+      type: 'updateProviderFeedback',
+      update: validationFeedback({ name: 'Name is required.' }),
+    },
+  });
+  state = settingsStoreReducer(state, {
+    type: 'draft',
+    action: { type: 'updateProviderFeedback', update: inFlightOAuthUpdate },
+  });
+  assert.deepEqual(state.drafts!.providers!.feedback, {
+    fieldErrors: { name: 'Name is required.' },
+    serverError: { message: 'oauth failed', code: 'auth_failed', field: 'oauth' },
+    saved: false,
+  });
+});
+
+test('dialog dirty state hides unsaved changes while settings are not ready', () => {
+  const rev1 = settingsSnapshot(1);
+  let state = settingsStoreReducer(INITIAL_SETTINGS_STORE, {
+    type: 'loadAccepted',
+    snapshot: rev1,
+  });
+  state = settingsStoreReducer(state, {
+    type: 'draft',
+    action: { type: 'updateAgentDraft', draft: { ...state.drafts!.agent.draft, max_steps: '77' } },
+  });
+  assert.equal(settingsDirtySections(state.drafts!, rev1).agent, true);
+  assert.deepEqual(settingsDialogDirty(true, state.drafts, rev1), {
+    providers: false,
+    models: false,
+    agent: true,
+    tools: false,
+    server: false,
+  });
+  assert.deepEqual(settingsDialogDirty(false, state.drafts, rev1), {
+    providers: false,
+    models: false,
+    agent: false,
+    tools: false,
+    server: false,
+  });
+  assert.deepEqual(settingsDialogDirty(true, null, rev1), {
     providers: false,
     models: false,
     agent: false,

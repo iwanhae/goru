@@ -1,15 +1,9 @@
+import type {
+  ResourceBanner,
+  ResourceDeleteDialogModel,
+} from '../state/settingsResource';
 import { ConfirmDialog, type ConfirmAction } from './ConfirmDialog';
 import { Notice } from './SettingsForm';
-
-export interface ResourceBanner {
-  message: string;
-  hint?: string;
-}
-
-export interface ResourceDeleteDialogModel {
-  title: string;
-  message: string;
-}
 
 interface SettingsResourceBannerProps {
   banner: ResourceBanner | null;

@@ -13,7 +13,7 @@ import {
   modelDeleteBlocker,
   providerDeleteBlocker,
 } from './settingsDelete.ts';
-import { settingsInvalidation } from './settingsInvalidation.ts';
+import { runSettingsInvalidation, settingsInvalidation } from './settingsInvalidation.ts';
 import {
   emptyModelAliasDraft,
   isModelAliasDraftDirty,
@@ -40,70 +40,19 @@ import {
 } from './settingsServer.ts';
 import { routeProviderTestFailure } from './settingsTest.ts';
 import {
+  agent,
+  model,
+  provider,
+  server,
+  tools,
+} from './settingsFixtures.ts';
+import {
   isToolsDraftDirty,
   toolsDraftFromSettings,
   toolsUpdateBody,
 } from './settingsTools.ts';
 import type { DraftResult, ProviderDraft } from './settingsDrafts.ts';
-import type {
-  AgentSettings,
-  ModelAliasSettings,
-  ProviderSettings,
-  ServerSettings,
-  SettingsSnapshot,
-  ToolsSettings,
-} from './settingsTypes.ts';
-
-function provider(overrides: Partial<ProviderSettings> = {}): ProviderSettings {
-  return {
-    name: 'one',
-    type: 'openai',
-    auth_method: 'api_key',
-    base_url: 'http://localhost:11434/v1',
-    auto_discover: true,
-    header_timeout_sec: 0,
-    chunk_idle_timeout_sec: 30,
-    api_key: { configured: true, source: 'inline' },
-    model_aliases: [],
-    referenced_by: [],
-    session_count: 0,
-    ...overrides,
-  };
-}
-
-function model(overrides: Partial<ModelAliasSettings> = {}): ModelAliasSettings {
-  return {
-    alias: 'fast',
-    provider: 'one',
-    model: 'gpt-4o-mini',
-    name: '',
-    context_window: 0,
-    effective_context_window: 128000,
-    referenced_by: [],
-    session_count: 0,
-    ...overrides,
-  };
-}
-
-function agent(overrides: Partial<AgentSettings> = {}): AgentSettings {
-  return {
-    default_model: '',
-    max_steps: 12,
-    system_prompt: '',
-    append_system_prompt: '',
-    compaction: { enabled: true, reserve_tokens: 16384, keep_recent_tokens: 20000, model: '' },
-    subagents: { max_depth: 1 },
-    ...overrides,
-  };
-}
-
-function tools(): ToolsSettings {
-  return { shell: { default_timeout_sec: 120, max_timeout_sec: 600, spill_retention_days: 7 } };
-}
-
-function server(overrides: Partial<ServerSettings> = {}): ServerSettings {
-  return { addr: '127.0.0.1:8080', active_addr: '127.0.0.1:8080', restart_required: false, ...overrides };
-}
+import type { SettingsSnapshot } from './settingsTypes.ts';
 
 function expectBody<T>(result: DraftResult<T>): T {
   assert.equal(result.ok, true);
@@ -141,6 +90,9 @@ test('secret writes stay write-only and normalize environment references', () =>
 test('provider validation builds create and update writes and rejects invalid input', () => {
   const existing = provider();
   const draft = providerDraftFromProvider(existing);
+  assert.equal(draft.header_timeout_sec, '');
+  assert.equal(draft.chunk_idle_timeout_sec, '30');
+  assert.equal(draft.api_key.edit, 'keep');
   assert.equal(isProviderDraftDirty(draft, existing), false);
   assert.equal(isProviderDraftDirty({ ...draft, header_timeout_sec: '5' }, existing), true);
   assert.equal(
@@ -178,8 +130,10 @@ test('provider validation builds create and update writes and rejects invalid in
   assert.equal(providerDraftWrite({ ...createDraft, header_timeout_sec: '-1' }, null).ok, false);
   assert.equal(providerDraftWrite({ ...createDraft, chunk_idle_timeout_sec: '1.5' }, null).ok, false);
   assert.equal(validateSettingsName('name_1.a-b'), null);
-  assert.notEqual(validateSettingsName('..'), null);
-  assert.notEqual(validateSettingsName('.'), null);
+  const nameRule =
+    'Name must be 1-64 letters, digits, ".", "_" or "-", starting with a letter or digit.';
+  assert.equal(validateSettingsName('..'), nameRule);
+  assert.equal(validateSettingsName('.'), nameRule);
 
   const updated = expectBody(providerDraftWrite({ ...draft, base_url: 'https://example.com/v2' }, 'one'));
   assert.equal(updated.kind, 'update');
@@ -263,8 +217,30 @@ test('provider auth methods enforce oauth endpoints and hidden api key draft rul
   );
   assert.equal(openAiOauth.ok, false);
   if (!openAiOauth.ok) assert.match(openAiOauth.errors.auth_method ?? '', /API key/);
-  assert.equal(withProviderType(backToOAuth, 'openai').auth_method, 'api_key');
-  assert.equal(withProviderType(providerDraftFromProvider(provider()), 'opencode-go').auth_method, 'api_key');
+  const apiKeyGo = provider({
+    name: 'go',
+    type: 'opencode-go',
+    auth_method: 'api_key',
+    base_url: 'https://example.com/v1',
+  });
+  const apiKeyDraft = providerDraftFromProvider(apiKeyGo);
+  const editedKey = { edit: 'replace' as const, mode: 'env' as const, value: '', env_var: 'OPENAI_KEY' };
+  const preserved = withProviderType({ ...apiKeyDraft, api_key: editedKey }, 'openai');
+  assert.equal(preserved.type, 'openai');
+  assert.equal(preserved.auth_method, 'api_key');
+  assert.deepEqual(preserved.api_key, editedKey);
+  const toGo = withProviderType(emptyProviderDraft(), 'opencode-go');
+  assert.equal(toGo.type, 'opencode-go');
+  assert.equal(toGo.auth_method, 'api_key');
+  const oauthToOpenAi = withProviderType(oauthDraft, 'openai');
+  assert.equal(oauthToOpenAi.type, 'openai');
+  assert.equal(oauthToOpenAi.auth_method, 'api_key');
+  assert.deepEqual(oauthToOpenAi.api_key, {
+    edit: 'replace',
+    mode: 'value',
+    value: '',
+    env_var: '',
+  });
   const legacyGo = provider({
     name: ' legacy go ',
     type: 'opencode-go',
@@ -390,7 +366,12 @@ test('agent validation handles custom model refs and numeric field errors', () =
   for (const invalid of ['0', '-1', '', '1.5']) {
     const result = agentUpdateBody({ ...draft, subagents: { ...draft.subagents, max_depth: invalid } });
     assert.equal(result.ok, false, `max_depth ${JSON.stringify(invalid)} must be rejected`);
-    if (!result.ok) assert.notEqual(result.errors['agent.subagents.max_depth'], undefined);
+    if (!result.ok) {
+      assert.equal(
+        result.errors['agent.subagents.max_depth'],
+        'Enter a whole number, 1 or greater.',
+      );
+    }
   }
   const bothInvalid = agentUpdateBody({
     ...draft,
@@ -422,7 +403,10 @@ test('tools validation enforces positive values and maximum >= default', () => {
   });
   assert.equal(lessThanDefault.ok, false);
   if (!lessThanDefault.ok) {
-    assert.notEqual(lessThanDefault.errors['tools.shell.default_timeout_sec'], undefined);
+    assert.equal(
+      lessThanDefault.errors['tools.shell.default_timeout_sec'],
+      'Default timeout must be less than or equal to the maximum timeout.',
+    );
     assert.equal(lessThanDefault.errors['tools.shell.max_timeout_sec'], undefined);
   }
   assert.equal(toolsUpdateBody({ ...draft, default_timeout_sec: '0' }).ok, false);
@@ -430,7 +414,7 @@ test('tools validation enforces positive values and maximum >= default', () => {
   assert.equal(toolsUpdateBody({ ...draft, spill_retention_days: '1.5' }).ok, false);
 });
 
-test('server validation covers address forms, loopback detection, and restart warnings', () => {
+test('server validation accepts host:port forms and rejects malformed addresses', () => {
   for (const valid of [
     ':8080',
     '127.0.0.1:8080',
@@ -460,21 +444,38 @@ test('server validation covers address forms, loopback detection, and restart wa
     'bad host:8080',
     'localhost.:8080',
   ]) {
-    assert.notEqual(serverUpdateBody(invalid).ok, true, invalid);
+    const result = serverUpdateBody(invalid);
+    assert.equal(result.ok, false, invalid);
+    if (!result.ok) {
+      assert.equal(
+        result.errors.addr,
+        'Addr must be host:port with port 1-65535; use [::1]:8080 for IPv6.',
+      );
+    }
   }
-  assert.equal(isNonLoopbackAddr(':8080'), true);
-  assert.equal(isNonLoopbackAddr('0.0.0.0:8080'), true);
-  assert.equal(isNonLoopbackAddr('[::]:8080'), true);
-  assert.equal(isNonLoopbackAddr('example.com:80'), true);
-  assert.equal(isNonLoopbackAddr('[::1]:8080'), false);
-  assert.equal(isNonLoopbackAddr('127.0.0.1:8080'), false);
-  assert.equal(isNonLoopbackAddr('localhost:8080'), false);
   const current = server();
   assert.equal(serverDraftFromSettings(current), '127.0.0.1:8080');
   assert.equal(isServerDraftDirty(' 127.0.0.1:8080 ', current), false);
   assert.equal(isServerDraftDirty('0.0.0.0:8080', current), true);
-  const saved = expectBody(serverUpdateBody(' 127.0.0.1:9000 '));
-  assert.deepEqual(saved, { addr: '127.0.0.1:9000' });
+  assert.deepEqual(serverUpdateBody(' 127.0.0.1:9000 '), {
+    ok: true,
+    body: { addr: '127.0.0.1:9000' },
+  });
+});
+
+test('loopback detection covers 127/8 and warns for private non-loopback addresses', () => {
+  assert.equal(isNonLoopbackAddr(':8080'), true);
+  assert.equal(isNonLoopbackAddr('0.0.0.0:8080'), true);
+  assert.equal(isNonLoopbackAddr('[::]:8080'), true);
+  assert.equal(isNonLoopbackAddr('example.com:80'), true);
+  assert.equal(isNonLoopbackAddr('192.168.1.2:8080'), true);
+  assert.equal(isNonLoopbackAddr('[::1]:8080'), false);
+  assert.equal(isNonLoopbackAddr('127.0.0.1:8080'), false);
+  assert.equal(isNonLoopbackAddr('127.8.9.10:8080'), false);
+  assert.equal(isNonLoopbackAddr('localhost:8080'), false);
+});
+
+test('server saved message reports restart warnings and no-restart saves', () => {
   assert.equal(serverSavedMessage(server()), 'Saved.');
   assert.equal(
     serverSavedMessage(
@@ -603,30 +604,32 @@ test('oauth link safety, account summaries, and test error routing hold contract
   });
 });
 
-test('settings invalidation selects one cache refresh plan per change kind', () => {
-  assert.deepEqual(settingsInvalidation('provider'), {
-    refreshConfig: true,
-    refreshModels: true,
-    refreshQuotas: true,
+test('settings invalidation dispatches config and quota refreshes with the expected arguments', () => {
+  const calls = (kind: Parameters<typeof settingsInvalidation>[0]) => {
+    const configCalls: Array<{ refreshModels?: boolean } | undefined> = [];
+    const quotaCalls: Array<boolean | undefined> = [];
+    runSettingsInvalidation(settingsInvalidation(kind), {
+      refreshConfig: (options) => {
+        configCalls.push(options);
+      },
+      refreshQuotas: (force) => {
+        quotaCalls.push(force);
+      },
+    });
+    return { configCalls, quotaCalls };
+  };
+  assert.deepEqual(calls('provider'), {
+    configCalls: [{ refreshModels: true }],
+    quotaCalls: [true],
   });
-  assert.deepEqual(settingsInvalidation('model'), {
-    refreshConfig: true,
-    refreshModels: true,
-    refreshQuotas: false,
+  assert.deepEqual(calls('model'), {
+    configCalls: [{ refreshModels: true }],
+    quotaCalls: [],
   });
-  assert.deepEqual(settingsInvalidation('agent'), {
-    refreshConfig: true,
-    refreshModels: false,
-    refreshQuotas: false,
+  assert.deepEqual(calls('agent'), {
+    configCalls: [{ refreshModels: false }],
+    quotaCalls: [],
   });
-  assert.deepEqual(settingsInvalidation('tools'), {
-    refreshConfig: false,
-    refreshModels: false,
-    refreshQuotas: false,
-  });
-  assert.deepEqual(settingsInvalidation('server'), {
-    refreshConfig: false,
-    refreshModels: false,
-    refreshQuotas: false,
-  });
+  assert.deepEqual(calls('tools'), { configCalls: [], quotaCalls: [] });
+  assert.deepEqual(calls('server'), { configCalls: [], quotaCalls: [] });
 });

@@ -1,7 +1,7 @@
 import { RefreshCw } from 'lucide-react';
 import type { FormStatus } from '../state/settingsForm';
 
-interface FormFooterProps {
+export interface FormFooterProps {
   status: FormStatus;
   error?: string | null;
   dirty: boolean;

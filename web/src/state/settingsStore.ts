@@ -12,26 +12,28 @@ import type {
   SettingsSnapshot,
 } from './settingsTypes.ts';
 
-export interface AcceptedMutation {
+interface AcceptedMutation {
   seq: number;
   kind: SettingsChangeKind;
 }
 
-export interface SettingsStoreState {
+interface SettingsStoreState {
   snapshot: SettingsSnapshot | null;
   stale: boolean;
   drafts: SettingsDraftState | null;
-  acceptedMutation: AcceptedMutation | null;
+  acceptedMutations: AcceptedMutation[];
+  loadGeneration: number;
 }
 
 export const INITIAL_SETTINGS_STORE: SettingsStoreState = {
   snapshot: null,
   stale: false,
   drafts: null,
-  acceptedMutation: null,
+  acceptedMutations: [],
+  loadGeneration: 0,
 };
 
-export type SettingsStoreAction =
+type SettingsStoreAction =
   | { type: 'loadAccepted'; snapshot: SettingsSnapshot }
   | { type: 'mutationAccepted'; snapshot: SettingsSnapshot; kind: SettingsChangeKind }
   | { type: 'revisionConflict' }
@@ -56,6 +58,7 @@ export function settingsStoreReducer(
         snapshot: action.snapshot,
         stale: false,
         drafts: createSettingsDrafts(action.snapshot),
+        loadGeneration: state.loadGeneration + 1,
       };
     }
     case 'mutationAccepted': {
@@ -69,15 +72,16 @@ export function settingsStoreReducer(
               action.kind,
             )
           : createSettingsDrafts(action.snapshot);
+      const seq = (state.acceptedMutations[state.acceptedMutations.length - 1]?.seq ?? 0) + 1;
       return {
         ...state,
         snapshot: action.snapshot,
         stale: false,
         drafts,
-        acceptedMutation: {
-          seq: (state.acceptedMutation?.seq ?? 0) + 1,
-          kind: action.kind,
-        },
+        acceptedMutations: [
+          ...state.acceptedMutations,
+          { seq, kind: action.kind },
+        ],
       };
     }
     case 'revisionConflict':
@@ -88,4 +92,18 @@ export function settingsStoreReducer(
       return drafts === state.drafts ? state : { ...state, drafts };
     }
   }
+}
+
+export function drainAcceptedMutations(
+  mutations: readonly AcceptedMutation[],
+  lastSeenSeq: number,
+  notify: (kind: SettingsChangeKind) => void,
+): number {
+  let seq = lastSeenSeq;
+  for (const mutation of mutations) {
+    if (mutation.seq <= seq) continue;
+    seq = mutation.seq;
+    notify(mutation.kind);
+  }
+  return seq;
 }

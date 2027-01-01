@@ -10,7 +10,7 @@ import type {
 
 export type FormStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
 
-export interface FormGuard {
+interface FormGuard {
   pending: boolean;
   stale: boolean;
   canMutate: boolean;
@@ -28,11 +28,17 @@ export function serverFailureFeedback(failure: SettingsMutationFailure): FormFee
   return { fieldErrors: {}, serverError: failure, saved: false };
 }
 
-export function withServerError(
+function withServerError(
   feedback: FormFeedback,
   failure: SettingsMutationFailure | null,
 ): FormFeedback {
   return { ...feedback, serverError: failure, saved: failure ? false : feedback.saved };
+}
+
+export function serverErrorUpdate(
+  failure: SettingsMutationFailure | null,
+): (feedback: FormFeedback) => FormFeedback {
+  return (feedback) => withServerError(feedback, failure);
 }
 
 export function savedFeedback(): FormFeedback {
@@ -69,14 +75,14 @@ export function draftFieldsDiffer(
   return Object.keys(initial).some((key) => initial[key] !== current[key]);
 }
 
-export interface SettingsSubmitOptions<TDraft, TBody> {
+interface SettingsSubmitOptions<TDraft, TBody> {
   draft: TDraft;
   guard: FormGuard;
   validate: (draft: TDraft) => DraftResult<TBody>;
   submit: (body: TBody) => Promise<SettingsMutationResult>;
 }
 
-export type SettingsSubmitOutcome =
+type SettingsSubmitOutcome =
   | { kind: 'blocked' }
   | { kind: 'invalid'; errors: FieldErrors; feedback: FormFeedback }
   | { kind: 'failed'; failure: SettingsMutationFailure; feedback: FormFeedback }

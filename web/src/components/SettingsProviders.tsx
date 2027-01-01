@@ -1,51 +1,29 @@
 import { AlertTriangle } from 'lucide-react';
 import { apiKeySummary, deleteSessionWarning, providerDeleteBlocker } from '../state/settingsDelete';
 import { oauthAccountSummary } from '../state/settingsOAuth';
-import type { SettingsActions } from '../state/settingsDrafts';
-import type {
-  ProviderSettings,
-  SettingsSection,
-  SettingsSnapshot,
-} from '../state/settingsTypes';
+import type { ProviderSettings, SettingsSection } from '../state/settingsTypes';
 import type { DiscoveryError } from '../state/types';
 import { SettingsProviderForm } from './SettingsProviderForm';
 import {
   SettingsDeleteDialog,
   SettingsResourceBanner,
 } from './SettingsResourceSurface';
-import { useSettingsDrafts } from './SettingsDraftContext';
+import { useSettingsContext } from './SettingsContext';
 import { useSettingsResourceList } from './useSettingsResourceList';
 
 interface SettingsProvidersProps {
-  snapshot: SettingsSnapshot;
-  actions: SettingsActions;
-  pending: boolean;
-  saving: boolean;
-  stale: boolean;
-  canMutate: boolean;
   discoveryErrors: DiscoveryError[];
   onNavigate: (section: SettingsSection) => void;
 }
 
-export function SettingsProviders({
-  snapshot,
-  actions,
-  pending,
-  saving,
-  stale,
-  canMutate,
-  discoveryErrors,
-  onNavigate,
-}: SettingsProvidersProps) {
-  const { state, dispatchDraft } = useSettingsDrafts();
+export function SettingsProviders({ discoveryErrors, onNavigate }: SettingsProvidersProps) {
+  const { state, dispatchDraft, snapshot, actions, pending, stale, canMutate } =
+    useSettingsContext();
   const editor = state.providers;
   const editing =
     editor?.target ? snapshot.providers.find((item) => item.name === editor.target) ?? null : null;
   const formOpen = Boolean(editor && (editor.target === null || editing));
   const resource = useSettingsResourceList<ProviderSettings>({
-    revision: snapshot.revision,
-    pending,
-    stale,
     editorOpen: formOpen,
     noun: 'provider',
     fallbackMessage: 'This removes the provider from your settings.',
@@ -61,12 +39,6 @@ export function SettingsProviders({
       <SettingsProviderForm
         provider={editor.target === null ? null : editing}
         editor={editor}
-        snapshot={snapshot}
-        actions={actions}
-        pending={pending}
-        saving={saving}
-        stale={stale}
-        canMutate={canMutate}
         onCancel={() => dispatchDraft({ type: 'closeProviderEditor' })}
         onSaved={({ name, autoDiscover, authMethod, needsOAuthSignIn }) => {
           if (authMethod === 'oauth' && needsOAuthSignIn) {

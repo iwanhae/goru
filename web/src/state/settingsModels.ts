@@ -86,7 +86,7 @@ function modelAliasUpdateBody(draft: ModelAliasDraft): DraftResult<ModelUpdateBo
   };
 }
 
-export type ModelAliasWrite =
+type ModelAliasWrite =
   | { kind: 'create'; body: ModelCreateBody }
   | { kind: 'update'; alias: string; body: ModelUpdateBody };
 

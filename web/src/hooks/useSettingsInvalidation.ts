@@ -1,5 +1,8 @@
 import { useCallback, useRef } from 'react';
-import { settingsInvalidation } from '../state/settingsInvalidation';
+import {
+  runSettingsInvalidation,
+  settingsInvalidation,
+} from '../state/settingsInvalidation';
 import type { SettingsChangeKind } from '../state/settingsTypes';
 
 interface UseSettingsInvalidationOptions {
@@ -14,13 +17,6 @@ export function useSettingsInvalidation({
   const optionsRef = useRef({ refreshConfig, refreshQuotas });
   optionsRef.current = { refreshConfig, refreshQuotas };
   return useCallback((kind: SettingsChangeKind) => {
-    const plan = settingsInvalidation(kind);
-    const current = optionsRef.current;
-    if (plan.refreshConfig) {
-      void current.refreshConfig({ refreshModels: plan.refreshModels });
-    }
-    if (plan.refreshQuotas) {
-      void current.refreshQuotas(true);
-    }
+    runSettingsInvalidation(settingsInvalidation(kind), optionsRef.current);
   }, []);
 }

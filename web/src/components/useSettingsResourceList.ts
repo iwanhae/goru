@@ -1,20 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { deleteBlockerAction } from '../state/settingsDelete';
+import {
+  createResourceListState,
+  resetResourceListOnLoad,
+  type ResourceDeleteDialogModel,
+  type ResourceListState,
+} from '../state/settingsResource';
 import type { DeleteBlocker } from '../state/settingsDrafts';
 import type {
   SettingsMutationResult,
   SettingsSection,
 } from '../state/settingsTypes';
 import type { ConfirmAction } from './ConfirmDialog';
-import type {
-  ResourceBanner,
-  ResourceDeleteDialogModel,
-} from './SettingsResourceSurface';
+import { useSettingsContext } from './SettingsContext';
 
 interface SettingsResourceListOptions<T> {
-  revision: number;
-  pending: boolean;
-  stale: boolean;
   editorOpen: boolean;
   noun: string;
   fallbackMessage: string;
@@ -25,78 +25,99 @@ interface SettingsResourceListOptions<T> {
   onNavigate: (section: SettingsSection) => void;
 }
 
-interface DeleteDialogState<T> {
-  kind: 'blocker' | 'confirm';
-  target: T;
-  blocker: DeleteBlocker | null;
-  warning: string | null;
-}
-
 function capitalized(value: string): string {
   return value.length === 0 ? value : value[0].toUpperCase() + value.slice(1);
 }
 
 export function useSettingsResourceList<T>(options: SettingsResourceListOptions<T>) {
-  const [banner, setBanner] = useState<ResourceBanner | null>(null);
-  const [deleteDialog, setDeleteDialog] = useState<DeleteDialogState<T> | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [focusListTick, setFocusListTick] = useState(0);
+  const { snapshot, pending, stale, loadGeneration } = useSettingsContext();
+  const [state, setState] = useState<ResourceListState<T>>(() =>
+    createResourceListState<T>(),
+  );
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const prevEditorOpenRef = useRef(options.editorOpen);
+  const lastLoadGenerationRef = useRef(loadGeneration);
+
+  useEffect(() => {
+    const previous = lastLoadGenerationRef.current;
+    if (previous === loadGeneration) return;
+    lastLoadGenerationRef.current = loadGeneration;
+    setState((current) => resetResourceListOnLoad(current, previous, loadGeneration));
+  }, [loadGeneration]);
 
   useEffect(() => {
     const previous = prevEditorOpenRef.current;
     prevEditorOpenRef.current = options.editorOpen;
-    if (!options.editorOpen && (previous || focusListTick > 0)) {
+    if (!options.editorOpen && (previous || state.focusListTick > 0)) {
       headingRef.current?.focus();
     }
-  }, [options.editorOpen, focusListTick]);
+  }, [options.editorOpen, state.focusListTick]);
 
-  const showBanner = (next: ResourceBanner) => setBanner(next);
-  const clearBanner = () => setBanner(null);
+  const showBanner = (next: ResourceListState<T>['banner']) =>
+    setState((current) => ({ ...current, banner: next }));
+  const clearBanner = () =>
+    setState((current) =>
+      current.banner === null ? current : { ...current, banner: null },
+    );
 
   const askDelete = (target: T) => {
-    setDeleteError(null);
     const blocker = options.blockerFor(target);
-    if (blocker) {
-      setDeleteDialog({ kind: 'blocker', target, blocker, warning: null });
-      return;
-    }
-    setDeleteDialog({
-      kind: 'confirm',
-      target,
-      blocker: null,
-      warning: options.warningFor(target),
-    });
+    setState((current) => ({
+      ...current,
+      deleteError: null,
+      deleteDialog: blocker
+        ? { kind: 'blocker', target, blocker, warning: null }
+        : {
+            kind: 'confirm',
+            target,
+            blocker: null,
+            warning: options.warningFor(target),
+          },
+    }));
   };
 
   const confirmDelete = async (target: T) => {
-    if (deleting || options.pending || options.stale) return;
-    setDeleting(true);
-    setDeleteError(null);
-    const outcome = await options.deleteResource(target, options.revision);
-    setDeleting(false);
+    if (state.deleting || pending || stale) return;
+    setState((current) => ({ ...current, deleting: true, deleteError: null }));
+    const outcome = await options.deleteResource(target, snapshot.revision);
     if (outcome.ok) {
       const key = options.getKey(target);
-      setDeleteDialog(null);
-      setBanner({ message: `${capitalized(options.noun)} "${key}" deleted.` });
-      setFocusListTick((tick) => tick + 1);
+      const message = `${capitalized(options.noun)} "${key}" deleted.`;
+      setState((current) => ({
+        ...current,
+        deleting: false,
+        deleteDialog: null,
+        deleteError: null,
+        banner: { message },
+        focusListTick: current.focusListTick + 1,
+      }));
       return;
     }
     if (outcome.failure.code === 'revision_conflict') {
-      setDeleteDialog(null);
-      setDeleteError(null);
+      setState((current) => ({
+        ...current,
+        deleting: false,
+        deleteDialog: null,
+        deleteError: null,
+      }));
       return;
     }
-    setDeleteError(outcome.failure.message);
+    setState((current) => ({
+      ...current,
+      deleting: false,
+      deleteError: outcome.failure.message,
+    }));
   };
 
   const closeDelete = () => {
-    setDeleteDialog(null);
-    setDeleteError(null);
+    setState((current) => ({
+      ...current,
+      deleteDialog: null,
+      deleteError: null,
+    }));
   };
 
+  const deleteDialog = state.deleteDialog;
   const deleteDialogModel: ResourceDeleteDialogModel | null = deleteDialog
     ? deleteDialog.kind === 'blocker' && deleteDialog.blocker
       ? { title: deleteDialog.blocker.title, message: deleteDialog.blocker.message }
@@ -115,7 +136,7 @@ export function useSettingsResourceList<T>(options: SettingsResourceListOptions<
           label: meta.label,
           variant: 'secondary',
           onClick: () => {
-            setDeleteDialog(null);
+            setState((current) => ({ ...current, deleteDialog: null }));
             options.onNavigate(meta.section);
           },
         };
@@ -123,24 +144,28 @@ export function useSettingsResourceList<T>(options: SettingsResourceListOptions<
       actions.push({
         label: 'Close',
         variant: 'primary',
-        onClick: () => setDeleteDialog(null),
+        onClick: () => setState((current) => ({ ...current, deleteDialog: null })),
       });
       return actions;
     }
     const target = deleteDialog.target;
     return [
-      { label: 'Cancel', variant: 'secondary', onClick: () => setDeleteDialog(null) },
+      {
+        label: 'Cancel',
+        variant: 'secondary',
+        onClick: () => setState((current) => ({ ...current, deleteDialog: null })),
+      },
       {
         label: `Delete ${options.noun}`,
         variant: 'danger',
-        disabled: options.stale,
+        disabled: stale,
         onClick: () => void confirmDelete(target),
       },
     ];
   };
 
   return {
-    banner,
+    banner: state.banner,
     showBanner,
     clearBanner,
     headingRef,
@@ -149,10 +174,10 @@ export function useSettingsResourceList<T>(options: SettingsResourceListOptions<
     deleteActions,
     deletePending: deleteDialog
       ? deleteDialog.kind === 'confirm'
-        ? deleting || options.pending
-        : options.pending
+        ? state.deleting || pending
+        : pending
       : false,
-    deleteError: deleteDialog?.kind === 'confirm' ? deleteError : null,
+    deleteError: deleteDialog?.kind === 'confirm' ? state.deleteError : null,
     closeDelete,
   };
 }

@@ -195,7 +195,7 @@ export function providerTestBody(draft: ProviderDraft, isEdit: boolean): DraftRe
   return { ok: true, body: name ? { name, ...rest } : rest };
 }
 
-export type ProviderWrite =
+type ProviderWrite =
   | { kind: 'create'; body: ProviderCreateBody }
   | { kind: 'update'; name: string; body: ProviderUpdateBody };
 

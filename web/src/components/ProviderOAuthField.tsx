@@ -2,11 +2,11 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import {
   INITIAL_OAUTH_FLOW_STATE,
-  OAuthFlowController,
   safeOAuthLink,
   type OAuthFlow,
   type OAuthFlowState,
 } from '../state/settingsOAuth';
+import { createOAuthFlowBinding } from '../state/settingsOAuthBinding';
 import type { SettingsActions } from '../state/settingsDrafts';
 import type { ProviderSettings, SettingsMutationFailure } from '../state/settingsTypes';
 import { Notice } from './SettingsForm';
@@ -37,7 +37,7 @@ export function ProviderOAuthField({
   actionsRef.current = actions;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
-  const controllerRef = useRef<OAuthFlowController | null>(null);
+  const bindingRef = useRef<ReturnType<typeof createOAuthFlowBinding> | null>(null);
   const labelId = useId();
   const primaryRef = useRef<HTMLButtonElement | null>(null);
   const flowContainerRef = useRef<HTMLDivElement | null>(null);
@@ -49,8 +49,7 @@ export function ProviderOAuthField({
   const contextAuth = savedProvider?.auth_method ?? null;
 
   useEffect(() => {
-    setOAuthState(INITIAL_OAUTH_FLOW_STATE);
-    const controller = new OAuthFlowController({
+    const binding = createOAuthFlowBinding({
       actions: {
         startProviderOAuth: (name) => actionsRef.current.startProviderOAuth(name),
         pollProviderOAuth: (name, loginId) => actionsRef.current.pollProviderOAuth(name, loginId),
@@ -61,21 +60,26 @@ export function ProviderOAuthField({
         signOutProviderOAuth: (name, baseRevision) =>
           actionsRef.current.signOutProviderOAuth(name, baseRevision),
       },
-      context:
-        contextName && contextType && contextAuth
-          ? { name: contextName, type: contextType, authMethod: contextAuth }
-          : null,
       onChange: setOAuthState,
       onError: (failure) => onErrorRef.current(failure),
       now: () => Date.now(),
       setTimer: (callback, delayMs) => window.setTimeout(callback, delayMs),
       clearTimer: (handle) => window.clearTimeout(handle as number),
     });
-    controllerRef.current = controller;
+    bindingRef.current = binding;
     return () => {
-      controllerRef.current = null;
-      controller.dispose();
+      if (bindingRef.current === binding) bindingRef.current = null;
+      binding.dispose();
     };
+  }, []);
+
+  useEffect(() => {
+    bindingRef.current?.bind(
+      contextName && contextType && contextAuth
+        ? { name: contextName, type: contextType, authMethod: contextAuth }
+        : null,
+    );
+    setOAuthState(INITIAL_OAUTH_FLOW_STATE);
   }, [contextName, contextType, contextAuth]);
 
   const { flow, busy } = oauthState;
@@ -110,22 +114,22 @@ export function ProviderOAuthField({
 
   const startSignIn = () => {
     if (startDisabled) return;
-    controllerRef.current?.start();
+    bindingRef.current?.currentController()?.start();
   };
 
   const signOut = () => {
     if (!savedProvider || controlsDisabled || flowActive) return;
-    void controllerRef.current?.signOut(revision);
+    void bindingRef.current?.currentController()?.signOut(revision);
   };
 
   const runCancel = () => {
     if (!savedProvider || pending || busy) return;
-    void controllerRef.current?.cancel();
+    void bindingRef.current?.currentController()?.cancel();
   };
 
   const runSelectOrg = (orgIdValue: string) => {
     if (!savedProvider || pending || stale || !canMutate || busy) return;
-    void controllerRef.current?.selectOrg(orgIdValue);
+    void bindingRef.current?.currentController()?.selectOrg(orgIdValue);
   };
 
   return (
