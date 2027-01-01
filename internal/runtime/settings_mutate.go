@@ -94,32 +94,32 @@ func validateOAuthAPIKeyWrite(write *SecretWrite) error {
 
 func (r *Runtime) CreateProvider(_ context.Context, req ProviderCreateRequest, baseRevision uint64) (SettingsSnapshot, error) {
 	return r.mutateSettings(baseRevision, func(cfg *store.Config) error {
-		if err := store.ValidateName(req.Name, "name"); err != nil {
-			return err
-		}
 		if _, exists := cfg.Providers[req.Name]; exists {
 			return errSettingsValidation("name", fmt.Sprintf("provider %q already exists", req.Name))
 		}
-		pcfg := providerConfigFromRequest(req.Type, req.BaseURL, req.AuthMethod, req.AutoDiscover, req.HeaderTimeoutSec, req.ChunkIdleTimeoutSec)
-		normalized, err := store.ValidateProvider(req.Name, pcfg)
+		authMethod, err := store.NormalizeAuthMethod(req.AuthMethod, false)
 		if err != nil {
 			return err
 		}
-		if normalized.AuthMethod == store.ProviderAuthMethodOAuth {
+		pcfg := providerConfigFromRequest(req.Type, req.BaseURL, req.AuthMethod, req.AutoDiscover, req.HeaderTimeoutSec, req.ChunkIdleTimeoutSec)
+		if authMethod == store.ProviderAuthMethodOAuth {
 			if err := validateOAuthAPIKeyWrite(req.APIKey); err != nil {
 				return err
 			}
-			normalized.APIKey = ""
-			normalized.OAuth = nil
+			pcfg.APIKey = ""
+			pcfg.OAuth = nil
 		} else {
 			apiKey, err := applyAPIKeyWrite("", req.APIKey, true)
 			if err != nil {
 				return err
 			}
-			normalized.APIKey = apiKey
-			normalized.OAuth = nil
+			pcfg.APIKey = apiKey
+			pcfg.OAuth = nil
 		}
-		cfg.Providers[req.Name] = normalized
+		if cfg.Providers == nil {
+			cfg.Providers = map[string]store.ProviderConfig{}
+		}
+		cfg.Providers[req.Name] = pcfg
 		return nil
 	})
 }
@@ -136,29 +136,25 @@ func (r *Runtime) UpdateProvider(_ context.Context, name string, req ProviderUpd
 			return err
 		}
 		targetAuthMethod = authMethod
-		pcfg := providerConfigFromRequest(req.Type, req.BaseURL, authMethod, req.AutoDiscover, req.HeaderTimeoutSec, req.ChunkIdleTimeoutSec)
-		if authMethod == store.ProviderAuthMethodOAuth && existing.AuthMethod == store.ProviderAuthMethodOAuth && existing.OAuth != nil {
-			cred := *existing.OAuth
-			pcfg.OAuth = &cred
-		}
-		normalized, err := store.ValidateProvider(name, pcfg)
-		if err != nil {
-			return err
-		}
-		if normalized.AuthMethod == store.ProviderAuthMethodOAuth {
+		pcfg := providerConfigFromRequest(req.Type, req.BaseURL, req.AuthMethod, req.AutoDiscover, req.HeaderTimeoutSec, req.ChunkIdleTimeoutSec)
+		if authMethod == store.ProviderAuthMethodOAuth {
+			if existing.AuthMethod == store.ProviderAuthMethodOAuth && existing.OAuth != nil {
+				cred := *existing.OAuth
+				pcfg.OAuth = &cred
+			}
 			if err := validateOAuthAPIKeyWrite(req.APIKey); err != nil {
 				return err
 			}
-			normalized.APIKey = ""
+			pcfg.APIKey = ""
 		} else {
 			apiKey, err := applyAPIKeyWrite(existing.APIKey, req.APIKey, false)
 			if err != nil {
 				return err
 			}
-			normalized.APIKey = apiKey
-			normalized.OAuth = nil
+			pcfg.APIKey = apiKey
+			pcfg.OAuth = nil
 		}
-		cfg.Providers[name] = normalized
+		cfg.Providers[name] = pcfg
 		return nil
 	})
 	if err == nil && targetAuthMethod != store.ProviderAuthMethodOAuth {
@@ -193,19 +189,15 @@ func (r *Runtime) CreateModelAlias(_ context.Context, req ModelCreateRequest, ba
 		if _, exists := cfg.Models[req.Alias]; exists {
 			return errSettingsValidation("alias", fmt.Sprintf("model alias %q already exists", req.Alias))
 		}
-		normalized, err := store.ValidateModelAlias(req.Alias, store.ModelConfig{
+		if cfg.Models == nil {
+			cfg.Models = map[string]store.ModelConfig{}
+		}
+		cfg.Models[req.Alias] = store.ModelConfig{
 			Provider:      req.Provider,
 			Model:         req.Model,
 			Name:          req.Name,
 			ContextWindow: req.ContextWindow,
-		}, cfg.Providers)
-		if err != nil {
-			return err
 		}
-		if cfg.Models == nil {
-			cfg.Models = map[string]store.ModelConfig{}
-		}
-		cfg.Models[req.Alias] = normalized
 		return nil
 	})
 }
@@ -215,16 +207,12 @@ func (r *Runtime) UpdateModelAlias(_ context.Context, alias string, req ModelUpd
 		if _, ok := cfg.Models[alias]; !ok {
 			return errSettingsNotFound(fmt.Sprintf("model alias %q not found", alias))
 		}
-		normalized, err := store.ValidateModelAlias(alias, store.ModelConfig{
+		cfg.Models[alias] = store.ModelConfig{
 			Provider:      req.Provider,
 			Model:         req.Model,
 			Name:          req.Name,
 			ContextWindow: req.ContextWindow,
-		}, cfg.Providers)
-		if err != nil {
-			return err
 		}
-		cfg.Models[alias] = normalized
 		return nil
 	})
 }
