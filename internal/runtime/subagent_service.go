@@ -18,23 +18,23 @@ func subagentsUnavailableError() error {
 	return fmt.Errorf("%w: runtime is closed", tool.ErrSubagentsUnavailable)
 }
 
-func (r *Runtime) requireCallerSessionLocked(callerID string) (*session, store.SessionMeta, error) {
-	caller, err := r.lookupLoadedLocked(callerID)
+func (r *Runtime) requireCallerSessionLocked(callerID string) (*session, error) {
+	caller, err := r.lookupLocked(callerID)
 	if err != nil || caller.deleting {
-		return nil, store.SessionMeta{}, fmt.Errorf("%w: caller session %q", tool.ErrSubagentNotFound, callerID)
+		return nil, fmt.Errorf("%w: caller session %q", tool.ErrSubagentNotFound, callerID)
 	}
-	return caller, caller.meta, nil
+	return caller, nil
 }
 
-func (r *Runtime) requireChildSessionLocked(callerID, taskID string) (*session, store.SessionMeta, error) {
-	target, err := r.lookupLoadedLocked(taskID)
+func (r *Runtime) requireChildSessionLocked(callerID, taskID string) (*session, error) {
+	target, err := r.lookupLocked(taskID)
 	if err != nil || target.deleting {
-		return nil, store.SessionMeta{}, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
+		return nil, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
 	}
 	if target.meta.ParentID != callerID {
-		return nil, store.SessionMeta{}, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
+		return nil, fmt.Errorf("%w: %q", tool.ErrSubagentNotFound, taskID)
 	}
-	return target, target.meta, nil
+	return target, nil
 }
 
 func (r *Runtime) canonicalSessionWorkdir(raw string) (string, error) {
@@ -80,10 +80,11 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 		if r.closed {
 			return plan{}, subagentsUnavailableError()
 		}
-		_, parentMeta, err := r.requireCallerSessionLocked(callerSessionID)
+		caller, err := r.requireCallerSessionLocked(callerSessionID)
 		if err != nil {
 			return plan{}, err
 		}
+		parentMeta := caller.meta
 		description := strings.TrimSpace(req.Description)
 		if description == "" {
 			return plan{}, fmt.Errorf("%w: description is required", ErrInvalidInput)
@@ -197,10 +198,11 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 	if err := ctx.Err(); err != nil {
 		return tool.ScheduleSubagentResult{}, err
 	}
-	caller, callerMeta, err := r.requireCallerSessionLocked(callerSessionID)
+	caller, err := r.requireCallerSessionLocked(callerSessionID)
 	if err != nil {
 		return tool.ScheduleSubagentResult{}, err
 	}
+	callerMeta := caller.meta
 	if caller.active != nil && caller.active.cancelRequested {
 		return tool.ScheduleSubagentResult{}, context.Canceled
 	}
@@ -227,31 +229,39 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 		entries:  []store.MessageEntry{},
 		turns:    []*turn{},
 		consumed: make(map[store.ResultRef]struct{}),
-		loaded:   true,
 	}
 	if err := r.store.CreateSession(childMeta); err != nil {
 		return tool.ScheduleSubagentResult{}, fmt.Errorf("persist session: %w", err)
 	}
 	r.sessions[childMeta.ID] = child
+	if err := r.enqueueChildTurnLocked(child, planValue.prompt); err != nil {
+		delete(r.sessions, childMeta.ID)
+		_ = r.store.DeleteSession(childMeta.ID)
+		return tool.ScheduleSubagentResult{}, err
+	}
+	return r.scheduleResultLocked(child, planValue.maxDepth), nil
+}
+
+func (r *Runtime) enqueueChildTurnLocked(child *session, input string) error {
 	rec := store.TurnRecord{
 		ID:       newTurnID(),
 		Kind:     store.TurnChild,
 		State:    store.TurnQueued,
-		Input:    planValue.prompt,
-		QueuedAt: now,
+		Input:    input,
+		QueuedAt: time.Now().UTC(),
 	}
-	t := &turn{rec: rec}
-	child.turns = append(child.turns, t)
 	if err := r.appendCommitLocked(child, store.Commit{Turn: &rec}); err != nil {
-		delete(r.sessions, childMeta.ID)
-		_ = r.store.DeleteSession(childMeta.ID)
-		return tool.ScheduleSubagentResult{}, fmt.Errorf("persist subagent queued turn: %w", err)
+		return fmt.Errorf("persist subagent queued turn: %w", err)
+	}
+	t := findTurn(child, rec.ID)
+	if t == nil {
+		return fmt.Errorf("persist subagent queued turn: missing turn %s", rec.ID)
 	}
 	r.notifyChangedLocked()
 	r.publishLocked(child.meta.ID, SessionEvent{Type: "turn", Turn: t.view()})
 	r.startReadyChildTurnsLocked()
 	r.wakeDispatcherLocked()
-	return r.scheduleResultLocked(child, planValue.maxDepth), nil
+	return nil
 }
 
 func (r *Runtime) scheduleResultLocked(child *session, maxDepth int) tool.ScheduleSubagentResult {
@@ -291,71 +301,58 @@ func (r *Runtime) SendSubagentMessage(ctx context.Context, callerSessionID, task
 	if r.closed {
 		return subagentsUnavailableError()
 	}
-	if _, _, err := r.requireCallerSessionLocked(callerSessionID); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	child, _, err := r.requireChildSessionLocked(callerSessionID, taskID)
+	caller, err := r.requireCallerSessionLocked(callerSessionID)
+	if err != nil {
+		return err
+	}
+	if caller.active != nil && caller.active.cancelRequested {
+		return context.Canceled
+	}
+	child, err := r.requireChildSessionLocked(callerSessionID, taskID)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(message) == "" {
 		return fmt.Errorf("%w: message is required", ErrInvalidInput)
 	}
-	now := time.Now().UTC()
-	rec := store.TurnRecord{
-		ID:       newTurnID(),
-		Kind:     store.TurnChild,
-		State:    store.TurnQueued,
-		Input:    message,
-		QueuedAt: now,
-	}
-	if err := r.appendCommitLocked(child, store.Commit{Turn: &rec}); err != nil {
-		return fmt.Errorf("persist subagent queued turn: %w", err)
-	}
-	t := findTurn(child, rec.ID)
-	if t == nil {
-		return fmt.Errorf("persist subagent queued turn: missing turn %s", rec.ID)
-	}
-	r.notifyChangedLocked()
-	r.publishLocked(child.meta.ID, SessionEvent{Type: "turn", Turn: t.view()})
-	r.startReadyChildTurnsLocked()
-	r.wakeDispatcherLocked()
-	return nil
+	return r.enqueueChildTurnLocked(child, message)
 }
 
 func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID string) (bool, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.closed {
+		r.mu.Unlock()
 		return false, subagentsUnavailableError()
 	}
-	if _, _, err := r.requireCallerSessionLocked(callerSessionID); err != nil {
+	if _, err := r.requireCallerSessionLocked(callerSessionID); err != nil {
+		r.mu.Unlock()
 		return false, err
 	}
-	child, _, err := r.requireChildSessionLocked(callerSessionID, taskID)
+	child, err := r.requireChildSessionLocked(callerSessionID, taskID)
 	if err != nil {
+		r.mu.Unlock()
 		return false, err
 	}
 	tree := r.sessionTreeLocked(child.meta.ID)
 	hasWork := false
 	for _, node := range tree {
-		if !node.loaded {
-			if err := r.loadLocked(node); err != nil {
-				return false, err
-			}
-		}
 		if node.active != nil || hasQueuedTurn(node) {
 			hasWork = true
 		}
 	}
 	if !hasWork {
+		r.mu.Unlock()
 		return false, nil
 	}
-	_, firstCancel, cancelErr := r.cancelSessionLocked(child)
-	if firstCancel != nil {
-		firstCancel()
-	}
+	_, cancels, cancelErr := r.cancelSessionLocked(child)
 	r.wakeDispatcherLocked()
+	r.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 	if cancelErr != nil {
 		return true, cancelErr
 	}
@@ -369,7 +366,7 @@ func (r *Runtime) ListSubagents(ctx context.Context, callerSessionID string) (to
 	if r.closed {
 		return empty, subagentsUnavailableError()
 	}
-	if _, _, err := r.requireCallerSessionLocked(callerSessionID); err != nil {
+	if _, err := r.requireCallerSessionLocked(callerSessionID); err != nil {
 		return empty, err
 	}
 	concurrency := r.childConcurrencyLocked()

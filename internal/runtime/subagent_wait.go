@@ -40,7 +40,7 @@ func (r *Runtime) WaitSubagents(ctx context.Context, callerSessionID string, req
 			r.mu.Unlock()
 			return tool.WaitSubagentsResult{}, subagentsUnavailableError()
 		}
-		if _, _, err := r.requireCallerSessionLocked(callerSessionID); err != nil {
+		if _, err := r.requireCallerSessionLocked(callerSessionID); err != nil {
 			r.mu.Unlock()
 			return tool.WaitSubagentsResult{}, fmt.Errorf("%w: caller session %q", tool.ErrSubagentNotFound, callerSessionID)
 		}
@@ -50,7 +50,7 @@ func (r *Runtime) WaitSubagents(ctx context.Context, callerSessionID string, req
 		items := make([]tool.SubagentWaitItem, len(req.TaskIDs))
 		settledCount := 0
 		for i, taskID := range req.TaskIDs {
-			child, _, err := r.requireChildSessionLocked(callerSessionID, taskID)
+			child, err := r.requireChildSessionLocked(callerSessionID, taskID)
 			if err != nil {
 				r.mu.Unlock()
 				return tool.WaitSubagentsResult{}, err
@@ -60,11 +60,10 @@ func (r *Runtime) WaitSubagents(ctx context.Context, callerSessionID string, req
 			var output *tool.SubagentOutputSlice
 			if settled {
 				settledCount++
-				if last := lastTerminalTurn(child); last != nil {
-					if res, ok := r.resultForTurnLocked(child, last); ok {
-						output = sliceOutputUTF8(res.RawContent, 0, waitOutputMaxBytes)
-						inspection.Consumed = []tool.ResultRef{{ChildID: child.meta.ID, TurnID: last.rec.ID}}
-					}
+				results := r.settledChildResultsLocked(child)
+				if len(results) > 0 {
+					output = sliceOutputUTF8(results[len(results)-1].RawContent, 0, waitOutputMaxBytes)
+					inspection.Consumed = resultConsumptionRefs(results)
 				}
 			}
 			status, errText := childIdleStatus(child)
@@ -121,7 +120,7 @@ func (r *Runtime) waitTimeout(callerSessionID string, mode tool.WaitSubagentMode
 	if r.closed {
 		return tool.WaitSubagentsResult{}, subagentsUnavailableError()
 	}
-	if _, _, err := r.requireCallerSessionLocked(callerSessionID); err != nil {
+	if _, err := r.requireCallerSessionLocked(callerSessionID); err != nil {
 		return tool.WaitSubagentsResult{}, fmt.Errorf("%w: caller session %q", tool.ErrSubagentNotFound, callerSessionID)
 	}
 	cfg, _ := r.config.CurrentWithGeneration()
@@ -129,7 +128,7 @@ func (r *Runtime) waitTimeout(callerSessionID string, mode tool.WaitSubagentMode
 	maxDepth := cfg.Agent.Subagents.MaxDepth
 	items := make([]tool.SubagentWaitItem, len(taskIDs))
 	for i, taskID := range taskIDs {
-		child, _, err := r.requireChildSessionLocked(callerSessionID, taskID)
+		child, err := r.requireChildSessionLocked(callerSessionID, taskID)
 		if err != nil {
 			return tool.WaitSubagentsResult{}, err
 		}

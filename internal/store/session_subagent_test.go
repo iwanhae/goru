@@ -27,7 +27,7 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 		{Kind: "notification", Message: llm.Message{Role: llm.RoleUser, Content: "task notice"}},
 		{Message: llm.Message{Role: llm.RoleUser, Content: "do the work"}},
 	}
-	if err := st.AppendTurn(id, meta, entries...); err != nil {
+	if err := st.AppendCommit(id, Commit{Meta: meta, Messages: entries}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit"; got != want {
@@ -50,10 +50,7 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 		t.Fatalf("the user entry mismatch: %+v", loaded.Messages[1])
 	}
 
-	if err := st.AppendTurn(id, nil,
-		MessageEntry{Kind: "notification", Message: llm.Message{Role: llm.RoleUser, Content: "second notice"}},
-		MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "second user"}},
-	); err != nil {
+	if err := st.AppendCommit(id, Commit{Messages: []MessageEntry{{Kind: "notification", Message: llm.Message{Role: llm.RoleUser, Content: "second notice"}}, {Message: llm.Message{Role: llm.RoleUser, Content: "second user"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit,commit"; got != want {
@@ -68,17 +65,14 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 	}
 
 	before := readTranscript(t, p)
-	if err := st.AppendTurn(id, meta); err != nil {
-		t.Fatalf("empty turn with meta must succeed: %v", err)
-	}
-	if err := st.AppendTurn(id, nil); err != nil {
-		t.Fatalf("empty turn without meta must succeed: %v", err)
+	if err := st.AppendCommit(id, Commit{}); err == nil || !strings.Contains(err.Error(), "empty session commit") {
+		t.Fatalf("empty commit must fail explicitly, got %v", err)
 	}
 	if got := readTranscript(t, p); !bytes.Equal(got, before) {
-		t.Fatalf("a turn with no entries must not write to the transcript, got %q", got)
+		t.Fatalf("an empty commit must not write to the transcript, got %q", got)
 	}
 
-	if err := st.UpdateSessionMeta(id, SessionMeta{ID: id, Title: "subagent", ParentID: "22222222", Depth: 2, Agent: "coder"}); err != nil {
+	if err := st.AppendCommit(id, Commit{Meta: &SessionMeta{ID: id, Title: "subagent", ParentID: "22222222", Depth: 2, Agent: "coder"}}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err = st.LoadSession(id)
@@ -86,16 +80,13 @@ func TestSubagentSessionMetaAndEntriesRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if loaded.Meta.ParentID != "22222222" || loaded.Meta.Depth != 2 || loaded.Meta.Agent != "coder" {
-		t.Fatalf("parent, depth, and agent must survive UpdateSessionMeta: %+v", loaded.Meta)
+		t.Fatalf("parent, depth, and agent must survive a meta commit: %+v", loaded.Meta)
 	}
 }
 
-func TestAppendTurnMultiEntryTornTailDropsWholeTurn(t *testing.T) {
+func TestAppendCommitMultiEntryTornTailDropsWholeTurn(t *testing.T) {
 	st, p := newSessionStore(t, "abcd9012")
-	if err := st.AppendTurn("abcd9012", &SessionMeta{ID: "abcd9012", Title: "after torn"},
-		MessageEntry{Kind: "notification", Message: llm.Message{Role: llm.RoleUser, Content: "notice"}},
-		MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "user turn"}},
-	); err != nil {
+	if err := st.AppendCommit("abcd9012", Commit{Meta: &SessionMeta{ID: "abcd9012", Title: "after torn"}, Messages: []MessageEntry{{Kind: "notification", Message: llm.Message{Role: llm.RoleUser, Content: "notice"}}, {Message: llm.Message{Role: llm.RoleUser, Content: "user turn"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	data := readTranscript(t, p)
@@ -113,14 +104,11 @@ func TestAppendTurnMultiEntryTornTailDropsWholeTurn(t *testing.T) {
 	}
 }
 
-func TestAppendTurnMultiEntryEncodingFailureLeavesNoPartialWrite(t *testing.T) {
+func TestAppendCommitMultiEntryEncodingFailureLeavesNoPartialWrite(t *testing.T) {
 	st, p := newSessionStore(t, "abcd5678")
 	before := readTranscript(t, p)
 	unencodable := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
-	err := st.AppendTurn("abcd5678", &SessionMeta{ID: "abcd5678", Title: "changed"},
-		MessageEntry{Kind: "notification", Message: llm.Message{Role: llm.RoleUser, Content: "notice"}},
-		MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "bad"}, Timestamp: unencodable},
-	)
+	err := st.AppendCommit("abcd5678", Commit{Meta: &SessionMeta{ID: "abcd5678", Title: "changed"}, Messages: []MessageEntry{{Kind: "notification", Message: llm.Message{Role: llm.RoleUser, Content: "notice"}}, {Message: llm.Message{Role: llm.RoleUser, Content: "bad"}, Timestamp: unencodable}}})
 	if err == nil || !strings.Contains(err.Error(), "marshal session commit") {
 		t.Fatalf("expected an encoding failure to reject the whole turn, got %v", err)
 	}
@@ -147,10 +135,10 @@ func TestSubagentResultAndTurnCommitRoundTrip(t *testing.T) {
 		OutputBytes: 4096,
 		Truncated:   true,
 	}
-	if err := st.AppendMessages("cafe1234", MessageEntry{
+	if err := st.AppendCommit("cafe1234", Commit{Messages: []MessageEntry{{
 		Kind:           MessageKindSubagentResult,
 		SubagentResult: res,
-	}); err != nil {
+	}}}); err != nil {
 		t.Fatal(err)
 	}
 	raw := string(readTranscript(t, p))

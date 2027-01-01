@@ -352,14 +352,6 @@ func repairTornTail(f *os.File) error {
 	return fmt.Errorf("session file %s holds one unterminated record of %d bytes; refusing to append after it", f.Name(), size)
 }
 
-func (s *Store) UpdateSessionMeta(id string, meta SessionMeta) error {
-	if meta.ID != "" && meta.ID != id {
-		return fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
-	}
-	meta.ID = id
-	return s.AppendCommit(id, Commit{Meta: &meta})
-}
-
 func (s *Store) LoadSession(id string) (*StoredSession, error) {
 	p, err := s.sessionPath(id)
 	if err != nil {
@@ -493,15 +485,15 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 	return ss, nil
 }
 
-func (s *Store) ListSessions() ([]SessionMeta, error) {
+func (s *Store) LoadSessions() ([]*StoredSession, error) {
 	entries, err := os.ReadDir(s.SessionsDir())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return []SessionMeta{}, nil
+			return []*StoredSession{}, nil
 		}
 		return nil, fmt.Errorf("read sessions dir: %w", err)
 	}
-	out := make([]SessionMeta, 0, len(entries))
+	out := make([]*StoredSession, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 			continue
@@ -518,7 +510,7 @@ func (s *Store) ListSessions() ([]SessionMeta, error) {
 		if loadErr != nil {
 			return nil, fmt.Errorf("load session %s: %w", id, loadErr)
 		}
-		out = append(out, ss.Meta)
+		out = append(out, ss)
 	}
 	return out, nil
 }

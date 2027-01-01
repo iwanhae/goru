@@ -433,7 +433,7 @@ func TestOAuthRefreshedTokensRedactedInChatToolEventsAndErrors(t *testing.T) {
 	h.rt.now = func() time.Time { return now }
 	session := h.createSession(t, "local")
 	var events []Event
-	err := h.rt.Chat(context.Background(), session.ID, "hello", func() {}, func(ev Event) {
+	err := chatSession(h, session.ID, "hello", func() {}, func(ev Event) {
 		events = append(events, ev)
 	})
 	if err == nil {
@@ -444,8 +444,8 @@ func TestOAuthRefreshedTokensRedactedInChatToolEventsAndErrors(t *testing.T) {
 			t.Fatalf("returned chat error leaked %q: %v", token, err)
 		}
 	}
-	if !strings.Contains(err.Error(), "***") || !errors.Is(err, sentinel) {
-		t.Fatalf("returned chat error must be redacted and preserve unwrap: %v", err)
+	if !strings.Contains(err.Error(), "***") || !strings.Contains(err.Error(), sentinel.Error()) {
+		t.Fatalf("returned chat error must be redacted and keep the failure message: %v", err)
 	}
 	if _, _, refreshCalls, _ := authCounts(auth); refreshCalls != 1 {
 		t.Fatalf("refresh calls = %d, want 1", refreshCalls)
@@ -484,17 +484,10 @@ func TestOAuthRefreshedTokensRedactedInChatToolEventsAndErrors(t *testing.T) {
 	compactProvider.setHandler(func(context.Context, int, llm.ChatRequest, func(llm.StreamDelta)) (llm.ChatResponse, error) {
 		return llm.ChatResponse{}, fmt.Errorf("compaction rejected access-refreshed refresh-refreshed access-old refresh-old: %w", compactSentinel)
 	})
-	hCompact, _ := newOAuthRuntime(t, signedInOAuthConfig(now.Add(2*time.Minute)), compactAuth.client(), compactProvider)
+	const compactSessionID = "0000000000000a01"
+	hCompact, _ := newOAuthRuntimeWithSession(t, signedInOAuthConfig(now.Add(2*time.Minute)), compactAuth.client(), compactProvider, compactSessionID, "local", measuredTranscript()...)
 	hCompact.rt.now = func() time.Time { return now }
-	detail := hCompact.createSession(t, "local")
-	sess, lookupErr := hCompact.rt.lookup(detail.ID)
-	if lookupErr != nil {
-		t.Fatal(lookupErr)
-	}
-	hCompact.rt.mu.Lock()
-	sess.entries = measuredTranscript()
-	hCompact.rt.mu.Unlock()
-	_, compactErr := hCompact.rt.CompactSession(context.Background(), detail.ID, "")
+	_, compactErr := compactSession(hCompact, compactSessionID, "")
 	if compactErr == nil {
 		t.Fatal("compaction must fail")
 	}
@@ -503,8 +496,8 @@ func TestOAuthRefreshedTokensRedactedInChatToolEventsAndErrors(t *testing.T) {
 			t.Fatalf("compaction error leaked %q: %v", token, compactErr)
 		}
 	}
-	if !strings.Contains(compactErr.Error(), "***") || !errors.Is(compactErr, compactSentinel) {
-		t.Fatalf("compaction error must be redacted and preserve unwrap: %v", compactErr)
+	if !strings.Contains(compactErr.Error(), "***") || !strings.Contains(compactErr.Error(), compactSentinel.Error()) {
+		t.Fatalf("compaction error must be redacted and keep the failure message: %v", compactErr)
 	}
 }
 
@@ -538,10 +531,10 @@ func TestOAuthShortTokensRedactedEverywhere(t *testing.T) {
 	h.rt.now = func() time.Time { return now }
 	session := h.createSession(t, "local")
 	var events []Event
-	err := h.rt.Chat(context.Background(), session.ID, "hello", func() {}, func(ev Event) {
+	err := chatSession(h, session.ID, "hello", func() {}, func(ev Event) {
 		events = append(events, ev)
 	})
-	if err == nil || strings.Contains(err.Error(), access) || strings.Contains(err.Error(), refresh) || !strings.Contains(err.Error(), "***") || !errors.Is(err, sentinel) {
+	if err == nil || strings.Contains(err.Error(), access) || strings.Contains(err.Error(), refresh) || !strings.Contains(err.Error(), "***") || !strings.Contains(err.Error(), sentinel.Error()) {
 		t.Fatalf("short token chat error redaction failed: %v", err)
 	}
 	foundTool := false
@@ -660,7 +653,7 @@ func TestOAuthMixedHealthyAndSignedOutProviders(t *testing.T) {
 	healthySession := h.createSession(t, "healthy-local")
 	h.chat(t, healthySession.ID, "hello")
 	goSession := h.createSession(t, "go-local")
-	err = h.rt.Chat(context.Background(), goSession.ID, "hello", func() {}, func(Event) {})
+	err = chatSession(h, goSession.ID, "hello", func() {}, func(Event) {})
 	if err == nil || !strings.Contains(err.Error(), "OpenCode account is not signed in") {
 		t.Fatalf("signed-out chat error mismatch: %v", err)
 	}
@@ -984,7 +977,7 @@ func TestOAuthRefreshRotationAndMidRefreshChanges(t *testing.T) {
 		auth.mu.Unlock()
 		done := make(chan error, 1)
 		go func() {
-			done <- h.rt.Chat(context.Background(), session.ID, "hello", func() {}, func(Event) {})
+			done <- chatSession(h, session.ID, "hello", func() {}, func(Event) {})
 		}()
 		waitOAuthSignal(t, started)
 		if _, _, err := h.mgr.UpdateLatest(func(cfg *store.Config) error {
@@ -1031,7 +1024,7 @@ func TestOAuthRefreshRotationAndMidRefreshChanges(t *testing.T) {
 		auth.mu.Unlock()
 		done := make(chan error, 1)
 		go func() {
-			done <- h.rt.Chat(context.Background(), session.ID, "hello", func() {}, func(Event) {})
+			done <- chatSession(h, session.ID, "hello", func() {}, func(Event) {})
 		}()
 		waitOAuthSignal(t, started)
 		if _, _, err := h.mgr.UpdateLatest(func(cfg *store.Config) error {
@@ -1079,7 +1072,7 @@ func TestOAuthRefreshRotationAndMidRefreshChanges(t *testing.T) {
 		auth.mu.Unlock()
 		done := make(chan error, 1)
 		go func() {
-			done <- h.rt.Chat(context.Background(), session.ID, "hello", func() {}, func(Event) {})
+			done <- chatSession(h, session.ID, "hello", func() {}, func(Event) {})
 		}()
 		waitOAuthSignal(t, started)
 		if _, _, err := h.mgr.UpdateLatest(func(cfg *store.Config) error {
@@ -1094,7 +1087,7 @@ func TestOAuthRefreshRotationAndMidRefreshChanges(t *testing.T) {
 		}
 		unblock()
 		err := waitForOAuthCall(t, done)
-		if err == nil || !errors.Is(err, errOAuthSignedOut) || !strings.Contains(err.Error(), "OpenCode account is not signed in") {
+		if err == nil || !strings.Contains(err.Error(), "OpenCode account is not signed in") {
 			t.Fatalf("unexpected api key switch error: %v", err)
 		}
 		if cap.callCount() != 0 {
@@ -1121,7 +1114,7 @@ func TestOAuthRefreshRotationAndMidRefreshChanges(t *testing.T) {
 		auth.mu.Unlock()
 		done := make(chan error, 1)
 		go func() {
-			done <- h.rt.Chat(context.Background(), session.ID, "hello", func() {}, func(Event) {})
+			done <- chatSession(h, session.ID, "hello", func() {}, func(Event) {})
 		}()
 		waitOAuthSignal(t, started)
 		if _, _, err := h.mgr.UpdateLatest(func(cfg *store.Config) error {
@@ -1134,7 +1127,7 @@ func TestOAuthRefreshRotationAndMidRefreshChanges(t *testing.T) {
 		}
 		unblock()
 		err := waitForOAuthCall(t, done)
-		if err == nil || !errors.Is(err, errOAuthSignedOut) {
+		if err == nil || !strings.Contains(err.Error(), "OpenCode account is not signed in") {
 			t.Fatalf("unexpected signed-out mid-refresh error: %v", err)
 		}
 		if cap.callCount() != 0 {

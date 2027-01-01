@@ -18,10 +18,6 @@ func (r *Runtime) pumpParentLocked(parentID string) {
 	if !ok || sess.deleting {
 		return
 	}
-	if err := r.loadLocked(sess); err != nil {
-		log.Printf("warning: load session %s for continuation: %v", parentID, err)
-		return
-	}
 	if sess.active != nil || hasQueuedTurn(sess) {
 		return
 	}
@@ -100,16 +96,15 @@ func terminalResultState(state store.TurnState) bool {
 	return state == store.TurnCompleted || state == store.TurnFailed || state == store.TurnInterrupted
 }
 
-func (r *Runtime) cancelSessionLocked(sess *session) (bool, context.CancelFunc, error) {
+func (r *Runtime) cancelSessionLocked(sess *session) (bool, []context.CancelFunc, error) {
 	nodes := r.sessionTreeLocked(sess.meta.ID)
+	cascaded := false
 	for _, node := range nodes {
-		if !node.loaded {
-			if err := r.loadLocked(node); err != nil {
-				return false, nil, err
-			}
+		if node.active != nil || hasQueuedTurn(node) {
+			cascaded = true
+			break
 		}
 	}
-	any := sess.active != nil || hasQueuedTurn(sess)
 
 	consumedByParent := make(map[string]map[store.ResultRef]struct{})
 	addRef := func(parentID, childID, turnID string) {
@@ -123,9 +118,6 @@ func (r *Runtime) cancelSessionLocked(sess *session) (bool, context.CancelFunc, 
 	}
 	for _, node := range nodes {
 		for _, child := range r.directChildrenLocked(node.meta.ID) {
-			if err := r.loadLocked(child); err != nil {
-				return false, nil, err
-			}
 			for _, t := range child.turns {
 				if terminalResultState(t.rec.State) {
 					addRef(node.meta.ID, child.meta.ID, t.rec.ID)
@@ -150,12 +142,6 @@ func (r *Runtime) cancelSessionLocked(sess *session) (bool, context.CancelFunc, 
 		parent, ok := r.sessions[parentID]
 		if !ok || parent.deleting {
 			continue
-		}
-		if !parent.loaded {
-			if err := r.loadLocked(parent); err != nil && firstErr == nil {
-				firstErr = fmt.Errorf("load parent session %s: %w", parentID, err)
-				continue
-			}
 		}
 		var refs []store.ResultRef
 		for ref := range consumedByParent[parentID] {
@@ -186,11 +172,5 @@ func (r *Runtime) cancelSessionLocked(sess *session) (bool, context.CancelFunc, 
 		}
 	}
 	r.notifyChangedLocked()
-	if len(cancels) == 0 {
-		return any, nil, firstErr
-	}
-	for _, cancel := range cancels[1:] {
-		cancel()
-	}
-	return any, cancels[0], firstErr
+	return cascaded, cancels, firstErr
 }

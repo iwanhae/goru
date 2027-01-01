@@ -545,6 +545,62 @@ func slicesContains(items []string, target string) bool {
 	return false
 }
 
+func TestSendSubagentMessageRejectsCancellation(t *testing.T) {
+	cfg := subagentTestConfig(1)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	parent := h.createSession(t, "local")
+	parentStarted := make(chan struct{})
+	release := newReleaseGate(t)
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if req.SessionID == parent.ID {
+			close(parentStarted)
+			release.wait()
+			return respond(ctx, textReply("late success", llm.Usage{}), onDelta)
+		}
+		return respond(ctx, textReply("child done", llm.Usage{}), onDelta)
+	})
+	held := startChat(h, parent.ID, "hold parent")
+	awaitSignal(t, parentStarted)
+	childID := scheduleSubagent(t, h, parent.ID, "child", "initial")
+	awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
+	before, err := h.st.LoadSession(childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := h.rt.SendSubagentMessage(cancelledCtx, parent.ID, childID, "never"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("send with a cancelled context must fail with context.Canceled, got %v", err)
+	}
+	if cancelled, err := h.rt.CancelSession(parent.ID); err != nil || !cancelled {
+		t.Fatalf("cancel running parent: cancelled=%v err=%v", cancelled, err)
+	}
+	if err := h.rt.SendSubagentMessage(context.Background(), parent.ID, childID, "after cancel"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("send after caller cancellation must fail with context.Canceled, got %v", err)
+	}
+	detail, err := h.rt.GetSession(childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.QueuedTurns) != 0 {
+		t.Fatalf("cancelled send must not enqueue work, got %+v", detail.QueuedTurns)
+	}
+	after, err := h.st.LoadSession(childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Turns) != len(before.Turns) {
+		t.Fatalf("cancelled send must not persist a turn, before=%d after=%d", len(before.Turns), len(after.Turns))
+	}
+	release.release()
+	outcome := await(t, "cancelled parent chat", held)
+	if !errors.Is(outcome.err, context.Canceled) {
+		t.Fatalf("parent chat must end canceled, got %v", outcome.err)
+	}
+}
+
 func TestSubagentServiceValidationAndOwnership(t *testing.T) {
 	cfg := subagentTestConfig(2)
 	cfg.Agent.Subagents.Agents = map[string]store.SubagentConfig{

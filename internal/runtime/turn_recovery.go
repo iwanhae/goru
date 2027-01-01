@@ -18,9 +18,6 @@ func (r *Runtime) recoverTurns() error {
 	slices.Sort(ids)
 	for _, id := range ids {
 		sess := r.sessions[id]
-		if err := r.loadLocked(sess); err != nil {
-			return err
-		}
 		now := time.Now().UTC()
 		interruptedMessage := interruptedSubagentMessage
 		if sess.meta.ParentID == "" && sess.meta.Agent == "" {

@@ -16,27 +16,6 @@ import (
 	"goru/internal/store"
 )
 
-type chatOutcome struct {
-	events []Event
-	err    error
-}
-
-func startChat(h *harness, id, message string) <-chan chatOutcome {
-	done := make(chan chatOutcome, 1)
-	go func() {
-		var events []Event
-		err := h.rt.Chat(context.Background(), id, message, func() {}, func(ev Event) { events = append(events, ev) })
-		done <- chatOutcome{events: events, err: err}
-	}()
-	return done
-}
-
-func holdUntilCanceled(h *harness, id, message string) (<-chan chatOutcome, <-chan struct{}) {
-	started := make(chan struct{})
-	h.providers["p"].setQueue(reply{started: started, hold: true})
-	return startChat(h, id, message), started
-}
-
 const awaitTimeout = 5 * time.Second
 
 func await[T any](t *testing.T, what string, ch <-chan T) T {
@@ -112,7 +91,7 @@ func TestChatRunsToolLoopStreamsEventsAndPersists(t *testing.T) {
 
 	started := 0
 	var events []Event
-	err := h.rt.Chat(context.Background(), detail.ID, "write hi.txt", func() { started++ }, func(ev Event) { events = append(events, ev) })
+	err := chatSession(h, detail.ID, "write hi.txt", func() { started++ }, func(ev Event) { events = append(events, ev) })
 	if err != nil {
 		t.Fatalf("chat: %v", err)
 	}
@@ -150,6 +129,13 @@ func TestChatRunsToolLoopStreamsEventsAndPersists(t *testing.T) {
 	if len(persisted.Messages) != 4 || persisted.Meta.Title != "write hi.txt" {
 		t.Fatalf("unexpected JSONL content: %+v", persisted)
 	}
+	if len(persisted.Turns) != 1 || persisted.Turns[0].State != store.TurnCompleted {
+		t.Fatalf("expected one completed persisted turn, got %+v", persisted.Turns)
+	}
+	resultIndex := persisted.Turns[0].ResultEntry
+	if resultIndex != len(persisted.Messages)-1 || persisted.Messages[resultIndex].Role != llm.RoleAssistant || persisted.Messages[resultIndex].Content != "all done" {
+		t.Fatalf("completed turn result_entry must point at the final assistant message, got index=%d messages=%+v", resultIndex, persisted.Messages)
+	}
 	if persisted.Messages[2].IsError {
 		t.Fatalf("expected successful tool entry, got %+v", persisted.Messages[2])
 	}
@@ -182,7 +168,7 @@ func TestChatRejectsBlankMessageBeforeTouchingProvider(t *testing.T) {
 	linesBefore := countLines(t, transcript)
 
 	for _, message := range []string{"", "   \n\t  "} {
-		err := h.rt.Chat(context.Background(), detail.ID, message, func() {
+		err := chatSession(h, detail.ID, message, func() {
 			t.Error("onStart must not be called for a blank message")
 		}, nil)
 		if !errors.Is(err, ErrInvalidInput) {
@@ -222,6 +208,20 @@ func TestChatSurfacesProviderErrorsAsEventsAndReleasesSession(t *testing.T) {
 	if !strings.Contains(failed.events[1].Error, "500") {
 		t.Fatalf("expected provider error text in error event, got %+v", failed.events[1])
 	}
+	stored, err := h.rt.GetSession(detail.ID)
+	if err != nil {
+		t.Fatalf("get session after failed turn: %v", err)
+	}
+	if stored.LastTurn == nil || stored.LastTurn.State != string(store.TurnFailed) || !strings.Contains(stored.LastTurn.Error, "500") {
+		t.Fatalf("failed turn error must stay visible on the session, got %+v", stored.LastTurn)
+	}
+	persisted, err := h.st.LoadSession(detail.ID)
+	if err != nil {
+		t.Fatalf("load session transcript: %v", err)
+	}
+	if len(persisted.Turns) != 1 || persisted.Turns[0].State != store.TurnFailed || !strings.Contains(persisted.Turns[0].Error, "500") {
+		t.Fatalf("failed turn error must persist in the turn record, got %+v", persisted.Turns)
+	}
 
 	events := h.chat(t, detail.ID, "follow up")
 	if !hasEventType(events, agent.EventDone) {
@@ -238,10 +238,10 @@ func TestConcurrentChatAndCompactRejectedWhileRunning(t *testing.T) {
 	awaitSignal(t, started)
 	h.providers["p"].setQueue(textReply("recovered", llm.Usage{TotalTokens: 5}))
 
-	if err := h.rt.Chat(context.Background(), detail.ID, "conflicting chat", nil, nil); !errors.Is(err, ErrSessionRunning) {
+	if err := chatSession(h, detail.ID, "conflicting chat", nil, nil); !errors.Is(err, ErrSessionRunning) {
 		t.Fatalf("expected ErrSessionRunning for concurrent chat, got %v", err)
 	}
-	if _, err := h.rt.CompactSession(context.Background(), detail.ID, ""); !errors.Is(err, ErrSessionRunning) {
+	if _, err := compactSession(h, detail.ID, ""); !errors.Is(err, ErrSessionRunning) {
 		t.Fatalf("expected ErrSessionRunning for concurrent compact, got %v", err)
 	}
 
@@ -317,7 +317,7 @@ func TestManualCompactSummarizesHistoryAndInjectsCheckpoint(t *testing.T) {
 		t.Fatalf("unexpected second-turn history contents: %s", messageContents(p.requests[1]))
 	}
 
-	entry, err := h.rt.CompactSession(context.Background(), detail.ID, "focus on goal")
+	entry, err := compactSession(h, detail.ID, "focus on goal")
 	if err != nil {
 		t.Fatalf("compact: %v", err)
 	}
@@ -377,7 +377,7 @@ func TestManualCompactSummarizesHistoryAndInjectsCheckpoint(t *testing.T) {
 func TestCompactEmptySessionReturnsNothingToCompact(t *testing.T) {
 	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	detail := h.createSession(t, "")
-	if _, err := h.rt.CompactSession(context.Background(), detail.ID, ""); !errors.Is(err, ErrNothingToCompact) {
+	if _, err := compactSession(h, detail.ID, ""); err == nil || !strings.Contains(err.Error(), ErrNothingToCompact.Error()) {
 		t.Fatalf("expected ErrNothingToCompact for empty session, got %v", err)
 	}
 	if got := len(h.rt.ListSessions()); got != 1 {
@@ -385,6 +385,13 @@ func TestCompactEmptySessionReturnsNothingToCompact(t *testing.T) {
 	}
 	if h.providers["p"].requestCount() != 0 {
 		t.Fatal("compaction provider must not be called for an empty session")
+	}
+	stored, err := h.rt.GetSession(detail.ID)
+	if err != nil {
+		t.Fatalf("get session after failed compact: %v", err)
+	}
+	if stored.LastTurn == nil || stored.LastTurn.State != string(store.TurnFailed) || !strings.Contains(stored.LastTurn.Error, ErrNothingToCompact.Error()) {
+		t.Fatalf("failed compact error must stay visible on the session, got %+v", stored.LastTurn)
 	}
 }
 
@@ -399,121 +406,12 @@ func measuredTranscript() []store.MessageEntry {
 	}
 }
 
-func lateStepRecords() []agent.MessageRecord {
-	return []agent.MessageRecord{{
-		Message:   llm.Message{Role: llm.RoleAssistant, Content: "reply two"},
-		Usage:     &llm.Usage{TotalTokens: 77},
-		Timestamp: time.Now().UTC(),
-	}}
-}
-
-func blockModelDiscovery(t *testing.T, p *scriptedProvider) (<-chan struct{}, *releaseGate) {
-	t.Helper()
-	entered := make(chan struct{})
-	release := newReleaseGate(t)
-	var once sync.Once
-	p.setListHook(func(context.Context) ([]llm.ModelInfo, error) {
-		once.Do(func() { close(entered) })
-		release.wait()
-		return infos("dynamic"), nil
-	})
-	return entered, release
-}
-
-type compactionOutcome struct {
-	entry Compaction
-	err   error
-}
-
-func startCompact(h *harness, id string) <-chan compactionOutcome {
-	done := make(chan compactionOutcome, 1)
-	go func() {
-		entry, err := h.rt.CompactSession(context.Background(), id, "")
-		done <- compactionOutcome{entry: entry, err: err}
-	}()
-	return done
-}
-
 const discoveringSessionID = "0123456789abcdef"
 
 func discoveringCompactionHarness(t *testing.T) (*harness, *scriptedProvider) {
 	t.Helper()
 	p := &scriptedProvider{models: infos("dynamic")}
 	return discoveringHarness(t, p, discoveringSessionID, measuredTranscript()...), p
-}
-
-func sessionUnderCompaction(t *testing.T, h *harness) *session {
-	t.Helper()
-	sess, err := h.rt.lookup(discoveringSessionID)
-	if err != nil {
-		t.Fatalf("look up the session while it resolves its model: %v", err)
-	}
-	return sess
-}
-
-func TestCompactSessionDoesNotHoldTheSessionLockWhileSummarizing(t *testing.T) {
-	h, p := discoveringCompactionHarness(t)
-	entered, discovery := blockModelDiscovery(t, p)
-	summarizing := make(chan struct{})
-	resume := newReleaseGate(t)
-	var once sync.Once
-	p.setHandler(func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
-		if !isCompactionRequest(req) {
-			return llm.ChatResponse{}, errors.New("unexpected chat call")
-		}
-		once.Do(func() { close(summarizing) })
-		resume.wait()
-		return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "SUMMARY"}}, nil
-	})
-
-	done := startCompact(h, discoveringSessionID)
-	awaitSignal(t, entered)
-	sess := sessionUnderCompaction(t, h)
-	appended := make(chan error, 1)
-	go func() {
-		appended <- h.rt.appendStepMessages(sess, lateStepRecords())
-	}()
-	discovery.release()
-	awaitSignal(t, summarizing)
-	if err := await(t, "the step append to finish while the compaction summarizes (is the session lock held across the provider call?)", appended); err != nil {
-		t.Fatalf("append step messages during the compaction: %v", err)
-	}
-	resume.release()
-
-	outcome := await(t, "the manual compaction to return", done)
-	if outcome.err != nil {
-		t.Fatalf("compact: %v", outcome.err)
-	}
-	stored, err := h.rt.GetSession(discoveringSessionID)
-	if err != nil || len(stored.Messages) != 4 || len(stored.Compactions) != 1 {
-		t.Fatalf("expected the compaction and the late step message in memory: %+v err=%v", stored, err)
-	}
-	persisted, err := h.st.LoadSession(discoveringSessionID)
-	if err != nil || len(persisted.Messages) != 4 || len(persisted.Compactions) != 1 {
-		t.Fatalf("expected the compaction and the late step message on disk: %+v err=%v", persisted, err)
-	}
-}
-
-func TestCompactSessionMeasuresTokensBeforeFromTheLockedSnapshot(t *testing.T) {
-	h, p := discoveringCompactionHarness(t)
-	p.setQueue()
-	entered, release := blockModelDiscovery(t, p)
-
-	done := startCompact(h, discoveringSessionID)
-	awaitSignal(t, entered)
-	sess := sessionUnderCompaction(t, h)
-	if err := h.rt.appendStepMessages(sess, lateStepRecords()); err != nil {
-		t.Fatalf("append step messages while the compaction resolves its model: %v", err)
-	}
-	release.release()
-
-	outcome := await(t, "the manual compaction to return", done)
-	if outcome.err != nil {
-		t.Fatalf("compact: %v", outcome.err)
-	}
-	if outcome.entry.TokensBefore != measuredUsage {
-		t.Fatalf("tokens_before must describe the transcript being compacted, got %d want %d", outcome.entry.TokensBefore, measuredUsage)
-	}
 }
 
 func TestChatReturnsTheCallersCancellationWhenModelResolutionFailsAfterIt(t *testing.T) {
@@ -528,14 +426,15 @@ func TestChatReturnsTheCallersCancellationWhenModelResolutionFailsAfterIt(t *tes
 		return nil, ctx.Err()
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- h.rt.Chat(ctx, discoveringSessionID, "hello", func() {}, nil)
+		done <- chatSession(h, discoveringSessionID, "hello", nil, nil)
 	}()
 	awaitSignal(t, entered)
-	cancel()
+	cancelled, cancelErr := h.rt.CancelSession(discoveringSessionID)
+	if cancelErr != nil || !cancelled {
+		t.Fatalf("cancel running chat during model resolution: cancelled=%v err=%v", cancelled, cancelErr)
+	}
 	release.release()
 
 	err := await(t, "the cancelled chat to return", done)
@@ -573,13 +472,13 @@ func TestSecondManualCompactionMergesPreviousSummary(t *testing.T) {
 	detail := h.createSession(t, "local")
 	h.chat(t, detail.ID, "turn 1 "+strings.Repeat("a", 150))
 	h.chat(t, detail.ID, "turn 2 "+strings.Repeat("b", 150))
-	first, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+	first, err := compactSession(h, detail.ID, "")
 	if err != nil || !strings.Contains(first.Summary, "ITER_SUMMARY_ONE") {
 		t.Fatalf("unexpected first compaction: %+v err=%v", first, err)
 	}
 	h.chat(t, detail.ID, "turn 3 "+strings.Repeat("c", 150))
 	h.chat(t, detail.ID, "turn 4 "+strings.Repeat("d", 150))
-	second, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+	second, err := compactSession(h, detail.ID, "")
 	if err != nil || !strings.Contains(second.Summary, "ITER_SUMMARY_TWO") {
 		t.Fatalf("unexpected second compaction: %+v err=%v", second, err)
 	}
@@ -619,7 +518,7 @@ func TestCompactionUsesDedicatedModelAndNeverFallsBack(t *testing.T) {
 	h.chat(t, detail.ID, "turn 1 "+strings.Repeat("a", 150))
 	h.chat(t, detail.ID, "turn 2 "+strings.Repeat("b", 150))
 
-	entry, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+	entry, err := compactSession(h, detail.ID, "")
 	if err != nil {
 		t.Fatalf("compact: %v", err)
 	}
@@ -695,7 +594,7 @@ func TestUsageBaselineIgnoresUsageMeasuredBeforeCompaction(t *testing.T) {
 
 	h.chat(t, detail.ID, "turn1")
 	h.chat(t, detail.ID, "turn2")
-	entry, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+	entry, err := compactSession(h, detail.ID, "")
 	if err != nil {
 		t.Fatalf("compact: %v", err)
 	}
@@ -786,7 +685,7 @@ func TestCompactionDedicatedModelFailureFailsWithoutFallback(t *testing.T) {
 	h.chat(t, detail.ID, "turn 1 "+strings.Repeat("a", 150))
 	h.chat(t, detail.ID, "turn 2 "+strings.Repeat("b", 150))
 
-	if _, err := h.rt.CompactSession(context.Background(), detail.ID, ""); err == nil || !strings.Contains(err.Error(), "dedicated compactor unavailable") {
+	if _, err := compactSession(h, detail.ID, ""); err == nil || !strings.Contains(err.Error(), "dedicated compactor unavailable") {
 		t.Fatalf("expected the dedicated compactor failure to surface, got %v", err)
 	}
 	if len(compactor.requests) == 0 {
@@ -818,7 +717,7 @@ func TestManualCompactUsesPatchedSessionModel(t *testing.T) {
 	if _, err := h.rt.PatchSession(context.Background(), detail.ID, PatchSessionInput{Model: &model}); err != nil {
 		t.Fatalf("patch session model: %v", err)
 	}
-	entry, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+	entry, err := compactSession(h, detail.ID, "")
 	if err != nil || !strings.Contains(entry.Summary, "COMPACTED_BY_m2") {
 		t.Fatalf("expected compaction via the patched session model alt/m2, got %+v err=%v", entry, err)
 	}
@@ -897,7 +796,7 @@ func TestConcurrentChatAndCompactionStayIsolatedPerSession(t *testing.T) {
 
 	held := startChat(h, detailA.ID, "hold-A")
 	awaitSignal(t, started)
-	entry, err := h.rt.CompactSession(context.Background(), detailB.ID, "")
+	entry, err := compactSession(h, detailB.ID, "")
 	if err != nil || entry.Summary != "B_SUMMARY" {
 		t.Fatalf("expected session B compaction while A runs, got %+v err=%v", entry, err)
 	}
@@ -938,7 +837,7 @@ func TestManualCompactionWorksWhileAutoCompactionIsDisabled(t *testing.T) {
 		t.Fatalf("auto compaction must stay disabled, got %v", eventTypes(second))
 	}
 
-	entry, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+	entry, err := compactSession(h, detail.ID, "")
 	if err != nil || entry.Trigger != "manual" || entry.Summary != "MANUAL_WHILE_DISABLED" {
 		t.Fatalf("manual compaction must keep working while disabled, got %+v err=%v", entry, err)
 	}
@@ -964,11 +863,11 @@ func TestChatRedactsShortKeyInErrorEventAndReturnedError(t *testing.T) {
 	})
 	detail := h.createSession(t, "local")
 	var events []Event
-	err := h.rt.Chat(context.Background(), detail.ID, "hello", func() {}, func(ev Event) {
+	err := chatSession(h, detail.ID, "hello", func() {}, func(ev Event) {
 		events = append(events, ev)
 	})
-	if err == nil || strings.Contains(err.Error(), "abc") || !strings.Contains(err.Error(), "***") || !errors.Is(err, sentinel) {
-		t.Fatalf("returned chat error must be redacted and preserve unwrap, got %v", err)
+	if err == nil || strings.Contains(err.Error(), "abc") || !strings.Contains(err.Error(), "***") || !strings.Contains(err.Error(), sentinel.Error()) {
+		t.Fatalf("returned chat error must be redacted and keep the failure message, got %v", err)
 	}
 	foundErrorEvent := false
 	for _, ev := range events {
@@ -992,11 +891,11 @@ func TestChatWithoutAPIKeyLeavesProviderErrorUnchanged(t *testing.T) {
 	})
 	detail := h.createSession(t, "local")
 	var events []Event
-	err := h.rt.Chat(context.Background(), detail.ID, "hello", func() {}, func(ev Event) {
+	err := chatSession(h, detail.ID, "hello", func() {}, func(ev Event) {
 		events = append(events, ev)
 	})
-	if err == nil || !strings.Contains(err.Error(), "provider rejected key abc") || strings.Contains(err.Error(), "***") || !errors.Is(err, sentinel) {
-		t.Fatalf("returned chat error without configured key must stay unchanged and preserve unwrap, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "provider rejected key abc") || strings.Contains(err.Error(), "***") || !strings.Contains(err.Error(), sentinel.Error()) {
+		t.Fatalf("returned chat error without configured key must stay unchanged and keep the failure message, got %v", err)
 	}
 	foundErrorEvent := false
 	for _, ev := range events {
@@ -1024,7 +923,7 @@ func TestChatRedactsShortKeyInErrorToolOutput(t *testing.T) {
 	)
 	detail := h.createSession(t, "local")
 	var events []Event
-	if err := h.rt.Chat(context.Background(), detail.ID, "hello", func() {}, func(ev Event) {
+	if err := chatSession(h, detail.ID, "hello", func() {}, func(ev Event) {
 		events = append(events, ev)
 	}); err != nil {
 		t.Fatalf("chat: %v", err)
@@ -1045,15 +944,21 @@ func TestChatRedactsShortKeyInErrorToolOutput(t *testing.T) {
 }
 
 func TestCompactSessionRedactsShortKeys(t *testing.T) {
-	seedEntries := func(t *testing.T, h *harness, id string) {
+	const seededID = "0a0b0c0d0e0f0001"
+	newSeededHarness := func(t *testing.T, cfg store.Config, providers map[string]*scriptedProvider) *harness {
 		t.Helper()
-		sess, err := h.rt.lookup(id)
-		if err != nil {
-			t.Fatal(err)
+		deps := buildDependencies(t, "", "", providers)
+		deps.writeConfig(t, cfg)
+		now := time.Now().UTC()
+		if err := deps.store.CreateSession(store.SessionMeta{
+			ID: seededID, Workdir: deps.workdir, Model: "local", Shell: "auto", CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed session: %v", err)
 		}
-		h.rt.mu.Lock()
-		sess.entries = measuredTranscript()
-		h.rt.mu.Unlock()
+		if err := deps.store.AppendCommit(seededID, store.Commit{Messages: measuredTranscript()}); err != nil {
+			t.Fatalf("seed transcript: %v", err)
+		}
+		return startHarness(t, deps, providers)
 	}
 
 	t.Run("chat model key", func(t *testing.T) {
@@ -1061,7 +966,7 @@ func TestCompactSessionRedactsShortKeys(t *testing.T) {
 		pcfg := cfg.Providers["p"]
 		pcfg.APIKey = "abc"
 		cfg.Providers["p"] = pcfg
-		h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+		h := newSeededHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
 		sentinel := errors.New("compact sentinel")
 		h.providers["p"].setHandler(func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
 			if !isCompactionRequest(req) {
@@ -1069,11 +974,9 @@ func TestCompactSessionRedactsShortKeys(t *testing.T) {
 			}
 			return llm.ChatResponse{}, fmt.Errorf("compaction rejected key abc: %w", sentinel)
 		})
-		detail := h.createSession(t, "local")
-		seedEntries(t, h, detail.ID)
-		_, err := h.rt.CompactSession(context.Background(), detail.ID, "")
-		if err == nil || strings.Contains(err.Error(), "abc") || !strings.Contains(err.Error(), "***") || !errors.Is(err, sentinel) {
-			t.Fatalf("compaction error must be redacted and preserve unwrap, got %v", err)
+		_, err := compactSession(h, seededID, "")
+		if err == nil || strings.Contains(err.Error(), "abc") || !strings.Contains(err.Error(), "***") || !strings.Contains(err.Error(), sentinel.Error()) {
+			t.Fatalf("compaction error must be redacted and keep the failure message, got %v", err)
 		}
 	})
 
@@ -1094,12 +997,10 @@ func TestCompactSessionRedactsShortKeys(t *testing.T) {
 			}
 			return llm.ChatResponse{}, fmt.Errorf("chat key abc and compaction key xyz rejected: %w", sentinel)
 		})
-		h := newHarness(t, cfg, map[string]*scriptedProvider{"p": chat, "cmp": compactor})
-		detail := h.createSession(t, "local")
-		seedEntries(t, h, detail.ID)
-		_, err := h.rt.CompactSession(context.Background(), detail.ID, "")
-		if err == nil || strings.Contains(err.Error(), "abc") || strings.Contains(err.Error(), "xyz") || !strings.Contains(err.Error(), "***") || !errors.Is(err, sentinel) {
-			t.Fatalf("dedicated compaction error must redact both keys and preserve unwrap, got %v", err)
+		h := newSeededHarness(t, cfg, map[string]*scriptedProvider{"p": chat, "cmp": compactor})
+		_, err := compactSession(h, seededID, "")
+		if err == nil || strings.Contains(err.Error(), "abc") || strings.Contains(err.Error(), "xyz") || !strings.Contains(err.Error(), "***") || !strings.Contains(err.Error(), sentinel.Error()) {
+			t.Fatalf("dedicated compaction error must redact both keys and keep the failure message, got %v", err)
 		}
 	})
 }

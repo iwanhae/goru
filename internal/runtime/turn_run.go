@@ -28,7 +28,7 @@ func (r *Runtime) StartChat(id, message string) (TurnView, error) {
 	if r.closed {
 		return TurnView{}, subagentsUnavailableError()
 	}
-	sess, err := r.lookupLoadedLocked(id)
+	sess, err := r.lookupLocked(id)
 	if err != nil {
 		return TurnView{}, err
 	}
@@ -79,7 +79,7 @@ func (r *Runtime) StartCompact(id, instructions string) (TurnView, error) {
 	if r.closed {
 		return TurnView{}, subagentsUnavailableError()
 	}
-	sess, err := r.lookupLoadedLocked(id)
+	sess, err := r.lookupLocked(id)
 	if err != nil {
 		return TurnView{}, err
 	}
@@ -105,17 +105,22 @@ func (r *Runtime) executeAgentTurn(ctx context.Context, sess *session, t *turn) 
 	startCfg, _ := r.config.CurrentWithGeneration()
 	req, modelKey, err := r.buildRunRequest(ctx, sess)
 	if err != nil {
-		r.mu.Lock()
-		defer r.mu.Unlock()
 		if ctx.Err() != nil {
-			return r.finishTurnLocked(sess, t, store.TurnCanceled, 0, "canceled")
+			return r.finishTurn(sess, t, store.TurnCanceled, 0, "canceled")
 		}
 		wrapped := fmt.Errorf("build request: %w", r.redactRunError(startCfg, modelKey, err))
-		t.err = wrapped
-		return r.finishTurnLocked(sess, t, store.TurnFailed, 0, wrapped.Error())
+		return r.finishTurn(sess, t, store.TurnFailed, 0, wrapped.Error())
 	}
+	resultIndex := -1
 	req.OnMessage = func(record agent.MessageRecord) error {
-		return r.persistMessage(sess, t, record)
+		index, persistErr := r.persistMessage(sess, t, record)
+		if persistErr != nil {
+			return persistErr
+		}
+		if record.Message.Role == llm.RoleAssistant {
+			resultIndex = index
+		}
+		return nil
 	}
 	req.OnCompaction = func(res agent.CompactionResult) error {
 		return r.persistCompaction(sess, t, res)
@@ -129,25 +134,29 @@ func (r *Runtime) executeAgentTurn(ctx context.Context, sess *session, t *turn) 
 		}
 		r.handleTurnEvent(sess, t, ev)
 	})
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if runErr != nil {
-		switch {
-		case t.cancelRequested || ctx.Err() != nil:
-			t.err = fmt.Errorf("run agent: %w", context.Canceled)
-			return r.finishTurnLocked(sess, t, store.TurnCanceled, 0, "canceled")
-		default:
-			wrapped := fmt.Errorf("run agent: %w", r.redactRunError(startCfg, modelKey, runErr))
-			t.err = wrapped
-			return r.finishTurnLocked(sess, t, store.TurnFailed, 0, wrapped.Error())
+		if ctx.Err() != nil {
+			return r.finishTurn(sess, t, store.TurnCanceled, 0, "canceled")
 		}
+		wrapped := fmt.Errorf("run agent: %w", r.redactRunError(startCfg, modelKey, runErr))
+		return r.finishTurn(sess, t, store.TurnFailed, 0, wrapped.Error())
 	}
-	_ = result
-	resultIndex := len(sess.entries) - 1
-	if resultIndex < 0 {
-		return r.finishTurnLocked(sess, t, store.TurnFailed, 0, "run agent: empty transcript")
+	r.mu.Lock()
+	validResult := resultIndex >= 0 && resultIndex < len(sess.entries) && sameTurnMessage(sess.entries[resultIndex], result.Message)
+	r.mu.Unlock()
+	if !validResult {
+		return r.finishTurn(sess, t, store.TurnFailed, 0, "run agent: missing final assistant message")
 	}
-	return r.finishTurnLocked(sess, t, store.TurnCompleted, resultIndex, "")
+	return r.finishTurn(sess, t, store.TurnCompleted, resultIndex, "")
+}
+
+func sameTurnMessage(entry store.MessageEntry, msg llm.Message) bool {
+	return entry.Role == msg.Role &&
+		entry.Content == msg.Content &&
+		entry.Reasoning == msg.Reasoning &&
+		slices.Equal(entry.ToolCalls, msg.ToolCalls) &&
+		entry.ToolCallID == msg.ToolCallID &&
+		entry.ToolName == msg.ToolName
 }
 
 func (r *Runtime) executeCompactTurn(ctx context.Context, sess *session, t *turn) error {
@@ -160,18 +169,14 @@ func (r *Runtime) executeCompactTurn(ctx context.Context, sess *session, t *turn
 	r.mu.Unlock()
 
 	fail := func(modelKey, prefix string, err error) error {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if t.cancelRequested || ctx.Err() != nil {
-			t.err = fmt.Errorf("run agent: %w", context.Canceled)
-			return r.finishTurnLocked(sess, t, store.TurnCanceled, 0, "canceled")
+		if ctx.Err() != nil {
+			return r.finishTurn(sess, t, store.TurnCanceled, 0, "canceled")
 		}
 		redacted := r.redactRunError(cfg, modelKey, err)
 		if prefix != "" {
 			redacted = fmt.Errorf("%s: %w", prefix, redacted)
 		}
-		t.err = redacted
-		return r.finishTurnLocked(sess, t, store.TurnFailed, 0, redacted.Error())
+		return r.finishTurn(sess, t, store.TurnFailed, 0, redacted.Error())
 	}
 	rm, err := r.catalog.resolve(ctx, cfg, gen, sessionKey)
 	if err != nil {
@@ -208,7 +213,5 @@ func (r *Runtime) executeCompactTurn(ctx context.Context, sess *session, t *turn
 	}
 	resCopy := res
 	r.handleTurnEvent(sess, t, agent.Event{Type: agent.EventCompactionEnd, Trigger: agent.TriggerManual, Compaction: &resCopy})
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.finishTurnLocked(sess, t, store.TurnCompleted, 0, "")
+	return r.finishTurn(sess, t, store.TurnCompleted, 0, "")
 }

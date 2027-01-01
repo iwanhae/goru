@@ -75,11 +75,11 @@ func toolStepEntries() []MessageEntry {
 	}
 }
 
-func TestAppendMessagesPersistsAStepAsOneRecord(t *testing.T) {
+func TestAppendCommitPersistsAStepAsOneRecord(t *testing.T) {
 	st, p := newSessionStore(t, "aaaa1111")
 	entries := toolStepEntries()
 
-	if err := st.AppendMessages("aaaa1111", entries...); err != nil {
+	if err := st.AppendCommit("aaaa1111", Commit{Messages: entries}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit"; got != want {
@@ -124,13 +124,13 @@ func TestAppendMessagesPersistsAStepAsOneRecord(t *testing.T) {
 		t.Fatalf("unexpected meta after a step: %+v", loaded.Meta)
 	}
 
-	if err := st.AppendTurn("aaaa1111", nil, MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "next turn"}}); err != nil {
+	if err := st.AppendCommit("aaaa1111", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "next turn"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit,commit"; got != want {
 		t.Fatalf("a turn without meta must use the messages record type, got %q", got)
 	}
-	if err := st.AppendTurn("aaaa1111", &SessionMeta{ID: "aaaa1111", Title: "titled", UpdatedAt: time.Now().UTC()}, MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "titled turn"}}); err != nil {
+	if err := st.AppendCommit("aaaa1111", Commit{Meta: &SessionMeta{ID: "aaaa1111", Title: "titled", UpdatedAt: time.Now().UTC()}, Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "titled turn"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit,commit,commit"; got != want {
@@ -160,7 +160,7 @@ func TestSessionMetaShellRoundTripsWithoutStoreValidation(t *testing.T) {
 	if loaded.Meta.Shell != "custom-shell" {
 		t.Fatalf("created shell did not round-trip: %+v", loaded.Meta)
 	}
-	if err := st.UpdateSessionMeta("abab1212", SessionMeta{ID: "abab1212", Title: "shell", Shell: "sh"}); err != nil {
+	if err := st.AppendCommit("abab1212", Commit{Meta: &SessionMeta{ID: "abab1212", Title: "shell", Shell: "sh"}}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err = st.LoadSession("abab1212")
@@ -170,7 +170,7 @@ func TestSessionMetaShellRoundTripsWithoutStoreValidation(t *testing.T) {
 	if loaded.Meta.Shell != "sh" {
 		t.Fatalf("updated shell did not round-trip: %+v", loaded.Meta)
 	}
-	if err := st.UpdateSessionMeta("abab1212", SessionMeta{ID: "abab1212", Title: "shell"}); err != nil {
+	if err := st.AppendCommit("abab1212", Commit{Meta: &SessionMeta{ID: "abab1212", Title: "shell"}}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err = st.LoadSession("abab1212")
@@ -185,7 +185,7 @@ func TestSessionMetaShellRoundTripsWithoutStoreValidation(t *testing.T) {
 func TestTornStepRecordLoadsNothingFromTheStep(t *testing.T) {
 	st, p := newSessionStore(t, "bbbb2222")
 
-	if err := st.AppendMessages("bbbb2222", toolStepEntries()...); err != nil {
+	if err := st.AppendCommit("bbbb2222", Commit{Messages: toolStepEntries()}); err != nil {
 		t.Fatal(err)
 	}
 	raw := readTranscript(t, p)
@@ -205,15 +205,15 @@ func TestTornStepRecordLoadsNothingFromTheStep(t *testing.T) {
 	if len(loaded.Messages) != 0 {
 		t.Fatalf("a torn step record must not load a partial step, got %+v", loaded.Messages)
 	}
-	list, err := st.ListSessions()
+	list, err := st.LoadSessions()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 1 || list[0] != loaded.Meta {
+	if len(list) != 1 || list[0].Meta != loaded.Meta {
 		t.Fatalf("the session list must agree with the torn transcript: %+v", list)
 	}
 
-	if err := st.AppendMessages("bbbb2222", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "after the torn step"}}); err != nil {
+	if err := st.AppendCommit("bbbb2222", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "after the torn step"}}}}); err != nil {
 		t.Fatalf("append after a torn step record: %v", err)
 	}
 	loaded, err = st.LoadSession("bbbb2222")
@@ -261,7 +261,7 @@ func TestRepairDropsATornTailLongerThanTheScanWindow(t *testing.T) {
 		t.Fatalf("an unterminated record must not load: %+v err=%v", loaded, err)
 	}
 
-	if err := st.AppendMessages("dddd4444", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "after the long tear"}}); err != nil {
+	if err := st.AppendCommit("dddd4444", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "after the long tear"}}}}); err != nil {
 		t.Fatalf("append after a torn tail longer than the scan window: %v", err)
 	}
 	loaded, err = st.LoadSession("dddd4444")
@@ -290,7 +290,7 @@ func TestRepairRejectsAFileHoldingOneUnterminatedRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.AppendMessages("eeee5555", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "must not land"}}); err == nil || !strings.Contains(err.Error(), "refusing to append") {
+	if err := st.AppendCommit("eeee5555", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "must not land"}}}}); err == nil || !strings.Contains(err.Error(), "refusing to append") {
 		t.Fatalf("an append onto a single unterminated record must fail explicitly, got %v", err)
 	}
 	if got := readTranscript(t, p); string(got) != torn {
@@ -300,14 +300,14 @@ func TestRepairRejectsAFileHoldingOneUnterminatedRecord(t *testing.T) {
 	if _, err := st.LoadSession("eeee5555"); err == nil || !strings.Contains(err.Error(), "missing schema") {
 		t.Fatalf("a file holding no complete meta record must fail explicitly, got %v", err)
 	}
-	if _, err := st.ListSessions(); err == nil {
+	if _, err := st.LoadSessions(); err == nil {
 		t.Fatal("session list must surface an unreadable transcript")
 	}
 }
 
 func TestLoadSessionTreatsAnUnterminatedLastRecordAsTorn(t *testing.T) {
 	st, p := newSessionStore(t, "ffff6666")
-	if err := st.AppendMessages("ffff6666", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "first"}, Timestamp: time.Now().UTC()}); err != nil {
+	if err := st.AppendCommit("ffff6666", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "first"}, Timestamp: time.Now().UTC()}}}); err != nil {
 		t.Fatal(err)
 	}
 	appendRaw(t, p, `{"type":"message","message":{"role":"assistant","content":"complete json without a newline"},"ts":"2026-01-01T00:00:02Z"}`)
@@ -319,12 +319,12 @@ func TestLoadSessionTreatsAnUnterminatedLastRecordAsTorn(t *testing.T) {
 	if len(loaded.Messages) != 1 || loaded.Messages[0].Content != "first" {
 		t.Fatalf("a complete-JSON line without its terminator is torn and must not load: %+v", loaded.Messages)
 	}
-	list, err := st.ListSessions()
-	if err != nil || len(list) != 1 || list[0] != loaded.Meta {
+	list, err := st.LoadSessions()
+	if err != nil || len(list) != 1 || list[0].Meta != loaded.Meta {
 		t.Fatalf("the session list must skip the unterminated record: %+v err=%v", list, err)
 	}
 
-	if err := st.AppendMessages("ffff6666", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "second"}}); err != nil {
+	if err := st.AppendCommit("ffff6666", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "second"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	appendRaw(t, p, `{"type":"messages","messages":[{"role":"assistant","content":"also complete, also unterminated"},"ts":"2026-01-01T00:00:03Z"}]`)
@@ -336,7 +336,7 @@ func TestLoadSessionTreatsAnUnterminatedLastRecordAsTorn(t *testing.T) {
 		t.Fatalf("memory must not run ahead of the disk state: %+v", loaded.Messages)
 	}
 
-	if err := st.AppendMessages("ffff6666", MessageEntry{Message: llm.Message{Role: llm.RoleUser, Content: "third"}}); err != nil {
+	if err := st.AppendCommit("ffff6666", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "third"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err = st.LoadSession("ffff6666")

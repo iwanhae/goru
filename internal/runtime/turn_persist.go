@@ -66,14 +66,14 @@ func (r *Runtime) handleTurnEvent(sess *session, t *turn, ev agent.Event) {
 	r.publishLocked(sess.meta.ID, SessionEvent{Type: "agent", Turn: t.view(), Event: &evCopy})
 }
 
-func (r *Runtime) persistMessage(sess *session, t *turn, record agent.MessageRecord) error {
+func (r *Runtime) persistMessage(sess *session, t *turn, record agent.MessageRecord) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if sess.deleting || (t.cancelRequested && record.Message.Role != llm.RoleTool) {
-		return context.Canceled
+		return -1, context.Canceled
 	}
 	if sess.active != t {
-		return fmt.Errorf("turn %s is not active on session %s", t.rec.ID, sess.meta.ID)
+		return -1, fmt.Errorf("turn %s is not active on session %s", t.rec.ID, sess.meta.ID)
 	}
 	var refs []store.ResultRef
 	for _, ref := range record.Consumed {
@@ -91,11 +91,12 @@ func (r *Runtime) persistMessage(sess *session, t *turn, record agent.MessageRec
 	}
 	commit := store.Commit{Messages: []store.MessageEntry{entry}, Consumed: refs}
 	if err := r.appendCommitLocked(sess, commit); err != nil {
-		return err
+		return -1, err
 	}
+	index := len(sess.entries) - 1
 	r.notifyChangedLocked()
 	r.publishLocked(sess.meta.ID, SessionEvent{Type: "records", Messages: slices.Clone(commit.Messages)})
-	return nil
+	return index, nil
 }
 
 func (r *Runtime) persistCompaction(sess *session, t *turn, res agent.CompactionResult) error {

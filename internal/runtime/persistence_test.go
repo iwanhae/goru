@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"goru/internal/agent"
 	"goru/internal/llm"
 	"goru/internal/store"
+	"goru/internal/tool"
 )
 
 func (h *harness) sessionPath(id string) string {
@@ -65,8 +65,10 @@ func discoveringHarness(t *testing.T, p *scriptedProvider, sessionID string, ent
 	if err := deps.store.CreateSession(store.SessionMeta{ID: sessionID, Workdir: deps.workdir, CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatalf("seed session without a model: %v", err)
 	}
-	if err := deps.store.AppendMessages(sessionID, entries...); err != nil {
-		t.Fatalf("seed transcript: %v", err)
+	if len(entries) > 0 {
+		if err := deps.store.AppendCommit(sessionID, store.Commit{Messages: entries}); err != nil {
+			t.Fatalf("seed transcript: %v", err)
+		}
 	}
 	return startHarness(t, deps, map[string]*scriptedProvider{"p": p})
 }
@@ -78,7 +80,7 @@ func TestChatFailsBeforeStreamingWhenTheTurnCannotBePersisted(t *testing.T) {
 	makeReadOnly(t, h.sessionPath(detail.ID))
 
 	started := false
-	err := h.rt.Chat(context.Background(), detail.ID, "hello", func() { started = true }, nil)
+	err := chatSession(h, detail.ID, "hello", func() { started = true }, nil)
 	if err == nil || !strings.Contains(err.Error(), "persist turn") {
 		t.Fatalf("expected the turn write to fail before streaming, got %v", err)
 	}
@@ -98,7 +100,7 @@ func TestChatFailsBeforeStreamingWhenTheTurnCannotBePersisted(t *testing.T) {
 
 	makeReadOnly(t, h.sessionPath(detail.ID))
 	started = false
-	err = h.rt.Chat(context.Background(), detail.ID, "turn two", func() { started = true }, nil)
+	err = chatSession(h, detail.ID, "turn two", func() { started = true }, nil)
 	if err == nil || !strings.Contains(err.Error(), "persist turn") {
 		t.Fatalf("expected the turn write to fail before streaming, got %v", err)
 	}
@@ -117,7 +119,7 @@ func TestChatLeavesNothingBehindWhenTheFirstTurnCannotBePersisted(t *testing.T) 
 	linesBefore := countLines(t, transcript)
 	makeReadOnly(t, transcript)
 
-	err := h.rt.Chat(context.Background(), detail.ID, "first message", nil, nil)
+	err := chatSession(h, detail.ID, "first message", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "persist turn") {
 		t.Fatalf("expected the turn write to fail, got %v", err)
 	}
@@ -150,7 +152,7 @@ func TestChatWithInvalidRunRequestFailsTheTurnVisibly(t *testing.T) {
 	h := startHarness(t, deps, nil)
 	detail := h.createSession(t, "local")
 
-	err := h.rt.Chat(context.Background(), detail.ID, "hello", nil, nil)
+	err := chatSession(h, detail.ID, "hello", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "agent: provider is required") {
 		t.Fatalf("expected the run request validation to fail the turn, got %v", err)
 	}
@@ -175,7 +177,7 @@ func TestChatFailsTheRunWhenStepMessagesCannotBePersisted(t *testing.T) {
 	})
 
 	res := h.chatRun(t, detail.ID, "hello")
-	if res.err == nil || !errors.Is(res.err, fs.ErrPermission) {
+	if res.err == nil || !strings.Contains(res.err.Error(), "permission denied") {
 		t.Fatalf("expected the persistence failure to fail the run, got %v", res.err)
 	}
 	events := res.events
@@ -201,7 +203,7 @@ func TestCompactAndPatchPersistBeforeCommittingToMemory(t *testing.T) {
 	h.chat(t, detail.ID, "turn two")
 	makeReadOnly(t, h.sessionPath(detail.ID))
 
-	if _, err := h.rt.CompactSession(context.Background(), detail.ID, ""); err == nil || !strings.Contains(err.Error(), "persist turn") {
+	if _, err := compactSession(h, detail.ID, ""); err == nil || !strings.Contains(err.Error(), "persist turn") {
 		t.Fatalf("expected the compaction write to fail, got %v", err)
 	}
 	title := "Renamed"
@@ -249,7 +251,7 @@ func TestChatPrefixesAFailedAutoCompactionWriteOnce(t *testing.T) {
 	})
 
 	res := h.chatRun(t, detail.ID, "turn two")
-	if res.err == nil || !errors.Is(res.err, fs.ErrPermission) {
+	if res.err == nil || !strings.Contains(res.err.Error(), "permission denied") {
 		t.Fatalf("expected the compaction write failure to fail the turn, got %v", res.err)
 	}
 	if got, want := res.err.Error(), "run agent: auto compaction: persist compaction: "; !strings.HasPrefix(got, want) || strings.Count(got, "persist compaction") != 1 {
@@ -261,6 +263,82 @@ func TestChatPrefixesAFailedAutoCompactionWriteOnce(t *testing.T) {
 	if stored, _ := h.rt.GetSession(detail.ID); len(stored.Compactions) != 0 {
 		t.Fatalf("an unpersisted compaction must not be committed to memory: %+v", stored.Compactions)
 	}
+}
+
+func TestSubagentTerminalPersistFailureReleasesSlotAndPumpsParent(t *testing.T) {
+	requireUnprivileged(t)
+	cfg := subagentTestConfig(1)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	parent := h.createSession(t, "local")
+	firstChmodded := make(chan struct{})
+	releaseFirst := newReleaseGate(t)
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		last := lastUserContent(req)
+		if strings.HasPrefix(last, "<subagent-result") {
+			return respond(ctx, textReply("parent ack", llm.Usage{}), onDelta)
+		}
+		switch last {
+		case "failing":
+			if err := os.Chmod(h.sessionPath(req.SessionID), 0o400); err != nil {
+				return llm.ChatResponse{}, err
+			}
+			close(firstChmodded)
+			releaseFirst.wait()
+			return respond(ctx, textReply("cannot persist", llm.Usage{}), onDelta)
+		case "second":
+			return respond(ctx, textReply("second done", llm.Usage{}), onDelta)
+		default:
+			return llm.ChatResponse{}, errors.New("unexpected prompt " + last)
+		}
+	})
+
+	firstID := scheduleSubagent(t, h, parent.ID, "failing child", "failing")
+	firstPath := h.sessionPath(firstID)
+	t.Cleanup(func() { _ = os.Chmod(firstPath, 0o600) })
+	awaitSignal(t, firstChmodded)
+	secondID := scheduleSubagent(t, h, parent.ID, "second child", "second")
+	awaitChildStatus(t, h, parent.ID, secondID, tool.SubagentQueued)
+	releaseFirst.release()
+
+	awaitChildStatus(t, h, parent.ID, firstID, tool.SubagentIdle)
+	awaitChildStatus(t, h, parent.ID, secondID, tool.SubagentIdle)
+	waitForCondition(t, "parent continuation after terminal persist failure", func() bool {
+		detail, err := h.rt.GetSession(parent.ID)
+		return err == nil && len(notificationEntriesOf(detail.Messages)) >= 1 && sessionHasAssistantContent(detail, "parent ack")
+	})
+	first, err := h.rt.GetSession(firstID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Status != "idle" || first.LastTurn == nil || first.LastTurn.State != string(store.TurnFailed) || !strings.Contains(first.LastTurn.Error, "permission denied") {
+		t.Fatalf("terminal persist failure must stay visible in memory as a failed turn, got %+v", first.LastTurn)
+	}
+	second, err := h.rt.GetSession(secondID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Status != "idle" || second.LastTurn == nil || second.LastTurn.State != string(store.TurnCompleted) {
+		t.Fatalf("terminal persist failure must release the child slot for queued work, got %+v", second.LastTurn)
+	}
+	found := false
+	for _, entry := range sessionNotificationEntries(t, h, parent.ID) {
+		if entry.SubagentResult != nil && entry.SubagentResult.TaskID == firstID && entry.SubagentResult.IsError && entry.SubagentResult.Status == store.SubagentStatusFailed {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("parent pump must deliver the failed child result after terminal persist failure, got %+v", notificationEntriesOf(mustSession(t, h, parent.ID).Messages))
+	}
+}
+
+func mustSession(t *testing.T, h *harness, id string) SessionDetail {
+	t.Helper()
+	detail, err := h.rt.GetSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return detail
 }
 
 func TestDeleteSessionKeepsTheSessionWhenFileRemovalFails(t *testing.T) {
@@ -346,7 +424,7 @@ func TestChatOpeningATurnOnADeletedTranscriptReportsNotFound(t *testing.T) {
 		t.Fatalf("remove transcript behind the registry: %v", err)
 	}
 
-	err := h.rt.Chat(context.Background(), detail.ID, "turn after the delete", func() {
+	err := chatSession(h, detail.ID, "turn after the delete", func() {
 		t.Error("onStart must not fire for a turn that cannot be persisted")
 	}, nil)
 	if !errors.Is(err, ErrSessionNotFound) {
@@ -382,7 +460,7 @@ func TestCancelSessionInterruptsManualCompaction(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+		_, err := compactSession(h, detail.ID, "")
 		done <- err
 	}()
 	awaitSignal(t, started)
@@ -415,7 +493,7 @@ func TestChatReportsNotFoundWhenSessionIsDeletedDuringModelResolution(t *testing
 
 	done := make(chan error, 1)
 	go func() {
-		done <- h.rt.Chat(context.Background(), sessionID, "hello", func() {}, nil)
+		done <- chatSession(h, sessionID, "hello", func() {}, nil)
 	}()
 	awaitSignal(t, entered)
 

@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -15,7 +14,6 @@ import (
 
 type turn struct {
 	rec             store.TurnRecord
-	err             error
 	instructions    string
 	cancel          context.CancelFunc
 	cancelRequested bool
@@ -34,50 +32,42 @@ type session struct {
 	compactions []store.CompactionEntry
 	turns       []*turn
 	consumed    map[store.ResultRef]struct{}
-	loaded      bool
 	active      *turn
 	deleting    bool
+}
+
+func sessionFromStored(ss *store.StoredSession) *session {
+	meta := ss.Meta
+	meta.Shell = normalizeSessionShell(meta.Shell)
+	entries := slices.Clone(ss.Messages)
+	if entries == nil {
+		entries = []store.MessageEntry{}
+	}
+	compactions := slices.Clone(ss.Compactions)
+	if compactions == nil {
+		compactions = []store.CompactionEntry{}
+	}
+	consumed := make(map[store.ResultRef]struct{}, len(ss.Consumed))
+	for _, ref := range ss.Consumed {
+		consumed[ref] = struct{}{}
+	}
+	turns := make([]*turn, 0, len(ss.Turns))
+	for _, rec := range ss.Turns {
+		turns = append(turns, &turn{rec: rec})
+	}
+	return &session{
+		meta:        meta,
+		entries:     entries,
+		compactions: compactions,
+		turns:       turns,
+		consumed:    consumed,
+	}
 }
 
 func (r *Runtime) lookupLocked(id string) (*session, error) {
 	sess, ok := r.sessions[id]
 	if !ok {
 		return nil, sessionNotFound(id)
-	}
-	return sess, nil
-}
-
-func (r *Runtime) loadLocked(sess *session) error {
-	if sess.loaded {
-		return nil
-	}
-	ss, err := r.store.LoadSession(sess.meta.ID)
-	if err != nil {
-		return err
-	}
-	ss.Meta.Shell = normalizeSessionShell(ss.Meta.Shell)
-	sess.meta = ss.Meta
-	sess.entries = ss.Messages
-	sess.compactions = ss.Compactions
-	sess.consumed = make(map[store.ResultRef]struct{}, len(ss.Consumed))
-	for _, ref := range ss.Consumed {
-		sess.consumed[ref] = struct{}{}
-	}
-	sess.turns = make([]*turn, 0, len(ss.Turns))
-	for _, rec := range ss.Turns {
-		sess.turns = append(sess.turns, &turn{rec: rec})
-	}
-	sess.loaded = true
-	return nil
-}
-
-func (r *Runtime) lookupLoadedLocked(id string) (*session, error) {
-	sess, err := r.lookupLocked(id)
-	if err != nil {
-		return nil, err
-	}
-	if err := r.loadLocked(sess); err != nil {
-		return nil, err
 	}
 	return sess, nil
 }
@@ -246,7 +236,7 @@ func (r *Runtime) SubscribeSession(id string) (*SessionSubscription, error) {
 	if r.closed {
 		return nil, subagentsUnavailableError()
 	}
-	sess, err := r.lookupLoadedLocked(id)
+	sess, err := r.lookupLocked(id)
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +327,7 @@ func (r *Runtime) startTurnLocked(sess *session, t *turn, commit store.Commit) e
 		return err
 	}
 	ctx, cancel := context.WithCancel(r.bgCtx)
-	t.cancel = cancel
+	t.cancel = func() { cancel() }
 	sess.active = t
 	r.notifyChangedLocked()
 	ev := SessionEvent{Type: "turn", Turn: t.view(), Messages: slices.Clone(commit.Messages)}
@@ -399,27 +389,32 @@ func syntheticToolEntry(call llm.ToolCall, content string, now time.Time) store.
 	}
 }
 
-func (r *Runtime) finishTurnLocked(sess *session, t *turn, state store.TurnState, resultEntry int, errText string) error {
+func (r *Runtime) finishTurn(sess *session, t *turn, state store.TurnState, resultEntry int, errText string) error {
+	r.mu.Lock()
+	cancel, persistErr := r.finishTurnLocked(sess, t, state, resultEntry, errText)
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return persistErr
+}
+
+func (r *Runtime) finishTurnLocked(sess *session, t *turn, state store.TurnState, resultEntry int, errText string) (context.CancelFunc, error) {
 	now := time.Now().UTC()
 	if sess.deleting || (r.closed && !t.cancelRequested) {
-		if t.cancel != nil {
-			t.cancel()
-		}
+		cancel := t.cancel
 		t.cancel = nil
 		sess.active = nil
 		if t.usesSlot {
 			r.childActive--
 		}
 		r.notifyChangedLocked()
-		return nil
+		return cancel, nil
 	}
 	if t.cancelRequested && state != store.TurnCanceled {
 		state = store.TurnCanceled
 		resultEntry = 0
 		errText = "canceled"
-		if t.err == nil {
-			t.err = fmt.Errorf("run agent: %w", context.Canceled)
-		}
 	}
 	var synthetic []store.MessageEntry
 	if state == store.TurnCanceled || state == store.TurnFailed || state == store.TurnInterrupted {
@@ -440,26 +435,15 @@ func (r *Runtime) finishTurnLocked(sess *session, t *turn, state store.TurnState
 		commit.Messages = synthetic
 	}
 	persistErr := r.appendTerminalCommitLocked(sess, rec.ID, commit)
-	if t.cancel != nil {
-		t.cancel()
-	}
+	cancel := t.cancel
 	t.cancel = nil
 	sess.active = nil
 	if t.usesSlot {
 		r.childActive--
 	}
 	if persistErr != nil {
-		tView := t.view()
-		tView.State = string(rec.State)
-		tView.Error = errText
-		if t.err != nil && tView.Error == "" {
-			tView.Error = t.err.Error()
-		}
-		r.publishLocked(sess.meta.ID, SessionEvent{Type: "turn", Turn: tView})
-		r.notifyChangedLocked()
-		return persistErr
-	}
-	if len(synthetic) > 0 {
+		t.rec = rec
+	} else if len(synthetic) > 0 {
 		r.publishLocked(sess.meta.ID, SessionEvent{Type: "records", Messages: slices.Clone(synthetic)})
 	}
 	tView := t.view()
@@ -474,7 +458,7 @@ func (r *Runtime) finishTurnLocked(sess *session, t *turn, state store.TurnState
 	if t.usesSlot {
 		r.startReadyChildTurnsLocked()
 	}
-	return nil
+	return cancel, persistErr
 }
 
 func (r *Runtime) appendTerminalCommitLocked(sess *session, turnID string, commit store.Commit) error {

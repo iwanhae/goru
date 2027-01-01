@@ -1,12 +1,12 @@
 package runtime
 
 import (
-	"log"
 	"slices"
 	"strings"
 	"time"
 
 	"goru/internal/store"
+	"goru/internal/tool"
 )
 
 type childResult struct {
@@ -107,37 +107,62 @@ func (r *Runtime) childQuiescentLocked(child *session) bool {
 	return child.active == nil && !hasQueuedTurn(child) && !child.deleting
 }
 
+func childResultTurns(child *session) []*turn {
+	var lastTerminal *turn
+	var results []*turn
+	for _, t := range child.turns {
+		if !t.rec.State.Terminal() {
+			continue
+		}
+		lastTerminal = t
+		if t.rec.State == store.TurnFailed || t.rec.State == store.TurnInterrupted {
+			results = append(results, t)
+		}
+	}
+	if lastTerminal != nil && lastTerminal.rec.State == store.TurnCompleted {
+		results = append(results, lastTerminal)
+	}
+	return results
+}
+
+func (r *Runtime) settledChildResultsLocked(child *session) []childResult {
+	turns := childResultTurns(child)
+	results := make([]childResult, 0, len(turns))
+	for _, t := range turns {
+		if res, ok := r.resultForTurnLocked(child, t); ok {
+			results = append(results, res)
+		}
+	}
+	return results
+}
+
+func (r *Runtime) latestChildResultLocked(child *session) (childResult, bool) {
+	results := r.settledChildResultsLocked(child)
+	if len(results) == 0 {
+		return childResult{}, false
+	}
+	return results[len(results)-1], true
+}
+
+func resultConsumptionRefs(results []childResult) []tool.ResultRef {
+	refs := make([]tool.ResultRef, 0, len(results))
+	for _, res := range results {
+		refs = append(refs, tool.ResultRef{ChildID: res.Ref.ChildID, TurnID: res.Ref.TurnID})
+	}
+	return refs
+}
+
 func (r *Runtime) pendingResultsLocked(parent *session) []childResult {
 	var pending []childResult
 	for _, child := range r.directChildrenLocked(parent.meta.ID) {
-		if err := r.loadLocked(child); err != nil {
-			log.Printf("warning: load child session %s: %v", child.meta.ID, err)
-			continue
-		}
 		if !r.childQuiescentLocked(child) {
 			continue
 		}
-		var lastTerminal *turn
-		var candidates []*turn
-		for _, t := range child.turns {
-			if t.rec.State.Terminal() {
-				lastTerminal = t
-				if t.rec.State == store.TurnFailed || t.rec.State == store.TurnInterrupted {
-					candidates = append(candidates, t)
-				}
-			}
-		}
-		if lastTerminal != nil && lastTerminal.rec.State == store.TurnCompleted {
-			candidates = append(candidates, lastTerminal)
-		}
-		for _, t := range candidates {
-			ref := store.ResultRef{ChildID: child.meta.ID, TurnID: t.rec.ID}
-			if _, done := parent.consumed[ref]; done {
+		for _, res := range r.settledChildResultsLocked(child) {
+			if _, done := parent.consumed[res.Ref]; done {
 				continue
 			}
-			if res, ok := r.resultForTurnLocked(child, t); ok {
-				pending = append(pending, res)
-			}
+			pending = append(pending, res)
 		}
 	}
 	slices.SortFunc(pending, func(a, b childResult) int {

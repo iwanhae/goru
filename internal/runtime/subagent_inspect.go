@@ -76,7 +76,7 @@ func (r *Runtime) inspectChildLocked(child *session, maxDepth, concurrency int) 
 		if last.rec.State == store.TurnFailed || last.rec.State == store.TurnInterrupted {
 			idle.LastError = boundLastError(last.rec.Error)
 		}
-		if res, ok := r.resultForTurnLocked(child, last); ok && last.rec.State == store.TurnCompleted {
+		if res, ok := r.latestChildResultLocked(child); ok {
 			idle.OutputBytes = len(res.RawContent)
 			idle.Last = textutil.TrimTailUTF8(res.RawContent, idleLastMaxBytes)
 		}
@@ -96,27 +96,24 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 	if r.closed {
 		return tool.SubagentInspection{}, subagentsUnavailableError()
 	}
-	if _, _, err := r.requireCallerSessionLocked(callerSessionID); err != nil {
+	if _, err := r.requireCallerSessionLocked(callerSessionID); err != nil {
 		return tool.SubagentInspection{}, err
 	}
-	child, _, err := r.requireChildSessionLocked(callerSessionID, taskID)
+	child, err := r.requireChildSessionLocked(callerSessionID, taskID)
 	if err != nil {
 		return tool.SubagentInspection{}, err
 	}
 	cfg, _ := r.config.CurrentWithGeneration()
 	inspection := r.inspectChildLocked(child, cfg.Agent.Subagents.MaxDepth, cfg.Agent.Subagents.Concurrency)
 	if opts.IncludeOutput && r.childQuiescentLocked(child) {
+		results := r.settledChildResultsLocked(child)
 		raw := ""
-		var last *turn
-		if lastTurn := lastTerminalTurn(child); lastTurn != nil {
-			if res, ok := r.resultForTurnLocked(child, lastTurn); ok {
-				raw = res.RawContent
-				last = lastTurn
-			}
+		if len(results) > 0 {
+			raw = results[len(results)-1].RawContent
 		}
 		inspection.Output = sliceOutputUTF8(raw, opts.OutputOffset, opts.OutputLimit)
-		if last != nil && inspection.Output != nil && inspection.Output.Returned > 0 {
-			inspection.Consumed = []tool.ResultRef{{ChildID: child.meta.ID, TurnID: last.rec.ID}}
+		if len(results) > 0 && inspection.Output != nil && inspection.Output.Returned > 0 {
+			inspection.Consumed = resultConsumptionRefs(results)
 		}
 	}
 	return inspection, nil

@@ -64,6 +64,31 @@ func newSubagentHarness(t *testing.T, cfg store.Config, providers map[string]*sc
 	return h
 }
 
+func newSeededSubagentHarness(t *testing.T, cfg store.Config, providers map[string]*scriptedProvider, seed func(*store.Store, string), extra ...tool.Tool) *harness {
+	t.Helper()
+	if providers == nil {
+		providers = map[string]*scriptedProvider{"p": {}}
+	}
+	deps := buildDependencies(t, "", "", providers)
+	deps.writeConfig(t, cfg)
+	present := slices.Clone(deps.registry.Names())
+	for _, name := range store.SubagentBaseToolNames() {
+		if slices.Contains(present, name) {
+			continue
+		}
+		deps.registry.Register(&testStubTool{name: name})
+	}
+	for _, extraTool := range extra {
+		deps.registry.Register(extraTool)
+	}
+	seed(deps.store, deps.workdir)
+	h := startHarness(t, deps, providers)
+	t.Cleanup(func() {
+		h.rt.Close()
+	})
+	return h
+}
+
 func restartSubagentHarness(t *testing.T, h *harness) *harness {
 	t.Helper()
 	deps := buildDependencies(t, h.st.HomeDir(), h.workdir, h.providers)

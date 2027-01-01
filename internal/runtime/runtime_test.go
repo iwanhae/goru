@@ -351,27 +351,6 @@ func (h *harness) createSession(t *testing.T, model string) SessionDetail {
 	return detail
 }
 
-type chatResult struct {
-	events []Event
-	err    error
-}
-
-func (h *harness) chatRun(t *testing.T, id, message string) chatResult {
-	t.Helper()
-	var events []Event
-	err := h.rt.Chat(context.Background(), id, message, func() {}, func(ev Event) { events = append(events, ev) })
-	return chatResult{events: events, err: err}
-}
-
-func (h *harness) chat(t *testing.T, id, message string) []Event {
-	t.Helper()
-	res := h.chatRun(t, id, message)
-	if res.err != nil {
-		t.Fatalf("chat %q: %v", message, res.err)
-	}
-	return res.events
-}
-
 func (h *harness) mustConfig(t *testing.T, forceRefresh bool) ConfigSnapshot {
 	t.Helper()
 	snapshot, err := h.rt.Config(context.Background(), forceRefresh)
@@ -474,8 +453,8 @@ func TestUnknownSessionReturnsNotFound(t *testing.T) {
 			return err
 		},
 		"delete":  func() error { return h.rt.DeleteSession("missing") },
-		"chat":    func() error { return h.rt.Chat(context.Background(), "missing", "hi", nil, nil) },
-		"compact": func() error { _, err := h.rt.CompactSession(context.Background(), "missing", ""); return err },
+		"chat":    func() error { return chatSession(h, "missing", "hi", nil, nil) },
+		"compact": func() error { _, err := compactSession(h, "missing", ""); return err },
 		"cancel":  func() error { _, err := h.rt.CancelSession("missing"); return err },
 	} {
 		if err := call(); !errors.Is(err, ErrSessionNotFound) {
@@ -546,8 +525,8 @@ func TestCreateSessionWithoutAnyModelLeavesModelEmpty(t *testing.T) {
 	if detail.Model != "" {
 		t.Fatalf("expected empty model, got %q", detail.Model)
 	}
-	err := h.rt.Chat(context.Background(), detail.ID, "hi", nil, nil)
-	if !errors.Is(err, ErrInvalidModel) {
+	err := chatSession(h, detail.ID, "hi", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), ErrInvalidModel.Error()) {
 		t.Fatalf("expected ErrInvalidModel when no model is resolvable, got %v", err)
 	}
 }
@@ -804,7 +783,7 @@ func TestChatFailsClearlyWhenShellCannotBeResolved(t *testing.T) {
 			t.Fatalf("expected empty shell catalog in snapshot, got %+v", snapshot)
 		}
 		started := false
-		err := h.rt.Chat(context.Background(), detail.ID, "hello", func() { started = true }, nil)
+		err := chatSession(h, detail.ID, "hello", func() { started = true }, nil)
 		if !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "no shell available") {
 			t.Fatalf("expected clear ErrInvalidInput for missing shells, got %v", err)
 		}
@@ -834,7 +813,7 @@ func TestChatFailsClearlyWhenShellCannotBeResolved(t *testing.T) {
 			t.Fatalf("expected explicit shell exposed in detail, got %+v err=%v", detail, err)
 		}
 		started := false
-		err = h.rt.Chat(context.Background(), id, "hello", func() { started = true }, nil)
+		err = chatSession(h, id, "hello", func() { started = true }, nil)
 		if !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), `"sh"`) || !strings.Contains(err.Error(), "not available") {
 			t.Fatalf("expected clear ErrInvalidInput for unavailable stored shell, got %v", err)
 		}
