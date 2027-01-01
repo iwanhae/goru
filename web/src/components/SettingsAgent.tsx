@@ -112,6 +112,7 @@ export function SettingsAgent({ modelOptions }: SettingsAgentProps) {
       <Field
         label="Append to system prompt"
         htmlFor="agent-append-system-prompt"
+        help="Added to the system prompt (or APPEND_SYSTEM.md in your goru home)."
         error={errorFor('agent.append_system_prompt')}
       >
         <TextArea
