@@ -12,10 +12,10 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"goru/internal/llm"
 	"goru/internal/runner"
+	"goru/internal/textutil"
 )
 
 const (
@@ -234,18 +234,9 @@ func (b *syncBuffer) drainPendingLocked(force bool) string {
 	if len(b.pending) == 0 {
 		return ""
 	}
-	cut := len(b.pending)
-	if !force {
-		for cut > 0 && !utf8.Valid(b.pending[:cut]) {
-			if len(b.pending)-cut >= 3 {
-				cut = len(b.pending)
-				break
-			}
-			cut--
-		}
-		if cut == 0 {
-			return ""
-		}
+	cut := textutil.UTF8PrefixLen(b.pending, force)
+	if cut == 0 {
+		return ""
 	}
 	chunk := string(b.pending[:cut])
 	if cut == len(b.pending) {

@@ -9,6 +9,7 @@ import (
 	"goru/internal/agent"
 	"goru/internal/llm"
 	"goru/internal/store"
+	"goru/internal/textutil"
 	"goru/internal/tool"
 )
 
@@ -47,10 +48,10 @@ func (r *Runtime) updateLiveEventLocked(t *turn, ev agent.Event) {
 			Snippet:    compactTraceText(ev.Output, traceSnippetMaxBytes),
 		})
 	case agent.EventReasoningDelta, agent.EventAssistantDelta:
-		t.latest = trimTailUTF8(t.latest+ev.Text, liveLatestMaxBytes)
+		t.latest = textutil.TrimTailUTF8(t.latest+ev.Text, liveLatestMaxBytes)
 	case agent.EventError:
 		t.inFlight = nil
-		t.activity = trimTailUTF8("error: "+ev.Error, liveActivityMaxBytes)
+		t.activity = textutil.TrimTailUTF8("error: "+ev.Error, liveActivityMaxBytes)
 	}
 }
 

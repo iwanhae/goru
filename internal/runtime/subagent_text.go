@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"goru/internal/textutil"
 	"goru/internal/tool"
 )
 
@@ -21,34 +22,6 @@ const (
 	subagentToolActivityFormat = "tool %s: %s"
 )
 
-func trimHeadUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	n := maxBytes
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}
-
-func trimTailUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	start := len(s) - maxBytes
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return s[start:]
-}
-
 func truncateNotificationContent(s string, childID string) (string, bool) {
 	if len(s) <= notificationMaxBytes {
 		return s, false
@@ -60,7 +33,7 @@ func truncateNotificationContent(s string, childID string) (string, bool) {
 	}
 	headBytes := budget / 2
 	tailBytes := budget - headBytes
-	return trimHeadUTF8(s, headBytes) + note + trimTailUTF8(s, tailBytes), true
+	return textutil.TrimHeadUTF8(s, headBytes) + note + textutil.TrimTailUTF8(s, tailBytes), true
 }
 
 func boundSubagentTitle(value string) string {
@@ -75,32 +48,32 @@ func compactTraceText(s string, maxBytes int) string {
 	if maxBytes <= 0 {
 		return ""
 	}
-	trimmed := trimHeadUTF8(s, maxBytes*2)
+	trimmed := textutil.TrimHeadUTF8(s, maxBytes*2)
 	compact := strings.Join(strings.Fields(trimmed), " ")
 	if compact == "" {
 		return ""
 	}
-	return trimHeadUTF8(compact, maxBytes)
+	return textutil.TrimHeadUTF8(compact, maxBytes)
 }
 
 func formatToolActivity(name, arguments string) string {
 	summary := compactTraceText(arguments, liveArgumentMaxBytes)
 	if summary == "" {
-		return trimTailUTF8(fmt.Sprintf("tool %s", name), liveActivityMaxBytes)
+		return textutil.TrimTailUTF8(fmt.Sprintf("tool %s", name), liveActivityMaxBytes)
 	}
 	activity := fmt.Sprintf(subagentToolActivityFormat, name, summary)
 	if len(activity) > liveActivityMaxBytes {
-		activity = trimHeadUTF8(activity, liveActivityMaxBytes)
+		activity = textutil.TrimHeadUTF8(activity, liveActivityMaxBytes)
 	}
 	return activity
 }
 
 func formatToolFinished(name string) string {
-	return trimTailUTF8(fmt.Sprintf("tool %s finished", name), liveActivityMaxBytes)
+	return textutil.TrimTailUTF8(fmt.Sprintf("tool %s finished", name), liveActivityMaxBytes)
 }
 
 func boundLastError(text string) string {
-	return trimTailUTF8(text, idleErrorMaxBytes)
+	return textutil.TrimTailUTF8(text, idleErrorMaxBytes)
 }
 
 func sliceOutputUTF8(s string, offset, limit int) *tool.SubagentOutputSlice {
@@ -111,42 +84,11 @@ func sliceOutputUTF8(s string, offset, limit int) *tool.SubagentOutputSlice {
 	if limit <= 0 {
 		limit = 16384
 	}
-	if offset >= total {
-		return &tool.SubagentOutputSlice{
-			Content:    "",
-			TotalBytes: total,
-			Offset:     offset,
-			Returned:   0,
-			HasMore:    false,
-		}
-	}
-	for offset < total && !utf8.RuneStart(s[offset]) {
-		offset++
-	}
-	if offset >= total {
-		return &tool.SubagentOutputSlice{
-			Content:    "",
-			TotalBytes: total,
-			Offset:     offset,
-			Returned:   0,
-			HasMore:    false,
-		}
-	}
-	end := min(offset+limit, total)
-	if end < total {
-		for end > offset && !utf8.RuneStart(s[end]) {
-			end--
-		}
-		if end == offset {
-			_, size := utf8.DecodeRuneInString(s[offset:])
-			end = min(offset+size, total)
-		}
-	}
-	content := s[offset:end]
+	content, start, end := textutil.SliceUTF8(s, offset, limit)
 	return &tool.SubagentOutputSlice{
 		Content:    content,
 		TotalBytes: total,
-		Offset:     offset,
+		Offset:     start,
 		Returned:   len(content),
 		HasMore:    end < total,
 	}

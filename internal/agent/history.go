@@ -3,9 +3,9 @@ package agent
 import (
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"goru/internal/llm"
+	"goru/internal/textutil"
 )
 
 const wireAttrMaxBytes = 160
@@ -64,14 +64,7 @@ func projectHistory(entries []HistoryEntry) []llm.Message {
 
 func boundWireAttr(value string) string {
 	sanitized := strings.TrimSpace(wireAttrReplacer.Replace(value))
-	if len(sanitized) <= wireAttrMaxBytes {
-		return sanitized
-	}
-	n := wireAttrMaxBytes
-	for n > 0 && !utf8.RuneStart(sanitized[n]) {
-		n--
-	}
-	return sanitized[:n]
+	return textutil.TrimHeadUTF8(sanitized, wireAttrMaxBytes)
 }
 
 func formatSubagentResultWire(res *SubagentResult) string {

@@ -24,7 +24,7 @@ func TestTier1_GoLint_GolangciLintGosecRuleFiresUnderInternalTool(t *testing.T) 
 		"go.mod":        "module goru\n\ngo 1.26\n",
 		".golangci.yml": string(config),
 	})
-	for _, pkg := range []string{"tool", "llm", "runner"} {
+	for _, pkg := range []string{"tool", "llm", "runner", "textutil"} {
 		if err := os.CopyFS(filepath.Join(scratch, "internal", pkg), os.DirFS(filepath.Join(repoRoot, "internal", pkg))); err != nil {
 			t.Fatalf("copy internal/%s into the scratch module: %v", pkg, err)
 		}

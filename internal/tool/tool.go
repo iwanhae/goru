@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"unicode/utf8"
 
 	"goru/internal/llm"
 	"goru/internal/runner"
+	"goru/internal/textutil"
 )
 
 const (
@@ -129,11 +129,7 @@ func (r *Registry) Subset(names []string) (*Registry, error) {
 		}
 		t, ok := r.tools[name]
 		if !ok {
-			available := strings.Join(r.order, ", ")
-			if available == "" {
-				available = "none"
-			}
-			return nil, fmt.Errorf("unknown tool %q; available tools: %s", name, available)
+			return nil, fmt.Errorf("unknown tool %q; available tools: %s", name, joinOrNone(r.order))
 		}
 		subset.order = append(subset.order, name)
 		subset.tools[name] = t
@@ -152,12 +148,8 @@ func (r *Registry) Specs() []llm.ToolSpec {
 func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage) Result {
 	t, ok := r.tools[name]
 	if !ok {
-		available := strings.Join(r.order, ", ")
-		if available == "" {
-			available = "none"
-		}
 		return Result{
-			Output:  fmt.Sprintf("unknown tool %q; available tools: %s", name, available),
+			Output:  fmt.Sprintf("unknown tool %q; available tools: %s", name, joinOrNone(r.order)),
 			IsError: true,
 		}
 	}
@@ -197,16 +189,19 @@ func invalidArgsResult(dst any, err error) *Result {
 	const unknownPrefix = `json: unknown field "`
 	if rest, ok := strings.CutPrefix(err.Error(), unknownPrefix); ok {
 		name, _, _ := strings.Cut(rest, `"`)
-		allowed := strings.Join(jsonFieldNames(dst), ", ")
-		if allowed == "" {
-			allowed = "none"
-		}
-		return &Result{Output: fmt.Sprintf("invalid arguments: unknown field %q (allowed: %s)", name, allowed), IsError: true}
+		return &Result{Output: fmt.Sprintf("invalid arguments: unknown field %q (allowed: %s)", name, joinOrNone(jsonFieldNames(dst))), IsError: true}
 	}
 	if errors.Is(err, io.EOF) {
 		return &Result{Output: "invalid arguments: malformed JSON", IsError: true}
 	}
 	return &Result{Output: fmt.Sprintf("invalid arguments: %v", err), IsError: true}
+}
+
+func joinOrNone(items []string) string {
+	if len(items) == 0 {
+		return "none"
+	}
+	return strings.Join(items, ", ")
 }
 
 func jsonTypeName(t reflect.Type) string {
@@ -288,34 +283,6 @@ func splitLines(s string) []string {
 	return strings.Split(trimmed, "\n")
 }
 
-func trimPrefixUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	n := maxBytes
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}
-
-func trimSuffixUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	start := len(s) - maxBytes
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return s[start:]
-}
-
 func truncateHead(s string, maxLines, maxBytes int) (out string, truncated bool, shownLines int, totalLines int) {
 	lines := splitLines(s)
 	totalLines = len(lines)
@@ -334,7 +301,7 @@ func truncateHead(s string, maxLines, maxBytes int) (out string, truncated bool,
 		}
 		if maxBytes > 0 && b.Len()+addBytes > maxBytes {
 			if i == 0 {
-				return trimPrefixUTF8(line, maxBytes), true, 1, totalLines
+				return textutil.TrimHeadUTF8(line, maxBytes), true, 1, totalLines
 			}
 			return b.String(), true, i, totalLines
 		}
@@ -369,7 +336,7 @@ func truncateTail(s string, maxLines, maxBytes int) (out string, truncated bool,
 		if maxBytes > 0 && totalBytes+addBytes > maxBytes {
 			truncated = true
 			if keptLines == 0 {
-				return trimSuffixUTF8(lines[i], maxBytes), true, 1, totalLines
+				return textutil.TrimTailUTF8(lines[i], maxBytes), true, 1, totalLines
 			}
 			break
 		}
