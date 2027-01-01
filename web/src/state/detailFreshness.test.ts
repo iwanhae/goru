@@ -16,6 +16,7 @@ import {
   recordShellChange,
 } from './detailFreshness.ts';
 import {
+  settleFailedField,
   settlePersistedField,
   settlementEffect,
   type FieldView,
@@ -247,10 +248,24 @@ test('settlement with unchanged shown value invalidates detail captured during a
 });
 
 test('a rejected patch rolls back the shown value without accepting stale detail captured before it', () => {
+  const view: FieldView<'m1' | 'm2'> = {
+    shown: { sessionId: 's1', value: 'm2' },
+    persisted: 'm1',
+  };
+  const settlement = settleFailedField(view, { sessionId: 's1', value: 'm2' });
+  assert.deepEqual(settlement, { shown: 'm1' });
+  const effect = settlementEffect(settlement);
+  assert.equal(effect.shown, 'm1');
+  assert.deepEqual(
+    { shown: { sessionId: 's1', value: effect.shown ?? view.shown.value }, persisted: view.persisted },
+    { shown: { sessionId: 's1', value: 'm1' }, persisted: 'm1' },
+  );
   let freshness = INITIAL_DETAIL_FRESHNESS;
   freshness = recordModelChange(freshness, 'local');
   const revision = captureDetailRevision(freshness);
-  freshness = recordModelChange(freshness, 'settlement');
+  if (effect.shown !== undefined || effect.notifyUnchanged) {
+    freshness = recordModelChange(freshness, 'settlement');
+  }
   assert.deepEqual(
     freshFieldsForDetail(freshness, 's1', revision, NO_PENDING),
     { model: false, shell: true, context: false },
