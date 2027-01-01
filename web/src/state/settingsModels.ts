@@ -69,8 +69,8 @@ function modelAliasFields(
   let contextWindow = 0;
   if (rawContext) {
     const parsed = parseInteger(rawContext);
-    if (parsed === null || parsed <= 0) {
-      errors.context_window = 'Enter a positive whole number, or leave blank for Auto.';
+    if (parsed === null || parsed < 0) {
+      errors.context_window = 'Enter a whole number, 0 or greater, or leave blank for Auto.';
     } else {
       contextWindow = parsed;
     }

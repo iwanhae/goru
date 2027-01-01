@@ -36,6 +36,8 @@ export interface PersistedMessageProjectionOptions {
   compactions?: CompactionEntry[];
   finalizeTools?: boolean;
   running?: boolean;
+  reconcileRenderedReasoning?: boolean;
+  flushToolsOnNonTool?: boolean;
 }
 
 function timestampOf(msg: StoredMessage): number | null {
@@ -62,6 +64,11 @@ function thinkingBounds(
   return { startedAt, endedAt: endedAt ?? startedAt };
 }
 
+interface RenderedReasoning {
+  text: string;
+  consumed: boolean;
+}
+
 interface ProjectionDraft {
   items: TimelineItem[];
   nextSeq: number;
@@ -70,6 +77,7 @@ interface ProjectionDraft {
   activeAssistantId: string | null;
   toolItemIdByCallId: Map<string, string>;
   pendingTools: Map<string, string>;
+  renderedReasoning: RenderedReasoning[];
 }
 
 function alloc(draft: ProjectionDraft, prefix: string): string {
@@ -121,10 +129,17 @@ function projectAssistantMessage(
         closedThinkingItem(item.id, msg.reasoning ?? '', item.startedAt, bounds.endedAt),
       );
     } else {
-      draft.items = [
-        ...draft.items,
-        closedThinkingItem(alloc(draft, 'think'), msg.reasoning, bounds.startedAt, bounds.endedAt),
-      ];
+      const rendered = draft.renderedReasoning.find(
+        (entry) => !entry.consumed && entry.text === msg.reasoning,
+      );
+      if (rendered) {
+        rendered.consumed = true;
+      } else {
+        draft.items = [
+          ...draft.items,
+          closedThinkingItem(alloc(draft, 'think'), msg.reasoning, bounds.startedAt, bounds.endedAt),
+        ];
+      }
     }
     draft.activeThinkingId = null;
   }
@@ -222,6 +237,28 @@ export function projectPersistedMessages(
 ): TimelineState {
   const now = options.now ?? Date.now();
   const stamps = messages.map(timestampOf);
+  const renderedReasoning: RenderedReasoning[] = [];
+  if (options.reconcileRenderedReasoning) {
+    let boundary = -1;
+    for (let index = 0; index < state.items.length; index++) {
+      const item = state.items[index];
+      if (
+        item.kind === 'user' ||
+        item.kind === 'notification' ||
+        item.kind === 'tool' ||
+        item.kind === 'compaction' ||
+        item.kind === 'error'
+      ) {
+        boundary = index;
+      }
+    }
+    for (let index = boundary + 1; index < state.items.length; index++) {
+      const item = state.items[index];
+      if (item.kind === 'thinking' && !item.active) {
+        renderedReasoning.push({ text: item.text, consumed: false });
+      }
+    }
+  }
   const draft: ProjectionDraft = {
     items: [...state.items],
     nextSeq: state.nextSeq,
@@ -230,6 +267,7 @@ export function projectPersistedMessages(
     activeAssistantId: state.activeAssistantId,
     toolItemIdByCallId: new Map(Object.entries(state.toolItemIdByCallId)),
     pendingTools: new Map(),
+    renderedReasoning,
   };
   for (const item of draft.items) {
     if (item.kind === 'tool' && item.status === 'running' && item.toolCallId) {
@@ -266,7 +304,7 @@ export function projectPersistedMessages(
   for (let i = 0; i < messages.length; i++) {
     pushCompactionsAt(i);
     const msg = messages[i];
-    if (msg.role !== 'tool') flushStepTools(draft);
+    if (msg.role !== 'tool' && options.flushToolsOnNonTool !== false) flushStepTools(draft);
     if (msg.subagent_result) {
       draft.items = [
         ...draft.items,

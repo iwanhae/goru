@@ -1184,3 +1184,48 @@ test('live record projection shares the restored rule set and leaves malformed i
     assert.equal(liveTools[0].status, 'ok');
   }
 });
+
+
+test('live record projection does not duplicate reasoning streamed before the persisted assistant record', () => {
+  let state = createInitialTimelineState();
+  state = reduceAgentEvent(state, { type: 'step_start' }, { now: 10 }).state;
+  state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'plan' }, { now: 11 }).state;
+  state = reduceAgentEvent(state, { type: 'assistant_delta', text: 'part' }, { now: 12 }).state;
+  state = appendTurnInputs(state, [{ role: 'user', content: 'question' }]);
+  state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'plan' }, { now: 13 }).state;
+  state = reduceAgentEvent(state, { type: 'assistant_delta', text: 'partial' }, { now: 14 }).state;
+  state = applyRecordMessages(
+    state,
+    [{ role: 'assistant', reasoning: 'plan', content: 'full answer' }],
+    15,
+  );
+  const thinking = thinkingBlocks(state.items);
+  assert.equal(thinking.length, 2);
+  assert.deepEqual(
+    thinking.map((item) => item.text),
+    ['plan', 'plan'],
+  );
+  const assistants = state.items.filter((item) => item.kind === 'assistant');
+  assert.equal(assistants.length, 1);
+  const assistant = assistants[0];
+  assert.ok(assistant.kind === 'assistant');
+  assert.equal(assistant.text, 'full answer');
+  assert.equal(assistant.streaming, false);
+});
+
+test('appendTurnInputs keeps an existing running tool untouched', () => {
+  const initial = applyRecordMessages(
+    createInitialTimelineState(),
+    [{ role: 'assistant', tool_calls: [{ id: 'c1', name: 'bash', arguments: '{}' }] }],
+    100,
+  );
+  const running = initial.items.find((item) => item.kind === 'tool');
+  assert.ok(running && running.kind === 'tool' && running.status === 'running');
+  const next = appendTurnInputs(initial, [{ role: 'user', content: 'while running' }]);
+  const tool = next.items.find((item) => item.kind === 'tool');
+  assert.ok(tool && tool.kind === 'tool');
+  assert.equal(tool.status, 'running');
+  assert.equal(tool.output, '');
+  assert.equal(next.toolItemIdByCallId.c1, running.id);
+  assert.equal(next.items[next.items.length - 1].kind, 'user');
+});

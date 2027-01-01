@@ -305,9 +305,18 @@ test('model alias validation builds writes, rejects duplicates, and tracks dirti
     ).ok,
     true,
   );
-  assert.equal(
+  const zeroContext = expectBody(
     modelAliasWriteFromDraft(
       { ...emptyModelAliasDraft('one'), alias: 'fast', model: 'm', context_window: '0' },
+      null,
+      [],
+    ),
+  );
+  assert.equal(zeroContext.kind, 'create');
+  if (zeroContext.kind === 'create') assert.equal(zeroContext.body.context_window, 0);
+  assert.equal(
+    modelAliasWriteFromDraft(
+      { ...emptyModelAliasDraft('one'), alias: 'fast', model: 'm', context_window: '-1' },
       null,
       [],
     ).ok,

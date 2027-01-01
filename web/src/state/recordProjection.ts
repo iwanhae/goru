@@ -37,7 +37,10 @@ export function appendTurnInputs(
 ): TimelineState {
   const inputs = messages.filter((msg) => Boolean(msg.subagent_result) || msg.role === 'user');
   if (inputs.length === 0) return state;
-  return projectPersistedMessages(state, inputs, { finalizeTools: false });
+  return projectPersistedMessages(state, inputs, {
+    finalizeTools: false,
+    flushToolsOnNonTool: false,
+  });
 }
 
 export function applyRecordMessages(
@@ -46,7 +49,11 @@ export function applyRecordMessages(
   now: number = Date.now(),
 ): TimelineState {
   if (messages.length === 0) return state;
-  return projectPersistedMessages(state, messages, { now, finalizeTools: false });
+  return projectPersistedMessages(state, messages, {
+    now,
+    finalizeTools: false,
+    reconcileRenderedReasoning: true,
+  });
 }
 
 interface DetailTimeline {
