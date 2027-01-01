@@ -5,7 +5,6 @@ export interface ModelOption {
   model: string;
   context_window: number;
   context_window_default?: boolean;
-  discovered?: boolean;
 }
 
 export interface DiscoveryError {
@@ -41,7 +40,6 @@ export interface ProviderQuotaState {
 export interface Config {
   default_model: string;
   workdir: string;
-  home_dir?: string;
   tools: string[];
   shells: string[];
   default_shell: string;
@@ -305,10 +303,12 @@ export interface RunStatus {
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
-export interface GlobalExpandState {
-  version: number;
-  open: boolean;
+export interface ToolExpansionState {
+  baselineOpen: boolean;
+  overrides: Record<string, boolean>;
 }
+
+export type ActiveDetailOrigin = 'open' | 'new' | 'create' | 'poll' | 'snapshot';
 
 export interface ContextWindowUpdate {
   contextWindow: number;
@@ -323,6 +323,7 @@ export interface WorkspaceAlert {
 export interface UseWorkspaceCallbacks {
   onSessionLoaded: (detail: SessionDetail) => void;
   onSessionReset: () => void;
+  onSessionSynced: (detail: SessionDetail) => void;
   onWorkspaceError: (message: string) => void;
   onMobileCloseSidebar: () => void;
 }

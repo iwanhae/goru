@@ -10,11 +10,7 @@ import {
   runStatusFor,
   setRunStatus,
 } from './timeline.ts';
-import {
-  DEFAULT_CONTEXT_WINDOW,
-  deriveContextWindow,
-  formatTokensCompact,
-} from './contextMetrics.ts';
+import { deriveContextWindow, formatTokensCompact } from './contextMetrics.ts';
 import {
   compactionEntryToItem,
   extractLatestUsageTokens,
@@ -371,9 +367,7 @@ test('usage event handles context_tokens precedence, fallbacks, zero non-overwri
   assert.equal(r3.contextWindowUpdate, undefined);
 });
 
-test('deriveContextWindow maps a server source, reports the default window without one, and backs the usage reducer', () => {
-  assert.deepEqual(DEFAULT_CONTEXT_WINDOW, { contextWindow: 128000, isDefault: true });
-
+test('deriveContextWindow maps a server source without inventing a missing window and backs the usage reducer', () => {
   const detail: SessionDetail = {
     id: 'a',
     title: '',
@@ -402,7 +396,9 @@ test('deriveContextWindow maps a server source, reports the default window witho
     contextWindow: 32000,
     isDefault: false,
   });
-  assert.equal(deriveContextWindow(undefined), DEFAULT_CONTEXT_WINDOW);
+  assert.equal(deriveContextWindow(undefined), null);
+  assert.equal(deriveContextWindow({ context_window: 0 }), null);
+  assert.equal(deriveContextWindow({ context_window: Number.NaN }), null);
 
   const reported = reduceAgentEvent(createInitialTimelineState(), {
     type: 'usage',

@@ -115,10 +115,6 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
       commit(built.state);
       setStreaming(built.running);
     }
-    eventContext?.onContextWindow({
-      contextWindow: detail.context_window,
-      isDefault: Boolean(detail.context_window_default),
-    });
     return built;
   };
 
@@ -130,6 +126,7 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
         finishWaiter();
       }
     }
+    deps.onSnapshotDetail?.(detail);
     const resolve = readyResolve;
     readyResolve = null;
     readyPromise = null;

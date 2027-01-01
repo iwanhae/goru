@@ -23,11 +23,15 @@ import type {
 
 type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 
+type ErrorDecoder = (res: Response, failure: string) => Promise<never>;
+
 interface RequestOptions {
   method?: HttpMethod;
   body?: unknown;
   signal?: AbortSignal;
+  cache?: RequestCache;
   toleratedStatus?: number;
+  decodeError?: ErrorDecoder;
 }
 
 interface SessionPatch {
@@ -36,30 +40,121 @@ interface SessionPatch {
   shell?: string;
 }
 
+const SETTINGS_ERROR_CODES: SettingsErrorCode[] = [
+  'revision_conflict',
+  'in_use',
+  'validation_failed',
+  'not_found',
+  'auth_failed',
+];
+
+export class SettingsApiError extends Error {
+  readonly code: SettingsErrorCode;
+  readonly field?: string;
+  readonly usedBy?: string[];
+
+  constructor(body: SettingsErrorBody) {
+    super(body.message);
+    this.name = 'SettingsApiError';
+    this.code = body.code;
+    this.field = body.field;
+    this.usedBy = body.used_by;
+  }
+}
+
+function isSettingsErrorBody(value: unknown): value is SettingsErrorBody {
+  if (!value || typeof value !== 'object') return false;
+  const body = value as Record<string, unknown>;
+  const validCode =
+    typeof body.code === 'string' &&
+    SETTINGS_ERROR_CODES.includes(body.code as SettingsErrorCode);
+  const validField = body.field === undefined || typeof body.field === 'string';
+  const validUsedBy =
+    body.used_by === undefined ||
+    (Array.isArray(body.used_by) && body.used_by.every((item) => typeof item === 'string'));
+  return validCode && validField && validUsedBy && typeof body.message === 'string';
+}
+
+async function settingsError(res: Response, failure: string): Promise<never> {
+  const text = (await res.text()).trim();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = null;
+  }
+  if (isSettingsErrorBody(parsed)) throw new SettingsApiError(parsed);
+  throw new Error(`HTTP ${res.status}: ${text || failure}`);
+}
+
 async function request(
   url: string,
   failure: string,
   options: RequestOptions = {},
 ): Promise<Response> {
-  const { method = 'GET', body, signal, toleratedStatus } = options;
+  const { method = 'GET', body, signal, cache, toleratedStatus, decodeError } = options;
   const res = await fetch(url, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
+    cache,
   });
-  if (res.ok || res.status === toleratedStatus) return res;
+  if (res.ok || (toleratedStatus !== undefined && res.status === toleratedStatus)) return res;
+  if (decodeError) return decodeError(res, failure);
   const detail = (await res.text()).trim();
   throw new Error(`HTTP ${res.status}: ${detail || failure}`);
 }
 
-async function requestJson<T>(url: string, failure: string, options?: RequestOptions): Promise<T> {
+async function requestJson<T>(
+  url: string,
+  failure: string,
+  options?: RequestOptions,
+): Promise<T> {
   const res = await request(url, failure, options);
   return res.json() as Promise<T>;
 }
 
+async function requestVoid(
+  url: string,
+  failure: string,
+  options?: RequestOptions,
+): Promise<void> {
+  await request(url, failure, options);
+}
+
 function sessionUrl(sessionId: string, suffix = ''): string {
   return `/api/sessions/${encodeURIComponent(sessionId)}${suffix}`;
+}
+
+function providerSettingsUrl(name: string): string {
+  return `/api/settings/providers/${encodeURIComponent(name)}`;
+}
+
+function withRevision(url: string, baseRevision: number): string {
+  return `${url}?base_revision=${baseRevision}`;
+}
+
+function settingsRequest<T>(
+  url: string,
+  failure: string,
+  method: HttpMethod = 'GET',
+  body?: unknown,
+): Promise<T> {
+  return requestJson<T>(url, failure, {
+    method,
+    body,
+    cache: method === 'GET' ? 'no-store' : undefined,
+    decodeError: settingsError,
+  });
+}
+
+function settingsRequestNoContent(
+  url: string,
+  failure: string,
+  method: HttpMethod,
+): Promise<void> {
+  return requestVoid(url, failure, { method, decodeError: settingsError });
 }
 
 export function fetchConfig(refresh = false): Promise<Config> {
@@ -98,7 +193,7 @@ export function patchSession(sessionId: string, patch: SessionPatch): Promise<Se
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
-  await request(sessionUrl(sessionId), 'failed to delete session', {
+  await requestVoid(sessionUrl(sessionId), 'failed to delete session', {
     method: 'DELETE',
     toleratedStatus: 404,
   });
@@ -151,86 +246,6 @@ export function subscribeSession(
     onError?.(new Error('Session stream disconnected'));
   };
   return () => source.close();
-}
-
-const SETTINGS_ERROR_CODES: SettingsErrorCode[] = [
-  'revision_conflict',
-  'in_use',
-  'validation_failed',
-  'not_found',
-  'auth_failed',
-];
-
-export class SettingsApiError extends Error {
-  readonly code: SettingsErrorCode;
-  readonly field?: string;
-  readonly usedBy?: string[];
-
-  constructor(body: SettingsErrorBody) {
-    super(body.message);
-    this.name = 'SettingsApiError';
-    this.code = body.code;
-    this.field = body.field;
-    this.usedBy = body.used_by;
-  }
-}
-
-function isSettingsErrorBody(value: unknown): value is SettingsErrorBody {
-  if (!value || typeof value !== 'object') return false;
-  const body = value as Record<string, unknown>;
-  const validCode =
-    typeof body.code === 'string' &&
-    SETTINGS_ERROR_CODES.includes(body.code as SettingsErrorCode);
-  const validField = body.field === undefined || typeof body.field === 'string';
-  const validUsedBy =
-    body.used_by === undefined ||
-    (Array.isArray(body.used_by) && body.used_by.every((item) => typeof item === 'string'));
-  return validCode && validField && validUsedBy && typeof body.message === 'string';
-}
-
-async function settingsError(res: Response, failure: string): Promise<never> {
-  const text = (await res.text()).trim();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    parsed = null;
-  }
-  if (isSettingsErrorBody(parsed)) throw new SettingsApiError(parsed);
-  throw new Error(`HTTP ${res.status}: ${text || failure}`);
-}
-
-function providerSettingsUrl(name: string): string {
-  return `/api/settings/providers/${encodeURIComponent(name)}`;
-}
-
-function withRevision(url: string, baseRevision: number): string {
-  return `${url}?base_revision=${baseRevision}`;
-}
-
-async function settingsRequest<T>(
-  url: string,
-  failure: string,
-  method: HttpMethod = 'GET',
-  body?: unknown,
-): Promise<T> {
-  const res = await fetch(url, {
-    method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    cache: method === 'GET' ? 'no-store' : undefined,
-  });
-  if (!res.ok) return settingsError(res, failure);
-  return res.json() as Promise<T>;
-}
-
-async function settingsRequestNoContent(
-  url: string,
-  failure: string,
-  method: HttpMethod,
-): Promise<void> {
-  const res = await fetch(url, { method });
-  if (!res.ok) return settingsError(res, failure);
 }
 
 export function fetchSettings(): Promise<SettingsSnapshot> {

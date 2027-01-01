@@ -2,13 +2,12 @@ import { useCallback, useRef, useState } from 'react';
 import { fetchConfig, fetchSettings, updateModelContextWindow } from '../api/client';
 import { errorMessage } from '../state/errors';
 import { modelContextUpdate } from '../state/settings';
+import {
+  sameSessionFieldTarget,
+  type SessionFieldTarget,
+} from '../state/optimisticField';
 import { applyIfNewest } from '../state/workspace';
 import type { Config, ContextWindowUpdate } from '../state/types';
-
-interface ModelTarget {
-  sessionId: string | null;
-  model: string;
-}
 
 interface RequestSequence {
   next(): number;
@@ -18,14 +17,10 @@ interface RequestSequence {
 
 interface ContextWindowSaveOptions {
   configRequests: RequestSequence;
-  activeModelTarget: () => ModelTarget;
-  applyContextWindow: (update: ContextWindowUpdate) => void;
+  activeModelTarget: () => SessionFieldTarget<string>;
+  applyContextWindow: (update: ContextWindowUpdate, target: SessionFieldTarget<string>) => void;
   applyConfig: (config: Config) => void;
   onError: (message: string) => void;
-}
-
-function sameTarget(a: ModelTarget, b: ModelTarget): boolean {
-  return a.sessionId === b.sessionId && a.model === b.model;
 }
 
 export function useContextWindowSave(options: ContextWindowSaveOptions) {
@@ -38,7 +33,7 @@ export function useContextWindowSave(options: ContextWindowSaveOptions) {
     const current = optionsRef.current;
     const target = current.activeModelTarget();
     if (savingRef.current) return;
-    if (!target.model) {
+    if (!target.value) {
       current.onError('Select a model before setting the context window.');
       return;
     }
@@ -50,12 +45,15 @@ export function useContextWindowSave(options: ContextWindowSaveOptions) {
       const settings = await fetchSettings();
       const rounded = Math.round(value);
       const updated = await updateModelContextWindow(
-        target.model,
+        target.value,
         rounded,
         settings.revision,
       );
-      if (sameTarget(target, current.activeModelTarget())) {
-        current.applyContextWindow(modelContextUpdate(updated, target.model, rounded));
+      if (sameSessionFieldTarget(target, current.activeModelTarget())) {
+        current.applyContextWindow(
+          modelContextUpdate(updated, target.value, rounded),
+          target,
+        );
       }
       const nextConfig = await fetchConfig();
       await applyIfNewest(current.configRequests, ticket, nextConfig, (config) =>

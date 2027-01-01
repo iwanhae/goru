@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { PanelLeft } from 'lucide-react';
 import { ChatTimeline } from './components/ChatTimeline';
 import { Composer } from './components/Composer';
@@ -9,6 +9,7 @@ import { SettingsDialog } from './components/SettingsDialog';
 import { SubagentHeader } from './components/SubagentHeader';
 import { useAppHotkeys } from './hooks/useAppHotkeys';
 import { useChatStream } from './hooks/useChatStream';
+import { useComposerFocus } from './hooks/useComposerFocus';
 import { useProviderQuotas } from './hooks/useProviderQuotas';
 import { useSessionActivity } from './hooks/useSessionActivity';
 import { useSettingsDialog } from './hooks/useSettingsDialog';
@@ -16,9 +17,16 @@ import { useTheme } from './hooks/useTheme';
 import { useWorkspace } from './hooks/useWorkspace';
 import { errorMessage } from './state/errors';
 import { readSidebarWidth, writeSidebarWidth } from './state/storage';
-import { deriveContextWindow } from './state/contextMetrics';
-import { isMobileViewport, mergeSessionSummary, reportedWorkspaceAlert, sessionListRefreshFailed, toggleGlobalExpand } from './state/workspace';
-import type { GlobalExpandState, SessionDetail, WorkspaceAlert } from './state/types';
+import {
+  INITIAL_TOOL_EXPANSION,
+  isMobileViewport,
+  reportedWorkspaceAlert,
+  sessionListRefreshFailed,
+  sessionLock,
+  setToolExpanded,
+  toggleAllTools as toggleAllToolExpansion,
+} from './state/workspace';
+import type { SessionDetail, ToolExpansionState, WorkspaceAlert } from './state/types';
 
 function runAndReport(action: Promise<unknown>, onError: (message: string) => void): void {
   void action.catch((err: unknown) => onError(errorMessage(err)));
@@ -28,54 +36,45 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => !isMobileViewport(window.innerWidth));
   const [sidebarWidth, setSidebarWidth] = useState<number>(readSidebarWidth);
   const [input, setInput] = useState('');
-  const [globalExpand, setGlobalExpand] = useState<GlobalExpandState>({ version: 0, open: false });
-  const [resetScrollKey, setResetScrollKey] = useState(0);
+  const [toolExpansion, setToolExpansion] = useState<ToolExpansionState>(INITIAL_TOOL_EXPANSION);
   const [workspaceAlert, setWorkspaceAlert] = useState<WorkspaceAlert | null>(null);
-  const [activeDetail, setActiveDetail] = useState<SessionDetail | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const composerFocusRef = useRef(true);
-  const focusTimerRef = useRef<number | undefined>(undefined);
-  const mountedRef = useRef(true);
+  const snapshotDetailRef = useRef<(detail: SessionDetail) => void>(() => undefined);
+  const resetConversationRef = useRef<() => void>(() => undefined);
 
   const { themeMode, cycleTheme } = useTheme();
   const { state: providerQuotas, refresh: refreshProviderQuotas } = useProviderQuotas();
-  const chat = useChatStream();
+  const chat = useChatStream({
+    onSnapshotDetail: (detail) => snapshotDetailRef.current(detail),
+  });
   const { streaming, items, runStatus, contextTokens } = chat;
 
   const showWorkspaceAlert = useCallback(
     (message: string) => setWorkspaceAlert((current) => reportedWorkspaceAlert(current, message)),
     [],
   );
-  const dismissWorkspaceAlert = useCallback(() => {
-    setWorkspaceAlert(null);
-    textareaRef.current?.focus();
-  }, []);
-
-  const resetConversationView = () => {
-    composerFocusRef.current = true;
-    setGlobalExpand({ version: 0, open: false });
-    setResetScrollKey((k) => k + 1);
-  };
 
   const workspace = useWorkspace({
-    onSessionLoaded: (detail: SessionDetail) => {
-      setActiveDetail(detail);
+    onSessionLoaded: (detail) => {
       chat.loadSession(detail);
-      resetConversationView();
+      resetConversationRef.current();
     },
     onSessionReset: () => {
-      setActiveDetail(null);
       chat.reset();
-      resetConversationView();
+      resetConversationRef.current();
     },
+    onSessionSynced: (detail) => chat.syncSession(detail),
     onWorkspaceError: showWorkspaceAlert,
     onMobileCloseSidebar: () => setSidebarOpen(false),
   });
+  snapshotDetailRef.current = (detail) => workspace.applyActiveDetail(detail, 'snapshot');
   const {
     config,
     sessions,
     sessionId,
+    activeDetail,
+    activeSummary,
     activeModel,
     modelOptions,
     sessionShell,
@@ -89,7 +88,6 @@ export default function App() {
     initError,
     busy,
     ensureSession,
-    applyContextWindow,
     refreshModels,
     changeModel,
     changeShell,
@@ -99,35 +97,15 @@ export default function App() {
     startNewSession,
     renameSession,
     deleteSession,
+    applyActiveDetail,
+    applyUsageContextWindow,
   } = workspace;
 
-  const locked = streaming || busy;
-  const listedSummary = sessions.find((session) => session.id === sessionId);
-  const loadedDetail = activeDetail && activeDetail.id === sessionId ? activeDetail : null;
-  const activeSummary = mergeSessionSummary(listedSummary, loadedDetail);
-  const subagentNotice = activeSummary?.parent_id
+  const readOnly = Boolean(activeSummary?.parent_id);
+  const interaction = sessionLock(streaming, busy, readOnly);
+  const subagentNotice = readOnly
     ? 'Subagent session; resume via send from the parent.'
     : undefined;
-
-  useSessionActivity({
-    sessions,
-    activeId: sessionId,
-    streaming,
-    refreshSessions,
-    onActiveDetail: (detail) => {
-      setActiveDetail(detail);
-      chat.syncSession(detail);
-      applyContextWindow(deriveContextWindow(detail));
-    },
-  });
-
-  const openSessionById = useCallback(
-    (id: string) => {
-      if (locked) return;
-      runAndReport(openSession(id), showWorkspaceAlert);
-    },
-    [locked, openSession, showWorkspaceAlert],
-  );
 
   const {
     open: settingsOpen,
@@ -148,19 +126,33 @@ export default function App() {
     },
   });
 
-  useEffect(() => {
-    if (locked || !composerFocusRef.current) return;
-    composerFocusRef.current = false;
-    textareaRef.current?.focus();
-  }, [locked, resetScrollKey]);
+  const { scrollResetKey, resetScroll, requestFocus, finishTurnFocus } = useComposerFocus({
+    locked: interaction.chatLocked,
+    dialogOpen: settingsOpen,
+    textareaRef,
+  });
+  resetConversationRef.current = () => {
+    setToolExpansion(INITIAL_TOOL_EXPANSION);
+    resetScroll();
+    requestFocus();
+  };
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      window.clearTimeout(focusTimerRef.current);
-    };
-  }, []);
+  useSessionActivity({
+    sessions,
+    activeId: sessionId,
+    activeDetail,
+    streaming,
+    refreshSessions,
+    onActiveDetail: (detail) => applyActiveDetail(detail, 'poll'),
+  });
+
+  const openSessionById = useCallback(
+    (id: string) => {
+      if (interaction.sessionActionsLocked) return;
+      runAndReport(openSession(id), showWorkspaceAlert);
+    },
+    [interaction.sessionActionsLocked, openSession, showWorkspaceAlert],
+  );
 
   const finishTurn = useCallback(async () => {
     void refreshProviderQuotas(true);
@@ -170,38 +162,25 @@ export default function App() {
         sessionListRefreshFailed('updated', 'the updated session', refresh.reason),
       );
     }
-    if (!mountedRef.current) return;
-    window.clearTimeout(focusTimerRef.current);
-    focusTimerRef.current = window.setTimeout(() => {
-      focusTimerRef.current = undefined;
-      const target = textareaRef.current;
-      if (!target) return;
-      const active = document.activeElement;
-      if (
-        active &&
-        active !== document.body &&
-        active !== document.documentElement &&
-        active !== target
-      ) {
-        return;
-      }
-      target.focus();
-    }, 0);
-  }, [refreshProviderQuotas, refreshSessions, showWorkspaceAlert]);
+    finishTurnFocus();
+  }, [finishTurnFocus, refreshProviderQuotas, refreshSessions, showWorkspaceAlert]);
 
-  const handleSidebarWidthChange = useCallback((w: number) => {
-    setSidebarWidth(w);
-    writeSidebarWidth(w);
+  const handleSidebarWidthChange = useCallback((width: number) => {
+    setSidebarWidth(width);
+    writeSidebarWidth(width);
   }, []);
 
-  const toggleAllTools = useCallback(() => setGlobalExpand(toggleGlobalExpand), []);
+  const toggleAllTools = useCallback(() => setToolExpansion(toggleAllToolExpansion), []);
+  const handleToolOpenChange = useCallback((id: string, open: boolean) => {
+    setToolExpansion((current) => setToolExpanded(current, id, open));
+  }, []);
 
   useAppHotkeys({
     streaming,
     sessionId,
     cancel: chat.cancel,
     settingsOpen,
-    onToggleTools: () => setGlobalExpand(toggleGlobalExpand),
+    onToggleTools: toggleAllTools,
     onToggleSidebar: () => setSidebarOpen((prev) => !prev),
   });
 
@@ -209,13 +188,13 @@ export default function App() {
     sessionId,
     maxSteps: config?.max_steps ?? 0,
     ensureSession,
-    onBeforeSend: () => setResetScrollKey((k) => k + 1),
-    onContextWindow: applyContextWindow,
+    onBeforeSend: resetScroll,
+    onContextWindow: applyUsageContextWindow,
     onComplete: finishTurn,
   });
 
   const handleSubmit = () => {
-    if (locked) return;
+    if (interaction.chatLocked) return;
     const text = input.trim();
     if (!text) return;
     setInput('');
@@ -225,7 +204,7 @@ export default function App() {
     void chat.send(text, sendContext());
   };
 
-  const hasToolItems = items.some((it) => it.kind === 'tool');
+  const hasToolItems = items.some((item) => item.kind === 'tool');
 
   const sidebarProps = useMemo(
     () => ({
@@ -238,7 +217,7 @@ export default function App() {
       sessions: {
         items: sessions,
         activeId: sessionId,
-        disabled: locked,
+        disabled: interaction.sessionActionsLocked,
         onSelect: openSessionById,
         onCreate: () =>
           runAndReport(startNewSession(config?.default_model || undefined), showWorkspaceAlert),
@@ -260,7 +239,7 @@ export default function App() {
       cycleTheme,
       deleteSession,
       handleSidebarWidthChange,
-      locked,
+      interaction.sessionActionsLocked,
       openSessionById,
       openSettings,
       renameSession,
@@ -310,16 +289,17 @@ export default function App() {
         isDefault: contextWindowDefault,
         saving: savingCtxWindow,
         canCompact: Boolean(sessionId) && items.length > 0,
-        onSaveWindow: (val) => void saveContextWindow(val),
+        onSaveWindow: (value) => void saveContextWindow(value),
         onCompact: () => void chat.send('/compact', sendContext()),
       }}
       tools={{
         hasToolItems,
-        expanded: globalExpand.open,
+        expanded: toolExpansion.baselineOpen,
         onToggleAll: toggleAllTools,
       }}
       streaming={streaming}
-      disabled={busy}
+      locked={interaction.chatLocked}
+      readOnly={readOnly}
       runStatus={runStatus}
       notice={subagentNotice}
       onOpenSettings={() => openSettings('providers')}
@@ -333,7 +313,7 @@ export default function App() {
         <SettingsDialog
           initialSection={settingsSection}
           settings={settings}
-          canMutate={!streaming}
+          canMutate={interaction.settingsMutable}
           discoveryErrors={discoveryErrors}
           modelOptions={modelOptions}
           onClose={closeSettings}
@@ -363,7 +343,10 @@ export default function App() {
           <ErrorBanner
             key={workspaceAlert.id}
             message={workspaceAlert.message}
-            onDismiss={dismissWorkspaceAlert}
+            onDismiss={() => {
+              setWorkspaceAlert(null);
+              requestFocus();
+            }}
           />
         )}
 
@@ -371,7 +354,7 @@ export default function App() {
           <SubagentHeader
             session={activeSummary}
             onOpenParent={openSessionById}
-            disabled={locked}
+            disabled={interaction.sessionActionsLocked}
           />
         )}
 
@@ -383,10 +366,11 @@ export default function App() {
               key={sessionId ?? 'new'}
               items={items}
               runStatus={runStatus}
-              globalExpand={globalExpand}
-              resetScrollKey={resetScrollKey}
+              toolExpansion={toolExpansion}
+              resetScrollKey={scrollResetKey}
               onOpenSession={openSessionById}
-              openSessionDisabled={locked}
+              openSessionDisabled={interaction.sessionActionsLocked}
+              onToolOpenChange={handleToolOpenChange}
             />
 
             <div className="composer-dock">

@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { cancelSession, startChat, startCompact, subscribeSession } from '../api/client';
 import { createInitialTimelineState } from '../state/timeline';
 import { createStreamController } from '../state/streamController';
-import type { TimelineState } from '../state/types';
+import type { SessionDetail, TimelineState } from '../state/types';
 
-export function useChatStream() {
+interface UseChatStreamOptions {
+  onSnapshotDetail?: (detail: SessionDetail) => void;
+}
+
+export function useChatStream(options: UseChatStreamOptions = {}) {
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
   const [timeline, setTimeline] = useState<TimelineState>(createInitialTimelineState);
   const [streaming, setStreamingState] = useState(false);
 
@@ -18,6 +24,7 @@ export function useChatStream() {
       subscribeSession,
       commit,
       setStreaming,
+      onSnapshotDetail: (detail) => optionsRef.current.onSnapshotDetail?.(detail),
     }),
   );
 

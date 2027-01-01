@@ -506,3 +506,17 @@ test('active and queued turns coexist until both settle', async () => {
   assert.equal(h.streaming, false);
   assert.equal(h.current.runStatus, null);
 });
+
+test('snapshot events report the session detail to the single active-session apply path', () => {
+  const seen: SessionDetail[] = [];
+  const h = createHarness({
+    onSnapshotDetail: (detail) => {
+      seen.push(detail);
+    },
+  });
+  h.controller.loadSession(SESSION);
+  assert.deepEqual(seen, []);
+  const snapshot = { ...SESSION, title: 'Renamed' };
+  h.emit({ type: 'snapshot', session: snapshot });
+  assert.deepEqual(seen, [snapshot]);
+});

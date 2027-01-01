@@ -26,6 +26,7 @@ export interface StreamControllerDeps {
   ): () => void;
   commit(state: TimelineState): void;
   setStreaming(streaming: boolean): void;
+  onSnapshotDetail?: (detail: SessionDetail) => void;
   now?(): number;
 }
 

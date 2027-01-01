@@ -1,12 +1,13 @@
+import { deriveContextWindow } from './contextMetrics.ts';
+import type { SessionFieldTarget } from './optimisticField.ts';
 import type {
   Config,
   ConfigLoad,
   ContextWindowUpdate,
-  GlobalExpandState,
-  SessionDetail,
   SessionListRefresh,
   SessionSummary,
   ShellOption,
+  ToolExpansionState,
   WorkspaceAlert,
 } from './types.ts';
 
@@ -16,8 +17,56 @@ export function isMobileViewport(width: number): boolean {
   return width <= MOBILE_BREAKPOINT_PX;
 }
 
-export function toggleGlobalExpand(state: GlobalExpandState): GlobalExpandState {
-  return { version: state.version + 1, open: !state.open };
+export const INITIAL_TOOL_EXPANSION: ToolExpansionState = { baselineOpen: false, overrides: {} };
+
+export function toolIsExpanded(state: ToolExpansionState, id: string): boolean {
+  return Object.prototype.hasOwnProperty.call(state.overrides, id)
+    ? state.overrides[id]
+    : state.baselineOpen;
+}
+
+export function toggleAllTools(state: ToolExpansionState): ToolExpansionState {
+  return { baselineOpen: !state.baselineOpen, overrides: {} };
+}
+
+export function setToolExpanded(
+  state: ToolExpansionState,
+  id: string,
+  open: boolean,
+): ToolExpansionState {
+  if (toolIsExpanded(state, id) === open) return state;
+  const overrides = { ...state.overrides };
+  if (open === state.baselineOpen) delete overrides[id];
+  else overrides[id] = open;
+  return { baselineOpen: state.baselineOpen, overrides };
+}
+
+export type SessionLockReason = 'idle' | 'busy' | 'read-only' | 'busy-read-only';
+
+export interface SessionLock {
+  reason: SessionLockReason;
+  sessionActionsLocked: boolean;
+  chatLocked: boolean;
+  readOnly: boolean;
+  settingsMutable: boolean;
+}
+
+export function sessionLock(streaming: boolean, busy: boolean, readOnly: boolean): SessionLock {
+  const busyBlocked = streaming || busy;
+  const reason: SessionLockReason = busyBlocked
+    ? readOnly
+      ? 'busy-read-only'
+      : 'busy'
+    : readOnly
+      ? 'read-only'
+      : 'idle';
+  return {
+    reason,
+    sessionActionsLocked: busyBlocked,
+    chatLocked: busyBlocked || readOnly,
+    readOnly,
+    settingsMutable: !streaming,
+  };
 }
 
 interface RequestSequence {
@@ -200,24 +249,6 @@ export function deletionRemovedActive(
   );
 }
 
-export function mergeSessionSummary(
-  listed: SessionSummary | undefined,
-  detail: SessionDetail | null,
-): SessionSummary | undefined {
-  if (!detail) return listed;
-  if (!listed) return detail;
-  return {
-    ...listed,
-    title: detail.title || listed.title,
-    workdir: detail.workdir ?? '',
-    model: detail.model ?? '',
-    shell: detail.shell || listed.shell,
-    parent_id: detail.parent_id ?? listed.parent_id,
-    agent: detail.agent ?? listed.agent,
-    status: detail.status ?? listed.status,
-  };
-}
-
 export async function settleDeletion(
   refresh: SessionListRefresh,
   wasActive: boolean,
@@ -229,15 +260,6 @@ export async function settleDeletion(
     return;
   }
   if (wasActive) await effects.replaceActiveSession(refresh.sessions);
-}
-
-interface SessionModelTarget {
-  sessionId: string | null;
-  model: string;
-}
-
-export function isSameSessionModel(a: SessionModelTarget, b: SessionModelTarget): boolean {
-  return a.sessionId === b.sessionId && a.model === b.model;
 }
 
 export function effectiveSessionModel(
@@ -254,17 +276,18 @@ export function contextWindowFromConfig(
   if (!config) return null;
   const key = effectiveSessionModel(shownModel, config.default_model);
   const option = config.models?.find((item) => item.id === key);
-  return option
-    ? { contextWindow: option.context_window, isDefault: Boolean(option.context_window_default) }
-    : null;
+  return deriveContextWindow(option);
 }
 
 export function activeModelTargetFor(
   sessionId: string | null,
   shownModel: string,
   config: Config | null,
-): SessionModelTarget {
-  return { sessionId, model: shownModel || config?.default_model || '' };
+): SessionFieldTarget<string> {
+  return {
+    sessionId,
+    value: shownModel || config?.default_model || '',
+  };
 }
 
 export function shellDisplayLabel(
@@ -289,78 +312,9 @@ export function shellOptions(
   ];
 }
 
-function shouldFollowPersistedModel(shown: SessionModelTarget, pick: SessionModelTarget): boolean {
-  return shown.sessionId === pick.sessionId && shown.model !== pick.model;
-}
-
 export function reportedWorkspaceAlert(
   current: WorkspaceAlert | null,
   message: string,
 ): WorkspaceAlert {
   return { id: (current?.id ?? 0) + 1, message };
-}
-
-export interface ModelPick {
-  sessionId: string;
-  model: string;
-  ticket: number;
-}
-
-interface ModelPickQueue {
-  enqueue(sessionId: string, model: string): void;
-  isLatest(pick: ModelPick): boolean;
-}
-
-export function createModelPickQueue(
-  persist: (pick: ModelPick) => Promise<unknown>,
-  onFailed: (pick: ModelPick, reason: unknown) => void,
-): ModelPickQueue {
-  let chain: Promise<void> = Promise.resolve();
-  let ticket = 0;
-  const latest = new Map<string, number>();
-  const isLatest = (pick: ModelPick) => latest.get(pick.sessionId) === pick.ticket;
-  return {
-    isLatest,
-    enqueue(sessionId, model) {
-      ticket += 1;
-      const pick: ModelPick = { sessionId, model, ticket };
-      latest.set(sessionId, ticket);
-      chain = chain.then(async () => {
-        if (!isLatest(pick)) return;
-        try {
-          await persist(pick);
-        } catch (err) {
-          if (isLatest(pick)) onFailed(pick, err);
-        }
-      });
-    },
-  };
-}
-
-export interface ModelView {
-  shown: SessionModelTarget;
-  persistedModel: string;
-}
-
-export interface ModelSettlement {
-  persistedModel: string | null;
-  shownModel: string | null;
-}
-
-const noModelChange: ModelSettlement = { persistedModel: null, shownModel: null };
-
-export function settlePersistedPick(
-  view: ModelView,
-  pick: ModelPick,
-  persistedModel: string,
-  latest: boolean,
-): ModelSettlement {
-  if (view.shown.sessionId !== pick.sessionId) return noModelChange;
-  const follow = latest && shouldFollowPersistedModel(view.shown, pick);
-  return { persistedModel, shownModel: follow ? persistedModel : null };
-}
-
-export function settleFailedPick(view: ModelView, pick: ModelPick): ModelSettlement {
-  if (!isSameSessionModel(view.shown, pick)) return noModelChange;
-  return { persistedModel: null, shownModel: view.persistedModel };
 }

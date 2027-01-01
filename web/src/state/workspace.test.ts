@@ -3,36 +3,32 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  INITIAL_TOOL_EXPANSION,
+  activeSessionDeleted,
   applyIfNewest,
   contextWindowFromConfig,
-  createModelPickQueue,
   createRequestSequence,
   effectiveSessionModel,
   ensureActivation,
   initErrorMessage,
   isMobileViewport,
-  isSameSessionModel,
-  mergeSessionSummary,
   pickInitialSession,
   renameCommit,
   reportedWorkspaceAlert,
   runActivation,
-  sessionListRefreshFailed,
-  activeSessionDeleted,
   sessionInTree,
+  sessionListRefreshFailed,
+  sessionLock,
+  setToolExpanded,
   settleDeletion,
-  settleFailedPick,
-  settlePersistedPick,
   shellDisplayLabel,
   shellOptions,
-  toggleGlobalExpand,
-  type ModelPick,
-  type ModelSettlement,
-  type ModelView,
+  toggleAllTools,
+  toolIsExpanded,
   type RenameCommit,
   type RenameTarget,
 } from './workspace.ts';
-import type { Config, ConfigLoad, SessionDetail, SessionSummary } from './types.ts';
+import type { Config, ConfigLoad, SessionSummary } from './types.ts';
 
 const ACTIVATION_SUPERSEDED =
   'The active session changed while a new one was being created. Send the message again.';
@@ -416,21 +412,6 @@ test('initErrorMessage shows a failed config load over a session error and other
   assert.equal(initErrorMessage(failed, 'HTTP 404: session'), 'HTTP 500: config');
 });
 
-test('isSameSessionModel requires both the session and the model to match', () => {
-  const target = { sessionId: 's1', model: 'm1' };
-  assert.equal(isSameSessionModel(target, { sessionId: 's1', model: 'm1' }), true);
-  assert.equal(isSameSessionModel(target, { sessionId: 's2', model: 'm1' }), false);
-  assert.equal(isSameSessionModel(target, { sessionId: 's1', model: 'm2' }), false);
-  assert.equal(
-    isSameSessionModel({ sessionId: null, model: '' }, { sessionId: null, model: '' }),
-    true,
-  );
-  assert.equal(
-    isSameSessionModel({ sessionId: null, model: 'm1' }, { sessionId: 's1', model: 'm1' }),
-    false,
-  );
-});
-
 test('effectiveSessionModel falls back to the default model for a legacy empty session model', () => {
   assert.equal(effectiveSessionModel('chosen', 'default-model'), 'chosen');
   assert.equal(effectiveSessionModel('', 'default-model'), 'default-model');
@@ -467,13 +448,62 @@ test('isMobileViewport treats the CSS responsive breakpoint itself and everythin
   assert.equal(isMobileViewport(1920), false);
 });
 
-test('toggleGlobalExpand bumps the version, flips the open flag, and never mutates its input', () => {
-  const initial = { version: 0, open: false };
-  const expanded = toggleGlobalExpand(initial);
-  assert.deepEqual(expanded, { version: 1, open: true });
-  assert.deepEqual(initial, { version: 0, open: false });
-  assert.deepEqual(toggleGlobalExpand(expanded), { version: 2, open: false });
-  assert.deepEqual(toggleGlobalExpand({ version: 9, open: true }), { version: 10, open: false });
+test('tool expansion keeps a shared baseline with per-tool overrides and resets them on toggle-all', () => {
+  assert.equal(toolIsExpanded(INITIAL_TOOL_EXPANSION, 'a'), false);
+  const opened = setToolExpanded(INITIAL_TOOL_EXPANSION, 'a', true);
+  assert.equal(toolIsExpanded(opened, 'a'), true);
+  assert.equal(toolIsExpanded(opened, 'b'), false);
+  assert.equal(toolIsExpanded(INITIAL_TOOL_EXPANSION, 'a'), false);
+  assert.equal(setToolExpanded(opened, 'a', true), opened);
+
+  const expanded = toggleAllTools(opened);
+  assert.deepEqual(expanded, { baselineOpen: true, overrides: {} });
+  assert.equal(toolIsExpanded(expanded, 'a'), true);
+  assert.equal(toolIsExpanded(expanded, 'b'), true);
+
+  const collapsedOne = setToolExpanded(expanded, 'a', false);
+  assert.equal(toolIsExpanded(collapsedOne, 'a'), false);
+  assert.equal(toolIsExpanded(collapsedOne, 'b'), true);
+  assert.equal(toolIsExpanded(expanded, 'a'), true);
+  assert.deepEqual(toggleAllTools(collapsedOne), { baselineOpen: false, overrides: {} });
+});
+
+test('session lock separates session actions, chat input, and settings mutability', () => {
+  assert.deepEqual(sessionLock(false, false, false), {
+    reason: 'idle',
+    sessionActionsLocked: false,
+    chatLocked: false,
+    readOnly: false,
+    settingsMutable: true,
+  });
+  assert.deepEqual(sessionLock(false, true, false), {
+    reason: 'busy',
+    sessionActionsLocked: true,
+    chatLocked: true,
+    readOnly: false,
+    settingsMutable: true,
+  });
+  assert.deepEqual(sessionLock(true, false, false), {
+    reason: 'busy',
+    sessionActionsLocked: true,
+    chatLocked: true,
+    readOnly: false,
+    settingsMutable: false,
+  });
+  assert.deepEqual(sessionLock(false, false, true), {
+    reason: 'read-only',
+    sessionActionsLocked: false,
+    chatLocked: true,
+    readOnly: true,
+    settingsMutable: true,
+  });
+  assert.deepEqual(sessionLock(true, true, true), {
+    reason: 'busy-read-only',
+    sessionActionsLocked: true,
+    chatLocked: true,
+    readOnly: true,
+    settingsMutable: false,
+  });
 });
 
 test('reportedWorkspaceAlert replaces the current alert with a freshly identified one', () => {
@@ -494,244 +524,6 @@ test('reportedWorkspaceAlert replaces the current alert with a freshly identifie
     message: 'same',
   });
   assert.deepEqual(reportedWorkspaceAlert({ id: 41, message: 'stale' }, ''), { id: 42, message: '' });
-});
-
-test('model picks persist one at a time and a newer pick for the same session supersedes the older one', async () => {
-  const persisted: string[] = [];
-  const failures: string[] = [];
-  let outcome: (pick: ModelPick) => Promise<unknown> = async () => undefined;
-  const label = (pick: ModelPick) => `${pick.sessionId}:${pick.model}`;
-  const queue = createModelPickQueue(
-    (pick) => {
-      persisted.push(label(pick));
-      return outcome(pick);
-    },
-    (pick, reason) => failures.push(`${label(pick)}:${String(reason)}`),
-  );
-
-  queue.enqueue('s1', 'first');
-  queue.enqueue('s1', 'second');
-  await flush();
-  assert.deepEqual(persisted, ['s1:second']);
-  assert.deepEqual(failures, []);
-
-  const gate = deferred<void>();
-  outcome = (pick) => (pick.model === 'slow' ? gate.promise : Promise.resolve());
-  queue.enqueue('s1', 'slow');
-  await flush();
-  queue.enqueue('s2', 'other-session');
-  queue.enqueue('s1', 'after-slow');
-  await flush();
-  assert.deepEqual(persisted, ['s1:second', 's1:slow']);
-  gate.resolve();
-  await flush();
-  assert.deepEqual(persisted, ['s1:second', 's1:slow', 's2:other-session', 's1:after-slow']);
-
-  outcome = async (pick) => {
-    if (pick.model === 'bad') throw new Error('HTTP 400: invalid model');
-  };
-  queue.enqueue('s2', 'bad');
-  queue.enqueue('s3', 'bad');
-  queue.enqueue('s3', 'good');
-  await flush();
-  assert.deepEqual(persisted.slice(-2), ['s2:bad', 's3:good']);
-  assert.deepEqual(failures, ['s2:bad:Error: HTTP 400: invalid model']);
-
-  const failing = deferred<never>();
-  outcome = (pick) => (pick.model === 'slow-bad' ? failing.promise : Promise.resolve());
-  queue.enqueue('s1', 'slow-bad');
-  await flush();
-  queue.enqueue('s1', 'replacement');
-  await flush();
-  assert.deepEqual(persisted.slice(-1), ['s1:slow-bad']);
-  failing.reject(new Error('HTTP 500'));
-  await flush();
-  assert.deepEqual(persisted.slice(-1), ['s1:replacement']);
-  assert.deepEqual(failures, ['s2:bad:Error: HTTP 400: invalid model']);
-});
-
-test('the pick queue reports whether a pick is still the latest of its session, before and after its persistence', async () => {
-  const gate = deferred<void>();
-  const seen: Array<[string, boolean, boolean]> = [];
-  const picks = createModelPickQueue(
-    async (pick) => {
-      const before = picks.isLatest(pick);
-      if (pick.model === 'slow') await gate.promise;
-      seen.push([pick.model, before, picks.isLatest(pick)]);
-    },
-    () => undefined,
-  );
-
-  picks.enqueue('s1', 'slow');
-  await flush();
-  picks.enqueue('s1', 'next');
-  picks.enqueue('s2', 'other');
-  await flush();
-  assert.deepEqual(seen, []);
-
-  gate.resolve();
-  await flush();
-  assert.deepEqual(seen, [
-    ['slow', true, false],
-    ['next', true, true],
-    ['other', true, true],
-  ]);
-
-  picks.enqueue('s2', 'skipped');
-  picks.enqueue('s2', 'kept');
-  await flush();
-  assert.deepEqual(seen.slice(-1), [['kept', true, true]]);
-});
-
-test('a stale pick landing after a newer one was queued refreshes the persisted model without moving the shown model', async () => {
-  const gates = new Map<string, Deferred<void>>();
-  const gateFor = (model: string): Deferred<void> => {
-    const gate = gates.get(model) ?? deferred<void>();
-    gates.set(model, gate);
-    return gate;
-  };
-  let view: ModelView = { shown: { sessionId: 's1', model: 'a' }, persistedModel: 'a' };
-  const apply = ({ persistedModel, shownModel }: ModelSettlement) => {
-    view = {
-      shown: { sessionId: 's1', model: shownModel ?? view.shown.model },
-      persistedModel: persistedModel ?? view.persistedModel,
-    };
-  };
-  const picks = createModelPickQueue(
-    async (pick) => {
-      await gateFor(pick.model).promise;
-      apply(settlePersistedPick(view, pick, pick.model, picks.isLatest(pick)));
-    },
-    (pick) => apply(settleFailedPick(view, pick)),
-  );
-  const choose = (model: string) => {
-    view = { ...view, shown: { sessionId: 's1', model } };
-    picks.enqueue('s1', model);
-  };
-  const current = (): ModelView => view;
-
-  choose('b');
-  await flush();
-  choose('c');
-  gateFor('b').resolve();
-  await flush();
-  assert.equal(current().shown.model, 'c', 'the stale pick must not replace the newer pick on screen');
-  assert.equal(current().persistedModel, 'b', 'the stale pick still refreshes the persisted model');
-
-  gateFor('c').resolve();
-  await flush();
-  assert.deepEqual(current(), { shown: { sessionId: 's1', model: 'c' }, persistedModel: 'c' });
-
-  choose('d');
-  await flush();
-  view = { ...current(), shown: { sessionId: 's1', model: 'a' } };
-  gateFor('d').resolve();
-  await flush();
-  assert.deepEqual(
-    current(),
-    { shown: { sessionId: 's1', model: 'd' }, persistedModel: 'd' },
-    'a reload during the latest pick still follows the model that was persisted',
-  );
-
-  choose('e');
-  await flush();
-  gateFor('e').reject(new Error('HTTP 400: invalid model'));
-  await flush();
-  assert.deepEqual(
-    current(),
-    { shown: { sessionId: 's1', model: 'd' }, persistedModel: 'd' },
-    'the latest pick failing rolls back to the model that is persisted',
-  );
-});
-
-const noModelChange: ModelSettlement = { persistedModel: null, shownModel: null };
-
-const view = (sessionId: string | null, model: string, persistedModel = 'm1'): ModelView => ({
-  shown: { sessionId, model },
-  persistedModel,
-});
-
-test('settleFailedPick rolls back to the persisted model only while the failed pick is still shown', () => {
-  const pick: ModelPick = { sessionId: 's1', model: 'm2', ticket: 3 };
-  const rollback = (shownModel: string): ModelSettlement => ({ persistedModel: null, shownModel });
-  const cases: Array<[string, ModelView, ModelSettlement]> = [
-    ['active session still shows the pick', view('s1', 'm2'), rollback('m1')],
-    ['nothing was persisted for the active session yet', view('s1', 'm2', ''), rollback('')],
-    ['active session moved on to another model', view('s1', 'm3'), noModelChange],
-    ['another session is active', view('s2', 'm2'), noModelChange],
-    ['no session is active', view(null, 'm2'), noModelChange],
-  ];
-  for (const [name, current, expected] of cases) {
-    const before = structuredClone(current);
-    assert.deepEqual(settleFailedPick(current, pick), expected, name);
-    assert.deepEqual(current, before, `${name}: leaves the view untouched`);
-  }
-});
-
-test('settlePersistedPick refreshes the persisted model only for the active session and follows it only when another model is shown and no newer pick is queued', () => {
-  const pick: ModelPick = { sessionId: 's1', model: 'm2', ticket: 1 };
-  const remembers = (persistedModel: string): ModelSettlement => ({
-    persistedModel,
-    shownModel: null,
-  });
-  const follows = (persistedModel: string): ModelSettlement => ({
-    persistedModel,
-    shownModel: persistedModel,
-  });
-  const cases: Array<[string, ModelView, string, boolean, ModelSettlement]> = [
-    ['active session shows the pick', view('s1', 'm2'), 'm2', true, remembers('m2')],
-    [
-      'active session shows the pick and the server normalised it',
-      view('s1', 'm2'),
-      'm2-alias',
-      true,
-      remembers('m2-alias'),
-    ],
-    ['active session shows another model', view('s1', 'm1'), 'm2', true, follows('m2')],
-    [
-      'active session shows another model and the server normalised the pick',
-      view('s1', 'm1'),
-      'm2-alias',
-      true,
-      follows('m2-alias'),
-    ],
-    [
-      'a newer pick of the active session is queued and shown',
-      view('s1', 'm3'),
-      'm2',
-      false,
-      remembers('m2'),
-    ],
-    [
-      'a newer pick of the active session is queued and the server normalised the stale pick',
-      view('s1', 'm3'),
-      'm2-alias',
-      false,
-      remembers('m2-alias'),
-    ],
-    [
-      'a newer pick is queued while an older model is shown',
-      view('s1', 'm1'),
-      'm2',
-      false,
-      remembers('m2'),
-    ],
-    ['another session is active', view('s2', 'm1'), 'm2', true, noModelChange],
-    ['another session is active and shows the pick', view('s2', 'm2'), 'm2', true, noModelChange],
-    ['no session is active', view(null, ''), 'm2', true, noModelChange],
-    [
-      'another session is active and a newer pick is queued',
-      view('s2', 'm3'),
-      'm2',
-      false,
-      noModelChange,
-    ],
-  ];
-  for (const [name, current, persistedModel, latest, expected] of cases) {
-    const before = structuredClone(current);
-    assert.deepEqual(settlePersistedPick(current, pick, persistedModel, latest), expected, name);
-    assert.deepEqual(current, before, `${name}: leaves the view untouched`);
-  }
 });
 
 const sessionRow = (id: string, title = ''): SessionSummary => ({
@@ -794,42 +586,4 @@ test('contextWindowFromConfig follows the effective model and ignores unknown op
   });
   assert.equal(contextWindowFromConfig(config, 'missing'), null);
   assert.equal(contextWindowFromConfig(null, 'fast'), null);
-});
-
-test('mergeSessionSummary takes child execution context from the loaded detail', () => {
-  const listed: SessionSummary = {
-    id: 'child',
-    title: 'Child',
-    workdir: '/old',
-    model: 'old',
-    shell: 'auto',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-    parent_id: 'parent',
-    agent: 'general',
-    status: 'running',
-  };
-  const detail: SessionDetail = {
-    id: 'child',
-    title: 'Child title',
-    workdir: '/repo',
-    model: 'alt',
-    shell: 'sh',
-    context_window: 128000,
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-    parent_id: 'parent',
-    agent: 'general',
-    status: 'idle',
-    messages: [],
-  };
-  const merged = mergeSessionSummary(listed, detail);
-  assert.equal(merged?.workdir, '/repo');
-  assert.equal(merged?.model, 'alt');
-  assert.equal(merged?.shell, 'sh');
-  assert.equal(merged?.status, 'idle');
-  assert.equal(mergeSessionSummary(listed, null)?.workdir, '/old');
-  const cleared = mergeSessionSummary(listed, { ...detail, workdir: undefined, model: undefined });
-  assert.equal(cleared?.workdir, '');
-  assert.equal(cleared?.model, '');
 });

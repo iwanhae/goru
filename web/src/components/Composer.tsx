@@ -37,7 +37,8 @@ interface ComposerProps {
   context: ContextMeterProps;
   tools: ComposerToolsProps;
   streaming: boolean;
-  disabled: boolean;
+  locked: boolean;
+  readOnly: boolean;
   runStatus: RunStatus | null;
   notice?: string;
   onOpenSettings: () => void;
@@ -51,7 +52,8 @@ export function Composer({
   context,
   tools,
   streaming,
-  disabled,
+  locked,
+  readOnly,
   runStatus,
   notice,
   onOpenSettings,
@@ -62,8 +64,6 @@ export function Composer({
   const hasInput = draft.input.trim().length > 0;
   const setPopoverOpen = (name: PopoverName) => (next: boolean) =>
     setOpenPopover((prev) => (next ? name : prev === name ? null : prev));
-
-  const locked = streaming || disabled || Boolean(notice);
 
   const handleFormSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -101,7 +101,7 @@ export function Composer({
           disabled={locked}
           aria-label="Message"
           placeholder={
-            notice ? 'Read-only subagent session' : 'Ask goru to inspect, edit, or run something...'
+            readOnly ? 'Read-only subagent session' : 'Ask goru to inspect, edit, or run something...'
           }
           onChange={(e) => {
             draft.onInputChange(e.target.value);

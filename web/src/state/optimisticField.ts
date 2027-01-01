@@ -1,0 +1,80 @@
+export interface SessionFieldTarget<T extends string = string> {
+  sessionId: string | null;
+  value: T;
+}
+
+export function sameSessionFieldTarget<T extends string>(
+  a: SessionFieldTarget<T>,
+  b: SessionFieldTarget<T>,
+): boolean {
+  return a.sessionId === b.sessionId && a.value === b.value;
+}
+
+export interface FieldPatch<T extends string> {
+  sessionId: string;
+  value: T;
+}
+
+export interface FieldPatchQueue<T extends string> {
+  enqueue(sessionId: string, value: T): void;
+  isLatest(patch: FieldPatch<T>): boolean;
+}
+
+export function createFieldPatchQueue<T extends string>(
+  persist: (patch: FieldPatch<T>) => Promise<unknown>,
+  onFailed: (patch: FieldPatch<T>, reason: unknown) => void,
+): FieldPatchQueue<T> {
+  let chain: Promise<void> = Promise.resolve();
+  const latest = new Map<string, FieldPatch<T>>();
+  const isLatest = (patch: FieldPatch<T>) => latest.get(patch.sessionId) === patch;
+  return {
+    isLatest,
+    enqueue(sessionId, value) {
+      const patch: FieldPatch<T> = { sessionId, value };
+      latest.set(sessionId, patch);
+      chain = chain.then(async () => {
+        if (!isLatest(patch)) return;
+        try {
+          await persist(patch);
+        } catch (reason) {
+          if (isLatest(patch)) onFailed(patch, reason);
+        }
+      });
+    },
+  };
+}
+
+export interface FieldView<T extends string> {
+  shown: SessionFieldTarget<T>;
+  persisted: T;
+}
+
+export interface FieldSettlement<T extends string> {
+  persisted?: T;
+  shown?: T;
+}
+
+export function settlePersistedField<T extends string>(
+  view: FieldView<T>,
+  patch: FieldPatch<T>,
+  persistedValue: T,
+  latest: boolean,
+  adoptNormalized = false,
+): FieldSettlement<T> {
+  if (view.shown.sessionId !== patch.sessionId) return {};
+  const settlement: FieldSettlement<T> = { persisted: persistedValue };
+  if (latest && (adoptNormalized || view.shown.value !== patch.value)) {
+    settlement.shown = persistedValue;
+  }
+  return settlement;
+}
+
+export function settleFailedField<T extends string>(
+  view: FieldView<T>,
+  patch: FieldPatch<T>,
+): FieldSettlement<T> {
+  if (!sameSessionFieldTarget(view.shown, { sessionId: patch.sessionId, value: patch.value })) {
+    return {};
+  }
+  return { shown: view.persisted };
+}

@@ -1,8 +1,8 @@
-import { useCallback, useRef, useState, type RefObject } from 'react';
+import type { RefObject } from 'react';
 import { patchSession } from '../api/client';
-import { errorMessage } from '../state/errors';
-import { sessionListRefreshFailed, shellDisplayLabel, shellOptions } from '../state/workspace';
+import { shellDisplayLabel, shellOptions } from '../state/workspace';
 import type { Config, SessionListRefresh, ShellOption } from '../state/types';
+import { useOptimisticSessionField } from './useOptimisticSessionField';
 
 interface UseSessionShellOptions {
   sessionIdRef: RefObject<string | null>;
@@ -25,63 +25,23 @@ export function useSessionShell({
   refreshSessions,
   onError,
 }: UseSessionShellOptions): SessionShellState {
-  const [sessionShell, setSessionShell] = useState('auto');
-  const sessionShellRef = useRef('auto');
-  sessionShellRef.current = sessionShell;
-  const persistedShellRef = useRef('auto');
-  const nextTicketRef = useRef(0);
-  const latestTicketsRef = useRef(new Map<string, number>());
-  const queueRef = useRef<Promise<void>>(Promise.resolve());
-
-  const showShell = useCallback((shell: string) => {
-    const normalized = shell || 'auto';
-    sessionShellRef.current = normalized;
-    setSessionShell(normalized);
-  }, []);
-
-  const applyShell = useCallback(
-    (shell: string | undefined) => {
-      const normalized = shell || 'auto';
-      persistedShellRef.current = normalized;
-      showShell(normalized);
+  const field = useOptimisticSessionField<string>({
+    sessionIdRef,
+    initialValue: 'auto',
+    normalize: (value) => value || 'auto',
+    persist: async (sessionId, shell) => {
+      const summary = await patchSession(sessionId, { shell });
+      return summary.shell || shell;
     },
-    [showShell],
-  );
+    refreshSessions,
+    errorLabel: 'the new shell',
+    onError,
+    adoptNormalized: true,
+    skipUnchanged: true,
+    requireSession: true,
+  });
 
-  const changeShell = useCallback(
-    (shell: string) => {
-      const sessionId = sessionIdRef.current;
-      if (!sessionId) return;
-      const nextShell = shell || 'auto';
-      if (nextShell === sessionShellRef.current) return;
-      showShell(nextShell);
-      nextTicketRef.current += 1;
-      const ticket = nextTicketRef.current;
-      latestTicketsRef.current.set(sessionId, ticket);
-      const isLatest = () => latestTicketsRef.current.get(sessionId) === ticket;
-      queueRef.current = queueRef.current.then(async () => {
-        try {
-          const summary = await patchSession(sessionId, { shell: nextShell });
-          const saved = summary.shell || nextShell;
-          const active = sessionIdRef.current === sessionId;
-          if (active) persistedShellRef.current = saved;
-          if (active && isLatest()) showShell(saved);
-          const refresh = await refreshSessions();
-          if (!refresh.ok) {
-            onError(sessionListRefreshFailed('updated', 'the new shell', refresh.reason));
-          }
-        } catch (err) {
-          if (isLatest()) {
-            if (sessionIdRef.current === sessionId) showShell(persistedShellRef.current);
-            onError(errorMessage(err));
-          }
-        }
-      });
-    },
-    [onError, refreshSessions, sessionIdRef, showShell],
-  );
-
-  const currentShell = sessionShell || 'auto';
+  const currentShell = field.value || 'auto';
   const options = shellOptions(
     config?.shells ?? [],
     currentShell,
@@ -89,5 +49,11 @@ export function useSessionShell({
   );
   const label = shellDisplayLabel(currentShell, config?.default_shell);
 
-  return { sessionShell: currentShell, shellLabel: label, shellOptions: options, applyShell, changeShell };
+  return {
+    sessionShell: currentShell,
+    shellLabel: label,
+    shellOptions: options,
+    applyShell: field.applyPersisted,
+    changeShell: field.change,
+  };
 }
