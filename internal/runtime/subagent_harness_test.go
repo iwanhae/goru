@@ -44,23 +44,28 @@ func subagentBaseToolNames() []string {
 	return store.EffectiveSubagents(store.DefaultConfig())[0].Tools
 }
 
-func newSubagentHarness(t *testing.T, cfg store.Config, providers map[string]*scriptedProvider, extra ...tool.Tool) *harness {
-	t.Helper()
+func subagentTestProviders(providers map[string]*scriptedProvider) map[string]*scriptedProvider {
 	if providers == nil {
-		providers = map[string]*scriptedProvider{"p": {}}
+		return map[string]*scriptedProvider{"p": {}}
 	}
-	deps := buildDependencies(t, "", "", providers)
-	deps.writeConfig(t, cfg)
-	present := slices.Clone(deps.registry.Names())
+	return providers
+}
+
+func registerSubagentTestTools(registry *tool.Registry, extra ...tool.Tool) {
+	present := slices.Clone(registry.Names())
 	for _, name := range subagentBaseToolNames() {
 		if slices.Contains(present, name) {
 			continue
 		}
-		deps.registry.Register(&testStubTool{name: name})
+		registry.Register(&testStubTool{name: name})
 	}
 	for _, extraTool := range extra {
-		deps.registry.Register(extraTool)
+		registry.Register(extraTool)
 	}
+}
+
+func startSubagentHarness(t *testing.T, deps dependencies, providers map[string]*scriptedProvider) *harness {
+	t.Helper()
 	h := startHarness(t, deps, providers)
 	t.Cleanup(func() {
 		h.rt.Close()
@@ -68,47 +73,31 @@ func newSubagentHarness(t *testing.T, cfg store.Config, providers map[string]*sc
 	return h
 }
 
-func newSeededSubagentHarness(t *testing.T, cfg store.Config, providers map[string]*scriptedProvider, seed func(*store.Store, string), extra ...tool.Tool) *harness {
+func newSubagentHarness(t *testing.T, cfg store.Config, providers map[string]*scriptedProvider, extra ...tool.Tool) *harness {
 	t.Helper()
-	if providers == nil {
-		providers = map[string]*scriptedProvider{"p": {}}
-	}
+	providers = subagentTestProviders(providers)
 	deps := buildDependencies(t, "", "", providers)
 	deps.writeConfig(t, cfg)
-	present := slices.Clone(deps.registry.Names())
-	for _, name := range subagentBaseToolNames() {
-		if slices.Contains(present, name) {
-			continue
-		}
-		deps.registry.Register(&testStubTool{name: name})
-	}
-	for _, extraTool := range extra {
-		deps.registry.Register(extraTool)
-	}
+	registerSubagentTestTools(deps.registry, extra...)
+	return startSubagentHarness(t, deps, providers)
+}
+
+func newSeededSubagentHarness(t *testing.T, cfg store.Config, providers map[string]*scriptedProvider, seed func(*store.Store, string), extra ...tool.Tool) *harness {
+	t.Helper()
+	providers = subagentTestProviders(providers)
+	deps := buildDependencies(t, "", "", providers)
+	deps.writeConfig(t, cfg)
+	registerSubagentTestTools(deps.registry, extra...)
 	seed(deps.store, deps.workdir)
-	h := startHarness(t, deps, providers)
-	t.Cleanup(func() {
-		h.rt.Close()
-	})
-	return h
+	return startSubagentHarness(t, deps, providers)
 }
 
 func restartSubagentHarness(t *testing.T, h *harness) *harness {
 	t.Helper()
 	deps := buildDependencies(t, h.st.HomeDir(), h.workdir, h.providers)
 	deps.loadExistingConfig(t)
-	present := slices.Clone(deps.registry.Names())
-	for _, name := range subagentBaseToolNames() {
-		if slices.Contains(present, name) {
-			continue
-		}
-		deps.registry.Register(&testStubTool{name: name})
-	}
-	restarted := startHarness(t, deps, h.providers)
-	t.Cleanup(func() {
-		restarted.rt.Close()
-	})
-	return restarted
+	registerSubagentTestTools(deps.registry)
+	return startSubagentHarness(t, deps, h.providers)
 }
 
 func scheduleSubagent(t *testing.T, h *harness, callerID, description, prompt string) string {

@@ -1253,6 +1253,44 @@ func TestSettingsRoutesDelegateToService(t *testing.T) {
 func TestSettingsMutationBaseRevisionValidation(t *testing.T) {
 	svc := &fakeService{}
 	ts := newTestServer(t, svc)
+	invalidQueries := []struct {
+		name  string
+		query string
+	}{
+		{name: "missing", query: ""},
+		{name: "empty", query: "?base_revision="},
+		{name: "zero", query: "?base_revision=0"},
+		{name: "duplicate", query: "?base_revision=1&base_revision=2"},
+		{name: "duplicate same", query: "?base_revision=1&base_revision=1"},
+		{name: "non-numeric", query: "?base_revision=abc"},
+		{name: "negative", query: "?base_revision=-1"},
+		{name: "decimal", query: "?base_revision=1.5"},
+		{name: "overflow", query: "?base_revision=18446744073709551616"},
+	}
+	for _, tc := range invalidQueries {
+		t.Run("parser/"+tc.name, func(t *testing.T) {
+			before := svc.callCount()
+			resp := doRequest(t, ts, http.MethodPost, "/api/settings/providers"+tc.query,
+				`{"name":"p","type":"openai","base_url":"http://p/v1","api_key":{"action":"clear"}}`)
+			if resp.Status != http.StatusUnprocessableEntity {
+				t.Fatalf("status=%d body=%s", resp.Status, resp.Body)
+			}
+			if resp.Header.Get("Cache-Control") != "no-store" || !strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
+				t.Fatalf("unexpected headers: %v", resp.Header)
+			}
+			var body runtime.SettingsErrorBody
+			if err := json.Unmarshal([]byte(resp.Body), &body); err != nil {
+				t.Fatalf("decode error body: %v", err)
+			}
+			if body.Code != runtime.SettingsCodeValidationFailed || body.Field != "base_revision" || body.Message == "" {
+				t.Fatalf("unexpected error body: %+v", body)
+			}
+			if got := svc.callCount(); got != before {
+				t.Fatalf("service must not be called for invalid base_revision, calls=%d", got-before)
+			}
+		})
+	}
+
 	routes := []struct {
 		name     string
 		method   string
@@ -1271,43 +1309,7 @@ func TestSettingsMutationBaseRevisionValidation(t *testing.T) {
 		{name: "update tools", method: http.MethodPatch, basePath: "/api/settings/tools", body: `{"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":3}}`},
 		{name: "update server", method: http.MethodPatch, basePath: "/api/settings/server", body: `{"addr":":8080"}`},
 	}
-	invalidQueries := []struct {
-		name  string
-		query string
-	}{
-		{name: "missing", query: ""},
-		{name: "empty", query: "?base_revision="},
-		{name: "zero", query: "?base_revision=0"},
-		{name: "duplicate", query: "?base_revision=1&base_revision=2"},
-		{name: "duplicate same", query: "?base_revision=1&base_revision=1"},
-		{name: "non-numeric", query: "?base_revision=abc"},
-		{name: "negative", query: "?base_revision=-1"},
-		{name: "decimal", query: "?base_revision=1.5"},
-		{name: "overflow", query: "?base_revision=18446744073709551616"},
-	}
 	for _, route := range routes {
-		for _, tc := range invalidQueries {
-			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
-				before := svc.callCount()
-				resp := doRequest(t, ts, route.method, route.basePath+tc.query, route.body)
-				if resp.Status != http.StatusUnprocessableEntity {
-					t.Fatalf("status=%d body=%s", resp.Status, resp.Body)
-				}
-				if resp.Header.Get("Cache-Control") != "no-store" || !strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
-					t.Fatalf("unexpected headers: %v", resp.Header)
-				}
-				var body runtime.SettingsErrorBody
-				if err := json.Unmarshal([]byte(resp.Body), &body); err != nil {
-					t.Fatalf("decode error body: %v", err)
-				}
-				if body.Code != runtime.SettingsCodeValidationFailed || body.Field != "base_revision" || body.Message == "" {
-					t.Fatalf("unexpected error body: %+v", body)
-				}
-				if got := svc.callCount(); got != before {
-					t.Fatalf("service must not be called for invalid base_revision, calls=%d", got-before)
-				}
-			})
-		}
 		t.Run(route.name+"/valid", func(t *testing.T) {
 			resp := doRequest(t, ts, route.method, route.basePath+"?base_revision=12", route.body)
 			if resp.Status != http.StatusOK {
