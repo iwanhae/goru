@@ -159,6 +159,11 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	if err != nil {
 		return err
 	}
+	shell, err := normalizeSessionShell(meta.Shell)
+	if err != nil {
+		return err
+	}
+	meta.Shell = shell
 	if meta.CreatedAt.IsZero() {
 		meta.CreatedAt = time.Now().UTC()
 	}
@@ -238,6 +243,11 @@ func normalizeCommit(id string, commit Commit, now time.Time) (Commit, error) {
 		if meta.ID == "" {
 			meta.ID = id
 		}
+		shell, err := normalizeSessionShell(meta.Shell)
+		if err != nil {
+			return Commit{}, err
+		}
+		meta.Shell = shell
 		normalized.Meta = &meta
 	}
 	if commit.Turn != nil {
@@ -435,6 +445,11 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 			if ss.Meta.ID == "" {
 				ss.Meta.ID = id
 			}
+			shell, err := normalizeSessionShell(ss.Meta.Shell)
+			if err != nil {
+				return nil, fmt.Errorf("session %s line %d: %w", id, lineNo, err)
+			}
+			ss.Meta.Shell = shell
 			seenMeta = true
 			continue
 		}
@@ -445,6 +460,11 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 				if ss.Meta.ID == "" {
 					ss.Meta.ID = id
 				}
+				shell, err := normalizeSessionShell(ss.Meta.Shell)
+				if err != nil {
+					return nil, fmt.Errorf("session %s line %d: %w", id, lineNo, err)
+				}
+				ss.Meta.Shell = shell
 			}
 			if rec.Turn != nil {
 				turn := *rec.Turn

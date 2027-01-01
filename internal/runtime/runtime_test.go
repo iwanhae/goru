@@ -612,35 +612,6 @@ func newShellHarness(t *testing.T, shells ...runner.Runner) (*harness, *scripted
 	return startHarness(t, deps, map[string]*scriptedProvider{"p": p}), p
 }
 
-func TestLegacySessionsNormalizeEmptyShell(t *testing.T) {
-	providers := map[string]*scriptedProvider{"p": {}}
-	deps := buildDependencies(t, "", "", providers)
-	deps.writeConfig(t, testConfig())
-	seeded := map[string]string{"aaaa0001": "", "bbbb0002": " \t "}
-	for id, shell := range seeded {
-		if err := deps.store.CreateSession(store.SessionMeta{ID: id, Shell: shell}); err != nil {
-			t.Fatalf("seed session %s: %v", id, err)
-		}
-	}
-	h := startHarness(t, deps, providers)
-	list := h.rt.ListSessions()
-	if len(list) != len(seeded) {
-		t.Fatalf("expected %d sessions, got %+v", len(seeded), list)
-	}
-	for _, summary := range list {
-		if summary.Shell != runner.AutoChoice {
-			t.Fatalf("listed legacy session %s must expose auto shell, got %q", summary.ID, summary.Shell)
-		}
-		detail, err := h.rt.GetSession(summary.ID)
-		if err != nil {
-			t.Fatalf("get session %s: %v", summary.ID, err)
-		}
-		if detail.Shell != runner.AutoChoice {
-			t.Fatalf("loaded legacy session %s must expose auto shell, got %q", summary.ID, detail.Shell)
-		}
-	}
-}
-
 func TestPatchSessionShellSelectionPersistsAndAppliesToNextRun(t *testing.T) {
 	bash := newFakeShellRunner("bash", "bash -c")
 	sh := newFakeShellRunner("sh", "sh -c")

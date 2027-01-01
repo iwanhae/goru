@@ -8,7 +8,7 @@ Dependencies point downward. Backend:
 
 `main.go → internal/server → internal/runtime → {internal/agent, internal/store, internal/llm, internal/tool, internal/runner, internal/version, internal/textutil, internal/record}`
 
-`internal/agent → {internal/llm, internal/tool, internal/runner, internal/textutil, internal/record}`, `internal/tool → {internal/llm, internal/runner, internal/textutil, internal/record}`, `internal/store → {internal/llm, internal/record}`, `internal/runner → stdlib`, `internal/textutil → stdlib`, `internal/record → stdlib`
+`internal/agent → {internal/llm, internal/tool, internal/runner, internal/textutil, internal/record}`, `internal/tool → {internal/llm, internal/runner, internal/textutil, internal/record}`, `internal/store → {internal/llm, internal/runner, internal/record}`, `internal/runner → stdlib`, `internal/textutil → stdlib`, `internal/record → stdlib`
 
 - `main.go` — composition root.
 - `internal/server` — HTTP/SSE transport and embedded web assets.

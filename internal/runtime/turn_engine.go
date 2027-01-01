@@ -39,7 +39,6 @@ type session struct {
 
 func sessionFromStored(ss *store.StoredSession) *session {
 	meta := ss.Meta
-	meta.Shell = normalizeSessionShell(meta.Shell)
 	entries := slices.Clone(ss.Messages)
 	if entries == nil {
 		entries = []store.MessageEntry{}
@@ -173,7 +172,7 @@ func (r *Runtime) sessionDetailLocked(sess *session, cfg store.Config) SessionDe
 		Title:                r.redactRunText(cfg, "", sess.meta.Title),
 		Workdir:              sess.meta.Workdir,
 		Model:                sess.meta.Model,
-		Shell:                normalizeSessionShell(sess.meta.Shell),
+		Shell:                sess.meta.Shell,
 		ParentID:             sess.meta.ParentID,
 		Agent:                sess.meta.Agent,
 		Status:               r.sessionStatusLocked(sess),

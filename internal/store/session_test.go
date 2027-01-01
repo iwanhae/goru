@@ -161,40 +161,82 @@ func TestAppendCommitPersistsAStepAsOneRecord(t *testing.T) {
 	}
 }
 
-func TestSessionMetaShellRoundTripsWithoutStoreValidation(t *testing.T) {
+func TestSessionMetaShellNormalizesAndValidates(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CreateSession(SessionMeta{ID: "abab1212", Title: "shell", Shell: "custom-shell"}); err != nil {
+	if err := st.CreateSession(SessionMeta{ID: "abab1212", Title: "default shell"}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := st.LoadSession("abab1212")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.Shell != "custom-shell" {
-		t.Fatalf("created shell did not round-trip: %+v", loaded.Meta)
+	if loaded.Meta.Shell != "auto" {
+		t.Fatalf("omitted shell must default to auto, got %q", loaded.Meta.Shell)
 	}
-	if _, err := st.AppendCommit("abab1212", Commit{Meta: &SessionMeta{ID: "abab1212", Title: "shell", Shell: "sh"}}); err != nil {
+	if err := st.CreateSession(SessionMeta{ID: "abab1213", Title: "spaced shell", Shell: "  SH  "}); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err = st.LoadSession("abab1212")
+	loaded, err = st.LoadSession("abab1213")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if loaded.Meta.Shell != "sh" {
-		t.Fatalf("updated shell did not round-trip: %+v", loaded.Meta)
+		t.Fatalf("created shell must normalize, got %q", loaded.Meta.Shell)
 	}
-	if _, err := st.AppendCommit("abab1212", Commit{Meta: &SessionMeta{ID: "abab1212", Title: "shell"}}); err != nil {
+	if _, err := st.AppendCommit("abab1213", Commit{Meta: &SessionMeta{ID: "abab1213", Title: "updated", Shell: " PowerShell "}}); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err = st.LoadSession("abab1212")
+	loaded, err = st.LoadSession("abab1213")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.Shell != "" {
-		t.Fatalf("omitted shell must load empty, got %q", loaded.Meta.Shell)
+	if loaded.Meta.Shell != "powershell" {
+		t.Fatalf("updated shell must normalize, got %q", loaded.Meta.Shell)
+	}
+	if _, err := st.AppendCommit("abab1213", Commit{Meta: &SessionMeta{ID: "abab1213", Title: "cleared"}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = st.LoadSession("abab1213")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.Shell != "auto" {
+		t.Fatalf("omitted shell in commit must normalize to auto, got %q", loaded.Meta.Shell)
+	}
+
+	if err := st.CreateSession(SessionMeta{ID: "abab1214", Title: "bad", Shell: "custom-shell"}); err == nil || !strings.Contains(err.Error(), "unknown shell") {
+		t.Fatalf("unknown shell on create must be rejected, got %v", err)
+	}
+	raw := readTranscript(t, filepath.Join(st.SessionsDir(), "abab1213.jsonl"))
+	if _, err := st.AppendCommit("abab1213", Commit{Meta: &SessionMeta{ID: "abab1213", Title: "bad", Shell: "custom-shell"}}); err == nil || !strings.Contains(err.Error(), "unknown shell") {
+		t.Fatalf("unknown shell in commit must be rejected, got %v", err)
+	}
+	if after := readTranscript(t, filepath.Join(st.SessionsDir(), "abab1213.jsonl")); !bytes.Equal(raw, after) {
+		t.Fatal("rejected shell commit must not append to the transcript")
+	}
+
+	legacyPath := filepath.Join(st.SessionsDir(), "abab1215.jsonl")
+	legacy := `{"type":"meta","schema":3,"meta":{"id":"abab1215","title":"legacy","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"},"ts":"2026-01-01T00:00:00Z"}` + "\n"
+	if err := os.WriteFile(legacyPath, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = st.LoadSession("abab1215")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.Shell != "auto" {
+		t.Fatalf("legacy empty shell must load as auto, got %q", loaded.Meta.Shell)
+	}
+	invalidPath := filepath.Join(st.SessionsDir(), "abab1216.jsonl")
+	invalid := `{"type":"meta","schema":3,"meta":{"id":"abab1216","title":"bad","shell":"custom-shell","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"},"ts":"2026-01-01T00:00:00Z"}` + "\n"
+	if err := os.WriteFile(invalidPath, []byte(invalid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.LoadSession("abab1216"); err == nil || !strings.Contains(err.Error(), "unknown shell") {
+		t.Fatalf("unknown shell in persisted session must fail load, got %v", err)
 	}
 }
 

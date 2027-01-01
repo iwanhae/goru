@@ -21,16 +21,7 @@ const (
 	userTitleMaxRunes    = 200
 )
 
-func normalizeSessionShell(shell string) string {
-	trimmed := strings.TrimSpace(shell)
-	if trimmed == "" {
-		return runner.AutoChoice
-	}
-	return trimmed
-}
-
 func sessionSummaryFromMeta(meta store.SessionMeta) SessionSummary {
-	meta.Shell = normalizeSessionShell(meta.Shell)
 	return SessionSummary{
 		ID:        meta.ID,
 		Title:     meta.Title,
@@ -167,7 +158,6 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 	if shellChoice != nil {
 		meta.Shell = *shellChoice
 	}
-	meta.Shell = normalizeSessionShell(meta.Shell)
 	meta.UpdatedAt = time.Now().UTC()
 	if _, err := r.appendCommitLocked(sess, store.Commit{Meta: &meta}); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

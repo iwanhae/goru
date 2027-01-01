@@ -141,7 +141,7 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 				return plan{}, err
 			}
 		}
-		shell := normalizeSessionShell(parentMeta.Shell)
+		shell := parentMeta.Shell
 		if req.Shell != "" {
 			rawShell := strings.TrimSpace(req.Shell)
 			if rawShell == "" {
@@ -273,7 +273,7 @@ func (r *Runtime) scheduleResultLocked(child *session, maxDepth int) tool.Schedu
 		Concurrency: concurrency,
 		Queued:      r.queuedChildCountLocked(),
 		Workdir:     child.meta.Workdir,
-		Shell:       normalizeSessionShell(child.meta.Shell),
+		Shell:       child.meta.Shell,
 		Model:       child.meta.Model,
 		Depth:       child.meta.Depth,
 		MaxDepth:    maxDepth,
