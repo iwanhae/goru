@@ -33,7 +33,8 @@ func (t *taskTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name: "task_create",
 		Description: fmt.Sprintf(
-			"Start a direct child subagent in the background; the child run starts immediately and this call returns a task_id without waiting for it to finish. Use task_inspect for progress, task_send to deliver follow-up messages, and task_list to list subagents. The child has fresh context and no parent conversation history, so include all needed context in prompt. The description is used as the child session title. Subagent nesting is bounded by agent.subagents.max_depth (currently %d); sessions at the maximum depth cannot create subagents.",
+			"Start a direct child subagent in the background; the child run starts immediately and this call returns a task_id without waiting for it to finish. %s Use task_inspect only to observe a long-running child's progress, task_send to deliver follow-up messages, and task_list to list subagents. The child has fresh context and no parent conversation history, so include all needed context in prompt. The description is used as the child session title. Subagent nesting is bounded by agent.subagents.max_depth (currently %d); sessions at the maximum depth cannot create subagents.",
+			SubagentResultDelivery,
 			t.maxDepth(),
 		),
 		Parameters: map[string]any{

@@ -18,7 +18,7 @@ func NewListTool() Tool {
 func (t *listTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "task_list",
-		Description: "List your direct child subagents with task ID, status (running or idle), agent type, and title. Returns No subagents when there are none. Use task_inspect to see details for one task.",
+		Description: "List your direct child subagents with task ID, status (running or idle), agent type, and title. Returns No subagents when there are none. Use task_inspect to see details for one task; status listing is not a wait mechanism. " + SubagentResultDelivery,
 		Parameters: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{},

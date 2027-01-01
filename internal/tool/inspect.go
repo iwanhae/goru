@@ -19,7 +19,7 @@ func NewInspectTool() Tool {
 func (t *inspectTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "task_inspect",
-		Description: "Show read-only details for one direct child subagent by task_id: identity, status, current step, in-flight tool, and recent tool trace when running, or last activity, last status, output size, recent trace, and error when idle. Result content is delivered to the parent separately when the child run finishes. Use task_list to find task IDs.",
+		Description: "Show read-only details for one direct child subagent by task_id: identity, status, current step, in-flight tool, and recent tool trace when running, or last activity, last status, output size, recent trace, and error when idle. Use it to observe what a long-running child is doing; it is not a wait mechanism, because result content is delivered to the parent separately when the child run finishes. Use task_list to find task IDs.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

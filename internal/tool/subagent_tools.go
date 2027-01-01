@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+const SubagentResultDelivery = "A finished child run is delivered to you automatically as a <subagent-result> message carrying its task_id, status, and full result text; do not poll task_list or task_inspect, and do not sleep, to wait for it, because an idle parent is auto-woken unless it was canceled."
+
 func subagentToolService(ctx context.Context) (SubagentService, string, *Result) {
 	svc := subagentServiceFromContext(ctx)
 	caller := callerSessionIDFromContext(ctx)
