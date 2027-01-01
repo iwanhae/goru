@@ -6,7 +6,7 @@ import { createStreamController } from '../state/streamController';
 import type { ContextWindowUpdate, SessionDetail, TimelineState } from '../state/types';
 
 interface UseChatStreamOptions {
-  captureDetailRevision?: () => DetailRevision;
+  captureDetailRevision?: (sessionId: string | null) => DetailRevision;
   onSnapshotDetail?: (detail: SessionDetail, revision: DetailRevision) => void;
   onContextWindow?: (sessionId: string, update: ContextWindowUpdate) => void;
 }
@@ -24,8 +24,8 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
       cancelSession,
       subscribeSession,
       commit,
-      captureDetailRevision: () =>
-        optionsRef.current.captureDetailRevision?.() ?? INITIAL_DETAIL_REVISION,
+      captureDetailRevision: (sessionId) =>
+        optionsRef.current.captureDetailRevision?.(sessionId) ?? INITIAL_DETAIL_REVISION,
       onSnapshotDetail: (detail, revision) =>
         optionsRef.current.onSnapshotDetail?.(detail, revision),
       onContextWindow: (sessionId, update) =>

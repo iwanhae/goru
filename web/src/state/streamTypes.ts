@@ -26,7 +26,7 @@ export interface StreamControllerDeps {
     onError?: (error: Error) => void,
   ): () => void;
   commit(state: TimelineState): void;
-  captureDetailRevision?: () => DetailRevision;
+  captureDetailRevision?: (sessionId: string | null) => DetailRevision;
   onSnapshotDetail?: (detail: SessionDetail, revision: DetailRevision) => void;
   onContextWindow?: (sessionId: string, update: ContextWindowUpdate) => void;
   now?(): number;

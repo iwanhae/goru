@@ -88,15 +88,22 @@ export function useWorkspaceContext(options: UseWorkspaceContextOptions) {
   const applyModelContextWindow = useCallback(
     (update: ContextWindowUpdate | null, target: SessionTarget, source: SessionFieldChangeSource) => {
       if (source === 'persisted') return;
-      freshnessRef.current = recordModelChange(freshnessRef.current, source);
+      freshnessRef.current = recordModelChange(
+        freshnessRef.current,
+        target.sessionId,
+        source,
+      );
       applyLocalContextUpdate(update, target, currentTarget());
     },
     [applyLocalContextUpdate, currentTarget],
   );
 
-  const markShellChange = useCallback((source: SessionFieldChangeSource) => {
-    freshnessRef.current = recordShellChange(freshnessRef.current, source);
-  }, []);
+  const markShellChange = useCallback(
+    (source: SessionFieldChangeSource, sessionId: string | null) => {
+      freshnessRef.current = recordShellChange(freshnessRef.current, sessionId, source);
+    },
+    [],
+  );
 
   const beginContextSaveState = useCallback((target: SessionTarget) => {
     freshnessRef.current = beginContextSave(freshnessRef.current, target);
@@ -131,7 +138,7 @@ export function useWorkspaceContext(options: UseWorkspaceContextOptions) {
   );
 
   const captureRevision = useCallback(
-    () => captureDetailRevision(freshnessRef.current),
+    (sessionId: string | null) => captureDetailRevision(freshnessRef.current, sessionId),
     [],
   );
 

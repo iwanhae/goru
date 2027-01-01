@@ -10,7 +10,7 @@ interface SessionActivityOptions {
   activeDetail: SessionDetail | null;
   streaming: boolean;
   refreshSessions: (signal?: AbortSignal) => Promise<SessionListRefresh>;
-  captureDetailRevision: () => DetailRevision;
+  captureDetailRevision: (sessionId: string | null) => DetailRevision;
   onActiveDetail: (detail: SessionDetail, revision: DetailRevision) => void;
 }
 
@@ -68,7 +68,7 @@ export function useSessionActivity(options: SessionActivityOptions): void {
         ) {
           return;
         }
-        const revision = latestRef.current.captureDetailRevision();
+        const revision = latestRef.current.captureDetailRevision(activeId);
         const detailResponse = await getSession(activeId, current.signal);
         if (disposed || current.signal.aborted) return;
         const after = latestRef.current;

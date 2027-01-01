@@ -50,7 +50,9 @@ export default function App() {
   const snapshotDetailRef = useRef<(detail: SessionDetail, revision: DetailRevision) => void>(
     () => undefined,
   );
-  const captureRevisionRef = useRef<() => DetailRevision>(() => ({ ...INITIAL_DETAIL_REVISION }));
+  const captureRevisionRef = useRef<(sessionId: string | null) => DetailRevision>(() => ({
+    ...INITIAL_DETAIL_REVISION,
+  }));
   const usageContextRef = useRef<(sessionId: string, update: ContextWindowUpdate) => void>(
     () => undefined,
   );
@@ -59,7 +61,7 @@ export default function App() {
   const { themeMode, cycleTheme } = useTheme();
   const { state: providerQuotas, refresh: refreshProviderQuotas } = useProviderQuotas();
   const chat = useChatStream({
-    captureDetailRevision: () => captureRevisionRef.current(),
+    captureDetailRevision: (sessionId) => captureRevisionRef.current(sessionId),
     onSnapshotDetail: (detail, revision) => snapshotDetailRef.current(detail, revision),
     onContextWindow: (sessionId, update) => usageContextRef.current(sessionId, update),
   });
@@ -85,7 +87,7 @@ export default function App() {
   });
   snapshotDetailRef.current = (detail, revision) =>
     workspace.applyActiveDetail(detail, 'snapshot', revision);
-  captureRevisionRef.current = workspace.captureDetailRevision;
+  captureRevisionRef.current = (sessionId) => workspace.captureDetailRevision(sessionId);
   usageContextRef.current = (sessionId, update) =>
     workspace.applyUsageContextWindow(update, sessionId);
   const {

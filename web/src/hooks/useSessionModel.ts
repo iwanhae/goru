@@ -30,8 +30,8 @@ export function useSessionModel({
   const configRef = useRef(config);
   configRef.current = config;
 
-  const contextFor = (model: string) => {
-    const target = sessionTargetFor(sessionIdRef.current, model, configRef.current);
+  const contextFor = (sessionId: string | null, model: string) => {
+    const target = sessionTargetFor(sessionId, model, configRef.current);
     const option = configRef.current?.models?.find((candidate) => candidate.id === target.model);
     return { target, update: deriveContextWindow(option) };
   };
@@ -48,8 +48,8 @@ export function useSessionModel({
     refreshSessions,
     errorLabel: 'the new model',
     onError,
-    onValueChange: (model, source) => {
-      const context = contextFor(model);
+    onValueChange: (model, source, sessionId) => {
+      const context = contextFor(sessionId, model);
       applyContextWindow(context.update, context.target, source);
     },
   });

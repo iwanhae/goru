@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyPersistedSessionField,
   createFieldPatchQueue,
-  sameSessionFieldTarget,
+  createSessionFieldStore,
+  sessionFieldView,
+  setSessionFieldShown,
   settleFailedField,
+  settleFailedSessionField,
   settlePersistedField,
+  settlePersistedSessionField,
   type FieldPatch,
   type FieldSettlement,
   type FieldView,
@@ -218,28 +223,6 @@ test('field settlements update persisted state only for the active session and r
     {},
   );
   assert.deepEqual(visible, before);
-
-  assert.equal(
-    sameSessionFieldTarget(
-      { sessionId: 's1', value: 'm1' },
-      { sessionId: 's1', value: 'm1' },
-    ),
-    true,
-  );
-  assert.equal(
-    sameSessionFieldTarget(
-      { sessionId: 's1', value: 'm1' },
-      { sessionId: 's1', value: 'm2' },
-    ),
-    false,
-  );
-  assert.equal(
-    sameSessionFieldTarget(
-      { sessionId: null, value: '' },
-      { sessionId: null, value: '' },
-    ),
-    true,
-  );
 });
 
 test('field patch queue reports pending patches per session until the latest write settles', async () => {
@@ -260,4 +243,127 @@ test('field patch queue reports pending patches per session until the latest wri
   await flush();
   assert.equal(queue.isPending('s1'), false);
   assert.equal(queue.isPending('s2'), false);
+});
+
+
+test('per-session optimistic state keeps pending patches and rollback isolated across session switches', async () => {
+  const store = createSessionFieldStore('m0');
+  applyPersistedSessionField(store, 's1', 'm1');
+  applyPersistedSessionField(store, 's2', 'm2');
+  setSessionFieldShown(store, 's1', 'm1-optimistic');
+
+  assert.deepEqual(sessionFieldView(store, 's1'), {
+    shown: { sessionId: 's1', value: 'm1-optimistic' },
+    persisted: 'm1',
+  });
+  assert.deepEqual(sessionFieldView(store, 's2'), {
+    shown: { sessionId: 's2', value: 'm2' },
+    persisted: 'm2',
+  });
+
+  const failed = settleFailedSessionField(store, { sessionId: 's1', value: 'm1-optimistic' });
+  assert.deepEqual(failed.effect, { persisted: undefined, shown: 'm1', notifyUnchanged: false });
+  assert.equal(failed.shown, 'm1');
+  assert.deepEqual(sessionFieldView(store, 's1'), {
+    shown: { sessionId: 's1', value: 'm1' },
+    persisted: 'm1',
+  });
+  assert.deepEqual(sessionFieldView(store, 's2'), {
+    shown: { sessionId: 's2', value: 'm2' },
+    persisted: 'm2',
+  });
+
+  setSessionFieldShown(store, 's1', 'm1-next');
+  const latestSuccess = await new Promise<ReturnType<typeof settlePersistedSessionField<string>>>(
+    (resolve) => {
+      const queue = createFieldPatchQueue<string>(
+        async (patch) => {
+          await Promise.resolve();
+          resolve(
+            settlePersistedSessionField(store, patch, 'm1-canonical', queue.isLatest(patch), true),
+          );
+        },
+        () => undefined,
+      );
+      queue.enqueue('s1', 'm1-next');
+    },
+  );
+  assert.deepEqual(latestSuccess.effect, {
+    persisted: 'm1-canonical',
+    shown: 'm1-canonical',
+    notifyUnchanged: false,
+  });
+  assert.deepEqual(sessionFieldView(store, 's1'), {
+    shown: { sessionId: 's1', value: 'm1-canonical' },
+    persisted: 'm1-canonical',
+  });
+  assert.deepEqual(sessionFieldView(store, 's2'), {
+    shown: { sessionId: 's2', value: 'm2' },
+    persisted: 'm2',
+  });
+
+  setSessionFieldShown(store, 's2', 'm2-next');
+  const staleSuccess = settlePersistedSessionField(
+    store,
+    { sessionId: 's2', value: 'm2-next' },
+    'm2-stale',
+    false,
+  );
+  assert.deepEqual(staleSuccess.effect, { persisted: 'm2-stale', notifyUnchanged: true });
+  assert.deepEqual(sessionFieldView(store, 's2'), {
+    shown: { sessionId: 's2', value: 'm2-next' },
+    persisted: 'm2-stale',
+  });
+  assert.deepEqual(sessionFieldView(store, 's1'), {
+    shown: { sessionId: 's1', value: 'm1-canonical' },
+    persisted: 'm1-canonical',
+  });
+});
+
+
+test('a pending patch survives switching away and rolls back only its own session', async () => {
+  const store = createSessionFieldStore('m0');
+  applyPersistedSessionField(store, 's1', 'm1');
+  applyPersistedSessionField(store, 's2', 'm2');
+  const failures: unknown[] = [];
+  let rejectA: (reason: unknown) => void = () => undefined;
+  const queue = createFieldPatchQueue<string>(
+    (patch) => {
+      if (patch.sessionId === 's1') {
+        return new Promise<unknown>((_resolve, reject) => {
+          rejectA = reject;
+        });
+      }
+      return Promise.resolve('m2');
+    },
+    (patch, reason) => {
+      failures.push(reason);
+      settleFailedSessionField(store, patch);
+    },
+  );
+  setSessionFieldShown(store, 's1', 'm1-pending');
+  queue.enqueue('s1', 'm1-pending');
+  assert.equal(queue.isPending('s1'), true);
+  assert.equal(queue.isPending('s2'), false);
+  assert.deepEqual(sessionFieldView(store, 's2'), {
+    shown: { sessionId: 's2', value: 'm2' },
+    persisted: 'm2',
+  });
+  assert.deepEqual(sessionFieldView(store, 's1'), {
+    shown: { sessionId: 's1', value: 'm1-pending' },
+    persisted: 'm1',
+  });
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  rejectA(new Error('HTTP 400: invalid model'));
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  assert.equal(failures.length, 1);
+  assert.deepEqual(sessionFieldView(store, 's1'), {
+    shown: { sessionId: 's1', value: 'm1' },
+    persisted: 'm1',
+  });
+  assert.deepEqual(sessionFieldView(store, 's2'), {
+    shown: { sessionId: 's2', value: 'm2' },
+    persisted: 'm2',
+  });
+  assert.equal(queue.isPending('s1'), false);
 });
