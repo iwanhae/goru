@@ -1089,6 +1089,56 @@ func TestRunFailsFastWhenStepPersistenceFails(t *testing.T) {
 	}
 }
 
+func TestRunClampsAutoCompactionReserveForSmallContextWindows(t *testing.T) {
+	compactions := 0
+	p := &mockProvider{
+		fn: func(_ context.Context, call int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			if req.Messages[0].Content == summarizationSystemPrompt {
+				compactions++
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "## Goal\nsmall window summary"}}, nil
+			}
+			if call != 2 {
+				t.Fatalf("expected the post-compaction chat call to be second, got call %d", call)
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "finished"}}, nil
+		},
+	}
+	reg := tool.NewRegistry()
+	ag := mustNewAgent(t, Config{})
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: "old"},
+		{Role: llm.RoleAssistant, Content: "reply"},
+		{Role: llm.RoleUser, Content: strings.Repeat("x", 600)},
+	}
+	var events []Event
+	res, err := ag.Run(context.Background(), RunRequest{
+		Provider:      p,
+		Model:         "test",
+		Registry:      reg,
+		History:       messagesHistory(history...),
+		ContextWindow: 100,
+		Compaction: &CompactionRunConfig{
+			Enabled:          true,
+			Provider:         p,
+			Model:            "test",
+			ReserveTokens:    16384,
+			KeepRecentTokens: 10,
+		},
+	}, func(ev Event) { events = append(events, ev) })
+	if err != nil {
+		t.Fatalf("run with small context window: %v", err)
+	}
+	if compactions != 1 || res.Message.Content != "finished" {
+		t.Fatalf("expected one auto compaction before chat, compactions=%d result=%+v", compactions, res.Message)
+	}
+	if got, want := strings.Join(eventTypes(events), ","), "step_start,compaction_start,compaction_end,usage,done"; got != want {
+		t.Fatalf("event stream mismatch: got %s want %s", got, want)
+	}
+	if events[2].Compaction == nil || events[2].Compaction.Summary == "" {
+		t.Fatalf("expected the clamped auto compaction to emit a compaction payload, got %+v", events[2])
+	}
+}
+
 func TestRunFailsFastWhenAutoCompactionFails(t *testing.T) {
 	p := &mockProvider{
 		fn: func(_ context.Context, _ int, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {

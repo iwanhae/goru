@@ -95,6 +95,17 @@ func autoCompactionEnabled(cfg *CompactionRunConfig) bool {
 	return cfg != nil && cfg.Enabled
 }
 
+func effectiveCompactionReserve(reserve, contextWindow int) int {
+	if contextWindow <= 1 {
+		return reserve
+	}
+	reserve = min(reserve, contextWindow/2)
+	if reserve < 1 {
+		return 1
+	}
+	return reserve
+}
+
 func formatCompactionCheckpoint(summary string) string {
 	return "The conversation history before this point was compacted into the following summary:\n\n<summary>\n" + summary + "\n</summary>"
 }

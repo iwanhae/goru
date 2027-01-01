@@ -349,7 +349,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 		})
 
 		if autoCompactionEnabled(req.Compaction) && req.ContextWindow > 0 {
-			reserve := req.Compaction.ReserveTokens
+			reserve := effectiveCompactionReserve(req.Compaction.ReserveTokens, req.ContextWindow)
 			ctxTokens := contextTokens()
 			if req.ContextWindow > reserve && ctxTokens > req.ContextWindow-reserve {
 				if err := runCompaction(TriggerAuto, ctxTokens); err != nil {
