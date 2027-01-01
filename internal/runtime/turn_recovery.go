@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"goru/internal/record"
 	"goru/internal/store"
 )
 
@@ -28,8 +29,9 @@ func (r *Runtime) recoverTurns() error {
 				continue
 			}
 			var messages []store.MessageEntry
+			content := record.NotRunToolContent(interruptedMessage)
 			for _, call := range unansweredToolCalls(sess.entries) {
-				messages = append(messages, syntheticToolEntry(call, interruptedMessage, now))
+				messages = append(messages, syntheticToolEntry(call, content, now))
 			}
 			rec := t.rec
 			rec.State = store.TurnInterrupted

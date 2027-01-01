@@ -40,11 +40,11 @@ The frontend layer graph is registered in `LAYERS`/`ALLOWED_LAYER_IMPORTS` (`web
 
 ### Session log and turns
 
-Each session is an append-only commit log: meta, messages, compactions, turn states, and consumed child-result refs are written in atomic commits normalized by the store. The session log is the source of truth; the runtime keeps only live execution state (cancel funcs, step/activity/trace) in memory.
+Each session is an append-only commit log: meta, messages, compactions, turn states, and consumed child-result refs are written in atomic commits normalized by the store. The session log is the source of truth; the runtime keeps materialized projections (meta, entries, compactions, turns, consumed refs) synchronized from the store-normalized commits returned by `AppendCommit`, plus live execution state (cancel funcs, step/activity/trace).
 
 Every unit of work is a turn: `chat`, `compact`, `child`, or `continue`. A session has at most one active turn. Root chat and compact submissions require an idle session and return immediately with the accepted turn; child turns are queued per child and dispatched under the global subagent concurrency limit. Turn contexts derive from the runtime lifetime, never from an HTTP request.
 
-The owning turn goroutine persists the assistant tool call before executing tools and each tool result as soon as it completes. Cancellation and failure close unanswered tool calls in the same terminal commit.
+The owning turn goroutine persists the assistant tool call before executing tools and each tool result as soon as it completes. Agent step closure commits synthetic results for unanswered tool calls when a step aborts; runtime terminal and recovery commits close any remaining unanswered calls.
 
 ### Subagents and delivery
 

@@ -440,7 +440,7 @@ func unansweredToolContentForState(state store.TurnState, errText string) string
 	case store.TurnCanceled:
 		return record.CancelledToolResult
 	case store.TurnInterrupted:
-		return interruptedSubagentMessage
+		return record.NotRunToolContent(interruptedSubagentMessage)
 	default:
 		return record.NotRunToolContent(errText)
 	}
