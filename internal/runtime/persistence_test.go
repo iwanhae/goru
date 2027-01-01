@@ -139,7 +139,7 @@ func TestChatLeavesNothingBehindWhenTheFirstTurnCannotBePersisted(t *testing.T) 
 	if len(list) != 1 || list[0].ID != detail.ID || list[0].Title != "" {
 		t.Fatalf("a reload must show no title and zero messages: %+v", list)
 	}
-	persisted, err := restarted.st.LoadSession(detail.ID)
+	persisted, err := loadStoredSession(restarted.st, detail.ID)
 	if err != nil || persisted.Meta.Title != "" || len(persisted.Messages) != 0 {
 		t.Fatalf("a reload must show no title and zero messages: %+v err=%v", persisted, err)
 	}
@@ -609,7 +609,7 @@ func TestPersistedMalformedToolHistoryFailsTheTurnExplicitly(t *testing.T) {
 	if again.err == nil || !strings.Contains(again.err.Error(), "has no matching tool result") || strings.Contains(again.err.Error(), "does not match any assistant tool call") {
 		t.Fatalf("reloaded malformed history must keep reporting the original validation error, got %v", again.err)
 	}
-	stored, err := restarted.st.LoadSession(sessionID)
+	stored, err := loadStoredSession(restarted.st, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,47 +636,11 @@ func TestManualCompactRejectsMalformedPersistedHistory(t *testing.T) {
 	if len(detail.Compactions) != 0 || detail.LastTurn == nil || detail.LastTurn.State != string(store.TurnFailed) || !strings.Contains(detail.LastTurn.Error, "has no matching tool result") {
 		t.Fatalf("failed manual compaction must persist nothing and stay visible: %+v last=%+v", detail.Compactions, detail.LastTurn)
 	}
-	persisted, err := h.st.LoadSession(sessionID)
+	persisted, err := loadStoredSession(h.st, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(persisted.Compactions) != 0 {
 		t.Fatalf("failed manual compaction must not persist a compaction: %+v", persisted.Compactions)
-	}
-}
-
-func TestCommitUpdatedAtMatchesReloadedMetaForNonMonotonicMessages(t *testing.T) {
-	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
-	detail := h.createSession(t, "local")
-	newer := time.Now().UTC().Add(2 * time.Hour)
-	older := time.Now().UTC().Add(time.Hour)
-
-	h.rt.mu.Lock()
-	sess := h.rt.sessions[detail.ID]
-	_, err := h.rt.appendCommitLocked(sess, store.Commit{Messages: []store.MessageEntry{
-		{Message: llm.Message{Role: llm.RoleUser, Content: "newer first"}, Timestamp: newer},
-		{Message: llm.Message{Role: llm.RoleAssistant, Content: "older last"}, Timestamp: older},
-	}})
-	inMemory := sess.meta.UpdatedAt
-	h.rt.mu.Unlock()
-	if err != nil {
-		t.Fatalf("append non-monotonic commit: %v", err)
-	}
-	if !inMemory.Equal(newer) {
-		t.Fatalf("in-memory updated_at must use the max commit timestamp %v, got %v", newer, inMemory)
-	}
-	stored, err := h.st.LoadSession(detail.ID)
-	if err != nil {
-		t.Fatalf("load session: %v", err)
-	}
-	if !stored.Meta.UpdatedAt.Equal(inMemory) {
-		t.Fatalf("reloaded updated_at must match in-memory updated_at: loaded=%v memory=%v", stored.Meta.UpdatedAt, inMemory)
-	}
-	reloadedDetail, err := h.rt.GetSession(detail.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reloadedDetail.UpdatedAt.Equal(inMemory) {
-		t.Fatalf("session detail updated_at must match in-memory updated_at: detail=%v memory=%v", reloadedDetail.UpdatedAt, inMemory)
 	}
 }

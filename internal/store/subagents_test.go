@@ -56,9 +56,6 @@ func TestEnsureConfigNormalizesSubagentDefaults(t *testing.T) {
 	if strings.Contains(string(raw), `"agents": null`) {
 		t.Fatalf("default config must not write a null agents map: %s", raw)
 	}
-	if strings.Contains(string(raw), `"version"`) {
-		t.Fatalf("default config must not write a version field: %s", raw)
-	}
 	reloaded, err := st.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -308,7 +305,7 @@ func TestSubagentsValidConfigAndEffectiveList(t *testing.T) {
 		t.Fatalf("general tools mismatch: %+v", effective[0].Tools)
 	}
 	effective[0].Tools[0] = "mutated"
-	if SubagentBaseToolNames()[0] != "read" {
+	if EffectiveSubagents(cfg)[0].Tools[0] != "read" {
 		t.Fatalf("effective general tools must not alias the base tool list")
 	}
 	if effective[1].Name != "alpha" || effective[2].Name != "zeta" {

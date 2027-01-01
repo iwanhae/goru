@@ -30,34 +30,37 @@ function isValidIPv6(host: string): boolean {
   }
 }
 
-function serverAddrError(raw: string): string | null {
+function parseServerAddr(raw: string): string | null {
   const value = raw.trim();
-  if (!value) return SERVER_ADDR_ERROR;
+  if (!value) return null;
   let host: string;
   let port: string;
   if (value.startsWith('[')) {
     const close = value.indexOf(']');
-    if (close === -1 || value[close + 1] !== ':') return SERVER_ADDR_ERROR;
+    if (close === -1 || value[close + 1] !== ':') return null;
     host = value.slice(1, close);
     port = value.slice(close + 2);
   } else {
-    if (value.indexOf(':') !== value.lastIndexOf(':')) return SERVER_ADDR_ERROR;
+    if (value.indexOf(':') !== value.lastIndexOf(':')) return null;
     const separator = value.indexOf(':');
-    if (separator === -1) return SERVER_ADDR_ERROR;
+    if (separator === -1) return null;
     host = value.slice(0, separator);
     port = value.slice(separator + 1);
-    if (host.includes(':') || host.includes('[') || host.includes(']')) return SERVER_ADDR_ERROR;
+    if (host.includes(':') || host.includes('[') || host.includes(']')) return null;
   }
-  if (!/^\d+$/.test(port)) return SERVER_ADDR_ERROR;
+  if (!/^\d+$/.test(port)) return null;
   const portNumber = Number(port);
-  if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) {
-    return SERVER_ADDR_ERROR;
+  if (!Number.isSafeInteger(portNumber) || portNumber < 1 || portNumber > 65535) return null;
+  if (host) {
+    if (host.includes('%')) return null;
+    if (host.includes(':')) {
+      if (!isValidIPv6(host)) return null;
+    } else if (!isValidIPv4(host) && !isValidHostname(host)) {
+      return null;
+    }
   }
-  if (!host) return null;
-  if (host.includes('%')) return SERVER_ADDR_ERROR;
-  if (host.includes(':')) return isValidIPv6(host) ? null : SERVER_ADDR_ERROR;
-  if (isValidIPv4(host)) return null;
-  return isValidHostname(host) ? null : SERVER_ADDR_ERROR;
+  const renderedHost = host.includes(':') ? `[${host}]` : host;
+  return `${renderedHost}:${portNumber}`;
 }
 
 function isLoopbackHost(host: string): boolean {
@@ -86,13 +89,14 @@ export function serverDraftFromSettings(server: ServerSettings): string {
 }
 
 export function serverUpdateBody(draft: string): DraftResult<ServerUpdateBody> {
-  const error = serverAddrError(draft);
-  if (error) return { ok: false, errors: { addr: error } };
-  return { ok: true, body: { addr: draft.trim() } };
+  const addr = parseServerAddr(draft);
+  if (addr === null) return { ok: false, errors: { addr: SERVER_ADDR_ERROR } };
+  return { ok: true, body: { addr } };
 }
 
 export function isServerDraftDirty(draft: string, server: ServerSettings): boolean {
-  return draft.trim() !== server.addr;
+  const addr = parseServerAddr(draft);
+  return addr === null ? draft.trim() !== server.addr : addr !== server.addr;
 }
 
 export function serverSavedMessage(server: ServerSettings): string {

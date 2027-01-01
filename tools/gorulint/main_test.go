@@ -95,7 +95,7 @@ func TestLayerImports(t *testing.T) {
 			"internal/server/s_test.go": "package server_test\nimport (\n\t_ \"goru/internal/server\"\n\t_ \"goru/internal/runtime\"\n)\n",
 			"internal/runtime/r.go":     "package runtime\nimport (\n\t_ \"goru/internal/agent\"\n\t_ \"goru/internal/store\"\n\t_ \"goru/internal/llm\"\n\t_ \"goru/internal/tool\"\n\t_ \"goru/internal/textutil\"\n\t_ \"goru/internal/record\"\n)\n",
 			"internal/agent/a.go":       "package agent\nimport (\n\t_ \"goru/internal/llm\"\n\t_ \"goru/internal/tool\"\n\t_ \"goru/internal/textutil\"\n\t_ \"goru/internal/record\"\n)\n",
-			"internal/store/st.go":      "package store\nimport (\n\t_ \"goru/internal/llm\"\n\t_ \"goru/internal/record\"\n\t_ \"goru/internal/store/sub\"\n)\n",
+			"internal/store/st.go":      "package store\nimport (\n\t_ \"goru/internal/llm\"\n\t_ \"goru/internal/runner\"\n\t_ \"goru/internal/record\"\n\t_ \"goru/internal/store/sub\"\n)\n",
 			"internal/tool/t.go":        "package tool\nimport (\n\t_ \"goru/internal/llm\"\n\t_ \"goru/internal/textutil\"\n\t_ \"goru/internal/record\"\n)\n",
 			"internal/record/r.go":      "package record\nimport _ \"time\"\n",
 			"internal/textutil/t.go":    "package textutil\nimport _ \"unicode/utf8\"\n",

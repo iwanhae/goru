@@ -52,39 +52,10 @@ func Open(homeDir string) (*Store, error) {
 			return nil, fmt.Errorf("create store dir %s: %w", dir, err)
 		}
 	}
-	if err := s.recoverStagedDeletes(); err != nil {
+	if err := s.recoverDeletionManifests(); err != nil {
 		return nil, err
 	}
 	return s, nil
-}
-
-func (s *Store) recoverStagedDeletes() error {
-	entries, err := os.ReadDir(s.SessionsDir())
-	if err != nil {
-		return fmt.Errorf("read sessions dir: %w", err)
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".jsonl.deleting") {
-			continue
-		}
-		id := strings.TrimSuffix(name, ".jsonl.deleting")
-		if !isValidSessionID(id) {
-			continue
-		}
-		staged := filepath.Join(s.SessionsDir(), name)
-		original := filepath.Join(s.SessionsDir(), id+".jsonl")
-		if _, statErr := os.Stat(original); statErr == nil {
-			if err := os.Remove(staged); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("remove stale staged session %s: %w", staged, err)
-			}
-			continue
-		}
-		if err := os.Rename(staged, original); err != nil {
-			return fmt.Errorf("restore staged session %s: %w", staged, err)
-		}
-	}
-	return nil
 }
 
 func (s *Store) HomeDir() string {

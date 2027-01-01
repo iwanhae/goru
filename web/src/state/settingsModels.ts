@@ -28,6 +28,22 @@ export function emptyModelAliasDraft(provider: string): ModelAliasDraft {
   return { alias: '', name: '', provider, model: '', context_window: '' };
 }
 
+function isDirectModelKey(value: string): boolean {
+  const slash = value.indexOf('/');
+  if (slash <= 0) return false;
+  const provider = value.slice(0, slash);
+  const modelId = value.slice(slash + 1);
+  if (!modelId) return false;
+  if (provider !== provider.trim() || modelId !== modelId.trim()) return false;
+  return validateSettingsName(provider, 'Provider') === null;
+}
+
+function validateModelAliasKey(value: string): string | null {
+  const aliasError = validateSettingsName(value, 'Alias');
+  if (aliasError === null || isDirectModelKey(value)) return null;
+  return aliasError;
+}
+
 function modelAliasFields(
   draft: ModelAliasDraft,
   isEdit: boolean,
@@ -37,7 +53,7 @@ function modelAliasFields(
   if (!isEdit) {
     if (!alias) errors.alias = 'Alias is required.';
     else {
-      const aliasError = validateSettingsName(alias, 'Alias');
+      const aliasError = validateModelAliasKey(alias);
       if (aliasError) errors.alias = aliasError;
     }
   }
@@ -53,8 +69,8 @@ function modelAliasFields(
   let contextWindow = 0;
   if (rawContext) {
     const parsed = parseInteger(rawContext);
-    if (parsed === null || parsed <= 0) {
-      errors.context_window = 'Enter a positive whole number, or leave blank for Auto.';
+    if (parsed === null || parsed < 0) {
+      errors.context_window = 'Enter a whole number, 0 or greater, or leave blank for Auto.';
     } else {
       contextWindow = parsed;
     }

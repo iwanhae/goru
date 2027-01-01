@@ -126,13 +126,7 @@ func (r *Runtime) executeAgentTurn(ctx context.Context, sess *session, t *turn) 
 		return r.persistCompaction(sess, t, res)
 	}
 	result, runErr := r.agent.Run(ctx, req, func(ev agent.Event) {
-		if ev.Error != "" {
-			ev.Error = r.redactRunText(startCfg, modelKey, ev.Error)
-		}
-		if ev.IsError && ev.Output != "" {
-			ev.Output = r.redactRunText(startCfg, modelKey, ev.Output)
-		}
-		r.handleTurnEvent(sess, t, ev)
+		r.handleTurnEvent(sess, t, r.redactAgentEvent(startCfg, modelKey, ev))
 	})
 	if runErr != nil {
 		if ctx.Err() != nil {
@@ -160,13 +154,8 @@ func sameTurnMessage(entry store.MessageEntry, msg llm.Message) bool {
 }
 
 func (r *Runtime) executeCompactTurn(ctx context.Context, sess *session, t *turn) error {
-	r.mu.Lock()
-	meta := sess.meta
-	entries := slices.Clone(sess.entries)
-	compactions := slices.Clone(sess.compactions)
-	cfg, gen := r.config.CurrentWithGeneration()
+	meta, entries, compactions, cfg, gen := r.sessionRunSnapshot(sess)
 	sessionKey := strings.TrimSpace(meta.Model)
-	r.mu.Unlock()
 
 	fail := func(modelKey, prefix string, err error) error {
 		if ctx.Err() != nil {
@@ -186,21 +175,9 @@ func (r *Runtime) executeCompactTurn(ctx context.Context, sess *session, t *turn
 	if err != nil {
 		return fail(rm.Key, "", err)
 	}
-	raw, latest, baseIndex := activeWindow(entries, compactions)
-	tokens := tokensBefore(entries, baseIndex, latest)
+	request := r.newCompactRequest(meta.ID, cfg, compactionModel, entries, compactions, agent.TriggerManual, t.instructions)
 	r.handleTurnEvent(sess, t, agent.Event{Type: agent.EventCompactionStart, Trigger: agent.TriggerManual})
-	res, err := agent.Compact(ctx, agent.CompactRequest{
-		Provider:           compactionModel.Provider,
-		Model:              compactionModel.ModelID,
-		SessionID:          meta.ID,
-		Messages:           raw,
-		BaseMessageIndex:   baseIndex,
-		PreviousCompaction: latest,
-		KeepRecentTokens:   cfg.Agent.Compaction.KeepRecentTokens,
-		Trigger:            agent.TriggerManual,
-		CustomInstructions: strings.TrimSpace(t.instructions),
-		TokensBefore:       tokens,
-	})
+	res, err := agent.Compact(ctx, request)
 	if err != nil {
 		prefix := "compaction failed"
 		if errors.Is(err, ErrNothingToCompact) {
@@ -208,6 +185,7 @@ func (r *Runtime) executeCompactTurn(ctx context.Context, sess *session, t *turn
 		}
 		return fail(rm.Key, prefix, err)
 	}
+	res = r.redactCompactionResult(cfg, res)
 	if err := r.persistCompaction(sess, t, res); err != nil {
 		return fail(rm.Key, "persist compaction", err)
 	}

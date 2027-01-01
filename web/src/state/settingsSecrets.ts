@@ -3,6 +3,15 @@ import type { ApiKeyDraft } from './settingsDrafts.ts';
 
 const NAME_RULE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const ENV_REFERENCE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
+
+function containsControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
 
 interface SecretWriteResult {
   ok: boolean;
@@ -31,11 +40,17 @@ export function secretWriteForDraft(apiKey: ApiKeyDraft, isEdit: boolean): Secre
   }
   const value = apiKey.value.trim();
   if (value.startsWith('$')) {
-    return {
-      ok: false,
-      error:
-        'Values starting with "$" are environment variable references. Choose Environment variable mode instead.',
-    };
+    const match = ENV_REFERENCE.exec(value);
+    if (!match) {
+      return {
+        ok: false,
+        error: 'API key environment reference must be ${NAME} with a valid variable name.',
+      };
+    }
+    return { ok: true, value: { action: 'set', value: `\${${match[1]}}` } };
+  }
+  if (containsControlChar(value)) {
+    return { ok: false, error: 'API key must not contain control characters.' };
   }
   if (isEdit && !value) {
     return { ok: false, error: 'Enter a new API key or choose Keep current.' };

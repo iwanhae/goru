@@ -3,22 +3,11 @@ import {
   createTimelineFromSession,
   setRunStatus,
 } from './timeline.ts';
-import {
-  allocId,
-  assistantItem,
-  closedThinkingItem,
-  notificationItem,
-  toolItem,
-  updateThinkingItem,
-  updateToolItem,
-  usageTotal,
-  userItem,
-} from './timelineItems.ts';
+import { projectPersistedMessages } from './messageProjection.ts';
 import type {
   RunStatus,
   SessionDetail,
   StoredMessage,
-  TimelineItem,
   TimelineState,
   TurnView,
 } from './types.ts';
@@ -46,24 +35,12 @@ export function appendTurnInputs(
   state: TimelineState,
   messages: StoredMessage[],
 ): TimelineState {
-  if (messages.length === 0) return state;
-  let nextSeq = state.nextSeq;
-  const appended: TimelineItem[] = [];
-  for (const msg of messages) {
-    if (msg.subagent_result) {
-      const [id, next] = allocId(nextSeq, 'notif');
-      nextSeq = next;
-      appended.push(notificationItem(id, msg.subagent_result));
-      continue;
-    }
-    if (msg.role === 'user') {
-      const [id, next] = allocId(nextSeq, 'user');
-      nextSeq = next;
-      appended.push(userItem(id, msg.content ?? ''));
-    }
-  }
-  if (appended.length === 0) return state;
-  return { ...state, items: [...state.items, ...appended], nextSeq };
+  const inputs = messages.filter((msg) => Boolean(msg.subagent_result) || msg.role === 'user');
+  if (inputs.length === 0) return state;
+  return projectPersistedMessages(state, inputs, {
+    finalizeTools: false,
+    flushToolsOnNonTool: false,
+  });
 }
 
 export function applyRecordMessages(
@@ -72,121 +49,11 @@ export function applyRecordMessages(
   now: number = Date.now(),
 ): TimelineState {
   if (messages.length === 0) return state;
-  let items = state.items;
-  let activeThinkingId = state.activeThinkingId;
-  let activeAssistantId = state.activeAssistantId;
-  const toolMap = { ...state.toolItemIdByCallId };
-  let nextSeq = state.nextSeq;
-  let contextTokens = state.contextTokens;
-  const alloc = (prefix: string): string => {
-    const [id, next] = allocId(nextSeq, prefix);
-    nextSeq = next;
-    return id;
-  };
-  for (const msg of messages) {
-    if (msg.role === 'assistant') {
-      if (msg.usage) {
-        const total = usageTotal(msg.usage);
-        if (total > 0) contextTokens = total;
-      }
-      if (msg.reasoning) {
-        const reasoning = msg.reasoning;
-        if (activeThinkingId) {
-          const id = activeThinkingId;
-          items = updateThinkingItem(items, id, (item) =>
-            closedThinkingItem(item.id, reasoning, item.startedAt, now),
-          );
-        } else if (
-          !items.some(
-            (item) => item.kind === 'thinking' && !item.active && item.text === reasoning,
-          )
-        ) {
-          items = [...items, closedThinkingItem(alloc('think'), reasoning, now, now)];
-        }
-        activeThinkingId = null;
-      }
-      if (msg.content) {
-        const content = msg.content;
-        if (activeAssistantId) {
-          const id = activeAssistantId;
-          items = items.map((item) =>
-            item.kind === 'assistant' && item.id === id
-              ? { ...item, text: content, streaming: false }
-              : item,
-          );
-          activeAssistantId = null;
-        } else {
-          items = [...items, assistantItem(alloc('asst'), content, false)];
-        }
-      } else if (activeAssistantId) {
-        const id = activeAssistantId;
-        items = items.map((item) =>
-          item.kind === 'assistant' && item.id === id ? { ...item, streaming: false } : item,
-        );
-        activeAssistantId = null;
-      }
-      for (const call of msg.tool_calls ?? []) {
-        if (!call.id) continue;
-        const existingId = toolMap[call.id];
-        if (existingId) {
-          items = updateToolItem(items, existingId, (item) => ({
-            ...item,
-            toolName: call.name,
-            arguments: call.arguments || item.arguments,
-          }));
-          continue;
-        }
-        const id = alloc('tool');
-        toolMap[call.id] = id;
-        items = [
-          ...items,
-          toolItem(id, {
-            toolCallId: call.id,
-            toolName: call.name,
-            arguments: call.arguments || '{}',
-            output: '',
-            status: 'running',
-            startedAt: now,
-          }),
-        ];
-      }
-      continue;
-    }
-    if (msg.role !== 'tool') continue;
-    const callId = msg.tool_call_id || '';
-    const existingId = callId ? toolMap[callId] : undefined;
-    if (existingId) {
-      items = updateToolItem(items, existingId, (item) => ({
-        ...item,
-        output: msg.content ?? '',
-        status: msg.is_error ? 'error' : 'ok',
-        durationMs: typeof msg.duration_ms === 'number' ? msg.duration_ms : item.durationMs,
-      }));
-      continue;
-    }
-    const id = alloc('tool');
-    if (callId) toolMap[callId] = id;
-    items = [
-      ...items,
-      toolItem(id, {
-        toolCallId: callId || alloc('call'),
-        toolName: msg.tool_name || 'tool',
-        output: msg.content ?? '',
-        status: msg.is_error ? 'error' : 'ok',
-        durationMs: msg.duration_ms,
-        startedAt: now,
-      }),
-    ];
-  }
-  return {
-    ...state,
-    items,
-    activeThinkingId,
-    activeAssistantId,
-    toolItemIdByCallId: toolMap,
-    contextTokens,
-    nextSeq,
-  };
+  return projectPersistedMessages(state, messages, {
+    now,
+    finalizeTools: false,
+    reconcileRenderedReasoning: true,
+  });
 }
 
 interface DetailTimeline {

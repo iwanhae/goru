@@ -19,10 +19,6 @@ var (
 	subagentManagementTools = []string{"task_create", "task_send", "task_stop", "task_list", "task_inspect", "task_wait"}
 )
 
-func SubagentBaseToolNames() []string {
-	return slices.Clone(subagentBaseTools)
-}
-
 func SubagentManagementToolNames() []string {
 	return slices.Clone(subagentManagementTools)
 }

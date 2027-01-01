@@ -3,7 +3,7 @@ export interface SessionFieldTarget<T extends string = string> {
   value: T;
 }
 
-export function sameSessionFieldTarget<T extends string>(
+function sameSessionFieldTarget<T extends string>(
   a: SessionFieldTarget<T>,
   b: SessionFieldTarget<T>,
 ): boolean {
@@ -61,6 +61,60 @@ export interface FieldView<T extends string> {
   persisted: T;
 }
 
+export interface SessionFieldEntry<T extends string> {
+  shown: T;
+  persisted: T;
+}
+
+export interface SessionFieldStore<T extends string> {
+  initial: T;
+  sessions: Map<string | null, SessionFieldEntry<T>>;
+}
+
+export function createSessionFieldStore<T extends string>(initial: T): SessionFieldStore<T> {
+  return { initial, sessions: new Map() };
+}
+
+function entryFor<T extends string>(
+  store: SessionFieldStore<T>,
+  sessionId: string | null,
+): SessionFieldEntry<T> {
+  const existing = store.sessions.get(sessionId);
+  if (existing) return existing;
+  const created = { shown: store.initial, persisted: store.initial };
+  store.sessions.set(sessionId, created);
+  return created;
+}
+
+export function sessionFieldView<T extends string>(
+  store: SessionFieldStore<T>,
+  sessionId: string | null,
+): FieldView<T> {
+  const entry = store.sessions.get(sessionId);
+  return {
+    shown: { sessionId, value: entry ? entry.shown : store.initial },
+    persisted: entry ? entry.persisted : store.initial,
+  };
+}
+
+export function setSessionFieldShown<T extends string>(
+  store: SessionFieldStore<T>,
+  sessionId: string | null,
+  value: T,
+): void {
+  entryFor(store, sessionId).shown = value;
+}
+
+export function applyPersistedSessionField<T extends string>(
+  store: SessionFieldStore<T>,
+  sessionId: string | null,
+  value: T,
+): void {
+  const entry = entryFor(store, sessionId);
+  entry.persisted = value;
+  entry.shown = value;
+}
+
 export interface FieldSettlement<T extends string> {
   persisted?: T;
   shown?: T;
@@ -107,4 +161,49 @@ export function settleFailedField<T extends string>(
     return {};
   }
   return { shown: view.persisted };
+}
+
+function applyFieldSettlement<T extends string>(
+  store: SessionFieldStore<T>,
+  sessionId: string,
+  settlement: FieldSettlement<T>,
+): SettlementEffect<T> {
+  const effect = settlementEffect(settlement);
+  if (effect.persisted === undefined && effect.shown === undefined) return effect;
+  const entry = entryFor(store, sessionId);
+  if (effect.persisted !== undefined) entry.persisted = effect.persisted;
+  if (effect.shown !== undefined) entry.shown = effect.shown;
+  return effect;
+}
+
+export interface SessionFieldSettlement<T extends string> {
+  effect: SettlementEffect<T>;
+  shown: T;
+}
+
+export function settlePersistedSessionField<T extends string>(
+  store: SessionFieldStore<T>,
+  patch: FieldPatch<T>,
+  persistedValue: T,
+  latest: boolean,
+  adoptNormalized = false,
+): SessionFieldSettlement<T> {
+  const settlement = settlePersistedField(
+    sessionFieldView(store, patch.sessionId),
+    patch,
+    persistedValue,
+    latest,
+    adoptNormalized,
+  );
+  const effect = applyFieldSettlement(store, patch.sessionId, settlement);
+  return { effect, shown: sessionFieldView(store, patch.sessionId).shown.value };
+}
+
+export function settleFailedSessionField<T extends string>(
+  store: SessionFieldStore<T>,
+  patch: FieldPatch<T>,
+): SessionFieldSettlement<T> {
+  const settlement = settleFailedField(sessionFieldView(store, patch.sessionId), patch);
+  const effect = applyFieldSettlement(store, patch.sessionId, settlement);
+  return { effect, shown: sessionFieldView(store, patch.sessionId).shown.value };
 }

@@ -77,7 +77,7 @@ func shellRecipes() []shellRecipe {
 	}
 }
 
-func isKnownShellID(id string) bool {
+func IsKnownShellID(id string) bool {
 	for _, recipe := range shellRecipes() {
 		if recipe.id == id {
 			return true

@@ -564,7 +564,7 @@ func TestSendSubagentMessageRejectsCancellation(t *testing.T) {
 	awaitSignal(t, parentStarted)
 	childID := scheduleSubagent(t, h, parent.ID, "child", "initial")
 	awaitChildStatus(t, h, parent.ID, childID, tool.SubagentIdle)
-	before, err := h.st.LoadSession(childID)
+	before, err := loadStoredSession(h.st, childID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -587,7 +587,7 @@ func TestSendSubagentMessageRejectsCancellation(t *testing.T) {
 	if len(detail.QueuedTurns) != 0 {
 		t.Fatalf("cancelled send must not enqueue work, got %+v", detail.QueuedTurns)
 	}
-	after, err := h.st.LoadSession(childID)
+	after, err := loadStoredSession(h.st, childID)
 	if err != nil {
 		t.Fatal(err)
 	}

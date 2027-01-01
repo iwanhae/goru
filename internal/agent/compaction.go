@@ -82,6 +82,7 @@ type CompactRequest struct {
 	Trigger            string
 	CustomInstructions string
 	TokensBefore       int
+	Redact             func(string) string
 }
 
 type cutResult struct {
@@ -92,6 +93,17 @@ type cutResult struct {
 
 func autoCompactionEnabled(cfg *CompactionRunConfig) bool {
 	return cfg != nil && cfg.Enabled
+}
+
+func effectiveCompactionReserve(reserve, contextWindow int) int {
+	if contextWindow <= 1 {
+		return reserve
+	}
+	reserve = min(reserve, contextWindow/2)
+	if reserve < 1 {
+		return 1
+	}
+	return reserve
 }
 
 func formatCompactionCheckpoint(summary string) string {
@@ -337,6 +349,11 @@ func formatFileOperations(readFiles, modifiedFiles []string) string {
 }
 
 func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) {
+	req.Messages = redactHistoryEntries(req.Redact, req.Messages)
+	if req.PreviousCompaction != nil {
+		previous := redactCompaction(req.Redact, *req.PreviousCompaction)
+		req.PreviousCompaction = &previous
+	}
 	if req.Provider == nil {
 		return CompactionResult{}, fmt.Errorf("compaction: provider is required")
 	}
@@ -427,7 +444,7 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 	summarizedAll = append(summarizedAll, turnPrefixMsgs...)
 	readFiles, modifiedFiles := extractFileOps(summarizedAll, previous.ReadFiles, previous.ModifiedFiles)
 
-	summary := strings.TrimSpace(strings.Join(summaryParts, "\n\n"))
+	summary := applyRedactor(req.Redact, strings.TrimSpace(strings.Join(summaryParts, "\n\n")))
 	if fileBlock := formatFileOperations(readFiles, modifiedFiles); fileBlock != "" {
 		if summary != "" {
 			summary += "\n\n" + fileBlock

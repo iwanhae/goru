@@ -24,7 +24,7 @@ export function validationFeedback(errors: FieldErrors): FormFeedback {
   return { fieldErrors: { ...errors }, serverError: null, saved: false };
 }
 
-export function serverFailureFeedback(failure: SettingsMutationFailure): FormFeedback {
+function serverFailureFeedback(failure: SettingsMutationFailure): FormFeedback {
   return { fieldErrors: {}, serverError: failure, saved: false };
 }
 
@@ -41,7 +41,7 @@ export function serverErrorUpdate(
   return (feedback) => withServerError(feedback, failure);
 }
 
-export function savedFeedback(): FormFeedback {
+function savedFeedback(): FormFeedback {
   return { fieldErrors: {}, serverError: null, saved: true };
 }
 

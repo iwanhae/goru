@@ -10,14 +10,18 @@ interface UseSessionShellOptions {
   config: Config | null;
   refreshSessions: () => Promise<SessionListRefresh>;
   onError: (message: string) => void;
-  onValueChange?: (value: string, source: SessionFieldChangeSource) => void;
+  onValueChange?: (
+    value: string,
+    source: SessionFieldChangeSource,
+    sessionId: string | null,
+  ) => void;
 }
 
 interface SessionShellState {
   sessionShell: string;
   shellLabel: string;
   shellOptions: ShellOption[];
-  applyShell: (shell: string | undefined) => void;
+  applyShell: (shell: string | undefined, sessionId?: string | null) => void;
   changeShell: (shell: string) => void;
   isShellPending: (sessionId: string | null) => boolean;
 }
@@ -43,7 +47,7 @@ export function useSessionShell({
     adoptNormalized: true,
     skipUnchanged: true,
     requireSession: true,
-    onValueChange: (value, source) => onValueChange?.(value, source),
+    onValueChange: (value, source, sessionId) => onValueChange?.(value, source, sessionId),
   });
 
   const currentShell = field.value || 'auto';

@@ -118,8 +118,8 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
       config,
       refreshSessions,
       onError: callbacks.onWorkspaceError,
-      onValueChange: (_value, source) => {
-        contextRef.current?.markShellChange(source);
+      onValueChange: (_value, source, sessionId) => {
+        contextRef.current?.markShellChange(source, sessionId);
       },
     });
 
@@ -153,8 +153,8 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
       sessionIdRef.current = detail.id;
       setSessionId(detail.id);
       setActiveDetail(detail);
-      if (fresh.model) applyModel(detail.model);
-      if (fresh.shell) applyShell(detail.shell);
+      if (fresh.model) applyModel(detail.model, detail.id);
+      if (fresh.shell) applyShell(detail.shell, detail.id);
       if (fresh.context) {
         applyDetailContextWindow(
           deriveContextWindow(detail),
@@ -195,8 +195,8 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
   }, []);
 
   const fetchWithRevision = useCallback(
-    async (work: () => Promise<SessionDetail>) => {
-      const revision = captureWorkspaceRevision();
+    async (work: () => Promise<SessionDetail>, sessionIdForRevision: string | null) => {
+      const revision = captureWorkspaceRevision(sessionIdForRevision);
       const detail = await work();
       return { detail, revision };
     },
@@ -211,7 +211,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
         await runActivation(
           activations,
           ticket,
-          () => fetchWithRevision(() => getSession(id)),
+          () => fetchWithRevision(() => getSession(id), id),
           ({ detail, revision }) => {
             applyActiveDetail(detail, 'open', revision);
             closeMobileSidebar();
@@ -232,7 +232,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
         const created = await runActivation(
           activations,
           ticket,
-          () => fetchWithRevision(() => createSession(preferredModel)),
+          () => fetchWithRevision(() => createSession(preferredModel), null),
           ({ detail, revision }) => applyActiveDetail(detail, 'new', revision),
         );
         if (created.status === 'superseded') {
@@ -269,7 +269,7 @@ export function useWorkspace(callbacks: UseWorkspaceCallbacks) {
       const created = await ensureActivation(
         activations,
         ticket,
-        () => fetchWithRevision(() => createSession(sessionModelRef.current || undefined)),
+        () => fetchWithRevision(() => createSession(sessionModelRef.current || undefined), null),
         ({ detail, revision }) => applyActiveDetail(detail, 'create', revision),
         () => {
           void refreshAfterCreate();

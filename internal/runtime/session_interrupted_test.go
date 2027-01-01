@@ -10,9 +10,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"goru/internal/agent"
 	"goru/internal/llm"
+	"goru/internal/record"
+	"goru/internal/store"
 	"goru/internal/tool"
 )
 
@@ -54,9 +57,12 @@ func unansweredToolCallIDs(messages []llm.Message) []string {
 }
 
 func TestChatCancelMidStepKeepsEveryToolCallAnswered(t *testing.T) {
-	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	providers := map[string]*scriptedProvider{"p": {}}
+	deps := buildDependencies(t, "", "", providers)
+	deps.writeConfig(t, testConfig())
 	block := &blockingTool{started: make(chan struct{})}
-	h.rt.registry.Register(block)
+	deps.registry.Register(block)
+	h := startHarness(t, deps, providers)
 
 	chatCalls := 0
 	h.providers["p"].setQueueHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
@@ -115,7 +121,7 @@ func TestChatCancelMidStepKeepsEveryToolCallAnswered(t *testing.T) {
 		t.Fatalf("get session: %v", err)
 	}
 	assertInterruptedTurn("in memory", stored.Messages)
-	persisted, err := h.st.LoadSession(detail.ID)
+	persisted, err := loadStoredSession(h.st, detail.ID)
 	if err != nil {
 		t.Fatalf("load session: %v", err)
 	}
@@ -141,6 +147,54 @@ func TestChatCancelMidStepKeepsEveryToolCallAnswered(t *testing.T) {
 	}
 	if got, want := requestRoles(h.providers["p"].lastRequest()), "system,user,assistant,tool,tool,user,assistant,user"; got != want {
 		t.Fatalf("unexpected request after the restart, got %s want %s", got, want)
+	}
+}
+
+func TestRestartRecoveryClosesUnansweredToolCallsWithSharedContent(t *testing.T) {
+	const id = "0123456789abcd01"
+	h := newSeededSubagentHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}}, func(st *store.Store, workdir string) {
+		now := time.Now().UTC()
+		if err := st.CreateSession(store.SessionMeta{ID: id, Workdir: workdir, Model: "local", Shell: "auto", CreatedAt: now, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AppendCommit(id, store.Commit{
+			Turn: &store.TurnRecord{ID: "turn_running", Kind: store.TurnChat, State: store.TurnRunning},
+			Messages: []store.MessageEntry{{
+				Message: llm.Message{
+					Role: llm.RoleAssistant,
+					ToolCalls: []llm.ToolCall{{
+						ID:        "call_1",
+						Name:      "read",
+						Arguments: `{"path":"missing.txt"}`,
+					}},
+				},
+				Timestamp: now,
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	detail, err := h.rt.GetSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.LastTurn == nil || detail.LastTurn.State != string(store.TurnInterrupted) || detail.LastTurn.Error != "turn interrupted by restart" {
+		t.Fatalf("unexpected recovered turn: %+v", detail.LastTurn)
+	}
+	if len(detail.Messages) != 2 {
+		t.Fatalf("expected the assistant call and one synthetic result, got %+v", detail.Messages)
+	}
+	want := record.NotRunToolContent("turn interrupted by restart")
+	result := detail.Messages[1]
+	if result.Role != llm.RoleTool || result.ToolCallID != "call_1" || !result.IsError || result.Content != want {
+		t.Fatalf("recovered tool result = %+v, want %q", result, want)
+	}
+	persisted, err := loadStoredSession(h.st, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.Messages) != 2 || persisted.Messages[1].Content != want || !persisted.Messages[1].IsError {
+		t.Fatalf("persisted recovered result = %+v, want %q", persisted.Messages, want)
 	}
 }
 

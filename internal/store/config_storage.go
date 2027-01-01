@@ -93,5 +93,8 @@ func writeConfigAtomic(path string, cfg Config) (os.FileInfo, error) {
 		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("rename config %s: %w", path, err)
 	}
+	if err := syncDir(dir); err != nil {
+		return nil, err
+	}
 	return info, nil
 }

@@ -26,12 +26,7 @@ type runRequestOptions struct {
 }
 
 func (r *Runtime) buildRunRequest(ctx context.Context, sess *session) (agent.RunRequest, string, error) {
-	r.mu.Lock()
-	meta := sess.meta
-	entries := slices.Clone(sess.entries)
-	compactions := slices.Clone(sess.compactions)
-	cfg, gen := r.config.CurrentWithGeneration()
-	r.mu.Unlock()
+	meta, entries, compactions, cfg, gen := r.sessionRunSnapshot(sess)
 	return r.buildRequestForMeta(ctx, cfg, gen, meta, entries, compactions)
 }
 
@@ -78,7 +73,7 @@ func (r *Runtime) rootRunRequest(ctx context.Context, cfg store.Config, gen uint
 		maxSteps:  cfg.Agent.MaxSteps,
 		service:   r,
 	})
-	return req, modelKey, err
+	return req, rm.Key, err
 }
 
 func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uint64, meta store.SessionMeta) (agent.RunRequest, string, error) {
@@ -141,7 +136,7 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 		},
 		service: service,
 	})
-	return req, modelKey, err
+	return req, rm.Key, err
 }
 
 func appendManagementTools(toolNames []string, registry *tool.Registry) []string {
@@ -213,6 +208,7 @@ func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint6
 		ContextWindowDefault: isDefault,
 		Subagent:             opts.subagent,
 		SubagentService:      opts.service,
+		Redact:               func(text string) string { return r.redactRunText(cfg, rm.Key, text) },
 		Compaction: &agent.CompactionRunConfig{
 			Enabled:          cfg.Agent.Compaction.IsEnabled(),
 			ReserveTokens:    cfg.Agent.Compaction.ReserveTokens,
@@ -257,6 +253,23 @@ func tokensBefore(entries []store.MessageEntry, baseIndex int, latest *agent.Com
 		return baseline.Usage.EffectiveTotal()
 	}
 	return 0
+}
+
+func (r *Runtime) newCompactRequest(sessionID string, cfg store.Config, compactionModel resolvedModel, entries []store.MessageEntry, compactions []store.CompactionEntry, trigger, instructions string) agent.CompactRequest {
+	raw, latest, baseIndex := activeWindow(entries, compactions)
+	return agent.CompactRequest{
+		Provider:           compactionModel.Provider,
+		Model:              compactionModel.ModelID,
+		SessionID:          sessionID,
+		Messages:           raw,
+		BaseMessageIndex:   baseIndex,
+		PreviousCompaction: latest,
+		KeepRecentTokens:   cfg.Agent.Compaction.KeepRecentTokens,
+		Trigger:            trigger,
+		CustomInstructions: strings.TrimSpace(instructions),
+		TokensBefore:       tokensBefore(entries, baseIndex, latest),
+		Redact:             func(text string) string { return r.redactRunText(cfg, compactionModel.Key, text) },
+	}
 }
 
 func usageBaseline(entries []store.MessageEntry, baseIndex int, latest *agent.CompactionResult) *agent.UsageBaseline {

@@ -6,7 +6,7 @@ import type {
   ServerSettings,
   SettingsSnapshot,
   ToolsSettings,
-} from './settingsTypes.ts';
+} from '../src/state/settingsTypes.ts';
 
 export function provider(overrides: Partial<ProviderSettings> = {}): ProviderSettings {
   return {

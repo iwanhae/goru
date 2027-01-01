@@ -2,17 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   OAuthFlowController,
+  type OAuthFlow,
   type OAuthFlowControllerOptions,
   type OAuthFlowState,
 } from './settingsOAuth.ts';
 import { createOAuthFlowBinding } from './settingsOAuthBinding.ts';
-import { oauthLogin, settingsSnapshot } from './settingsFixtures.ts';
+import { oauthLogin, settingsSnapshot } from '../../test/settingsFixtures.ts';
 import type {
   OAuthPollOutcome,
   OAuthStartOutcome,
   SettingsMutationFailure,
   SettingsMutationResult,
 } from './settingsTypes.ts';
+
+function phaseOf(state: OAuthFlowState): OAuthFlow['phase'] {
+  return state.flow.phase;
+}
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -53,26 +58,32 @@ function baseActions(
 }
 
 function makeController(options: Partial<OAuthFlowControllerOptions> = {}) {
-  const states: OAuthFlowState[] = [];
-  const errors: Array<SettingsMutationFailure | null> = [];
+  const latest: { state: OAuthFlowState; error: SettingsMutationFailure | null } = {
+    state: { flow: { phase: 'idle' }, busy: false },
+    error: null,
+  };
   const timers = timerHarness();
   const controller = new OAuthFlowController({
     actions: baseActions(),
     providerName: 'go',
-    onChange: (state) => states.push(state),
-    onError: (failure) => errors.push(failure),
+    onChange: (state) => {
+      latest.state = state;
+    },
+    onError: (failure) => {
+      latest.error = failure;
+    },
     now: () => 1000,
     setTimer: timers.setTimer,
     clearTimer: timers.clearTimer,
     ...options,
   });
-  return { controller, states, errors, timers };
+  return { controller, latest, timers };
 }
 
 test('device login polls with clamped intervals and finishes on completion', async () => {
   let pollOutcome: OAuthPollOutcome = { ok: true, status: { status: 'pending', interval: 0.5 } };
   const pollCalls: Array<[string, string]> = [];
-  const { controller, states, errors, timers } = makeController({
+  const { controller, latest, timers } = makeController({
     actions: baseActions({
       startProviderOAuth: () =>
         Promise.resolve<OAuthStartOutcome>({
@@ -86,9 +97,9 @@ test('device login polls with clamped intervals and finishes on completion', asy
     }),
   });
   controller.start();
-  assert.equal(states[states.length - 1].flow.phase, 'starting');
+  assert.equal(phaseOf(latest.state), 'starting');
   await flush();
-  assert.equal(states[states.length - 1].flow.phase, 'waiting');
+  assert.equal(phaseOf(latest.state), 'waiting');
   assert.deepEqual(timers.delays(), [1000]);
   timers.fire();
   await flush();
@@ -97,14 +108,14 @@ test('device login polls with clamped intervals and finishes on completion', asy
   pollOutcome = { ok: true, status: { status: 'complete', snapshot: settingsSnapshot(2) } };
   timers.fire();
   await flush();
-  assert.equal(states[states.length - 1].flow.phase, 'idle');
-  assert.deepEqual(errors, [null, null]);
+  assert.equal(phaseOf(latest.state), 'idle');
+  assert.equal(latest.error, null);
   assert.equal(timers.size(), 0);
   controller.dispose();
 });
 
 test('device login clamps zero interval to one second', async () => {
-  const { controller, states, timers } = makeController({
+  const { controller, latest, timers } = makeController({
     actions: baseActions({
       startProviderOAuth: () =>
         Promise.resolve<OAuthStartOutcome>({
@@ -115,13 +126,13 @@ test('device login clamps zero interval to one second', async () => {
   });
   controller.start();
   await flush();
-  assert.equal(states[states.length - 1].flow.phase, 'waiting');
+  assert.equal(phaseOf(latest.state), 'waiting');
   assert.deepEqual(timers.delays(), [1000]);
   controller.dispose();
 });
 
 test('first poll delay is capped at the remaining login deadline', async () => {
-  const { controller, states, timers } = makeController({
+  const { controller, latest, timers } = makeController({
     actions: baseActions({
       startProviderOAuth: () =>
         Promise.resolve<OAuthStartOutcome>({
@@ -132,14 +143,14 @@ test('first poll delay is capped at the remaining login deadline', async () => {
   });
   controller.start();
   await flush();
-  assert.equal(states[states.length - 1].flow.phase, 'waiting');
+  assert.equal(phaseOf(latest.state), 'waiting');
   assert.deepEqual(timers.delays(), [2000]);
   controller.dispose();
 });
 
 test('non-finite login expiry expires immediately and cancels the login', async () => {
   const cancelCalls: Array<[string, string]> = [];
-  const { controller, states, timers } = makeController({
+  const { controller, latest, timers } = makeController({
     actions: baseActions({
       startProviderOAuth: () =>
         Promise.resolve<OAuthStartOutcome>({
@@ -158,14 +169,14 @@ test('non-finite login expiry expires immediately and cancels the login', async 
   timers.fire();
   await flush();
   assert.deepEqual(cancelCalls, [['go', 'l1']]);
-  assert.equal(states[states.length - 1].flow.phase, 'expired');
+  assert.equal(phaseOf(latest.state), 'expired');
   controller.dispose();
 });
 
 test('flow expiration at the deadline cancels the active login', async () => {
   let now = 1000;
   const cancelCalls: Array<[string, string]> = [];
-  const { controller, states, errors, timers } = makeController({
+  const { controller, latest, timers } = makeController({
     actions: baseActions({
       cancelProviderOAuth: (name, loginId) => {
         cancelCalls.push([name, loginId]);
@@ -179,9 +190,9 @@ test('flow expiration at the deadline cancels the active login', async () => {
   now = 61000;
   timers.fire();
   await flush();
-  assert.equal(states[states.length - 1].flow.phase, 'expired');
+  assert.equal(phaseOf(latest.state), 'expired');
   assert.deepEqual(cancelCalls, [['go', 'l1']]);
-  assert.deepEqual(errors, [null, null]);
+  assert.equal(latest.error, null);
   assert.equal(timers.size(), 0);
   controller.dispose();
 });
@@ -189,7 +200,7 @@ test('flow expiration at the deadline cancels the active login', async () => {
 test('dispose cancels an active login and ignores stale poll responses', async () => {
   let pollResolve!: (outcome: OAuthPollOutcome) => void;
   const cancelCalls: Array<[string, string]> = [];
-  const { controller, states, timers } = makeController({
+  const { controller, latest, timers } = makeController({
     actions: baseActions({
       pollProviderOAuth: () =>
         new Promise<OAuthPollOutcome>((resolve) => {
@@ -206,17 +217,17 @@ test('dispose cancels an active login and ignores stale poll responses', async (
   timers.fire();
   controller.dispose();
   assert.deepEqual(cancelCalls, [['go', 'l1']]);
-  const stateCount = states.length;
+  const frozenState = latest.state;
   pollResolve({ ok: true, status: { status: 'pending', interval: 1 } });
   await flush();
-  assert.equal(states.length, stateCount);
+  assert.deepEqual(latest.state, frozenState);
   assert.equal(timers.size(), 0);
 });
 
 test('dispose cancels a login that starts after disposal', async () => {
   let startResolve!: (outcome: OAuthStartOutcome) => void;
   const cancelCalls: Array<[string, string]> = [];
-  const { controller, states, timers } = makeController({
+  const { controller, latest, timers } = makeController({
     actions: baseActions({
       startProviderOAuth: () =>
         new Promise<OAuthStartOutcome>((resolve) => {
@@ -229,19 +240,19 @@ test('dispose cancels a login that starts after disposal', async () => {
     }),
   });
   controller.start();
-  assert.equal(states[states.length - 1].flow.phase, 'starting');
+  assert.equal(phaseOf(latest.state), 'starting');
   controller.dispose();
   startResolve({ ok: true, login: oauthLogin });
   await flush();
   assert.deepEqual(cancelCalls, [['go', 'l1']]);
-  assert.equal(states.some((state) => state.flow.phase === 'waiting'), false);
+  assert.notEqual(phaseOf(latest.state), 'waiting');
   assert.equal(timers.size(), 0);
 });
 
 test('cancel waits for the API, keeps the flow on failure, retries, and reports errors', async () => {
   let cancelResolve!: (failure: SettingsMutationFailure | null) => void;
   const cancelCalls: Array<[string, string]> = [];
-  const { controller, states, errors, timers } = makeController({
+  const { controller, latest, timers } = makeController({
     actions: baseActions({
       cancelProviderOAuth: (name, loginId) => {
         cancelCalls.push([name, loginId]);
@@ -254,18 +265,18 @@ test('cancel waits for the API, keeps the flow on failure, retries, and reports 
   controller.start();
   await flush();
   const firstCancel = controller.cancel();
-  assert.equal(states[states.length - 1].busy, true);
+  assert.equal(latest.state.busy, true);
   cancelResolve({ code: 'in_use', message: 'provider is busy' });
   await firstCancel;
-  assert.deepEqual(errors[errors.length - 1], { code: 'in_use', message: 'provider is busy' });
-  assert.equal(states[states.length - 1].flow.phase, 'waiting');
-  assert.equal(states[states.length - 1].busy, false);
+  assert.deepEqual(latest.error, { code: 'in_use', message: 'provider is busy' });
+  assert.equal(phaseOf(latest.state), 'waiting');
+  assert.equal(latest.state.busy, false);
   assert.equal(timers.size(), 1);
   const secondCancel = controller.cancel();
   cancelResolve(null);
   await secondCancel;
-  assert.equal(states[states.length - 1].flow.phase, 'idle');
-  assert.equal(errors[errors.length - 1], null);
+  assert.equal(phaseOf(latest.state), 'idle');
+  assert.equal(latest.error, null);
   assert.equal(cancelCalls.length, 2);
   assert.equal(timers.size(), 0);
   controller.dispose();
@@ -310,23 +321,23 @@ test('organization selection preserves order, retries after failure, and succeed
   await flush();
   orgFlow.timers.fire();
   await flush();
-  const choosing = orgFlow.states[orgFlow.states.length - 1].flow;
+  const choosing = orgFlow.latest.state.flow;
   assert.equal(choosing.phase, 'choosing');
   if (choosing.phase === 'choosing') {
     assert.deepEqual(choosing.orgs.map((org) => org.id), ['org-2', 'org-1']);
   }
   await orgFlow.controller.selectOrg('org-2');
-  assert.deepEqual(orgFlow.errors[orgFlow.errors.length - 1], { message: 'org rejected' });
-  assert.equal(orgFlow.states[orgFlow.states.length - 1].flow.phase, 'choosing');
-  assert.equal(orgFlow.states[orgFlow.states.length - 1].busy, false);
+  assert.deepEqual(orgFlow.latest.error, { message: 'org rejected' });
+  assert.equal(phaseOf(orgFlow.latest.state), 'choosing');
+  assert.equal(orgFlow.latest.state.busy, false);
   assert.equal(orgFlow.timers.size(), 1);
   await orgFlow.controller.selectOrg('org-1');
   assert.deepEqual(selectCalls, [
     ['go', 'l1', 'org-2'],
     ['go', 'l1', 'org-1'],
   ]);
-  assert.equal(orgFlow.states[orgFlow.states.length - 1].flow.phase, 'idle');
-  assert.equal(orgFlow.errors[orgFlow.errors.length - 1], null);
+  assert.equal(phaseOf(orgFlow.latest.state), 'idle');
+  assert.equal(orgFlow.latest.error, null);
   assert.equal(orgFlow.timers.size(), 0);
   orgFlow.controller.dispose();
   assert.deepEqual(cancelCalls, []);
@@ -358,16 +369,14 @@ test('organization selection expiry discards an in-flight result', async () => {
   expiring.timers.fire();
   await flush();
   const selection = expiring.controller.selectOrg('org-1');
-  assert.equal(expiring.states[expiring.states.length - 1].busy, true);
+  assert.equal(expiring.latest.state.busy, true);
   expiring.timers.fire();
-  assert.equal(expiring.states[expiring.states.length - 1].flow.phase, 'expired');
+  assert.equal(phaseOf(expiring.latest.state), 'expired');
   assert.deepEqual(expiryCancelCalls, [['go', 'l1']]);
-  const flowCount = expiring.states.length;
   selectResolve({ ok: true });
   await selection;
-  assert.equal(expiring.states[expiring.states.length - 1].flow.phase, 'expired');
-  assert.equal(expiring.states[expiring.states.length - 1].busy, false);
-  assert.equal(expiring.states.length, flowCount + 1);
+  assert.equal(phaseOf(expiring.latest.state), 'expired');
+  assert.equal(expiring.latest.state.busy, false);
   assert.equal(expiring.timers.size(), 0);
   expiring.controller.dispose();
   assert.deepEqual(expiryCancelCalls, [['go', 'l1']]);
@@ -397,21 +406,21 @@ test('cancel failure while choosing reschedules expiry', async () => {
   await flush();
   choosing.timers.fire();
   await flush();
-  assert.equal(choosing.states[choosing.states.length - 1].flow.phase, 'choosing');
+  assert.equal(phaseOf(choosing.latest.state), 'choosing');
   assert.equal(choosing.timers.size(), 1);
   const canceling = choosing.controller.cancel();
   assert.equal(choosing.timers.size(), 0);
   cancelResolve({ code: 'in_use', message: 'provider is busy' });
   await canceling;
-  assert.deepEqual(choosing.errors[choosing.errors.length - 1], {
+  assert.deepEqual(choosing.latest.error, {
     code: 'in_use',
     message: 'provider is busy',
   });
-  assert.equal(choosing.states[choosing.states.length - 1].flow.phase, 'choosing');
+  assert.equal(phaseOf(choosing.latest.state), 'choosing');
   assert.equal(choosing.timers.size(), 1);
   now = 61000;
   choosing.timers.fire();
-  assert.equal(choosing.states[choosing.states.length - 1].flow.phase, 'expired');
+  assert.equal(phaseOf(choosing.latest.state), 'expired');
   assert.equal(cancelCalls.length, 2);
   choosing.controller.dispose();
   assert.equal(cancelCalls.length, 2);
@@ -430,19 +439,19 @@ test('sign-out owns busy state and reports success or failure', async () => {
   });
   await signingOut.controller.signOut(7);
   assert.deepEqual(signOutCalls, [['go', 7]]);
-  assert.equal(signingOut.states[signingOut.states.length - 1].busy, false);
-  assert.equal(signingOut.errors[signingOut.errors.length - 1], null);
+  assert.equal(signingOut.latest.state.busy, false);
+  assert.equal(signingOut.latest.error, null);
   signOutOutcome = { ok: false, failure: { message: 'sign out failed', code: 'auth_failed' } };
   await signingOut.controller.signOut(8);
   assert.deepEqual(signOutCalls, [
     ['go', 7],
     ['go', 8],
   ]);
-  assert.deepEqual(signingOut.errors[signingOut.errors.length - 1], {
+  assert.deepEqual(signingOut.latest.error, {
     message: 'sign out failed',
     code: 'auth_failed',
   });
-  assert.equal(signingOut.states[signingOut.states.length - 1].busy, false);
+  assert.equal(signingOut.latest.state.busy, false);
   signingOut.controller.dispose();
 });
 
@@ -457,20 +466,19 @@ test('dispose ignores a late sign-out result', async () => {
     }),
   });
   const pendingSignOut = disposedSignOut.controller.signOut(9);
-  assert.equal(disposedSignOut.states[disposedSignOut.states.length - 1].busy, true);
-  const stateCount = disposedSignOut.states.length;
-  const errorCount = disposedSignOut.errors.length;
+  assert.equal(disposedSignOut.latest.state.busy, true);
+  const busyState = disposedSignOut.latest.state;
   disposedSignOut.controller.dispose();
   signOutResolve({ ok: false, failure: { message: 'late failure' } });
   await pendingSignOut;
-  assert.equal(disposedSignOut.states.length, stateCount);
-  assert.equal(disposedSignOut.errors.length, errorCount);
+  assert.deepEqual(disposedSignOut.latest.state, busyState);
+  assert.equal(disposedSignOut.latest.error, null);
 });
 
-test('binding reuses the controller for the same context and replaces it on context change', async () => {
+test('binding keeps one flow per context and replaces it on context change', async () => {
   const cancelCalls: Array<[string, string]> = [];
   const starts: string[] = [];
-  const states: OAuthFlowState[] = [];
+  let state: OAuthFlowState = { flow: { phase: 'idle' }, busy: false };
   const timers = timerHarness();
   const binding = createOAuthFlowBinding({
     actions: baseActions({
@@ -486,7 +494,9 @@ test('binding reuses the controller for the same context and replaces it on cont
         return Promise.resolve(null);
       },
     }),
-    onChange: (state) => states.push(state),
+    onChange: (next) => {
+      state = next;
+    },
     onError: () => undefined,
     now: () => 1000,
     setTimer: timers.setTimer,
@@ -495,34 +505,44 @@ test('binding reuses the controller for the same context and replaces it on cont
   const goContext = { name: 'go', type: 'opencode-go' as const, authMethod: 'oauth' as const };
   const otherContext = { name: 'other', type: 'opencode-go' as const, authMethod: 'oauth' as const };
   const first = binding.bind(goContext);
-  assert.equal(binding.bind(goContext), first);
   first.start();
   await flush();
+  assert.equal(phaseOf(state), 'waiting');
+  assert.deepEqual(starts, ['go']);
   assert.equal(timers.size(), 1);
+
+  binding.bind(goContext).start();
+  await flush();
+  assert.deepEqual(starts, ['go']);
+  assert.deepEqual(cancelCalls, []);
+  assert.equal(phaseOf(state), 'waiting');
+  assert.equal(timers.size(), 1);
+
   const second = binding.bind(otherContext);
-  assert.notEqual(second, first);
   assert.deepEqual(cancelCalls, [['go', 'go']]);
   assert.equal(timers.size(), 0);
-  const stateCount = states.length;
   first.start();
   await flush();
-  assert.equal(states.length, stateCount);
+  assert.deepEqual(starts, ['go']);
   second.start();
   await flush();
   assert.deepEqual(starts, ['go', 'other']);
-  assert.equal(states[states.length - 1].flow.phase, 'waiting');
+  assert.equal(phaseOf(state), 'waiting');
+  assert.equal(timers.size(), 1);
+
   binding.dispose();
   assert.deepEqual(cancelCalls, [
     ['go', 'go'],
     ['other', 'other'],
   ]);
-  assert.equal(binding.currentController(), null);
+  assert.equal(timers.size(), 0);
+  assert.throws(() => binding.bind(goContext), /disposed/);
 });
 
-test('binding context change cancels active login and drops stale poll callbacks', async () => {
+test('binding context change cancels the active login and drops stale poll callbacks', async () => {
   let pollResolve!: (outcome: OAuthPollOutcome) => void;
   const cancelCalls: Array<[string, string]> = [];
-  const states: OAuthFlowState[] = [];
+  let state: OAuthFlowState = { flow: { phase: 'idle' }, busy: false };
   const timers = timerHarness();
   const binding = createOAuthFlowBinding({
     actions: baseActions({
@@ -535,7 +555,9 @@ test('binding context change cancels active login and drops stale poll callbacks
         return Promise.resolve(null);
       },
     }),
-    onChange: (state) => states.push(state),
+    onChange: (next) => {
+      state = next;
+    },
     onError: () => undefined,
     now: () => 1000,
     setTimer: timers.setTimer,
@@ -549,20 +571,32 @@ test('binding context change cancels active login and drops stale poll callbacks
   oldController.start();
   await flush();
   timers.fire();
-  binding.bind({ name: 'other', type: 'opencode-go', authMethod: 'oauth' });
+  const otherContext = { name: 'other', type: 'opencode-go' as const, authMethod: 'oauth' as const };
+  const newController = binding.bind(otherContext);
   assert.deepEqual(cancelCalls, [['go', 'l1']]);
-  const stateCount = states.length;
-  pollResolve({ ok: true, status: { status: 'pending', interval: 1 } });
-  await flush();
-  assert.equal(states.length, stateCount);
   assert.equal(timers.size(), 0);
+  newController.start();
+  await flush();
+  assert.equal(phaseOf(state), 'waiting');
+  assert.equal(timers.size(), 1);
+  const waitingState = state;
+  pollResolve({ ok: true, status: { status: 'complete', snapshot: settingsSnapshot(2) } });
+  await flush();
+  assert.deepEqual(state, waitingState);
+  assert.equal(timers.size(), 1);
+  assert.deepEqual(cancelCalls, [['go', 'l1']]);
   binding.dispose();
+  assert.deepEqual(cancelCalls, [
+    ['go', 'l1'],
+    ['other', 'l1'],
+  ]);
+  assert.equal(timers.size(), 0);
 });
 
-test('binding dispose cancels active login and ignores late callbacks', async () => {
+test('binding dispose cancels the active login and ignores late callbacks', async () => {
   let pollResolve!: (outcome: OAuthPollOutcome) => void;
   const cancelCalls: Array<[string, string]> = [];
-  const states: OAuthFlowState[] = [];
+  let state: OAuthFlowState = { flow: { phase: 'idle' }, busy: false };
   const timers = timerHarness();
   const binding = createOAuthFlowBinding({
     actions: baseActions({
@@ -575,7 +609,9 @@ test('binding dispose cancels active login and ignores late callbacks', async ()
         return Promise.resolve(null);
       },
     }),
-    onChange: (state) => states.push(state),
+    onChange: (next) => {
+      state = next;
+    },
     onError: () => undefined,
     now: () => 1000,
     setTimer: timers.setTimer,
@@ -588,10 +624,10 @@ test('binding dispose cancels active login and ignores late callbacks', async ()
   timers.fire();
   binding.dispose();
   assert.deepEqual(cancelCalls, [['go', 'l1']]);
-  assert.equal(binding.currentController(), null);
-  const stateCount = states.length;
+  assert.equal(phaseOf(state), 'waiting');
   pollResolve({ ok: true, status: { status: 'pending', interval: 1 } });
   await flush();
-  assert.equal(states.length, stateCount);
+  assert.equal(phaseOf(state), 'waiting');
   assert.equal(timers.size(), 0);
+  assert.deepEqual(cancelCalls, [['go', 'l1']]);
 });

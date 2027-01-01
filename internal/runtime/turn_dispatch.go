@@ -1,9 +1,7 @@
 package runtime
 
 import (
-	"context"
 	"log"
-	"slices"
 	"time"
 
 	"goru/internal/llm"
@@ -101,17 +99,5 @@ func (r *Runtime) startQueuedChildTurnLocked(sess *session, t *turn) {
 	}
 	r.childActive++
 	t.usesSlot = true
-	ctx, cancel := context.WithCancel(r.bgCtx)
-	t.cancel = func() { cancel() }
-	sess.active = t
-	r.notifyChangedLocked()
-	r.publishLocked(sess.meta.ID, SessionEvent{Type: "turn", Turn: t.view(), Messages: slices.Clone(normalized.Messages)})
-	r.wg.Add(1)
-	go func() {
-		defer r.wg.Done()
-		if err := r.executeAgentTurn(ctx, sess, t); err != nil {
-			log.Printf("warning: turn %s on session %s: %v", t.rec.ID, sess.meta.ID, err)
-			return
-		}
-	}()
+	r.activateTurnLocked(sess, t, normalized)
 }

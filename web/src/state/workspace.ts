@@ -56,7 +56,7 @@ export function sessionLock(streaming: boolean, busy: boolean, readOnly: boolean
   };
 }
 
-interface RequestSequence {
+export interface RequestSequence {
   next(): number;
   isCurrent(ticket: number): boolean;
   claimNewest(ticket: number): boolean;

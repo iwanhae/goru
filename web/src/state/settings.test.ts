@@ -45,7 +45,7 @@ import {
   provider,
   server,
   tools,
-} from './settingsFixtures.ts';
+} from '../../test/settingsFixtures.ts';
 import {
   isToolsDraftDirty,
   toolsDraftFromSettings,
@@ -67,10 +67,20 @@ test('secret writes stay write-only and normalize environment references', () =>
     secretWriteForDraft({ ...key, value: '  sk-test  ' }, false),
     { ok: true, value: { action: 'set', value: 'sk-test' } },
   );
-  assert.equal(secretWriteForDraft({ ...key, value: '${KEY}' }, false).ok, false);
-  const dollar = secretWriteForDraft({ ...key, value: '$KEY' }, false);
-  assert.equal(dollar.ok, false);
-  assert.match(dollar.error ?? '', /Environment variable mode/);
+  assert.deepEqual(secretWriteForDraft({ ...key, value: '${KEY}' }, false), {
+    ok: true,
+    value: { action: 'set', value: '${KEY}' },
+  });
+  for (const badRef of ['$KEY', '${}', '${BAD-NAME}', '${NAME}suffix', '${ NAME }']) {
+    const result = secretWriteForDraft({ ...key, value: badRef }, false);
+    assert.equal(result.ok, false, badRef);
+    assert.match(result.error ?? '', /environment reference must be \$\{NAME\}/, badRef);
+  }
+  for (const control of ['key\nbreak', 'key\x7fbreak', 'key\u0000break']) {
+    const result = secretWriteForDraft({ ...key, value: control }, false);
+    assert.equal(result.ok, false);
+    assert.match(result.error ?? '', /control characters/);
+  }
   assert.deepEqual(
     secretWriteForDraft({ ...key, mode: 'env', env_var: ' OPENAI_KEY ' }, false),
     { ok: true, value: { action: 'set', value: '${OPENAI_KEY}' } },
@@ -126,9 +136,16 @@ test('provider validation builds create and update writes and rejects invalid in
   assert.equal(providerDraftWrite({ ...createDraft, base_url: '' }, null).ok, false);
   assert.equal(providerDraftWrite({ ...createDraft, base_url: 'https://u:p@x.test/v1' }, null).ok, false);
   assert.equal(providerDraftWrite({ ...createDraft, base_url: 'https://x.test/v1?q=1' }, null).ok, false);
+  assert.equal(providerDraftWrite({ ...createDraft, base_url: 'https://x.test/v1?' }, null).ok, false);
+  assert.equal(providerDraftWrite({ ...createDraft, base_url: 'https://x.test/v1#' }, null).ok, false);
+  assert.equal(providerDraftWrite({ ...createDraft, base_url: 'https://@x.test/v1' }, null).ok, false);
   assert.equal(providerDraftWrite({ ...createDraft, name: 'bad/name' }, null).ok, false);
   assert.equal(providerDraftWrite({ ...createDraft, header_timeout_sec: '-1' }, null).ok, false);
   assert.equal(providerDraftWrite({ ...createDraft, chunk_idle_timeout_sec: '1.5' }, null).ok, false);
+  assert.equal(providerDraftWrite({ ...createDraft, header_timeout_sec: '9223372036' }, null).ok, true);
+  assert.equal(providerDraftWrite({ ...createDraft, header_timeout_sec: '9223372037' }, null).ok, false);
+  assert.equal(providerDraftWrite({ ...createDraft, chunk_idle_timeout_sec: '9223372036' }, null).ok, true);
+  assert.equal(providerDraftWrite({ ...createDraft, chunk_idle_timeout_sec: '9223372037' }, null).ok, false);
   assert.equal(validateSettingsName('name_1.a-b'), null);
   const nameRule =
     'Name must be 1-64 letters, digits, ".", "_" or "-", starting with a letter or digit.';
@@ -288,21 +305,50 @@ test('model alias validation builds writes, rejects duplicates, and tracks dirti
     ).ok,
     true,
   );
-  assert.equal(
+  const zeroContext = expectBody(
     modelAliasWriteFromDraft(
       { ...emptyModelAliasDraft('one'), alias: 'fast', model: 'm', context_window: '0' },
+      null,
+      [],
+    ),
+  );
+  assert.equal(zeroContext.kind, 'create');
+  if (zeroContext.kind === 'create') assert.equal(zeroContext.body.context_window, 0);
+  assert.equal(
+    modelAliasWriteFromDraft(
+      { ...emptyModelAliasDraft('one'), alias: 'fast', model: 'm', context_window: '-1' },
       null,
       [],
     ).ok,
     false,
   );
   const badAlias = modelAliasWriteFromDraft(
-    { ...emptyModelAliasDraft('one'), alias: 'bad/alias', model: 'm' },
+    { ...emptyModelAliasDraft('one'), alias: 'bad alias', model: 'm' },
     null,
     [],
   );
   assert.equal(badAlias.ok, false);
   if (!badAlias.ok) assert.match(badAlias.errors.alias, /^Alias must be/);
+  for (const directKey of ['p/dynamic', 'p/org/model', 'ghost/model']) {
+    const direct = expectBody(
+      modelAliasWriteFromDraft(
+        { ...emptyModelAliasDraft('one'), alias: ` ${directKey} `, model: 'm' },
+        null,
+        [],
+      ),
+    );
+    assert.equal(direct.kind, 'create');
+    if (direct.kind === 'create') assert.equal(direct.body.alias, directKey);
+  }
+  for (const invalidKey of ['p/', '/model', 'p/ dynamic', 'p /dynamic', 'bad name/model']) {
+    const invalid = modelAliasWriteFromDraft(
+      { ...emptyModelAliasDraft('one'), alias: invalidKey, model: 'm' },
+      null,
+      [],
+    );
+    assert.equal(invalid.ok, false, invalidKey);
+    if (!invalid.ok) assert.match(invalid.errors.alias ?? '', /^Alias must be /, invalidKey);
+  }
   assert.equal(
     modelAliasWriteFromDraft({ ...emptyModelAliasDraft('one'), alias: 'fast', model: '' }, null, []).ok,
     false,
@@ -412,6 +458,28 @@ test('tools validation enforces positive values and maximum >= default', () => {
   assert.equal(toolsUpdateBody({ ...draft, default_timeout_sec: '0' }).ok, false);
   assert.equal(toolsUpdateBody({ ...draft, max_timeout_sec: '-2' }).ok, false);
   assert.equal(toolsUpdateBody({ ...draft, spill_retention_days: '1.5' }).ok, false);
+  assert.equal(
+    toolsUpdateBody({
+      ...draft,
+      default_timeout_sec: '9223372036',
+      max_timeout_sec: '9223372036',
+    }).ok,
+    true,
+  );
+  assert.equal(
+    toolsUpdateBody({
+      ...draft,
+      default_timeout_sec: '9223372037',
+      max_timeout_sec: '9223372037',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    toolsUpdateBody({ ...draft, default_timeout_sec: '120', max_timeout_sec: '9223372037' }).ok,
+    false,
+  );
+  assert.equal(toolsUpdateBody({ ...draft, spill_retention_days: '106751' }).ok, true);
+  assert.equal(toolsUpdateBody({ ...draft, spill_retention_days: '106752' }).ok, false);
 });
 
 test('server validation accepts host:port forms and rejects malformed addresses', () => {
@@ -443,6 +511,11 @@ test('server validation accepts host:port forms and rejects malformed addresses'
     'http://localhost:8080',
     'bad host:8080',
     'localhost.:8080',
+    '127.0.0.1:+80',
+    'user@host:80',
+    '-bad:80',
+    'bad-:80',
+    `${'a'.repeat(64)}:80`,
   ]) {
     const result = serverUpdateBody(invalid);
     assert.equal(result.ok, false, invalid);
@@ -456,10 +529,24 @@ test('server validation accepts host:port forms and rejects malformed addresses'
   const current = server();
   assert.equal(serverDraftFromSettings(current), '127.0.0.1:8080');
   assert.equal(isServerDraftDirty(' 127.0.0.1:8080 ', current), false);
+  assert.equal(isServerDraftDirty('127.0.0.1:08080', current), false);
   assert.equal(isServerDraftDirty('0.0.0.0:8080', current), true);
+  assert.equal(isServerDraftDirty('not-an-addr', current), true);
   assert.deepEqual(serverUpdateBody(' 127.0.0.1:9000 '), {
     ok: true,
     body: { addr: '127.0.0.1:9000' },
+  });
+  assert.deepEqual(serverUpdateBody('127.0.0.1:08080'), {
+    ok: true,
+    body: { addr: '127.0.0.1:8080' },
+  });
+  assert.deepEqual(serverUpdateBody('[localhost]:08080'), {
+    ok: true,
+    body: { addr: 'localhost:8080' },
+  });
+  assert.deepEqual(serverUpdateBody('[::1]:08080'), {
+    ok: true,
+    body: { addr: '[::1]:8080' },
   });
 });
 

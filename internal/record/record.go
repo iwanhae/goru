@@ -61,9 +61,13 @@ func NotRunToolContent(reason string) string {
 	return "[not run: " + reason + "]"
 }
 
-func UnansweredToolContent(err error) string {
-	if errors.Is(err, context.Canceled) {
+func ClosedToolContent(cancelled bool, reason string) string {
+	if cancelled {
 		return CancelledToolResult
 	}
-	return NotRunToolContent(err.Error())
+	return NotRunToolContent(reason)
+}
+
+func UnansweredToolContent(err error) string {
+	return ClosedToolContent(errors.Is(err, context.Canceled), err.Error())
 }

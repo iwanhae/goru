@@ -22,7 +22,7 @@ var allowedLayerImports = map[string]map[string]bool{
 	"server":   {"runtime": true},
 	"runtime":  {"agent": true, "store": true, "llm": true, "tool": true, "runner": true, "version": true, "textutil": true, "record": true},
 	"agent":    {"llm": true, "tool": true, "runner": true, "textutil": true, "record": true},
-	"store":    {"llm": true, "record": true},
+	"store":    {"llm": true, "runner": true, "record": true},
 	"tool":     {"llm": true, "runner": true, "textutil": true, "record": true},
 	"llm":      {},
 	"record":   {},
@@ -222,7 +222,7 @@ func layerViolationText(srcLayer, impPath, dstLayer string) (string, string) {
 			"Agent may only import internal/{llm,tool,runner,textutil,record}; pass persistence or orchestration callbacks from internal/runtime"
 	case "store":
 		return fmt.Sprintf("internal/store cannot import %q (layer %q)", impPath, dstLayer),
-			"Store may only import internal/{llm,record}; move agent, tool, or orchestration logic to internal/agent or internal/runtime"
+			"Store may only import internal/{llm,runner,record}; move agent, tool, or orchestration logic to internal/agent or internal/runtime"
 	case "tool":
 		return fmt.Sprintf("internal/tool cannot import %q (layer %q)", impPath, dstLayer),
 			fmt.Sprintf("Tool may only import internal/{llm,runner,textutil,record}; inject runtime configuration or callbacks instead of importing internal/%s", dstLayer)

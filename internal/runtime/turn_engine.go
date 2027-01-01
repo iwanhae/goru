@@ -39,7 +39,6 @@ type session struct {
 
 func sessionFromStored(ss *store.StoredSession) *session {
 	meta := ss.Meta
-	meta.Shell = normalizeSessionShell(meta.Shell)
 	entries := slices.Clone(ss.Messages)
 	if entries == nil {
 		entries = []store.MessageEntry{}
@@ -82,7 +81,19 @@ func findTurn(sess *session, id string) *turn {
 	return nil
 }
 
+func (r *Runtime) sessionRunSnapshot(sess *session) (store.SessionMeta, []store.MessageEntry, []store.CompactionEntry, store.Config, uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	meta := sess.meta
+	entries := slices.Clone(sess.entries)
+	compactions := slices.Clone(sess.compactions)
+	cfg, gen := r.config.CurrentWithGeneration()
+	return meta, entries, compactions, cfg, gen
+}
+
 func (r *Runtime) appendCommitLocked(sess *session, commit store.Commit) (store.Commit, error) {
+	cfg, _ := r.config.CurrentWithGeneration()
+	commit = r.redactCommit(cfg, commit)
 	normalized, err := r.store.AppendCommit(sess.meta.ID, commit)
 	if err != nil {
 		return store.Commit{}, err
@@ -158,20 +169,20 @@ func (r *Runtime) sessionDetailLocked(sess *session, cfg store.Config) SessionDe
 		key = strings.TrimSpace(cfg.Agent.DefaultModel)
 	}
 	ctxWindow, isDefault := r.catalog.contextWindow(cfg, key)
-	messages := slices.Clone(sess.entries)
-	if messages == nil {
-		messages = []store.MessageEntry{}
+	messages := make([]store.MessageEntry, 0, len(sess.entries))
+	for _, entry := range sess.entries {
+		messages = append(messages, r.redactMessageEntry(cfg, entry))
 	}
-	compactions := slices.Clone(sess.compactions)
-	if compactions == nil {
-		compactions = []store.CompactionEntry{}
+	compactions := make([]store.CompactionEntry, 0, len(sess.compactions))
+	for _, cp := range sess.compactions {
+		compactions = append(compactions, r.redactCompactionEntry(cfg, cp))
 	}
 	detail := SessionDetail{
 		ID:                   sess.meta.ID,
-		Title:                sess.meta.Title,
+		Title:                r.redactRunText(cfg, "", sess.meta.Title),
 		Workdir:              sess.meta.Workdir,
 		Model:                sess.meta.Model,
-		Shell:                normalizeSessionShell(sess.meta.Shell),
+		Shell:                sess.meta.Shell,
 		ParentID:             sess.meta.ParentID,
 		Agent:                sess.meta.Agent,
 		Status:               r.sessionStatusLocked(sess),
@@ -183,15 +194,15 @@ func (r *Runtime) sessionDetailLocked(sess *session, cfg store.Config) SessionDe
 		Compactions:          compactions,
 	}
 	if sess.active != nil {
-		detail.ActiveTurn = sess.active.view()
+		detail.ActiveTurn = r.redactTurnView(cfg, sess.active.view())
 	}
 	for _, t := range sess.turns {
 		if t.rec.State == store.TurnQueued {
-			detail.QueuedTurns = append(detail.QueuedTurns, *t.view())
+			detail.QueuedTurns = append(detail.QueuedTurns, *r.redactTurnView(cfg, t.view()))
 		}
 	}
 	if last := lastTerminalTurn(sess); last != nil {
-		detail.LastTurn = last.view()
+		detail.LastTurn = r.redactTurnView(cfg, last.view())
 	}
 	return detail
 }
@@ -293,12 +304,16 @@ func (r *Runtime) startTurnLocked(sess *session, t *turn, commit store.Commit) e
 		}
 		return err
 	}
+	r.activateTurnLocked(sess, t, normalized)
+	return nil
+}
+
+func (r *Runtime) activateTurnLocked(sess *session, t *turn, normalized store.Commit) {
 	ctx, cancel := context.WithCancel(r.bgCtx)
 	t.cancel = func() { cancel() }
 	sess.active = t
 	r.notifyChangedLocked()
-	ev := SessionEvent{Type: "turn", Turn: t.view(), Messages: slices.Clone(normalized.Messages)}
-	r.publishLocked(sess.meta.ID, ev)
+	r.publishLocked(sess.meta.ID, SessionEvent{Type: "turn", Turn: t.view(), Messages: slices.Clone(normalized.Messages)})
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
@@ -307,7 +322,6 @@ func (r *Runtime) startTurnLocked(sess *session, t *turn, commit store.Commit) e
 			return
 		}
 	}()
-	return nil
 }
 
 func (r *Runtime) executeTurn(ctx context.Context, sess *session, t *turn) error {
@@ -437,10 +451,10 @@ func (r *Runtime) finishTurnLocked(sess *session, t *turn, state store.TurnState
 func unansweredToolContentForState(state store.TurnState, errText string) string {
 	switch state {
 	case store.TurnCanceled:
-		return record.CancelledToolResult
+		return record.ClosedToolContent(true, "")
 	case store.TurnInterrupted:
-		return interruptedSubagentMessage
+		return record.ClosedToolContent(false, interruptedSubagentMessage)
 	default:
-		return record.NotRunToolContent(errText)
+		return record.ClosedToolContent(false, errText)
 	}
 }

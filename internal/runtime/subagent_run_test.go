@@ -470,7 +470,7 @@ func TestSubagentFailedThenCompletedResultSetConsumedByWaitAndInspect(t *testing
 			if got := len(notificationEntriesOf(detail.Messages)); got != 0 {
 				t.Fatalf("consumed failed and completed results must not notify, got %d entries", got)
 			}
-			persisted, err := h.st.LoadSession(parent.ID)
+			persisted, err := loadStoredSession(h.st, parent.ID)
 			if err != nil {
 				t.Fatalf("load parent transcript: %v", err)
 			}
@@ -1514,10 +1514,10 @@ func TestSubagentDepthPolicyGovernsManagementTools(t *testing.T) {
 	if _, err := h.rt.ScheduleSubagent(context.Background(), grand.ID, tool.ScheduleSubagentRequest{Description: "great", Prompt: "too deep"}); err == nil || !strings.Contains(err.Error(), "depth limit reached") || !strings.Contains(err.Error(), "max_depth 2") {
 		t.Fatalf("depth 2 schedule error = %v, want depth limit failure", err)
 	}
-	if loaded, err := h.st.LoadSession(child); err != nil || loaded.Meta.Depth != 1 {
+	if loaded, err := loadStoredSession(h.st, child); err != nil || loaded.Meta.Depth != 1 {
 		t.Fatalf("child persisted depth = %+v err=%v", loaded, err)
 	}
-	if loaded, err := h.st.LoadSession(grand.ID); err != nil || loaded.Meta.Depth != 2 {
+	if loaded, err := loadStoredSession(h.st, grand.ID); err != nil || loaded.Meta.Depth != 2 {
 		t.Fatalf("grandchild persisted depth = %+v err=%v", loaded, err)
 	}
 }
@@ -1626,7 +1626,7 @@ func TestSubagentChildDelegatesThroughTaskTool(t *testing.T) {
 		return true
 	})
 	awaitChildStatus(t, h, childID, grandID, tool.SubagentIdle)
-	if loaded, err := h.st.LoadSession(grandID); err != nil || loaded.Meta.Depth != 2 {
+	if loaded, err := loadStoredSession(h.st, grandID); err != nil || loaded.Meta.Depth != 2 {
 		t.Fatalf("grandchild persisted depth = %+v err=%v", loaded, err)
 	}
 	p.mu.Lock()

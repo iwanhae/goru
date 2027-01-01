@@ -16,11 +16,6 @@ type chatOutcome struct {
 	err    error
 }
 
-type chatResult struct {
-	events []Event
-	err    error
-}
-
 type compactionOutcome struct {
 	entry Compaction
 	err   error
@@ -97,10 +92,10 @@ func holdUntilCanceled(h *harness, id, message string) (<-chan chatOutcome, <-ch
 	return startChat(h, id, message), started
 }
 
-func (h *harness) chatRun(t *testing.T, id, message string) chatResult {
+func (h *harness) chatRun(t *testing.T, id, message string) chatOutcome {
 	t.Helper()
 	_, events, err := runChat(h, id, message, nil, nil)
-	return chatResult{events: events, err: err}
+	return chatOutcome{events: events, err: err}
 }
 
 func (h *harness) chat(t *testing.T, id, message string) []Event {

@@ -17,7 +17,7 @@ import (
 	"goru/internal/record"
 )
 
-const SessionSchemaVersion = 3
+const sessionSchemaVersion = 3
 
 type SessionMeta struct {
 	ID        string    `json:"id"`
@@ -159,6 +159,11 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	if err != nil {
 		return err
 	}
+	shell, err := normalizeSessionShell(meta.Shell)
+	if err != nil {
+		return err
+	}
+	meta.Shell = shell
 	if meta.CreatedAt.IsZero() {
 		meta.CreatedAt = time.Now().UTC()
 	}
@@ -171,7 +176,7 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 
 	rec := sessionRecord{
 		Type:   recordTypeMeta,
-		Schema: SessionSchemaVersion,
+		Schema: sessionSchemaVersion,
 		TS:     time.Now().UTC(),
 		Meta:   &meta,
 	}
@@ -189,10 +194,15 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 		_ = os.Remove(p)
 		return fmt.Errorf("write session file %s: %w", p, err)
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(p)
+		return fmt.Errorf("sync session file %s: %w", p, err)
+	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close session file %s: %w", p, err)
 	}
-	return nil
+	return syncDir(s.SessionsDir())
 }
 
 func ApplyCommitMeta(meta *SessionMeta, commit Commit) {
@@ -233,6 +243,11 @@ func normalizeCommit(id string, commit Commit, now time.Time) (Commit, error) {
 		if meta.ID == "" {
 			meta.ID = id
 		}
+		shell, err := normalizeSessionShell(meta.Shell)
+		if err != nil {
+			return Commit{}, err
+		}
+		meta.Shell = shell
 		normalized.Meta = &meta
 	}
 	if commit.Turn != nil {
@@ -315,6 +330,10 @@ func (s *Store) AppendCommit(id string, commit Commit) (Commit, error) {
 		_ = f.Close()
 		return Commit{}, fmt.Errorf("append session commit %s: %w", p, err)
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return Commit{}, fmt.Errorf("sync session file %s: %w", p, err)
+	}
 	if err := f.Close(); err != nil {
 		return Commit{}, fmt.Errorf("close session file %s: %w", p, err)
 	}
@@ -354,7 +373,7 @@ func repairTornTail(f *os.File) error {
 	return fmt.Errorf("session file %s holds one unterminated record of %d bytes; refusing to append after it", f.Name(), size)
 }
 
-func (s *Store) LoadSession(id string) (*StoredSession, error) {
+func (s *Store) loadSession(id string) (*StoredSession, error) {
 	p, err := s.sessionPath(id)
 	if err != nil {
 		return nil, err
@@ -417,15 +436,20 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 		}
 		if !seenMeta {
 			if rec.Type != recordTypeMeta || rec.Meta == nil {
-				return nil, fmt.Errorf("session %s line %d: first record must be schema %d meta", id, lineNo, SessionSchemaVersion)
+				return nil, fmt.Errorf("session %s line %d: first record must be schema %d meta", id, lineNo, sessionSchemaVersion)
 			}
-			if rec.Schema != SessionSchemaVersion {
-				return nil, fmt.Errorf("session %s line %d: unsupported schema %d (want %d)", id, lineNo, rec.Schema, SessionSchemaVersion)
+			if rec.Schema != sessionSchemaVersion {
+				return nil, fmt.Errorf("session %s line %d: unsupported schema %d (want %d)", id, lineNo, rec.Schema, sessionSchemaVersion)
 			}
 			ss.Meta = *rec.Meta
 			if ss.Meta.ID == "" {
 				ss.Meta.ID = id
 			}
+			shell, err := normalizeSessionShell(ss.Meta.Shell)
+			if err != nil {
+				return nil, fmt.Errorf("session %s line %d: %w", id, lineNo, err)
+			}
+			ss.Meta.Shell = shell
 			seenMeta = true
 			continue
 		}
@@ -436,6 +460,11 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 				if ss.Meta.ID == "" {
 					ss.Meta.ID = id
 				}
+				shell, err := normalizeSessionShell(ss.Meta.Shell)
+				if err != nil {
+					return nil, fmt.Errorf("session %s line %d: %w", id, lineNo, err)
+				}
+				ss.Meta.Shell = shell
 			}
 			if rec.Turn != nil {
 				turn := *rec.Turn
@@ -474,7 +503,7 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 		}
 	}
 	if !seenMeta {
-		return nil, fmt.Errorf("session %s: missing schema %d meta record", id, SessionSchemaVersion)
+		return nil, fmt.Errorf("session %s: missing schema %d meta record", id, sessionSchemaVersion)
 	}
 	ApplyCommitMeta(&ss.Meta, Commit{})
 	return ss, nil

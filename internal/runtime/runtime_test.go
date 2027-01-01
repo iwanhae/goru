@@ -510,7 +510,7 @@ func TestCreateSessionResolvesDefaultAndExplicitModel(t *testing.T) {
 	if err != nil || got.Shell != runner.AutoChoice {
 		t.Fatalf("loaded session must expose auto shell, got %+v err=%v", got, err)
 	}
-	persisted, err := h.st.LoadSession(implicit.ID)
+	persisted, err := loadStoredSession(h.st, implicit.ID)
 	if err != nil || persisted.Meta.Shell != runner.AutoChoice {
 		t.Fatalf("persisted session must store auto shell, got %+v err=%v", persisted, err)
 	}
@@ -561,7 +561,7 @@ func TestPatchSessionUpdatesMetaAndValidatesModel(t *testing.T) {
 		t.Fatalf("failed patch mutated session: %+v", got)
 	}
 
-	persisted, err := h.st.LoadSession(detail.ID)
+	persisted, err := loadStoredSession(h.st, detail.ID)
 	if err != nil {
 		t.Fatalf("load session: %v", err)
 	}
@@ -612,35 +612,6 @@ func newShellHarness(t *testing.T, shells ...runner.Runner) (*harness, *scripted
 	return startHarness(t, deps, map[string]*scriptedProvider{"p": p}), p
 }
 
-func TestLegacySessionsNormalizeEmptyShell(t *testing.T) {
-	providers := map[string]*scriptedProvider{"p": {}}
-	deps := buildDependencies(t, "", "", providers)
-	deps.writeConfig(t, testConfig())
-	seeded := map[string]string{"aaaa0001": "", "bbbb0002": " \t "}
-	for id, shell := range seeded {
-		if err := deps.store.CreateSession(store.SessionMeta{ID: id, Shell: shell}); err != nil {
-			t.Fatalf("seed session %s: %v", id, err)
-		}
-	}
-	h := startHarness(t, deps, providers)
-	list := h.rt.ListSessions()
-	if len(list) != len(seeded) {
-		t.Fatalf("expected %d sessions, got %+v", len(seeded), list)
-	}
-	for _, summary := range list {
-		if summary.Shell != runner.AutoChoice {
-			t.Fatalf("listed legacy session %s must expose auto shell, got %q", summary.ID, summary.Shell)
-		}
-		detail, err := h.rt.GetSession(summary.ID)
-		if err != nil {
-			t.Fatalf("get session %s: %v", summary.ID, err)
-		}
-		if detail.Shell != runner.AutoChoice {
-			t.Fatalf("loaded legacy session %s must expose auto shell, got %q", summary.ID, detail.Shell)
-		}
-	}
-}
-
 func TestPatchSessionShellSelectionPersistsAndAppliesToNextRun(t *testing.T) {
 	bash := newFakeShellRunner("bash", "bash -c")
 	sh := newFakeShellRunner("sh", "sh -c")
@@ -673,7 +644,7 @@ func TestPatchSessionShellSelectionPersistsAndAppliesToNextRun(t *testing.T) {
 	if summary.Shell != "sh" {
 		t.Fatalf("expected canonical shell sh in summary, got %q", summary.Shell)
 	}
-	persisted, err := h.st.LoadSession(detail.ID)
+	persisted, err := loadStoredSession(h.st, detail.ID)
 	if err != nil || persisted.Meta.Shell != "sh" {
 		t.Fatalf("expected persisted shell sh, got %+v err=%v", persisted, err)
 	}

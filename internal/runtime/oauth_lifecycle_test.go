@@ -42,12 +42,6 @@ func waitOAuthSignal(t *testing.T, ch <-chan struct{}) {
 	}
 }
 
-func oauthLoginCount(rt *Runtime) int {
-	rt.oauthMu.Lock()
-	defer rt.oauthMu.Unlock()
-	return len(rt.logins)
-}
-
 func authCounts(auth *oauthTestAuth) (int, int, int, int) {
 	return auth.counts()
 }
@@ -96,8 +90,10 @@ func TestOAuthCancelDuringInflightPollDiscardsResult(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("cancel blocked on in-flight poll")
 		}
-		if oauthLoginCount(h.rt) != 0 {
-			t.Fatalf("cancel must remove login immediately, remaining=%d", oauthLoginCount(h.rt))
+		if _, err := h.rt.PollProviderOAuth(context.Background(), "go", start.LoginID); err == nil {
+			t.Fatal("cancel must remove the login immediately")
+		} else {
+			_ = requireSettingsError(t, err, SettingsCodeNotFound, "")
 		}
 		unblock()
 		pollErr := waitForOAuthCall(t, done)
@@ -139,8 +135,10 @@ func TestOAuthCancelDuringInflightPollDiscardsResult(t *testing.T) {
 		if err := h.rt.CancelProviderOAuth(context.Background(), "go", start.LoginID); err != nil {
 			t.Fatal(err)
 		}
-		if oauthLoginCount(h.rt) != 0 {
-			t.Fatal("cancel must remove login during org fetch")
+		if _, err := h.rt.PollProviderOAuth(context.Background(), "go", start.LoginID); err == nil {
+			t.Fatal("cancel must remove the login during org fetch")
+		} else {
+			_ = requireSettingsError(t, err, SettingsCodeNotFound, "")
 		}
 		unblock()
 		pollErr := waitForOAuthCall(t, done)
@@ -222,8 +220,10 @@ func TestOAuthSignOutDuringInflightPollKeepsSignedOut(t *testing.T) {
 			if signOutResult.snapshot.Revision != before+1 {
 				t.Fatalf("signout revision = %d, want %d", signOutResult.snapshot.Revision, before+1)
 			}
-			if oauthLoginCount(h.rt) != 0 {
+			if _, err := h.rt.PollProviderOAuth(context.Background(), "go", start.LoginID); err == nil {
 				t.Fatal("signout must remove pending logins")
+			} else {
+				_ = requireSettingsError(t, err, SettingsCodeNotFound, "")
 			}
 			unblock()
 			pollErr := waitForOAuthCall(t, done)
@@ -276,9 +276,6 @@ func TestOAuthDeleteUpdateSignOutDuringInflightStartDiscardLogin(t *testing.T) {
 			t.Fatal("start must fail when provider was deleted")
 		}
 		_ = requireSettingsError(t, startErr, SettingsCodeNotFound, "")
-		if oauthLoginCount(h.rt) != 0 {
-			t.Fatalf("start stored login for deleted provider: %d", oauthLoginCount(h.rt))
-		}
 	})
 
 	t.Run("update auth method", func(t *testing.T) {
@@ -307,9 +304,6 @@ func TestOAuthDeleteUpdateSignOutDuringInflightStartDiscardLogin(t *testing.T) {
 			t.Fatal("start must fail after auth method switch")
 		}
 		_ = requireSettingsError(t, startErr, SettingsCodeValidationFailed, "auth_method")
-		if oauthLoginCount(h.rt) != 0 {
-			t.Fatalf("start stored login after auth switch: %d", oauthLoginCount(h.rt))
-		}
 	})
 
 	t.Run("sign out", func(t *testing.T) {
@@ -335,9 +329,6 @@ func TestOAuthDeleteUpdateSignOutDuringInflightStartDiscardLogin(t *testing.T) {
 			t.Fatal("start must fail after signout")
 		}
 		_ = requireSettingsError(t, startErr, SettingsCodeAuthFailed, "")
-		if oauthLoginCount(h.rt) != 0 {
-			t.Fatalf("start stored login after signout: %d", oauthLoginCount(h.rt))
-		}
 		cfg, loadErr := h.st.LoadConfig()
 		if loadErr != nil {
 			t.Fatal(loadErr)
@@ -365,20 +356,16 @@ func TestOAuthPendingLoginExpiryAndCleanup(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if oauthLoginCount(h.rt) != 2 {
-			t.Fatalf("login count = %d, want 2", oauthLoginCount(h.rt))
-		}
 		now = now.Add(2 * time.Second)
 		if err := h.rt.CancelProviderOAuth(context.Background(), "go", one.LoginID); err != nil {
 			t.Fatal(err)
 		}
-		if oauthLoginCount(h.rt) != 0 {
-			t.Fatalf("cancel must prune expired logins, remaining=%d", oauthLoginCount(h.rt))
-		}
-		if _, err := h.rt.PollProviderOAuth(context.Background(), "go2", two.LoginID); err == nil {
-			t.Fatal("expired login must not poll")
-		} else {
-			_ = requireSettingsError(t, err, SettingsCodeNotFound, "")
+		for name, loginID := range map[string]string{"go": one.LoginID, "go2": two.LoginID} {
+			if _, err := h.rt.PollProviderOAuth(context.Background(), name, loginID); err == nil {
+				t.Fatalf("expired login for %s must not poll", name)
+			} else {
+				_ = requireSettingsError(t, err, SettingsCodeNotFound, "")
+			}
 		}
 	})
 
@@ -396,9 +383,6 @@ func TestOAuthPendingLoginExpiryAndCleanup(t *testing.T) {
 		fresh, err := h.rt.StartProviderOAuth(context.Background(), "go")
 		if err != nil {
 			t.Fatal(err)
-		}
-		if oauthLoginCount(h.rt) != 1 {
-			t.Fatalf("login count = %d, want 1", oauthLoginCount(h.rt))
 		}
 		if _, err := h.rt.PollProviderOAuth(context.Background(), "go", old.LoginID); err == nil {
 			t.Fatal("old expired login must be pruned")

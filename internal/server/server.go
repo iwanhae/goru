@@ -61,6 +61,7 @@ type Server struct {
 	svc        Service
 	staticFS   fs.FS
 	fileServer http.Handler
+	hosts      hostPolicy
 }
 
 func New(svc Service, listenAddr string) (http.Handler, error) {
@@ -71,6 +72,10 @@ func New(svc Service, listenAddr string) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server: embed web/dist: %w", err)
 	}
+	hosts, err := parseHostPolicy(listenAddr)
+	if err != nil {
+		return nil, err
+	}
 	if !runtime.IsLoopbackHost(listenHost(listenAddr)) {
 		log.Printf("warning: server.addr %s is reachable from other hosts; goru has no authentication, keep it on a trusted network", listenAddr)
 	}
@@ -78,8 +83,9 @@ func New(svc Service, listenAddr string) (http.Handler, error) {
 		svc:        svc,
 		staticFS:   staticFS,
 		fileServer: http.FileServer(http.FS(staticFS)),
+		hosts:      hosts,
 	}
-	return s.routes(), nil
+	return s.guard(s.routes()), nil
 }
 
 func listenHost(listenAddr string) string {

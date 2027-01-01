@@ -1,5 +1,7 @@
 import { deriveContextWindow } from './contextMetrics.ts';
 import { restoreTimeline } from './restore.ts';
+import { createInitialTimelineState } from './messageProjection.ts';
+export { createInitialTimelineState };
 import {
   INTERRUPTED_TOOL_NOTE,
   activeThinkingItem,
@@ -52,18 +54,6 @@ function runStatusFor(
     startedAt: prev?.startedAt ?? now,
   };
   return toolName === undefined ? status : { ...status, toolName };
-}
-
-export function createInitialTimelineState(): TimelineState {
-  return {
-    items: [],
-    runStatus: null,
-    activeThinkingId: null,
-    activeAssistantId: null,
-    toolItemIdByCallId: {},
-    contextTokens: 0,
-    nextSeq: 1,
-  };
 }
 
 export function createTimelineFromSession(

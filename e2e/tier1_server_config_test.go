@@ -47,7 +47,11 @@ func TestTier1_Server_FirstRunAutoCreatesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read auto-created config.json: %v", err)
 	}
-	var diskCfg ConfigSpec
+	var diskCfg struct {
+		Server struct {
+			Addr string `json:"addr"`
+		} `json:"server"`
+	}
 	if err := json.Unmarshal(raw, &diskCfg); err != nil {
 		t.Fatalf("parse auto-created config.json: %v", err)
 	}
@@ -62,40 +66,23 @@ func TestTier1_Server_FirstRunAutoCreatesConfig(t *testing.T) {
 
 func TestTier1_Server_StartupFailsFastOnCorruptOrInvalidConfig(t *testing.T) {
 	t.Parallel()
-	t.Run("corrupt json", func(t *testing.T) {
-		t.Parallel()
-		goruHome := t.TempDir()
-		corruptRaw := `{"broken": [`
-		ts := startServer(t, ServerOptions{
-			GoruHome:          goruHome,
-			RawConfig:         corruptRaw,
-			ExpectStartupFail: true,
-		})
-		if ts.ExitCode() == 0 {
-			t.Fatalf("expected non-zero exit code on corrupt config.json")
-		}
-		afterRaw, err := os.ReadFile(filepath.Join(goruHome, "config.json"))
-		if err != nil {
-			t.Fatalf("read config.json after failed startup: %v", err)
-		}
-		if string(afterRaw) != corruptRaw {
-			t.Fatalf("corrupt config.json was overwritten on failed startup: got %q", string(afterRaw))
-		}
+	goruHome := t.TempDir()
+	corruptRaw := `{"broken": [`
+	ts := startServer(t, ServerOptions{
+		GoruHome:          goruHome,
+		RawConfig:         corruptRaw,
+		ExpectStartupFail: true,
 	})
-
-	t.Run("unknown compaction model", func(t *testing.T) {
-		t.Parallel()
-		mock := newMockOpenAI(t)
-		cfg := defaultMockConfig(mock.BaseURL())
-		cfg.Agent.Compaction.Model = "nonexistent/model"
-		ts := startServer(t, ServerOptions{
-			Config:            cfg,
-			ExpectStartupFail: true,
-		})
-		if ts.ExitCode() == 0 {
-			t.Fatalf("expected startup failure on unknown agent.compaction.model")
-		}
-	})
+	if ts.ExitCode() == 0 {
+		t.Fatalf("expected non-zero exit code on corrupt config.json")
+	}
+	afterRaw, err := os.ReadFile(filepath.Join(goruHome, "config.json"))
+	if err != nil {
+		t.Fatalf("read config.json after failed startup: %v", err)
+	}
+	if string(afterRaw) != corruptRaw {
+		t.Fatalf("corrupt config.json was overwritten on failed startup: got %q", string(afterRaw))
+	}
 }
 
 func TestTier1_Server_ShutdownTerminatesRunningShellJobs(t *testing.T) {

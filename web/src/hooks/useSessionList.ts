@@ -1,25 +1,31 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { listSessions } from '../api/client';
-import { errorMessage } from '../state/errors';
-import { applyIfNewest, createRequestSequence } from '../state/workspace';
+import { refreshSessionList } from '../state/sessionList';
+import { createRequestSequence } from '../state/workspace';
 import type { SessionListRefresh, SessionSummary } from '../state/types';
 
 export function useSessionList() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [requests] = useState(createRequestSequence);
+  const sessionsRef = useRef<SessionSummary[]>(sessions);
+
+  const applySessions = useCallback((next: SessionSummary[]) => {
+    sessionsRef.current = next;
+    setSessions(next);
+  }, []);
 
   const refreshSessions = useCallback(
-    async (signal?: AbortSignal): Promise<SessionListRefresh> => {
-      const ticket = requests.next();
-      try {
-        const list = await listSessions(signal);
-        await applyIfNewest(requests, ticket, list, setSessions);
-        return { ok: true, sessions: list };
-      } catch (err) {
-        return { ok: false, reason: errorMessage(err) };
-      }
-    },
-    [requests],
+    (signal?: AbortSignal): Promise<SessionListRefresh> =>
+      refreshSessionList(
+        {
+          sequence: requests,
+          appliedSessions: () => sessionsRef.current,
+          applySessions,
+        },
+        listSessions,
+        signal,
+      ),
+    [applySessions, requests],
   );
 
   return { sessions, refreshSessions };

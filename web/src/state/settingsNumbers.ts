@@ -21,11 +21,20 @@ export function requireInteger(
   raw: string,
   min: number,
   message: string,
+  max?: number,
+  maxMessage?: string,
 ): number | null {
   const parsed = parseInteger(raw);
   if (parsed === null || parsed < min) {
     errors[key] = message;
     return null;
   }
+  if (max !== undefined && parsed > max) {
+    errors[key] = maxMessage ?? message;
+    return null;
+  }
   return parsed;
 }
+
+export const MAX_TIMEOUT_SEC = 9223372036;
+export const MAX_SPILL_RETENTION_DAYS = 106751;

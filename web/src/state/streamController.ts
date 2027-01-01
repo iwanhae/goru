@@ -244,7 +244,7 @@ export function createStreamController(deps: StreamControllerDeps): StreamContro
     }
     closeStream();
     sessionId = id;
-    const revision = deps.captureDetailRevision?.() ?? INITIAL_DETAIL_REVISION;
+    const revision = deps.captureDetailRevision?.(id) ?? INITIAL_DETAIL_REVISION;
     const entry: Subscription = { sessionId: id, revision, close: () => undefined };
     subscription = entry;
     let resolveReady: () => void = () => undefined;

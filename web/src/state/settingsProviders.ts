@@ -15,7 +15,7 @@ import type {
   SettingsActions,
 } from './settingsDrafts.ts';
 import { draftFieldsDiffer } from './settingsForm.ts';
-import { parseOptionalNonNegativeInteger } from './settingsNumbers.ts';
+import { MAX_TIMEOUT_SEC, parseOptionalNonNegativeInteger } from './settingsNumbers.ts';
 import { secretWriteForDraft, validateSettingsName } from './settingsSecrets.ts';
 
 const BASE_URL_ERROR = 'Enter an http:// or https:// URL without a username, query, or fragment.';
@@ -81,8 +81,21 @@ function baseUrlError(type: ProviderType, raw: string): string | null {
   } catch {
     return BASE_URL_ERROR;
   }
+  const authority = value
+    .replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '')
+    .split(/[/?#]/, 1)[0];
   const validProtocol = url.protocol === 'http:' || url.protocol === 'https:';
-  if (!validProtocol || !url.hostname || url.username || url.password || url.search || url.hash) {
+  if (
+    !validProtocol ||
+    !url.hostname ||
+    url.username ||
+    url.password ||
+    authority.includes('@') ||
+    value.includes('?') ||
+    value.includes('#') ||
+    url.search ||
+    url.hash
+  ) {
     return BASE_URL_ERROR;
   }
   if (type === 'opencode-go' && url.pathname.replace(/\/+$/, '').endsWith('/openai/v1')) {
@@ -137,9 +150,19 @@ function providerFieldsFromDraft(
     if (urlError) errors.base_url = urlError;
   }
   const header = parseOptionalNonNegativeInteger(draft.header_timeout_sec);
-  if (header === null) errors.header_timeout_sec = 'Enter a whole number of seconds, 0 or greater.';
+  if (header === null || header > MAX_TIMEOUT_SEC) {
+    errors.header_timeout_sec =
+      header === null
+        ? 'Enter a whole number of seconds, 0 or greater.'
+        : `Enter a whole number of seconds up to ${MAX_TIMEOUT_SEC}.`;
+  }
   const idle = parseOptionalNonNegativeInteger(draft.chunk_idle_timeout_sec);
-  if (idle === null) errors.chunk_idle_timeout_sec = 'Enter a whole number of seconds, 0 or greater.';
+  if (idle === null || idle > MAX_TIMEOUT_SEC) {
+    errors.chunk_idle_timeout_sec =
+      idle === null
+        ? 'Enter a whole number of seconds, 0 or greater.'
+        : `Enter a whole number of seconds up to ${MAX_TIMEOUT_SEC}.`;
+  }
   let apiKey: SecretWrite | null = null;
   if (draft.auth_method === 'api_key') {
     const secret = secretWriteForDraft(draft.api_key, isEdit);

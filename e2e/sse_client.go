@@ -17,131 +17,32 @@ import (
 	"time"
 )
 
-type ServerConfigSpec struct {
-	Addr string `json:"addr"`
-}
-
-type CompactionConfigSpec struct {
-	Enabled          *bool  `json:"enabled,omitempty"`
-	ReserveTokens    int    `json:"reserve_tokens,omitempty"`
-	KeepRecentTokens int    `json:"keep_recent_tokens,omitempty"`
-	Model            string `json:"model,omitempty"`
-}
-
-type AgentConfigSpec struct {
-	DefaultModel       string                `json:"default_model"`
-	MaxSteps           int                   `json:"max_steps,omitempty"`
-	SystemPrompt       string                `json:"system_prompt,omitempty"`
-	AppendSystemPrompt string                `json:"append_system_prompt,omitempty"`
-	Compaction         *CompactionConfigSpec `json:"compaction,omitempty"`
-}
-
-type ProviderConfigSpec struct {
-	Type                string `json:"type"`
-	BaseURL             string `json:"base_url"`
-	APIKey              string `json:"api_key,omitempty"`
-	AutoDiscover        bool   `json:"auto_discover,omitempty"`
-	HeaderTimeoutSec    int    `json:"header_timeout_sec,omitempty"`
-	ChunkIdleTimeoutSec int    `json:"chunk_idle_timeout_sec,omitempty"`
-}
-
-type ModelConfigSpec struct {
-	Provider      string `json:"provider"`
-	Model         string `json:"model"`
-	Name          string `json:"name,omitempty"`
-	ContextWindow int    `json:"context_window,omitempty"`
-}
-
-type ConfigSpec struct {
-	Server    ServerConfigSpec              `json:"server"`
-	Agent     AgentConfigSpec               `json:"agent"`
-	Providers map[string]ProviderConfigSpec `json:"providers"`
-	Models    map[string]ModelConfigSpec    `json:"models"`
-}
-
 type UsageDTO struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
 }
 
-type StoredToolCall struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
-}
-
-type StoredMessage struct {
-	Role       string           `json:"role"`
-	Content    string           `json:"content"`
-	Reasoning  string           `json:"reasoning"`
-	ToolCalls  []StoredToolCall `json:"tool_calls"`
-	ToolCallID string           `json:"tool_call_id"`
-	ToolName   string           `json:"tool_name"`
-	IsError    bool             `json:"is_error"`
-	DurationMS int64            `json:"duration_ms"`
-	Usage      *UsageDTO        `json:"usage"`
-	TS         string           `json:"ts"`
-}
-
-type CompactionEntryResponse struct {
-	ID             string   `json:"id"`
-	Trigger        string   `json:"trigger"`
-	FirstKeptIndex int      `json:"first_kept_index"`
-	AtMessageIndex int      `json:"at_message_index"`
-	TokensBefore   int      `json:"tokens_before"`
-	Summary        string   `json:"summary"`
-	ReadFiles      []string `json:"read_files"`
-	ModifiedFiles  []string `json:"modified_files"`
-	TS             string   `json:"ts"`
-}
-
 type SessionDetailResponse struct {
-	ID                   string                    `json:"id"`
-	Title                string                    `json:"title"`
-	Workdir              string                    `json:"workdir"`
-	Shell                string                    `json:"shell"`
-	Model                string                    `json:"model"`
-	ContextWindow        int                       `json:"context_window"`
-	ContextWindowDefault bool                      `json:"context_window_default"`
-	CreatedAt            string                    `json:"created_at"`
-	UpdatedAt            string                    `json:"updated_at"`
-	Messages             []StoredMessage           `json:"messages"`
-	Compactions          []CompactionEntryResponse `json:"compactions"`
+	ID       string            `json:"id"`
+	Title    string            `json:"title"`
+	Messages []json.RawMessage `json:"messages"`
 }
 
 type AgentEventDTO struct {
-	Type                 string                   `json:"type"`
-	Step                 int                      `json:"step"`
-	MaxSteps             int                      `json:"max_steps"`
-	Text                 string                   `json:"text"`
-	ToolCallID           string                   `json:"tool_call_id"`
-	ToolName             string                   `json:"tool_name"`
-	Arguments            string                   `json:"arguments"`
-	Output               string                   `json:"output"`
-	IsError              bool                     `json:"is_error"`
-	DurationMS           int64                    `json:"duration_ms"`
-	Usage                *UsageDTO                `json:"usage"`
-	ContextTokens        int                      `json:"context_tokens"`
-	ContextWindow        int                      `json:"context_window"`
-	ContextWindowDefault bool                     `json:"context_window_default"`
-	Trigger              string                   `json:"trigger"`
-	Compaction           *CompactionEntryResponse `json:"compaction"`
-	Error                string                   `json:"error"`
+	Type string `json:"type"`
+	Text string `json:"text"`
 }
 
 type TurnDTO struct {
 	ID    string `json:"id"`
-	Kind  string `json:"kind"`
 	State string `json:"state"`
-	Error string `json:"error"`
 }
 
 type SessionEventDTO struct {
-	Type    string                 `json:"type"`
-	Session *SessionDetailResponse `json:"session"`
-	Event   *AgentEventDTO         `json:"event"`
-	Turn    *TurnDTO               `json:"turn"`
+	Type  string         `json:"type"`
+	Event *AgentEventDTO `json:"event"`
+	Turn  *TurnDTO       `json:"turn"`
 }
 
 type AsyncChatResult struct {
@@ -316,6 +217,9 @@ func (ts *TestServer) DoRequest(t *testing.T, method, path string, body io.Reade
 	if err != nil {
 		t.Fatalf("create request %s %s: %v", method, path, err)
 	}
+	if contentType == "" && isMutatingMethod(method) {
+		contentType = "application/json"
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -331,6 +235,15 @@ func (ts *TestServer) DoRequest(t *testing.T, method, path string, body io.Reade
 	return resp.StatusCode, resp.Header.Clone(), data
 }
 
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
 func (ts *TestServer) DoJSON(t *testing.T, method, path string, payload any) (int, http.Header, []byte) {
 	t.Helper()
 	var body io.Reader
@@ -341,6 +254,8 @@ func (ts *TestServer) DoJSON(t *testing.T, method, path string, payload any) (in
 			t.Fatalf("marshal payload for %s %s: %v", method, path, err)
 		}
 		body = bytes.NewReader(raw)
+	}
+	if payload != nil || isMutatingMethod(method) {
 		ct = "application/json"
 	}
 	return ts.DoRequest(t, method, path, body, ct)
@@ -405,28 +320,27 @@ func (ts *TestServer) GetSession(t *testing.T, id string) (SessionDetailResponse
 	return sess, raw
 }
 
-func defaultMockConfig(baseURL string) *ConfigSpec {
-	enabled := true
-	return &ConfigSpec{
-		Agent: AgentConfigSpec{
-			DefaultModel: "primary",
-			Compaction: &CompactionConfigSpec{
-				Enabled:          &enabled,
-				ReserveTokens:    16384,
-				KeepRecentTokens: 20000,
+func defaultMockConfig(baseURL string) map[string]any {
+	return map[string]any{
+		"agent": map[string]any{
+			"default_model": "primary",
+			"compaction": map[string]any{
+				"enabled":            true,
+				"reserve_tokens":     16384,
+				"keep_recent_tokens": 20000,
 			},
 		},
-		Providers: map[string]ProviderConfigSpec{
-			"mock": {
-				Type:    "openai",
-				BaseURL: baseURL,
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"type":     "openai",
+				"base_url": baseURL,
 			},
 		},
-		Models: map[string]ModelConfigSpec{
-			"primary": {
-				Provider: "mock",
-				Model:    "mock-primary",
-				Name:     "Mock Primary",
+		"models": map[string]any{
+			"primary": map[string]any{
+				"provider": "mock",
+				"model":    "mock-primary",
+				"name":     "Mock Primary",
 			},
 		},
 	}

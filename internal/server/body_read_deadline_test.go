@@ -121,7 +121,7 @@ func TestStalledRequestBodyIsAnsweredWithinReadTimeoutAndConnectionReleased(t *t
 			conn := dialTestServer(t, ts.Listener.Addr().String())
 			reader := bufio.NewReader(conn)
 
-			request := "POST /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " + strconv.Itoa(tc.contentLength) + "\r\n\r\n" + tc.prefix
+			request := "POST /api/sessions HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: " + strconv.Itoa(tc.contentLength) + "\r\n\r\n" + tc.prefix
 			resp := exchange(t, conn, reader, request, tolerance)
 			if resp.status != tc.status || resp.body != tc.message {
 				t.Fatalf("expected %d %q within %v, got %d %q", tc.status, tc.message, tolerance, resp.status, resp.body)
@@ -143,7 +143,7 @@ func TestUnreadRequestBodyIsAnsweredWithinReadTimeoutAndConnectionReleased(t *te
 	const handledBound = readTimeout / 4
 	const answerBound = readTimeout + readTimeout/4
 	const tolerance = 10 * readTimeout
-	const underSentBody = "HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 40\r\n\r\n{}"
+	const underSentBody = "HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n{}"
 	type probe struct {
 		name        string
 		request     string
@@ -160,7 +160,7 @@ func TestUnreadRequestBodyIsAnsweredWithinReadTimeoutAndConnectionReleased(t *te
 		{name: "cancel session", request: "POST /api/sessions/abc/cancel " + underSentBody, servicePath: "cancel", want: rawResponse{status: http.StatusOK, body: "{\"cancelled\":false}\n"}},
 		{name: "unknown api path", request: "GET /api/nope " + underSentBody, want: rawResponse{status: http.StatusNotFound, body: "404 page not found\n"}},
 		{name: "static index", request: "GET / " + underSentBody, want: rawResponse{status: http.StatusOK, contentType: "text/html; charset=utf-8", body: string(index)}},
-		{name: "chunked list sessions", request: "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n28\r\n{}", servicePath: "list", want: rawResponse{status: http.StatusOK, body: "[]\n"}},
+		{name: "chunked list sessions", request: "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nTransfer-Encoding: chunked\r\n\r\n28\r\n{}", servicePath: "list", want: rawResponse{status: http.StatusOK, body: "[]\n"}},
 	}
 	for i := range probes {
 		p := &probes[i]
@@ -212,7 +212,7 @@ func TestLargeUnreadRequestBodyIsAnsweredAtOnceAndConnectionClosed(t *testing.T)
 	reader := bufio.NewReader(conn)
 
 	sentAt := time.Now()
-	writeRequest(t, conn, "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 262144\r\n\r\n{}")
+	writeRequest(t, conn, "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Length: 262144\r\n\r\n{}")
 	select {
 	case at := <-svc.reached:
 		if handled := at.Sub(sentAt); handled > handledBound {
@@ -243,11 +243,11 @@ func TestRejectedCompleteBodyKeepsTheKeepAliveConnectionUsable(t *testing.T) {
 	conn := dialTestServer(t, ts.Listener.Addr().String())
 	reader := bufio.NewReader(conn)
 
-	resp := exchange(t, conn, reader, "POST /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\n\r\n{bad", tolerance)
+	resp := exchange(t, conn, reader, "POST /api/sessions HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: 4\r\n\r\n{bad", tolerance)
 	if resp.status != http.StatusBadRequest || resp.body != "invalid JSON body\n" || resp.closeAfter {
 		t.Fatalf("expected a 400 that keeps the connection open, got %+v", resp)
 	}
-	resp = exchange(t, conn, reader, "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", tolerance)
+	resp = exchange(t, conn, reader, "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", tolerance)
 	if resp.status != http.StatusOK || resp.body != "[]\n" {
 		t.Fatalf("expected the keep-alive connection to serve a second request, got %+v", resp)
 	}
@@ -275,7 +275,7 @@ func TestSessionEventsStreamLongerThanReadTimeoutIsNotCut(t *testing.T) {
 	conn := dialTestServer(t, ts.Listener.Addr().String())
 	reader := bufio.NewReader(conn)
 
-	writeRequest(t, conn, "GET /api/sessions/abc/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+	writeRequest(t, conn, "GET /api/sessions/abc/events HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n")
 	head := readResponseHead(t, conn, reader, tolerance)
 	if head.StatusCode != http.StatusOK || !strings.HasPrefix(head.Header.Get("Content-Type"), "text/event-stream") || head.Close {
 		t.Fatalf("the stream headers must be flushed while waiting for events, got %d %q close=%v", head.StatusCode, head.Header.Get("Content-Type"), head.Close)
@@ -330,7 +330,7 @@ func TestSessionEventsStreamLongerThanReadTimeoutIsNotCut(t *testing.T) {
 	}
 	_ = head.Body.Close()
 
-	resp := exchange(t, conn, reader, "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", tolerance)
+	resp := exchange(t, conn, reader, "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", tolerance)
 	if resp.status != http.StatusOK || resp.body != "[]\n" {
 		t.Fatalf("expected the connection to stay usable after the stream, got %+v", resp)
 	}

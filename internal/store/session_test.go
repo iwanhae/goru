@@ -110,7 +110,7 @@ func TestAppendCommitPersistsAStepAsOneRecord(t *testing.T) {
 		t.Fatal("record timestamp must be set")
 	}
 
-	loaded, err := st.LoadSession("aaaa1111")
+	loaded, err := st.loadSession("aaaa1111")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,49 +136,107 @@ func TestAppendCommitPersistsAStepAsOneRecord(t *testing.T) {
 	if got, want := strings.Join(transcriptTypes(t, p), ","), "meta,commit,commit,commit"; got != want {
 		t.Fatalf("a turn with meta must land as one combined record, got %q", got)
 	}
-	loaded, err = st.LoadSession("aaaa1111")
+	loaded, err = st.loadSession("aaaa1111")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if loaded.Meta.Title != "titled" || loaded.Messages[len(loaded.Messages)-1].Content != "titled turn" {
 		t.Fatalf("the combined turn record must load both meta and message: %+v", loaded)
 	}
+
+	newer := time.Now().UTC().Add(2 * time.Hour)
+	older := time.Now().UTC().Add(time.Hour)
+	if _, err := st.AppendCommit("aaaa1111", Commit{Messages: []MessageEntry{
+		{Message: llm.Message{Role: llm.RoleUser, Content: "newer first"}, Timestamp: newer},
+		{Message: llm.Message{Role: llm.RoleAssistant, Content: "older last"}, Timestamp: older},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = st.loadSession("aaaa1111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.Meta.UpdatedAt.Equal(newer) {
+		t.Fatalf("updated_at must use the newest message timestamp regardless of order, got %v want %v", loaded.Meta.UpdatedAt, newer)
+	}
 }
 
-func TestSessionMetaShellRoundTripsWithoutStoreValidation(t *testing.T) {
+func TestSessionMetaShellNormalizesAndValidates(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CreateSession(SessionMeta{ID: "abab1212", Title: "shell", Shell: "custom-shell"}); err != nil {
+	if err := st.CreateSession(SessionMeta{ID: "abab1212", Title: "default shell"}); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := st.LoadSession("abab1212")
+	loaded, err := st.loadSession("abab1212")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.Shell != "custom-shell" {
-		t.Fatalf("created shell did not round-trip: %+v", loaded.Meta)
+	if loaded.Meta.Shell != "auto" {
+		t.Fatalf("omitted shell must default to auto, got %q", loaded.Meta.Shell)
 	}
-	if _, err := st.AppendCommit("abab1212", Commit{Meta: &SessionMeta{ID: "abab1212", Title: "shell", Shell: "sh"}}); err != nil {
+	if err := st.CreateSession(SessionMeta{ID: "abab1213", Title: "spaced shell", Shell: "  SH  "}); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err = st.LoadSession("abab1212")
+	loaded, err = st.loadSession("abab1213")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if loaded.Meta.Shell != "sh" {
-		t.Fatalf("updated shell did not round-trip: %+v", loaded.Meta)
+		t.Fatalf("created shell must normalize, got %q", loaded.Meta.Shell)
 	}
-	if _, err := st.AppendCommit("abab1212", Commit{Meta: &SessionMeta{ID: "abab1212", Title: "shell"}}); err != nil {
+	if _, err := st.AppendCommit("abab1213", Commit{Meta: &SessionMeta{ID: "abab1213", Title: "updated", Shell: " PowerShell "}}); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err = st.LoadSession("abab1212")
+	loaded, err = st.loadSession("abab1213")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.Shell != "" {
-		t.Fatalf("omitted shell must load empty, got %q", loaded.Meta.Shell)
+	if loaded.Meta.Shell != "powershell" {
+		t.Fatalf("updated shell must normalize, got %q", loaded.Meta.Shell)
+	}
+	if _, err := st.AppendCommit("abab1213", Commit{Meta: &SessionMeta{ID: "abab1213", Title: "cleared"}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = st.loadSession("abab1213")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.Shell != "auto" {
+		t.Fatalf("omitted shell in commit must normalize to auto, got %q", loaded.Meta.Shell)
+	}
+
+	if err := st.CreateSession(SessionMeta{ID: "abab1214", Title: "bad", Shell: "custom-shell"}); err == nil || !strings.Contains(err.Error(), "unknown shell") {
+		t.Fatalf("unknown shell on create must be rejected, got %v", err)
+	}
+	raw := readTranscript(t, filepath.Join(st.SessionsDir(), "abab1213.jsonl"))
+	if _, err := st.AppendCommit("abab1213", Commit{Meta: &SessionMeta{ID: "abab1213", Title: "bad", Shell: "custom-shell"}}); err == nil || !strings.Contains(err.Error(), "unknown shell") {
+		t.Fatalf("unknown shell in commit must be rejected, got %v", err)
+	}
+	if after := readTranscript(t, filepath.Join(st.SessionsDir(), "abab1213.jsonl")); !bytes.Equal(raw, after) {
+		t.Fatal("rejected shell commit must not append to the transcript")
+	}
+
+	legacyPath := filepath.Join(st.SessionsDir(), "abab1215.jsonl")
+	legacy := `{"type":"meta","schema":3,"meta":{"id":"abab1215","title":"legacy","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"},"ts":"2026-01-01T00:00:00Z"}` + "\n"
+	if err := os.WriteFile(legacyPath, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = st.loadSession("abab1215")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Meta.Shell != "auto" {
+		t.Fatalf("legacy empty shell must load as auto, got %q", loaded.Meta.Shell)
+	}
+	invalidPath := filepath.Join(st.SessionsDir(), "abab1216.jsonl")
+	invalid := `{"type":"meta","schema":3,"meta":{"id":"abab1216","title":"bad","shell":"custom-shell","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"},"ts":"2026-01-01T00:00:00Z"}` + "\n"
+	if err := os.WriteFile(invalidPath, []byte(invalid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.loadSession("abab1216"); err == nil || !strings.Contains(err.Error(), "unknown shell") {
+		t.Fatalf("unknown shell in persisted session must fail load, got %v", err)
 	}
 }
 
@@ -198,7 +256,7 @@ func TestTornStepRecordLoadsNothingFromTheStep(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loaded, err := st.LoadSession("bbbb2222")
+	loaded, err := st.loadSession("bbbb2222")
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
@@ -216,7 +274,7 @@ func TestTornStepRecordLoadsNothingFromTheStep(t *testing.T) {
 	if _, err := st.AppendCommit("bbbb2222", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "after the torn step"}}}}); err != nil {
 		t.Fatalf("append after a torn step record: %v", err)
 	}
-	loaded, err = st.LoadSession("bbbb2222")
+	loaded, err = st.loadSession("bbbb2222")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,14 +292,14 @@ func TestLoadSessionRejectsLegacySchema(t *testing.T) {
 	if err := os.WriteFile(p, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.LoadSession("cccc3333"); err == nil || !strings.Contains(err.Error(), "schema") {
+	if _, err := st.loadSession("cccc3333"); err == nil || !strings.Contains(err.Error(), "schema") {
 		t.Fatalf("legacy session without schema version must be rejected, got %v", err)
 	}
 	previous := `{"type":"meta","schema":2,"meta":{"id":"cccc3333","title":"previous","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"},"ts":"2026-01-01T00:00:00Z"}` + "\n"
 	if err := os.WriteFile(p, []byte(previous), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.LoadSession("cccc3333"); err == nil || !strings.Contains(err.Error(), "unsupported schema 2 (want 3)") {
+	if _, err := st.loadSession("cccc3333"); err == nil || !strings.Contains(err.Error(), "unsupported schema 2 (want 3)") {
 		t.Fatalf("schema v2 must be rejected explicitly, got %v", err)
 	}
 }
@@ -263,7 +321,7 @@ func TestRepairDropsATornTailLongerThanTheScanWindow(t *testing.T) {
 	}
 	appendRaw(t, p, string(torn))
 
-	loaded, err := st.LoadSession("dddd4444")
+	loaded, err := st.loadSession("dddd4444")
 	if err != nil || len(loaded.Messages) != 0 {
 		t.Fatalf("an unterminated record must not load: %+v err=%v", loaded, err)
 	}
@@ -271,7 +329,7 @@ func TestRepairDropsATornTailLongerThanTheScanWindow(t *testing.T) {
 	if _, err := st.AppendCommit("dddd4444", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "after the long tear"}}}}); err != nil {
 		t.Fatalf("append after a torn tail longer than the scan window: %v", err)
 	}
-	loaded, err = st.LoadSession("dddd4444")
+	loaded, err = st.loadSession("dddd4444")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +362,7 @@ func TestRepairRejectsAFileHoldingOneUnterminatedRecord(t *testing.T) {
 		t.Fatalf("a rejected append must leave the file untouched, got %q", got)
 	}
 
-	if _, err := st.LoadSession("eeee5555"); err == nil || !strings.Contains(err.Error(), "missing schema") {
+	if _, err := st.loadSession("eeee5555"); err == nil || !strings.Contains(err.Error(), "missing schema") {
 		t.Fatalf("a file holding no complete meta record must fail explicitly, got %v", err)
 	}
 	if _, err := st.LoadSessions(); err == nil {
@@ -319,7 +377,7 @@ func TestLoadSessionTreatsAnUnterminatedLastRecordAsTorn(t *testing.T) {
 	}
 	appendRaw(t, p, `{"type":"message","message":{"role":"assistant","content":"complete json without a newline"},"ts":"2026-01-01T00:00:02Z"}`)
 
-	loaded, err := st.LoadSession("ffff6666")
+	loaded, err := st.loadSession("ffff6666")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +393,7 @@ func TestLoadSessionTreatsAnUnterminatedLastRecordAsTorn(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendRaw(t, p, `{"type":"messages","messages":[{"role":"assistant","content":"also complete, also unterminated"},"ts":"2026-01-01T00:00:03Z"}]`)
-	loaded, err = st.LoadSession("ffff6666")
+	loaded, err = st.loadSession("ffff6666")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +404,7 @@ func TestLoadSessionTreatsAnUnterminatedLastRecordAsTorn(t *testing.T) {
 	if _, err := st.AppendCommit("ffff6666", Commit{Messages: []MessageEntry{{Message: llm.Message{Role: llm.RoleUser, Content: "third"}}}}); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err = st.LoadSession("ffff6666")
+	loaded, err = st.loadSession("ffff6666")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +420,7 @@ func TestLoadSessionTreatsAnUnterminatedLastRecordAsTorn(t *testing.T) {
 	}
 }
 
-func TestDeleteSessionsRollsBackWhenAStagedPathIsNotRegularFile(t *testing.T) {
+func TestDeleteSessionsRejectsNonRegularTargetBeforeDeleting(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -386,26 +444,90 @@ func TestDeleteSessionsRollsBackWhenAStagedPathIsNotRegularFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st.DeleteSessions([]string{parentID, childID}); err == nil || !strings.Contains(err.Error(), "not a regular file") {
-		t.Fatalf("expected non-regular staged path to fail delete, got %v", err)
+		t.Fatalf("expected non-regular target path to fail delete, got %v", err)
 	}
-	loaded, err := st.LoadSession(parentID)
+	loaded, err := st.loadSession(parentID)
 	if err != nil || loaded.Meta.Title != "parent" {
 		t.Fatalf("failed delete must leave the parent transcript intact: %+v err=%v", loaded, err)
 	}
 	info, err := os.Stat(childPath)
 	if err != nil || !info.IsDir() {
-		t.Fatalf("failed delete must restore the staged child path: %v err=%v", info, err)
+		t.Fatalf("failed delete must leave the child path intact: %v err=%v", info, err)
 	}
-	if _, err := os.Stat(childPath + ".deleting"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("staged child path must be rolled back, stat err=%v", err)
+	entries, err := os.ReadDir(st.SessionsDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(st.SessionsDir(), parentID+".jsonl.deleting")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("staged parent path must be rolled back, stat err=%v", err)
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), deletionManifestSuffix) {
+			t.Fatalf("rejected delete must not write a manifest, found %s", entry.Name())
+		}
+	}
+}
+
+func TestOpenCompletesDeletionManifestForPartiallyDeletedCascade(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		removedBefore []string
+	}{
+		{name: "parent removed first", removedBefore: []string{"abc00001"}},
+		{name: "children removed first", removedBefore: []string{"abc00002", "abc00003"}},
+		{name: "nothing removed yet", removedBefore: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			st, err := Open(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := []string{"abc00001", "abc00002", "abc00003"}
+			for i, id := range ids {
+				parent := ""
+				if i > 0 {
+					parent = ids[0]
+				}
+				if err := st.CreateSession(SessionMeta{ID: id, Title: id, ParentID: parent}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			manifestPath, err := st.writeDeletionManifest(ids)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(manifestPath); err != nil {
+				t.Fatalf("manifest must exist: %v", err)
+			}
+			list, err := st.LoadSessions()
+			if err != nil || len(list) != len(ids) {
+				t.Fatalf("manifest must be ignored by loaders, got %d sessions err=%v", len(list), err)
+			}
+			for _, id := range tc.removedBefore {
+				if err := os.Remove(filepath.Join(st.SessionsDir(), id+".jsonl")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reopened, err := Open(home)
+			if err != nil {
+				t.Fatalf("reopen with deletion manifest: %v", err)
+			}
+			for _, id := range ids {
+				if _, err := os.Stat(filepath.Join(reopened.SessionsDir(), id+".jsonl")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("recovery must not resurrect or keep session %s: %v", id, err)
+				}
+			}
+			if _, err := os.Stat(manifestPath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("recovery must remove the manifest, got %v", err)
+			}
+			list, err = reopened.LoadSessions()
+			if err != nil || len(list) != 0 {
+				t.Fatalf("recovered store must list no sessions, got %d err=%v", len(list), err)
+			}
+		})
 	}
 }
 
 func TestAppendCommitReturnsNormalizedCommitMatchingPersistedRecord(t *testing.T) {
-	st, p := newSessionStore(t, "abcd7777")
+	st, _ := newSessionStore(t, "abcd7777")
 	queued := TurnRecord{ID: "turn_1", Kind: TurnChild, State: TurnQueued, Input: "go"}
 	normalized, err := st.AppendCommit("abcd7777", Commit{
 		Meta:     &SessionMeta{Title: "normalized"},
@@ -437,7 +559,7 @@ func TestAppendCommitReturnsNormalizedCommitMatchingPersistedRecord(t *testing.T
 	if !queued.QueuedAt.IsZero() || normalized.Turn == &queued {
 		t.Fatalf("normalization must copy caller input: %+v", queued)
 	}
-	loaded, err := st.LoadSession("abcd7777")
+	loaded, err := st.loadSession("abcd7777")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,20 +572,17 @@ func TestAppendCommitReturnsNormalizedCommitMatchingPersistedRecord(t *testing.T
 	if len(loaded.Consumed) != 1 || loaded.Consumed[0] != normalized.Consumed[0] {
 		t.Fatalf("persisted consumed refs disagree with returned commit: %+v", loaded.Consumed)
 	}
-	if strings.Contains(string(readTranscript(t, p)), `"kind":"subagent_result"`) {
-		t.Fatalf("removed message kind must not persist: %s", readTranscript(t, p))
-	}
 }
 
 func TestLoadSessionRejectsCommitRecordsWithoutTimestamps(t *testing.T) {
 	st, p := newSessionStore(t, "abab3434")
 	appendRaw(t, p, `{"type":"commit","messages":[{"role":"user","content":"missing timestamp"}]}`+"\n")
-	if _, err := st.LoadSession("abab3434"); err == nil || !strings.Contains(err.Error(), "message timestamp is required") {
+	if _, err := st.loadSession("abab3434"); err == nil || !strings.Contains(err.Error(), "message timestamp is required") {
 		t.Fatalf("v3 commit without a message timestamp must be rejected explicitly, got %v", err)
 	}
 	st, p = newSessionStore(t, "cdcd5656")
 	appendRaw(t, p, `{"type":"commit","compaction":{"id":"cmp","trigger":"manual","summary":"s"}}`+"\n")
-	if _, err := st.LoadSession("cdcd5656"); err == nil || !strings.Contains(err.Error(), "compaction timestamp is required") {
+	if _, err := st.loadSession("cdcd5656"); err == nil || !strings.Contains(err.Error(), "compaction timestamp is required") {
 		t.Fatalf("v3 commit without a compaction timestamp must be rejected explicitly, got %v", err)
 	}
 }

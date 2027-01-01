@@ -9,14 +9,12 @@ import {
   setRunStatus,
 } from './timeline.ts';
 import { failureText } from './timelineItems.ts';
-import { deriveContextWindow, formatTokensCompact } from './contextMetrics.ts';
-import { appendTurnInputs, runStatusFromTurn } from './recordProjection.ts';
+import { formatTokensCompact } from './contextMetrics.ts';
+import { appendTurnInputs, applyRecordMessages, runStatusFromTurn } from './recordProjection.ts';
 import type {
   AgentEvent,
   ClosedThinkingItem,
   CompactionEntry,
-  ModelOption,
-  SessionDetail,
   StoredMessage,
   TimelineItem,
 } from './types.ts';
@@ -344,47 +342,6 @@ test('usage event handles context_tokens precedence, totals, zero non-overwrite,
   assert.equal(r4.state, state);
   assert.equal(r4.state.contextTokens, 6000);
   assert.equal(r4.contextWindowUpdate, undefined);
-});
-
-test('deriveContextWindow maps a server source without inventing a missing window and backs the usage reducer', () => {
-  const detail: SessionDetail = {
-    id: 'a',
-    title: '',
-    shell: 'auto',
-    created_at: '',
-    updated_at: '',
-    messages: [],
-    context_window: 64000,
-    context_window_default: false,
-  };
-  const option: ModelOption = {
-    id: 'fast',
-    name: 'Fast',
-    provider: 'p',
-    model: 'm',
-    context_window: 200000,
-    context_window_default: true,
-  };
-  assert.deepEqual(deriveContextWindow(detail), { contextWindow: 64000, isDefault: false });
-  assert.deepEqual(deriveContextWindow(option), { contextWindow: 200000, isDefault: true });
-  assert.deepEqual(deriveContextWindow({ context_window: 32000 }), {
-    contextWindow: 32000,
-    isDefault: false,
-  });
-  assert.deepEqual(deriveContextWindow({ context_window: 32000, context_window_default: false }), {
-    contextWindow: 32000,
-    isDefault: false,
-  });
-  assert.equal(deriveContextWindow(undefined), null);
-  assert.equal(deriveContextWindow({ context_window: 0 }), null);
-  assert.equal(deriveContextWindow({ context_window: Number.NaN }), null);
-
-  const reported = reduceAgentEvent(createInitialTimelineState(), {
-    type: 'usage',
-    context_window: detail.context_window,
-    context_window_default: detail.context_window_default,
-  });
-  assert.deepEqual(reported.contextWindowUpdate, deriveContextWindow(detail));
 });
 
 test('compaction_start, compaction_end, error, and done events update timeline accurately', () => {
@@ -750,137 +707,14 @@ test('a restored tool call that never received a result is an error, while answe
   );
 });
 
-test('a legacy step recorded with empty call ids pairs each call with the result at its position and interrupts only the unanswered calls', () => {
-  const legacy: StoredMessage[] = [
-    { role: 'user', content: 'run three tools', ts: stamp(10) },
-    {
-      role: 'assistant',
-      content: 'running',
-      tool_calls: [
-        { id: '', name: 'bash', arguments: '{"command":"echo smoke"}' },
-        { id: '', name: 'read', arguments: '{"path":"missing.go"}' },
-        { id: '', name: 'write', arguments: '{"path":"b.go"}' },
-      ],
-      ts: stamp(12),
-    },
-    { role: 'tool', tool_call_id: 'call_1_1', tool_name: 'bash', content: 'smoke', duration_ms: 3, ts: stamp(13) },
-    {
-      role: 'tool',
-      tool_call_id: 'call_1_2',
-      tool_name: 'read',
-      content: 'open missing.go: no such file',
-      is_error: true,
-      ts: stamp(14),
-    },
-    { role: 'user', content: 'continue', ts: stamp(20) },
-    {
-      role: 'assistant',
-      content: 'done',
-      tool_calls: [{ id: '', name: 'bash', arguments: '{"command":"true"}' }],
-      ts: stamp(22),
-    },
-    { role: 'tool', tool_call_id: 'call_3_1', tool_name: 'bash', content: '', duration_ms: 1, ts: stamp(23) },
-  ];
-
-  const items = restoredItems(legacy);
-  const tools = items.flatMap((item) => (item.kind === 'tool' ? [item] : []));
-  assert.equal(tools.length, 4, 'exactly one tool item per recorded call and none for a paired result');
-  assert.deepEqual(
-    tools.map((tool) => [tool.toolCallId, tool.toolName, tool.status, tool.output, tool.durationMs]),
-    [
-      ['call_1_1', 'bash', 'ok', 'smoke', 3],
-      ['call_1_2', 'read', 'error', 'open missing.go: no such file', undefined],
-      ['', 'write', 'error', TOOL_NEVER_RAN_NOTE, undefined],
-      ['call_3_1', 'bash', 'ok', '', 1],
-    ],
-  );
-  assert.deepEqual(
-    items.map((item) => item.kind),
-    ['user', 'assistant', 'tool', 'tool', 'tool', 'user', 'assistant', 'tool'],
-  );
-});
-
-test('an id-less call adopts the id of the result at its position only while no other call of the step holds it', () => {
-  const step = (ids: string[], results: Array<[string, string]>): StoredMessage[] => [
-    {
-      role: 'assistant',
-      tool_calls: ids.map((id) => ({ id, name: 'read', arguments: '{}' })),
-    },
-    ...results.map(([tool_call_id, content]) => ({
-      role: 'tool' as const,
-      tool_call_id,
-      tool_name: 'read',
-      content,
-    })),
-  ];
-  const shifted: StoredMessage[] = [
-    {
-      role: 'assistant',
-      tool_calls: [
-        { id: '', name: 'bash', arguments: '{}' },
-        { id: '', name: 'read', arguments: '{}' },
-      ],
-    },
-    { role: 'tool', tool_call_id: '', tool_name: 'bash', content: 'id-less result', ts: stamp(30) },
-    { role: 'tool', tool_call_id: 'call_2_2', tool_name: 'read', content: 'paired by position', ts: stamp(31) },
-  ];
-  const restored = (messages: StoredMessage[]) =>
-    restoredItems(messages)
-      .flatMap((item) => (item.kind === 'tool' ? [item] : []))
-      .map((tool) => [tool.toolCallId, tool.toolName, tool.status, tool.output]);
-  const cases: Array<[string, StoredMessage[], Array<[string | null, string, string, string]>]> = [
-    [
-      'a call takes the id of the result at its own position and never shifts onto a later one',
-      shifted,
-      [
-        ['', 'bash', 'error', TOOL_NEVER_RAN_NOTE],
-        ['call_2_2', 'read', 'ok', 'paired by position'],
-        [null, 'bash', 'ok', 'id-less result'],
-      ],
-    ],
-    [
-      'an id a named call holds is not adopted: the id-less call stays interrupted and the named call keeps the result',
-      step(['', 'x'], [['x', 'write ran']]),
-      [
-        ['', 'read', 'error', TOOL_NEVER_RAN_NOTE],
-        ['x', 'read', 'ok', 'write ran'],
-      ],
-    ],
-    [
-      'an id an earlier id-less call adopted is not adopted again',
-      step(['', ''], [
-        ['x', 'first'],
-        ['x', 'second'],
-      ]),
-      [
-        ['x', 'read', 'ok', 'second'],
-        ['', 'read', 'error', TOOL_NEVER_RAN_NOTE],
-      ],
-    ],
-  ];
-  for (const [name, messages, expected] of cases) {
-    const actual = restored(messages);
-    assert.equal(actual.length, expected.length, name);
-    for (const [index, [expectedId, ...rest]] of expected.entries()) {
-      const tool = actual[index];
-      if (expectedId === null) {
-        assert.ok(tool[0].length > 0 && tool[0] !== 'call_2_2', name);
-      } else {
-        assert.equal(tool[0], expectedId, name);
-      }
-      assert.deepEqual(tool.slice(1), rest, name);
-    }
-  }
-});
-
 test('a user message after the first result ends the step: a later tool message pairs with none of its remaining calls', () => {
   const split: StoredMessage[] = [
     {
       role: 'assistant',
       content: 'running',
       tool_calls: [
-        { id: '', name: 'bash', arguments: '{}' },
-        { id: '', name: 'read', arguments: '{}' },
+        { id: 'call_1_1', name: 'bash', arguments: '{}' },
+        { id: 'call_1_2', name: 'read', arguments: '{}' },
       ],
       ts: stamp(12),
     },
@@ -899,10 +733,10 @@ test('a user message after the first result ends the step: a later tool message 
     items.flatMap((item) => (item.kind === 'tool' ? [[item.toolCallId, item.status, item.output]] : [])),
     [
       ['call_1_1', 'ok', 'smoke'],
-      ['', 'error', TOOL_NEVER_RAN_NOTE],
+      ['call_1_2', 'error', TOOL_NEVER_RAN_NOTE],
       ['call_1_2', 'ok', 'late result'],
     ],
-    'the second id-less call stays interrupted instead of adopting the id beyond the user message',
+    'the unanswered call is interrupted instead of pairing with the result beyond the user message',
   );
 });
 
@@ -1175,4 +1009,223 @@ test('runStatusFromTurn derives phases for model, tool, and compact turns', () =
     { step: 1, maxSteps: 4, phase: 'compact', startedAt: 200 },
   );
   assert.equal(runStatusFromTurn({ id: 't4', kind: 'chat', state: 'completed' }, 1, 1), null);
+});
+
+test('a structured subagent_result entry restores as a notification card with metadata and clean body, keeping compaction order', () => {
+  const messages: StoredMessage[] = [
+    { role: 'user', content: 'delegate this' },
+    {
+      subagent_result: {
+        task_id: 'child-1',
+        agent: 'general',
+        title: 'Inspect & report',
+        status: 'completed',
+        content: 'Found **two** issues.',
+        output_bytes: 21,
+      },
+      ts: '2026-01-01T00:00:02Z',
+    },
+    { role: 'assistant', reasoning: 'noting result', content: 'Thanks', ts: '2026-01-01T00:00:04Z' },
+  ];
+  const compactions: CompactionEntry[] = [
+    {
+      id: 'c1',
+      trigger: 'auto',
+      first_kept_index: 0,
+      at_message_index: 1,
+      tokens_before: 1200,
+      summary: 'before notification',
+    },
+  ];
+
+  const items = createTimelineFromSession(messages, compactions, 9999).items;
+  assert.deepEqual(
+    items.map((item) => item.kind),
+    ['user', 'compaction', 'notification', 'thinking', 'assistant'],
+  );
+  assert.equal(items.filter((item) => item.kind === 'user').length, 1);
+  const notification = items[2];
+  assert.ok(notification.kind === 'notification');
+  assert.ok(notification.id.length > 0);
+  assert.deepEqual({ ...notification, id: '' }, {
+    id: '',
+    kind: 'notification',
+    text: 'Found **two** issues.',
+    childId: 'child-1',
+    agent: 'general',
+    title: 'Inspect & report',
+    status: 'completed',
+    outputBytes: 21,
+    truncated: false,
+    isError: false,
+  });
+  const thinking = items[3];
+  assert.ok(thinking.kind === 'thinking' && !thinking.active);
+  assert.equal(thinking.startedAt, Date.parse('2026-01-01T00:00:02Z'));
+  assert.equal(thinking.endedAt, Date.parse('2026-01-01T00:00:04Z'));
+});
+
+test('subagent notifications preserve failed, interrupted, and truncated metadata without XML parsing', () => {
+  const messages: StoredMessage[] = [
+    {
+      subagent_result: {
+        task_id: 'child-1',
+        agent: 'general',
+        title: 'Run checks',
+        status: 'failed',
+        content: 'Task failed: permission denied',
+        output_bytes: 4096,
+        truncated: true,
+      },
+    },
+    {
+      subagent_result: {
+        task_id: 'child-2',
+        agent: 'reviewer',
+        status: 'interrupted',
+        content: 'subagent run interrupted by restart',
+        output_bytes: 35,
+      },
+    },
+    { role: 'user', content: 'ordinary message' },
+  ];
+
+  const items = createTimelineFromSession(messages).items;
+  assert.deepEqual(
+    items.map((item) => item.kind),
+    ['notification', 'notification', 'user'],
+  );
+  assert.ok(items[0].kind === 'notification');
+  assert.deepEqual(
+    [
+      items[0].childId,
+      items[0].agent,
+      items[0].title,
+      items[0].status,
+      items[0].text,
+      items[0].outputBytes,
+      items[0].truncated,
+      items[0].isError,
+    ],
+    ['child-1', 'general', 'Run checks', 'failed', 'Task failed: permission denied', 4096, true, true],
+  );
+  assert.ok(items[1].kind === 'notification');
+  assert.deepEqual(
+    [items[1].childId, items[1].agent, items[1].title, items[1].status, items[1].text, items[1].isError],
+    ['child-2', 'reviewer', undefined, 'interrupted', 'subagent run interrupted by restart', true],
+  );
+  assert.ok(items[2].kind === 'user');
+  assert.equal(items[2].text, 'ordinary message');
+});
+
+
+test('live record projection shares the restored rule set and leaves malformed id-less calls unrepaired', () => {
+  const messages: StoredMessage[] = [
+    { role: 'user', content: 'run', ts: stamp(10) },
+    {
+      subagent_result: {
+        task_id: 'child-1',
+        agent: 'general',
+        title: 'Child',
+        status: 'completed',
+        content: 'done',
+      },
+      ts: stamp(11),
+    },
+    {
+      role: 'assistant',
+      reasoning: 'plan',
+      content: 'calling',
+      tool_calls: [
+        { id: 'tc-1', name: 'read', arguments: '{"path":"a"}' },
+        { id: 'tc-open', name: 'bash', arguments: '{"command":"sleep"}' },
+      ],
+      usage: { total_tokens: 321 },
+      ts: stamp(12),
+    },
+    {
+      role: 'tool',
+      tool_call_id: 'tc-1',
+      tool_name: 'read',
+      content: 'content',
+      duration_ms: 4,
+      ts: stamp(13),
+    },
+  ];
+  const restored = createTimelineFromSession(messages, [], 500, true);
+  const live = applyRecordMessages(createInitialTimelineState(), messages, 500);
+  assert.deepEqual(live, restored);
+  assert.equal(live.contextTokens, 321);
+  assert.equal(live.items.filter((item) => item.kind === 'tool').length, 2);
+
+  const malformed: StoredMessage[] = [
+    {
+      role: 'assistant',
+      reasoning: 'legacy',
+      content: 'calling',
+      tool_calls: [{ id: '', name: 'read', arguments: '{}' }],
+      ts: stamp(20),
+    },
+    { role: 'tool', tool_call_id: 'call_1_1', tool_name: 'read', content: 'historic', ts: stamp(21) },
+  ];
+  const restoredMalformed = createTimelineFromSession(malformed, [], 500, false);
+  const liveMalformed = applyRecordMessages(createInitialTimelineState(), malformed, 500);
+  const malformedTools = restoredMalformed.items.filter((item) => item.kind === 'tool');
+  assert.equal(malformedTools.length, 1);
+  if (malformedTools[0].kind === 'tool') {
+    assert.equal(malformedTools[0].toolCallId, 'call_1_1');
+    assert.equal(malformedTools[0].status, 'ok');
+    assert.equal(malformedTools[0].output, 'historic');
+  }
+  const liveTools = liveMalformed.items.filter((item) => item.kind === 'tool');
+  assert.equal(liveTools.length, 1);
+  if (liveTools[0].kind === 'tool') {
+    assert.equal(liveTools[0].toolCallId, 'call_1_1');
+    assert.equal(liveTools[0].status, 'ok');
+  }
+});
+
+
+test('live record projection does not duplicate reasoning streamed before the persisted assistant record', () => {
+  let state = createInitialTimelineState();
+  state = reduceAgentEvent(state, { type: 'step_start' }, { now: 10 }).state;
+  state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'plan' }, { now: 11 }).state;
+  state = reduceAgentEvent(state, { type: 'assistant_delta', text: 'part' }, { now: 12 }).state;
+  state = appendTurnInputs(state, [{ role: 'user', content: 'question' }]);
+  state = reduceAgentEvent(state, { type: 'reasoning_delta', text: 'plan' }, { now: 13 }).state;
+  state = reduceAgentEvent(state, { type: 'assistant_delta', text: 'partial' }, { now: 14 }).state;
+  state = applyRecordMessages(
+    state,
+    [{ role: 'assistant', reasoning: 'plan', content: 'full answer' }],
+    15,
+  );
+  const thinking = thinkingBlocks(state.items);
+  assert.equal(thinking.length, 2);
+  assert.deepEqual(
+    thinking.map((item) => item.text),
+    ['plan', 'plan'],
+  );
+  const assistants = state.items.filter((item) => item.kind === 'assistant');
+  assert.equal(assistants.length, 1);
+  const assistant = assistants[0];
+  assert.ok(assistant.kind === 'assistant');
+  assert.equal(assistant.text, 'full answer');
+  assert.equal(assistant.streaming, false);
+});
+
+test('appendTurnInputs keeps an existing running tool untouched', () => {
+  const initial = applyRecordMessages(
+    createInitialTimelineState(),
+    [{ role: 'assistant', tool_calls: [{ id: 'c1', name: 'bash', arguments: '{}' }] }],
+    100,
+  );
+  const running = initial.items.find((item) => item.kind === 'tool');
+  assert.ok(running && running.kind === 'tool' && running.status === 'running');
+  const next = appendTurnInputs(initial, [{ role: 'user', content: 'while running' }]);
+  const tool = next.items.find((item) => item.kind === 'tool');
+  assert.ok(tool && tool.kind === 'tool');
+  assert.equal(tool.status, 'running');
+  assert.equal(tool.output, '');
+  assert.equal(next.toolItemIdByCallId.c1, running.id);
+  assert.equal(next.items[next.items.length - 1].kind, 'user');
 });

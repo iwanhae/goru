@@ -1,14 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  settingsDialogDirty,
-  settingsDirtySections,
-} from './settingsDraftStore.ts';
+import { settingsDialogDirty } from './settingsDraftStore.ts';
 import {
   formStatus,
-  savedFeedback,
   serverErrorUpdate,
-  serverFailureFeedback,
   validationFeedback,
 } from './settingsForm.ts';
 import { settingsInvalidation, runSettingsInvalidation } from './settingsInvalidation.ts';
@@ -17,12 +12,11 @@ import {
   INITIAL_SETTINGS_STORE,
   settingsStoreReducer,
 } from './settingsStore.ts';
-import { agent, model, provider, server, settingsSnapshot } from './settingsFixtures.ts';
+import { agent, model, provider, server, settingsSnapshot } from '../../test/settingsFixtures.ts';
 import type { SettingsSnapshot } from './settingsTypes.ts';
 
 function dirtyOf(state: ReturnType<typeof settingsStoreReducer>, snap: SettingsSnapshot) {
-  assert.ok(state.drafts);
-  return settingsDirtySections(state.drafts, snap);
+  return settingsDialogDirty(true, state.drafts, snap);
 }
 
 test('revision acceptance ignores older snapshots and counts only accepted loads', () => {
@@ -213,7 +207,7 @@ test('accepted mutations refresh only affected draft baselines and keep hidden t
   assert.equal(dirtyOf(state, rev3).server, false);
   state = settingsStoreReducer(state, {
     type: 'draft',
-    action: { type: 'updateServerFeedback', update: savedFeedback() },
+    action: { type: 'updateServerFeedback', update: { fieldErrors: {}, serverError: null, saved: true } },
   });
   assert.equal(formStatus(state.drafts!.server.feedback, false, false), 'saved');
 
@@ -375,7 +369,11 @@ test('draft actions track tabs, discard one section, and reload resets every dra
     type: 'draft',
     action: {
       type: 'updateToolsFeedback',
-      update: serverFailureFeedback({ message: 'failed', field: 'x' }),
+      update: {
+        fieldErrors: {},
+        serverError: { message: 'failed', field: 'x' },
+        saved: false,
+      },
     },
   });
   state = settingsStoreReducer(state, {
@@ -398,7 +396,7 @@ test('draft actions track tabs, discard one section, and reload resets every dra
   assert.equal(dirtyOf(state, rev1).tools, false);
   state = settingsStoreReducer(state, {
     type: 'draft',
-    action: { type: 'updateAgentFeedback', update: savedFeedback() },
+    action: { type: 'updateAgentFeedback', update: { fieldErrors: {}, serverError: null, saved: true } },
   });
   assert.equal(state.drafts!.agent.feedback.saved, true);
   state = settingsStoreReducer(state, {
@@ -506,7 +504,7 @@ test('dialog dirty state hides unsaved changes while settings are not ready', ()
     type: 'draft',
     action: { type: 'updateAgentDraft', draft: { ...state.drafts!.agent.draft, max_steps: '77' } },
   });
-  assert.equal(settingsDirtySections(state.drafts!, rev1).agent, true);
+  assert.equal(settingsDialogDirty(true, state.drafts, rev1).agent, true);
   assert.deepEqual(settingsDialogDirty(true, state.drafts, rev1), {
     providers: false,
     models: false,
@@ -528,4 +526,59 @@ test('dialog dirty state hides unsaved changes while settings are not ready', ()
     tools: false,
     server: false,
   });
+});
+
+
+test('accepted mutation queue can be pruned after draining without losing order or sequence', () => {
+  let state = settingsStoreReducer(INITIAL_SETTINGS_STORE, {
+    type: 'loadAccepted',
+    snapshot: settingsSnapshot(1),
+  });
+  const kinds: string[] = [];
+  const expected: string[] = [];
+  let lastSeen = 0;
+  for (let index = 0; index < 50; index++) {
+    const kind = index % 2 === 0 ? 'provider' : 'model';
+    expected.push(kind);
+    state = settingsStoreReducer(state, {
+      type: 'mutationAccepted',
+      snapshot: settingsSnapshot(index + 2),
+      kind,
+    });
+    assert.equal(state.acceptedMutations.length, 1);
+    lastSeen = drainAcceptedMutations(state.acceptedMutations, lastSeen, (notified) => {
+      kinds.push(notified);
+    });
+    state = settingsStoreReducer(state, {
+      type: 'pruneAcceptedMutations',
+      throughSeq: lastSeen,
+    });
+    assert.deepEqual(state.acceptedMutations, []);
+  }
+  assert.equal(lastSeen, 50);
+  assert.deepEqual(kinds, expected);
+
+  state = settingsStoreReducer(state, {
+    type: 'mutationAccepted',
+    snapshot: settingsSnapshot(100),
+    kind: 'agent',
+  });
+  state = settingsStoreReducer(state, {
+    type: 'mutationAccepted',
+    snapshot: settingsSnapshot(101),
+    kind: 'tools',
+  });
+  assert.deepEqual(state.acceptedMutations, [
+    { seq: 51, kind: 'agent' },
+    { seq: 52, kind: 'tools' },
+  ]);
+  const partial = settingsStoreReducer(state, {
+    type: 'pruneAcceptedMutations',
+    throughSeq: 51,
+  });
+  assert.deepEqual(partial.acceptedMutations, [{ seq: 52, kind: 'tools' }]);
+  assert.equal(settingsStoreReducer(partial, {
+    type: 'pruneAcceptedMutations',
+    throughSeq: 51,
+  }), partial);
 });

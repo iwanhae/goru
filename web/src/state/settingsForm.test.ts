@@ -6,14 +6,12 @@ import {
   emptyFormFeedback,
   fieldError,
   formStatus,
-  savedFeedback,
   serverErrorUpdate,
-  serverFailureFeedback,
   submitSettingsForm,
   validationFeedback,
 } from './settingsForm.ts';
 import { toolsDraftFromSettings, toolsUpdateBody } from './settingsTools.ts';
-import { agent, tools } from './settingsFixtures.ts';
+import { agent, tools } from '../../test/settingsFixtures.ts';
 import type { SettingsMutationResult } from './settingsTypes.ts';
 
 test('form status and field errors share one precedence and mapping contract', () => {
@@ -22,11 +20,12 @@ test('form status and field errors share one precedence and mapping contract', (
   assert.equal(formStatus(emptyFormFeedback(), true, false), 'dirty');
   assert.equal(formStatus(emptyFormFeedback(), false, true), 'saving');
   assert.equal(formStatus(emptyFormFeedback(), true, true), 'saving');
-  const failed = serverFailureFeedback(failure);
+  const failed = { fieldErrors: {}, serverError: failure, saved: false };
+  const saved = { fieldErrors: {}, serverError: null, saved: true };
   assert.equal(formStatus(failed, false, false), 'error');
   assert.equal(formStatus(failed, true, false), 'error');
-  assert.equal(formStatus(savedFeedback(), false, false), 'saved');
-  assert.equal(formStatus(savedFeedback(), true, false), 'dirty');
+  assert.equal(formStatus(saved, false, false), 'saved');
+  assert.equal(formStatus(saved, true, false), 'dirty');
   assert.equal(fieldError(failed, 'api_key'), 'key rejected');
   assert.equal(fieldError(failed, 'name'), undefined);
   const both = {
@@ -38,7 +37,11 @@ test('form status and field errors share one precedence and mapping contract', (
   const validation = validationFeedback({ name: 'Name is required.', api_key: 'bad key' });
   assert.equal(fieldError(validation, 'name'), 'Name is required.');
   assert.equal(fieldError(validation, 'api_key'), 'bad key');
-  const generalFailure = serverFailureFeedback({ message: 'network down' });
+  const generalFailure = {
+    fieldErrors: {},
+    serverError: { message: 'network down' },
+    saved: false,
+  };
   assert.equal(fieldError(generalFailure, 'name'), undefined);
 });
 
@@ -54,11 +57,14 @@ test('server error updates preserve feedback changed while an operation is in fl
     serverError: { message: 'oauth failed', code: 'auth_failed', field: 'oauth' },
     saved: false,
   });
-  assert.deepEqual(serverErrorUpdate(null)(savedFeedback()), {
-    fieldErrors: {},
-    serverError: null,
-    saved: true,
-  });
+  assert.deepEqual(
+    serverErrorUpdate(null)({ fieldErrors: {}, serverError: null, saved: true }),
+    {
+      fieldErrors: {},
+      serverError: null,
+      saved: true,
+    },
+  );
 });
 
 test('form submit guards pending, stale, and read-only states before validation', async () => {

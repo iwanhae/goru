@@ -164,7 +164,7 @@ func containsControlChar(value string) bool {
 	return false
 }
 
-func ValidateModelKey(alias string, providers map[string]ProviderConfig) error {
+func validateModelKey(alias string, providers map[string]ProviderConfig) error {
 	if ValidateName(alias, "alias") == nil {
 		return nil
 	}
@@ -177,8 +177,8 @@ func ValidateModelKey(alias string, providers map[string]ProviderConfig) error {
 	return ValidateName(alias, "alias")
 }
 
-func ValidateModelAlias(alias string, m ModelConfig, providers map[string]ProviderConfig) (ModelConfig, error) {
-	if err := ValidateModelKey(alias, providers); err != nil {
+func validateModelAlias(alias string, m ModelConfig, providers map[string]ProviderConfig) (ModelConfig, error) {
+	if err := validateModelKey(alias, providers); err != nil {
 		return ModelConfig{}, err
 	}
 	return validateModelConfig(alias, m, providers)
@@ -199,7 +199,7 @@ func validateModelConfig(alias string, m ModelConfig, providers map[string]Provi
 	return m, nil
 }
 
-func ValidateShell(shell ShellToolConfig) error {
+func validateShell(shell ShellToolConfig) error {
 	if shell.DefaultTimeoutSec < 1 {
 		return &FieldError{Field: "tools.shell.default_timeout_sec", Message: "tools.shell.default_timeout_sec must be >= 1"}
 	}
@@ -310,7 +310,7 @@ func normalizeAndValidate(cfg *Config) error {
 	if cfg.Agent.Compaction.KeepRecentTokens < 1 {
 		return &FieldError{Field: "agent.compaction.keep_recent_tokens", Message: "agent.compaction.keep_recent_tokens must be >= 1"}
 	}
-	if err := ValidateShell(cfg.Tools.Shell); err != nil {
+	if err := validateShell(cfg.Tools.Shell); err != nil {
 		return err
 	}
 
@@ -333,7 +333,7 @@ func normalizeAndValidate(cfg *Config) error {
 	}
 
 	for _, alias := range slices.Sorted(maps.Keys(cfg.Models)) {
-		normalized, err := ValidateModelAlias(alias, cfg.Models[alias], cfg.Providers)
+		normalized, err := validateModelAlias(alias, cfg.Models[alias], cfg.Providers)
 		if err != nil {
 			return err
 		}

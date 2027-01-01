@@ -122,7 +122,7 @@ func TestChatRunsToolLoopStreamsEventsAndPersists(t *testing.T) {
 		t.Fatalf("unexpected persisted roles: %s", got)
 	}
 
-	persisted, err := h.st.LoadSession(detail.ID)
+	persisted, err := loadStoredSession(h.st, detail.ID)
 	if err != nil {
 		t.Fatalf("load session: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestChatSurfacesProviderErrorsAsEventsAndReleasesSession(t *testing.T) {
 	if stored.LastTurn == nil || stored.LastTurn.State != string(store.TurnFailed) || !strings.Contains(stored.LastTurn.Error, "500") {
 		t.Fatalf("failed turn error must stay visible on the session, got %+v", stored.LastTurn)
 	}
-	persisted, err := h.st.LoadSession(detail.ID)
+	persisted, err := loadStoredSession(h.st, detail.ID)
 	if err != nil {
 		t.Fatalf("load session transcript: %v", err)
 	}
@@ -344,7 +344,7 @@ func TestManualCompactSummarizesHistoryAndInjectsCheckpoint(t *testing.T) {
 	if len(stored.Messages) != 4 || len(stored.Compactions) != 1 || stored.Compactions[0].ID != entry.ID {
 		t.Fatalf("expected non-destructive compaction, got %+v", stored)
 	}
-	persisted, err := h.st.LoadSession(detail.ID)
+	persisted, err := loadStoredSession(h.st, detail.ID)
 	if err != nil || len(persisted.Compactions) != 1 {
 		t.Fatalf("expected compaction persisted to JSONL, got %+v err=%v", persisted, err)
 	}
@@ -459,7 +459,7 @@ func TestManualCompactReportsTokensBeforeFromMeasuredUsage(t *testing.T) {
 	if entry.TokensBefore != measuredUsage {
 		t.Fatalf("tokens_before must describe the measured transcript, got %d want %d", entry.TokensBefore, measuredUsage)
 	}
-	persisted, err := h.st.LoadSession(discoveringSessionID)
+	persisted, err := loadStoredSession(h.st, discoveringSessionID)
 	if err != nil {
 		t.Fatal(err)
 	}

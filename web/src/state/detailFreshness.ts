@@ -15,12 +15,12 @@ export const INITIAL_DETAIL_REVISION: DetailRevision = {
 };
 
 export interface DetailFreshness {
-  revision: DetailRevision;
+  revisions: Record<string, DetailRevision>;
   pendingSave: SessionTarget | null;
 }
 
 export const INITIAL_DETAIL_FRESHNESS: DetailFreshness = {
-  revision: INITIAL_DETAIL_REVISION,
+  revisions: {},
   pendingSave: null,
 };
 
@@ -35,7 +35,7 @@ export interface FreshDetailFields {
   context: boolean;
 }
 
-export function bumpDetailRevision(
+function bumpDetailRevision(
   current: DetailRevision,
   ...fields: Array<keyof DetailRevision>
 ): DetailRevision {
@@ -44,30 +44,50 @@ export function bumpDetailRevision(
   return next;
 }
 
-export function captureDetailRevision(state: DetailFreshness): DetailRevision {
-  return { ...state.revision };
+function revisionFor(state: DetailFreshness, sessionId: string | null): DetailRevision {
+  if (sessionId === null) return INITIAL_DETAIL_REVISION;
+  return state.revisions[sessionId] ?? INITIAL_DETAIL_REVISION;
+}
+
+function updateRevision(
+  state: DetailFreshness,
+  sessionId: string | null,
+  ...fields: Array<keyof DetailRevision>
+): DetailFreshness {
+  if (sessionId === null) return state;
+  const current = revisionFor(state, sessionId);
+  return {
+    ...state,
+    revisions: {
+      ...state.revisions,
+      [sessionId]: bumpDetailRevision(current, ...fields),
+    },
+  };
+}
+
+export function captureDetailRevision(
+  state: DetailFreshness,
+  sessionId: string | null,
+): DetailRevision {
+  return { ...revisionFor(state, sessionId) };
 }
 
 export function recordModelChange(
   state: DetailFreshness,
+  sessionId: string | null,
   source: SessionFieldChangeSource,
 ): DetailFreshness {
   if (source === 'persisted') return state;
-  return {
-    ...state,
-    revision: bumpDetailRevision(state.revision, 'model'),
-  };
+  return updateRevision(state, sessionId, 'model');
 }
 
 export function recordShellChange(
   state: DetailFreshness,
+  sessionId: string | null,
   source: SessionFieldChangeSource,
 ): DetailFreshness {
   if (source === 'persisted') return state;
-  return {
-    ...state,
-    revision: bumpDetailRevision(state.revision, 'shell'),
-  };
+  return updateRevision(state, sessionId, 'shell');
 }
 
 export function beginContextSave(
@@ -75,7 +95,7 @@ export function beginContextSave(
   target: SessionTarget,
 ): DetailFreshness {
   return {
-    revision: bumpDetailRevision(state.revision, 'context'),
+    ...updateRevision(state, target.sessionId, 'context'),
     pendingSave: target,
   };
 }
@@ -105,10 +125,7 @@ function recordContextUpdate(
   }
   if (!bumpRevision) return { freshness: state, apply: true };
   return {
-    freshness: {
-      ...state,
-      revision: bumpDetailRevision(state.revision, 'context'),
-    },
+    freshness: updateRevision(state, target.sessionId, 'context'),
     apply: true,
   };
 }
@@ -131,27 +148,18 @@ export function recordDetailContextUpdate(
   return recordContextUpdate(state, update, target, activeTarget, false);
 }
 
-export function freshDetailFields(
-  captured: DetailRevision,
-  current: DetailRevision,
-  pending: DetailPending & { context?: boolean },
-): FreshDetailFields {
-  const model = !pending.model && captured.model === current.model;
-  const shell = !pending.shell && captured.shell === current.shell;
-  const context =
-    model && !pending.context && captured.context === current.context;
-  return { model, shell, context };
-}
-
 export function freshFieldsForDetail(
   state: DetailFreshness,
   detailId: string,
   captured: DetailRevision,
   pending: DetailPending,
 ): FreshDetailFields {
-  return freshDetailFields(captured, state.revision, {
-    model: pending.model,
-    shell: pending.shell,
-    context: state.pendingSave !== null && state.pendingSave.sessionId === detailId,
-  });
+  const current = revisionFor(state, detailId);
+  const model = !pending.model && captured.model === current.model;
+  const shell = !pending.shell && captured.shell === current.shell;
+  const context =
+    model &&
+    !(state.pendingSave !== null && state.pendingSave.sessionId === detailId) &&
+    captured.context === current.context;
+  return { model, shell, context };
 }

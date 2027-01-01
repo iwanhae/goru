@@ -264,25 +264,15 @@ func (c *modelCatalog) discover(ctx context.Context, cfg store.Config, gen uint6
 	return fetched, nil
 }
 
-func redactRunKeys(cfg store.Config, modelKey string) []string {
-	keys := make([]string, 0, 6)
-	addKey := func(ref string) {
-		ref = strings.TrimSpace(ref)
-		if ref == "" {
-			return
+func redactRunKeys(cfg store.Config, _ string) []string {
+	keys := make([]string, 0, len(cfg.Providers)*3)
+	for _, name := range slices.Sorted(maps.Keys(cfg.Providers)) {
+		for _, secret := range providerSecrets(cfg.Providers[name]) {
+			if secret != "" {
+				keys = append(keys, secret)
+			}
 		}
-		resolved, resolveErr := store.ResolveModelRef(cfg, ref)
-		if resolveErr != nil {
-			return
-		}
-		pcfg, ok := cfg.Providers[resolved.Provider]
-		if !ok {
-			return
-		}
-		keys = append(keys, providerSecrets(pcfg)...)
 	}
-	addKey(modelKey)
-	addKey(cfg.Agent.Compaction.Model)
 	slices.Sort(keys)
 	return slices.Compact(keys)
 }

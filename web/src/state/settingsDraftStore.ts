@@ -280,7 +280,7 @@ export function reduceSettingsDrafts(
   }
 }
 
-export function settingsDirtySections(
+function settingsDirtySections(
   drafts: SettingsDraftState,
   snapshot: SettingsSnapshot,
 ): Record<SettingsSection, boolean> {

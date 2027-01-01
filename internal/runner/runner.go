@@ -98,7 +98,7 @@ func (c *Catalog) ValidateChoice(choice string) (string, error) {
 		return normalized, nil
 	}
 	available := c.availableText()
-	if isKnownShellID(normalized) {
+	if IsKnownShellID(normalized) {
 		return "", fmt.Errorf("shell %q is not available; available shells: %s", normalized, available)
 	}
 	return "", fmt.Errorf("unknown shell %q; available shells: %s", normalized, available)

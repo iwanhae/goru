@@ -99,7 +99,7 @@ export function SettingsAgent({ modelOptions }: SettingsAgentProps) {
       <Field
         label="System prompt"
         htmlFor="agent-system-prompt"
-        help="Leave empty to use the built-in prompt (or system_prompt.md in your goru home)."
+        help="Leave empty to use the built-in prompt (or SYSTEM.md in your goru home)."
         error={errorFor('agent.system_prompt')}
       >
         <TextArea
@@ -112,6 +112,7 @@ export function SettingsAgent({ modelOptions }: SettingsAgentProps) {
       <Field
         label="Append to system prompt"
         htmlFor="agent-append-system-prompt"
+        help="Added to the system prompt (or APPEND_SYSTEM.md in your goru home)."
         error={errorFor('agent.append_system_prompt')}
       >
         <TextArea
