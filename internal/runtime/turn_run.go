@@ -126,13 +126,7 @@ func (r *Runtime) executeAgentTurn(ctx context.Context, sess *session, t *turn) 
 		return r.persistCompaction(sess, t, res)
 	}
 	result, runErr := r.agent.Run(ctx, req, func(ev agent.Event) {
-		if ev.Error != "" {
-			ev.Error = r.redactRunText(startCfg, modelKey, ev.Error)
-		}
-		if ev.IsError && ev.Output != "" {
-			ev.Output = r.redactRunText(startCfg, modelKey, ev.Output)
-		}
-		r.handleTurnEvent(sess, t, ev)
+		r.handleTurnEvent(sess, t, r.redactAgentEvent(startCfg, modelKey, ev))
 	})
 	if runErr != nil {
 		if ctx.Err() != nil {
@@ -200,6 +194,7 @@ func (r *Runtime) executeCompactTurn(ctx context.Context, sess *session, t *turn
 		Trigger:            agent.TriggerManual,
 		CustomInstructions: strings.TrimSpace(t.instructions),
 		TokensBefore:       tokens,
+		Redact:             func(text string) string { return r.redactRunText(cfg, compactionModel.Key, text) },
 	})
 	if err != nil {
 		prefix := "compaction failed"
@@ -208,6 +203,7 @@ func (r *Runtime) executeCompactTurn(ctx context.Context, sess *session, t *turn
 		}
 		return fail(rm.Key, prefix, err)
 	}
+	res = r.redactCompactionResult(cfg, res)
 	if err := r.persistCompaction(sess, t, res); err != nil {
 		return fail(rm.Key, "persist compaction", err)
 	}

@@ -109,6 +109,7 @@ type RunRequest struct {
 	SubagentService      tool.SubagentService
 	OnMessage            func(MessageRecord) error
 	OnCompaction         func(CompactionResult) error
+	Redact               TextRedactor
 }
 
 type UsageBaseline struct {
@@ -174,12 +175,14 @@ func ValidateRunRequest(req RunRequest) error {
 }
 
 func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (RunResult, error) {
+	redact := req.Redact
 	emit := func(ev Event) {
 		if onEvent != nil {
 			onEvent(ev)
 		}
 	}
 	abort := func(err error) error {
+		err = redactErrorWith(redact, err)
 		emit(Event{Type: EventError, Error: err.Error()})
 		return err
 	}
@@ -216,13 +219,12 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 		Subagent:           req.Subagent,
 	})
 
-	rawMessages := make([]HistoryEntry, len(req.History))
-	copy(rawMessages, req.History)
+	rawMessages := redactHistoryEntries(redact, req.History)
 
 	baseIndex := req.BaseMessageIndex
 	var prevCompaction *CompactionResult
 	if req.PreviousCompaction != nil {
-		cp := *req.PreviousCompaction
+		cp := redactCompaction(redact, *req.PreviousCompaction)
 		prevCompaction = &cp
 	}
 
@@ -303,10 +305,12 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 			KeepRecentTokens:   req.Compaction.KeepRecentTokens,
 			Trigger:            trigger,
 			TokensBefore:       tokensBefore,
+			Redact:             redact,
 		})
 		if err != nil {
 			return err
 		}
+		res = redactCompaction(redact, res)
 
 		rawMessages = slices.Clone(rawMessages[res.FirstKeptIndex-baseIndex:])
 		baseIndex = res.FirstKeptIndex
@@ -379,13 +383,13 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 				if d.Reasoning != "" {
 					emit(Event{
 						Type: EventReasoningDelta,
-						Text: d.Reasoning,
+						Text: applyRedactor(redact, d.Reasoning),
 					})
 				}
 				if d.Content != "" {
 					emit(Event{
 						Type: EventAssistantDelta,
-						Text: d.Content,
+						Text: applyRedactor(redact, d.Content),
 					})
 				}
 			})
@@ -407,9 +411,9 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 			return RunResult{}, abort(err)
 		}
 
-		assistantMsg := resp.Message
-		if assistantMsg.Role == "" {
-			assistantMsg.Role = llm.RoleAssistant
+		responseMsg := resp.Message
+		if responseMsg.Role == "" {
+			responseMsg.Role = llm.RoleAssistant
 		}
 
 		var usagePtr *llm.Usage
@@ -418,10 +422,11 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 			usagePtr = &u
 		}
 
-		if isLastStep || len(assistantMsg.ToolCalls) == 0 {
+		if isLastStep || len(responseMsg.ToolCalls) == 0 {
 			if isLastStep {
-				assistantMsg.ToolCalls = nil
+				responseMsg.ToolCalls = nil
 			}
+			assistantMsg := redactMessage(redact, responseMsg)
 			recordAssistantMessage(assistantMsg, usagePtr)
 			if req.OnMessage != nil {
 				if err := req.OnMessage(MessageRecord{
@@ -437,7 +442,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 			return RunResult{Message: assistantMsg}, nil
 		}
 
-		sig := toolCallsSignature(assistantMsg.ToolCalls)
+		sig := toolCallsSignature(responseMsg.ToolCalls)
 		if sig == lastToolSig {
 			repeatCount++
 		} else {
@@ -446,18 +451,20 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 		}
 		var stepErr error
 		if repeatCount >= maxRepeatedToolCalls {
-			names := make([]string, 0, len(assistantMsg.ToolCalls))
-			for _, tc := range assistantMsg.ToolCalls {
+			names := make([]string, 0, len(responseMsg.ToolCalls))
+			for _, tc := range responseMsg.ToolCalls {
 				names = append(names, tc.Name)
 			}
 			stepErr = fmt.Errorf("agent stopped: repeated identical tool call %d times (%s)", repeatCount, strings.Join(names, ", "))
 		}
-		fillMissingToolCallIDs(step, assistantMsg.ToolCalls)
+		fillMissingToolCallIDs(step, responseMsg.ToolCalls)
+		assistantMsg := redactMessage(redact, responseMsg)
 
 		recordAssistantMessage(assistantMsg, usagePtr)
 		emitUsage(usagePtr)
 
 		persistRecord := func(record MessageRecord) error {
+			record.Message = redactMessage(redact, record.Message)
 			if req.OnMessage == nil {
 				return nil
 			}
@@ -476,7 +483,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 
 		processed := 0
 		closeStep := func(cause error) error {
-			content := record.UnansweredToolContent(cause)
+			content := applyRedactor(redact, record.UnansweredToolContent(cause))
 			for _, tc := range assistantMsg.ToolCalls[processed:] {
 				toolMsg := llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, ToolName: tc.Name, Content: content}
 				emit(Event{Type: EventToolCall, ToolCallID: tc.ID, ToolName: tc.Name, Arguments: toolCallArguments(tc)})
@@ -490,7 +497,8 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 			return abort(cause)
 		}
 
-		for _, tc := range assistantMsg.ToolCalls {
+		for callIndex, tc := range assistantMsg.ToolCalls {
+			rawCall := responseMsg.ToolCalls[callIndex]
 			if stepErr == nil {
 				stepErr = ctx.Err()
 			}
@@ -499,6 +507,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 			}
 
 			args := toolCallArguments(tc)
+			execArgs := toolCallArguments(rawCall)
 
 			emit(Event{
 				Type:       EventToolCall,
@@ -520,7 +529,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 					Type:       EventToolOutputDelta,
 					ToolCallID: tc.ID,
 					ToolName:   tc.Name,
-					Output:     chunk,
+					Output:     applyRedactor(redact, chunk),
 				})
 			}), req.Shell)
 			toolCtx = tool.WithWorkdir(toolCtx, workdir)
@@ -530,14 +539,15 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 			}
 
 			start := time.Now()
-			res := req.Registry.Execute(toolCtx, tc.Name, json.RawMessage(args))
+			res := req.Registry.Execute(toolCtx, tc.Name, json.RawMessage(execArgs))
 			durationMs := time.Since(start).Milliseconds()
+			output := applyRedactor(redact, res.Output)
 
 			emit(Event{
 				Type:       EventToolResult,
 				ToolCallID: tc.ID,
 				ToolName:   tc.Name,
-				Output:     res.Output,
+				Output:     output,
 				IsError:    res.IsError,
 				DurationMs: durationMs,
 			})
@@ -546,7 +556,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 				Role:       llm.RoleTool,
 				ToolCallID: tc.ID,
 				ToolName:   tc.Name,
-				Content:    res.Output,
+				Content:    output,
 			}
 			rawMessages = append(rawMessages, HistoryEntry{Message: toolMsg})
 			if err := persistRecord(MessageRecord{

@@ -83,6 +83,8 @@ func findTurn(sess *session, id string) *turn {
 }
 
 func (r *Runtime) appendCommitLocked(sess *session, commit store.Commit) (store.Commit, error) {
+	cfg, _ := r.config.CurrentWithGeneration()
+	commit = r.redactCommit(cfg, commit)
 	normalized, err := r.store.AppendCommit(sess.meta.ID, commit)
 	if err != nil {
 		return store.Commit{}, err
@@ -158,17 +160,17 @@ func (r *Runtime) sessionDetailLocked(sess *session, cfg store.Config) SessionDe
 		key = strings.TrimSpace(cfg.Agent.DefaultModel)
 	}
 	ctxWindow, isDefault := r.catalog.contextWindow(cfg, key)
-	messages := slices.Clone(sess.entries)
-	if messages == nil {
-		messages = []store.MessageEntry{}
+	messages := make([]store.MessageEntry, 0, len(sess.entries))
+	for _, entry := range sess.entries {
+		messages = append(messages, r.redactMessageEntry(cfg, entry))
 	}
-	compactions := slices.Clone(sess.compactions)
-	if compactions == nil {
-		compactions = []store.CompactionEntry{}
+	compactions := make([]store.CompactionEntry, 0, len(sess.compactions))
+	for _, cp := range sess.compactions {
+		compactions = append(compactions, r.redactCompactionEntry(cfg, cp))
 	}
 	detail := SessionDetail{
 		ID:                   sess.meta.ID,
-		Title:                sess.meta.Title,
+		Title:                r.redactRunText(cfg, "", sess.meta.Title),
 		Workdir:              sess.meta.Workdir,
 		Model:                sess.meta.Model,
 		Shell:                normalizeSessionShell(sess.meta.Shell),
@@ -183,15 +185,15 @@ func (r *Runtime) sessionDetailLocked(sess *session, cfg store.Config) SessionDe
 		Compactions:          compactions,
 	}
 	if sess.active != nil {
-		detail.ActiveTurn = sess.active.view()
+		detail.ActiveTurn = r.redactTurnView(cfg, sess.active.view())
 	}
 	for _, t := range sess.turns {
 		if t.rec.State == store.TurnQueued {
-			detail.QueuedTurns = append(detail.QueuedTurns, *t.view())
+			detail.QueuedTurns = append(detail.QueuedTurns, *r.redactTurnView(cfg, t.view()))
 		}
 	}
 	if last := lastTerminalTurn(sess); last != nil {
-		detail.LastTurn = last.view()
+		detail.LastTurn = r.redactTurnView(cfg, last.view())
 	}
 	return detail
 }

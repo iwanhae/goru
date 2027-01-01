@@ -78,7 +78,7 @@ func (r *Runtime) rootRunRequest(ctx context.Context, cfg store.Config, gen uint
 		maxSteps:  cfg.Agent.MaxSteps,
 		service:   r,
 	})
-	return req, modelKey, err
+	return req, rm.Key, err
 }
 
 func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uint64, meta store.SessionMeta) (agent.RunRequest, string, error) {
@@ -141,7 +141,7 @@ func (r *Runtime) childRunRequest(ctx context.Context, cfg store.Config, gen uin
 		},
 		service: service,
 	})
-	return req, modelKey, err
+	return req, rm.Key, err
 }
 
 func appendManagementTools(toolNames []string, registry *tool.Registry) []string {
@@ -213,6 +213,7 @@ func (r *Runtime) newRunRequest(ctx context.Context, cfg store.Config, gen uint6
 		ContextWindowDefault: isDefault,
 		Subagent:             opts.subagent,
 		SubagentService:      opts.service,
+		Redact:               func(text string) string { return r.redactRunText(cfg, rm.Key, text) },
 		Compaction: &agent.CompactionRunConfig{
 			Enabled:          cfg.Agent.Compaction.IsEnabled(),
 			ReserveTokens:    cfg.Agent.Compaction.ReserveTokens,
