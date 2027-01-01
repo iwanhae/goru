@@ -1,5 +1,19 @@
-import type { ApiKeyView, ModelAliasSettings, ProviderSettings } from './types.ts';
-import type { DeleteBlocker } from './settingsDrafts.ts';
+import type {
+  ApiKeyView,
+  ModelAliasSettings,
+  ProviderSettings,
+  SettingsSection,
+} from './settingsTypes.ts';
+import type { DeleteBlocker, DeleteBlockerAction } from './settingsDrafts.ts';
+
+export function deleteBlockerAction(action: DeleteBlockerAction): {
+  label: string;
+  section: SettingsSection;
+} {
+  return action === 'models'
+    ? { label: 'Open Models', section: 'models' }
+    : { label: 'Open Agent settings', section: 'agent' };
+}
 
 export function modelDeleteBlocker(model: ModelAliasSettings): DeleteBlocker | null {
   if (model.referenced_by.length === 0) return null;
@@ -48,20 +62,15 @@ export function providerDeleteBlocker(
   return null;
 }
 
-export function modelDeleteSessionWarning(model: ModelAliasSettings): string | null {
-  if (model.session_count <= 0) return null;
-  const count = model.session_count;
-  return count === 1
-    ? '1 saved session still uses this model. Its next message will fail until you choose another model in that session.'
-    : `${count} saved sessions still use this model. Their next message will fail until you choose another model in those sessions.`;
-}
-
-export function providerDeleteSessionWarning(provider: ProviderSettings): string | null {
-  if (provider.session_count <= 0) return null;
-  const count = provider.session_count;
-  return count === 1
-    ? '1 saved session still uses this provider. Its next message will fail until you choose another provider in that session.'
-    : `${count} saved sessions still use this provider. Their next message will fail until you choose another provider in those sessions.`;
+export function deleteSessionWarning(
+  count: number,
+  subject: 'model' | 'provider',
+): string | null {
+  if (count <= 0) return null;
+  if (count === 1) {
+    return `1 saved session still uses this ${subject}. Its next message will fail until you choose another ${subject} in that session.`;
+  }
+  return `${count} saved sessions still use this ${subject}. Their next message will fail until you choose another ${subject} in those sessions.`;
 }
 
 export function apiKeySummary(view: ApiKeyView | null): { text: string; warning: string | null } {

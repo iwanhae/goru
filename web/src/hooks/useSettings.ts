@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import {
   SettingsApiError,
   cancelProviderOAuth as cancelProviderOAuthApi,
@@ -20,14 +20,21 @@ import {
   updateToolsSettings as updateToolsSettingsApi,
 } from '../api/client';
 import { errorMessage } from '../state/errors';
-import { SnapshotGate } from '../state/settingsSnapshot';
-import type { SettingsActions, SettingsState } from '../state/settingsDrafts';
+import type {
+  SettingsActions,
+  SettingsDraftAction,
+  SettingsState,
+} from '../state/settingsDrafts';
+import {
+  INITIAL_SETTINGS_STORE,
+  settingsStoreReducer,
+} from '../state/settingsStore';
 import type {
   SettingsChangeKind,
   SettingsMutationFailure,
   SettingsMutationResult,
   SettingsSnapshot,
-} from '../state/types';
+} from '../state/settingsTypes';
 
 interface UseSettingsOptions {
   onChanged: (kind: SettingsChangeKind) => void;
@@ -46,31 +53,21 @@ function failureFromError(err: unknown): SettingsMutationFailure {
 }
 
 export function useSettings({ onChanged }: UseSettingsOptions): SettingsState {
-  const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null);
+  const [store, dispatchStore] = useReducer(settingsStoreReducer, INITIAL_SETTINGS_STORE);
   const [status, setStatus] = useState<SettingsState['status']>('idle');
   const [error, setError] = useState<string | null>(null);
-  const [stale, setStale] = useState(false);
   const [pending, setPending] = useState(false);
   const [pendingKind, setPendingKind] = useState<SettingsChangeKind | null>(null);
-  const [resetKey, setResetKey] = useState(0);
   const pendingRef = useRef(false);
   const loadSeqRef = useRef(0);
-  const snapshotRef = useRef<SettingsSnapshot | null>(null);
-  const snapshotGateRef = useRef<SnapshotGate | null>(null);
-  if (!snapshotGateRef.current) snapshotGateRef.current = new SnapshotGate();
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
 
-  const applySnapshot = useCallback((next: SettingsSnapshot, kind?: SettingsChangeKind): boolean => {
-    return snapshotGateRef.current!.accept(next, kind, {
-      setSnapshot: (snapshot) => {
-        snapshotRef.current = snapshot;
-        setSnapshot(snapshot);
-      },
-      clearStale: () => setStale(false),
-      onChanged: (changeKind) => onChangedRef.current(changeKind),
-    });
-  }, []);
+  useEffect(() => {
+    const accepted = store.acceptedMutation;
+    if (!accepted) return;
+    onChangedRef.current(accepted.kind);
+  }, [store.acceptedMutation]);
 
   const load = useCallback(async () => {
     const seq = loadSeqRef.current + 1;
@@ -80,14 +77,14 @@ export function useSettings({ onChanged }: UseSettingsOptions): SettingsState {
     try {
       const next = await fetchSettings();
       if (seq !== loadSeqRef.current) return;
-      if (applySnapshot(next)) setResetKey((key) => key + 1);
+      dispatchStore({ type: 'loadAccepted', snapshot: next });
       setStatus('ready');
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       setError(errorMessage(err));
       setStatus('error');
     }
-  }, [applySnapshot]);
+  }, [dispatchStore]);
 
   const runMutation = useCallback(
     async (
@@ -102,11 +99,13 @@ export function useSettings({ onChanged }: UseSettingsOptions): SettingsState {
       setPendingKind(kind);
       try {
         const next = await call();
-        const applied = applySnapshot(next, kind);
-        return { ok: true, snapshot: applied ? next : snapshotRef.current ?? next };
+        dispatchStore({ type: 'mutationAccepted', snapshot: next, kind });
+        return { ok: true };
       } catch (err) {
         const failure = failureFromError(err);
-        if (failure.code === 'revision_conflict') setStale(true);
+        if (failure.code === 'revision_conflict') {
+          dispatchStore({ type: 'revisionConflict' });
+        }
         return { ok: false, failure };
       } finally {
         pendingRef.current = false;
@@ -114,8 +113,12 @@ export function useSettings({ onChanged }: UseSettingsOptions): SettingsState {
         setPendingKind(null);
       }
     },
-    [applySnapshot],
+    [dispatchStore],
   );
+
+  const dispatchDraft = useCallback((action: SettingsDraftAction) => {
+    dispatchStore({ type: 'draft', action });
+  }, [dispatchStore]);
 
   const actions: SettingsActions = {
     testProvider: async (body) => {
@@ -141,9 +144,15 @@ export function useSettings({ onChanged }: UseSettingsOptions): SettingsState {
     },
     pollProviderOAuth: async (name, loginId) => {
       try {
-        const status = await pollProviderOAuthApi(name, loginId);
-        if (status.status === 'complete') applySnapshot(status.snapshot, 'provider');
-        return { ok: true, status };
+        const nextStatus = await pollProviderOAuthApi(name, loginId);
+        if (nextStatus.status === 'complete') {
+          dispatchStore({
+            type: 'mutationAccepted',
+            snapshot: nextStatus.snapshot,
+            kind: 'provider',
+          });
+        }
+        return { ok: true, status: nextStatus };
       } catch (err) {
         return { ok: false, failure: failureFromError(err) };
       }
@@ -175,13 +184,14 @@ export function useSettings({ onChanged }: UseSettingsOptions): SettingsState {
   };
 
   return {
-    snapshot,
+    snapshot: store.snapshot,
     status,
     error,
-    stale,
+    stale: store.stale,
     pending,
     pendingKind,
-    resetKey,
+    drafts: store.drafts,
+    dispatchDraft,
     actions,
     load,
   };

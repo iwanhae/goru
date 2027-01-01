@@ -7,7 +7,7 @@ import type {
   ProviderAuthMethod,
   ProviderType,
   SettingsMutationFailure,
-} from './types.ts';
+} from './settingsTypes.ts';
 
 export type OAuthFlow =
   | { phase: 'idle' }
@@ -16,10 +16,20 @@ export type OAuthFlow =
   | { phase: 'choosing'; login: OAuthLoginStart; deadline: number; orgs: OAuthOrg[] }
   | { phase: 'expired' };
 
-export type OAuthWaitingFlow = Extract<OAuthFlow, { phase: 'waiting' }>;
-export type OAuthChoosingFlow = Extract<OAuthFlow, { phase: 'choosing' }>;
+export interface OAuthFlowState {
+  flow: OAuthFlow;
+  busy: boolean;
+}
 
-export type OAuthPollStep =
+export const INITIAL_OAUTH_FLOW_STATE: OAuthFlowState = {
+  flow: { phase: 'idle' },
+  busy: false,
+};
+
+type OAuthWaitingFlow = Extract<OAuthFlow, { phase: 'waiting' }>;
+type OAuthChoosingFlow = Extract<OAuthFlow, { phase: 'choosing' }>;
+
+type OAuthPollStep =
   | { kind: 'wait'; flow: OAuthWaitingFlow; delayMs: number }
   | { kind: 'choose'; flow: OAuthChoosingFlow }
   | { kind: 'complete' }
@@ -27,7 +37,11 @@ export type OAuthPollStep =
 
 export type OAuthFlowActions = Pick<
   SettingsActions,
-  'startProviderOAuth' | 'pollProviderOAuth' | 'cancelProviderOAuth' | 'selectProviderOAuthOrg'
+  | 'startProviderOAuth'
+  | 'pollProviderOAuth'
+  | 'cancelProviderOAuth'
+  | 'selectProviderOAuthOrg'
+  | 'signOutProviderOAuth'
 >;
 
 export interface OAuthFlowContext {
@@ -38,32 +52,33 @@ export interface OAuthFlowContext {
 
 export interface OAuthFlowControllerOptions {
   actions: OAuthFlowActions;
-  onChange: (flow: OAuthFlow) => void;
+  context: OAuthFlowContext | null;
+  onChange: (state: OAuthFlowState) => void;
   onError: (failure: SettingsMutationFailure | null) => void;
   now?: () => number;
   setTimer?: (callback: () => void, delayMs: number) => unknown;
   clearTimer?: (handle: unknown) => void;
 }
 
-export function oauthPollDelayMs(intervalSeconds: number): number {
+function oauthPollDelayMs(intervalSeconds: number): number {
   const seconds = Number.isFinite(intervalSeconds) ? intervalSeconds : 1;
   return Math.max(1, seconds) * 1000;
 }
 
-export function oauthLoginDeadline(login: OAuthLoginStart, nowMs: number): number {
+function oauthLoginDeadline(login: OAuthLoginStart, nowMs: number): number {
   const seconds = Number.isFinite(login.expires_in) ? Math.max(0, login.expires_in) : 0;
   return nowMs + seconds * 1000;
 }
 
-export function isOAuthExpired(deadlineMs: number, nowMs: number): boolean {
+function isOAuthExpired(deadlineMs: number, nowMs: number): boolean {
   return nowMs >= deadlineMs;
 }
 
-export function oauthWaitingFlow(login: OAuthLoginStart, nowMs: number): OAuthWaitingFlow {
+function oauthWaitingFlow(login: OAuthLoginStart, nowMs: number): OAuthWaitingFlow {
   return { phase: 'waiting', login, deadline: oauthLoginDeadline(login, nowMs) };
 }
 
-export function nextOAuthPollStep(
+function nextOAuthPollStep(
   flow: OAuthWaitingFlow,
   status: OAuthLoginStatus,
   nowMs: number,
@@ -109,15 +124,15 @@ export function oauthAccountSummary(oauth: OAuthView | undefined): string {
 
 export class OAuthFlowController {
   private readonly actions: OAuthFlowActions;
-  private readonly onChange: (flow: OAuthFlow) => void;
+  private readonly onChange: (state: OAuthFlowState) => void;
   private readonly onError: (failure: SettingsMutationFailure | null) => void;
   private readonly now: () => number;
   private readonly setTimer: (callback: () => void, delayMs: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
   private disposed = false;
-  private contextKey: string | null = null;
-  private providerName: string | null = null;
+  private readonly providerName: string | null;
   private flow: OAuthFlow = { phase: 'idle' };
+  private busy = false;
   private generation = 0;
   private activeLogin: { name: string; loginId: string } | null = null;
   private timer: unknown = null;
@@ -125,6 +140,7 @@ export class OAuthFlowController {
 
   constructor(options: OAuthFlowControllerOptions) {
     this.actions = options.actions;
+    this.providerName = options.context?.name ?? null;
     this.onChange = options.onChange;
     this.onError = options.onError;
     this.now = options.now ?? (() => Date.now());
@@ -134,10 +150,6 @@ export class OAuthFlowController {
       ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   }
 
-  activate(): void {
-    this.disposed = false;
-  }
-
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -145,28 +157,19 @@ export class OAuthFlowController {
     this.clearFlowTimer();
     const active = this.activeLogin;
     this.activeLogin = null;
+    this.busy = false;
     if (active) this.cancelQuietly(active.name, active.loginId);
-  }
-
-  setContext(context: OAuthFlowContext | null): void {
-    const key = context
-      ? `${context.type}\u0000${context.authMethod}\u0000${context.name}`
-      : null;
-    if (key === this.contextKey) return;
-    this.contextKey = key;
-    this.providerName = context?.name ?? null;
-    this.generation += 1;
-    this.clearFlowTimer();
-    const active = this.activeLogin;
-    this.activeLogin = null;
-    if (active) this.cancelQuietly(active.name, active.loginId);
-    if (!this.disposed && this.flow.phase !== 'idle') this.setState({ phase: 'idle' });
   }
 
   start(): void {
-    if (this.disposed || this.providerName === null) return;
-    if (this.flow.phase === 'starting' || this.flow.phase === 'waiting') return;
-    if (this.flow.phase === 'choosing') return;
+    if (this.disposed || this.providerName === null || this.busy) return;
+    if (
+      this.flow.phase === 'starting' ||
+      this.flow.phase === 'waiting' ||
+      this.flow.phase === 'choosing'
+    ) {
+      return;
+    }
     const name = this.providerName;
     const generation = this.generation + 1;
     this.generation = generation;
@@ -191,47 +194,82 @@ export class OAuthFlowController {
 
   async cancel(): Promise<void> {
     const active = this.activeLogin;
-    if (this.disposed || !active) return;
+    if (this.disposed || !active || this.busy) return;
     const flow = this.flow;
     this.clearFlowTimer();
     const generation = this.generation + 1;
     this.generation = generation;
+    this.setState(this.flow, true);
     const failure = await Promise.resolve(
       this.actions.cancelProviderOAuth(active.name, active.loginId),
     ).catch(() => ({ message: 'Failed to cancel OpenCode sign-in.' }));
-    if (this.disposed || generation !== this.generation) return;
+    if (this.disposed) return;
+    if (generation !== this.generation) {
+      if (this.busy) this.setState(this.flow, false);
+      return;
+    }
     if (failure) {
+      this.setState(this.flow, false);
       this.onError(failure);
       if (flow.phase === 'waiting') this.schedulePoll(flow, this.lastPollDelayMs);
       else if (flow.phase === 'choosing') this.scheduleChoosingExpiry(flow, generation);
       return;
     }
     this.activeLogin = null;
-    this.setState({ phase: 'idle' });
+    this.setState({ phase: 'idle' }, false);
     this.onError(null);
   }
 
   async selectOrg(orgId: string): Promise<void> {
     const flow = this.flow;
     const active = this.activeLogin;
-    if (this.disposed || flow.phase !== 'choosing' || !active) return;
+    if (this.disposed || this.busy || flow.phase !== 'choosing' || !active) return;
     if (isOAuthExpired(flow.deadline, this.now())) {
       this.expire();
       return;
     }
     const generation = this.generation;
     this.onError(null);
+    this.setState(flow, true);
     const outcome = await this.actions.selectProviderOAuthOrg(
       active.name,
       active.loginId,
       orgId,
     );
-    if (this.disposed || generation !== this.generation) return;
+    if (this.disposed) return;
+    if (generation !== this.generation) {
+      if (this.busy) this.setState(this.flow, false);
+      return;
+    }
     if (!outcome.ok) {
+      this.setState(this.flow, false);
       this.onError(outcome.failure);
       return;
     }
     this.finishFlow();
+  }
+
+  async signOut(revision: number): Promise<void> {
+    if (this.disposed || this.busy || this.providerName === null) return;
+    if (
+      this.flow.phase === 'starting' ||
+      this.flow.phase === 'waiting' ||
+      this.flow.phase === 'choosing'
+    ) {
+      return;
+    }
+    const name = this.providerName;
+    const generation = this.generation;
+    this.onError(null);
+    this.setState(this.flow, true);
+    const outcome = await this.actions.signOutProviderOAuth(name, revision);
+    if (this.disposed) return;
+    if (generation !== this.generation) {
+      if (this.busy) this.setState(this.flow, false);
+      return;
+    }
+    this.setState(this.flow, false);
+    this.onError(outcome.ok ? null : outcome.failure);
   }
 
   private schedulePoll(waiting: OAuthWaitingFlow, delayMs: number): void {
@@ -295,7 +333,7 @@ export class OAuthFlowController {
     this.clearFlowTimer();
     this.generation += 1;
     this.activeLogin = null;
-    this.setState({ phase: 'idle' });
+    this.setState({ phase: 'idle' }, false);
     this.onError(failure);
     this.cancelQuietly(active.name, active.loginId);
   }
@@ -304,7 +342,7 @@ export class OAuthFlowController {
     this.clearFlowTimer();
     this.generation += 1;
     this.activeLogin = null;
-    this.setState({ phase: 'idle' });
+    this.setState({ phase: 'idle' }, false);
     this.onError(null);
   }
 
@@ -329,8 +367,9 @@ export class OAuthFlowController {
     void Promise.resolve(request).catch(() => undefined);
   }
 
-  private setState(next: OAuthFlow): void {
-    this.flow = next;
-    if (!this.disposed) this.onChange(next);
+  private setState(flow: OAuthFlow, busy = this.busy): void {
+    this.flow = flow;
+    this.busy = busy;
+    if (!this.disposed) this.onChange({ flow, busy });
   }
 }

@@ -1,16 +1,11 @@
-import type { AgentSettings, AgentUpdateBody } from './types.ts';
+import type { AgentSettings, AgentUpdateBody } from './settingsTypes.ts';
 import type { AgentDraft, DraftResult, FieldErrors, ModelRefDraft } from './settingsDrafts.ts';
+import { draftFieldsDiffer } from './settingsForm.ts';
+import { requireInteger } from './settingsNumbers.ts';
 
 export const CUSTOM_MODEL_REF = '__custom__';
 
-function parseInteger(raw: string): number | null {
-  const value = raw.trim();
-  if (!/^-?\d+$/.test(value)) return null;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) ? parsed : null;
-}
-
-export function modelRefValue(field: ModelRefDraft): string {
+function modelRefValue(field: ModelRefDraft): string {
   return field.select === CUSTOM_MODEL_REF ? field.custom.trim() : field.select;
 }
 
@@ -43,23 +38,39 @@ function modelRefError(field: ModelRefDraft, key: string, errors: FieldErrors): 
 export function agentUpdateBody(draft: AgentDraft): DraftResult<AgentUpdateBody> {
   const errors: FieldErrors = {};
   const defaultModel = modelRefError(draft.default_model, 'agent.default_model', errors);
-  const maxSteps = parseInteger(draft.max_steps);
-  if (maxSteps === null || maxSteps < 0) {
-    errors['agent.max_steps'] = 'Enter a whole number, 0 or greater.';
-  }
-  const maxDepth = parseInteger(draft.subagents.max_depth);
-  if (maxDepth === null || maxDepth < 1) {
-    errors['agent.subagents.max_depth'] = 'Enter a whole number, 1 or greater.';
-  }
-  const reserve = parseInteger(draft.compaction.reserve_tokens);
-  if (reserve === null || reserve < 1) {
-    errors['agent.compaction.reserve_tokens'] = 'Enter a whole number, 1 or greater.';
-  }
-  const keep = parseInteger(draft.compaction.keep_recent_tokens);
-  if (keep === null || keep < 1) {
-    errors['agent.compaction.keep_recent_tokens'] = 'Enter a whole number, 1 or greater.';
-  }
-  const compactionModel = modelRefError(draft.compaction.model, 'agent.compaction.model', errors);
+  const maxSteps = requireInteger(
+    errors,
+    'agent.max_steps',
+    draft.max_steps,
+    0,
+    'Enter a whole number, 0 or greater.',
+  );
+  const maxDepth = requireInteger(
+    errors,
+    'agent.subagents.max_depth',
+    draft.subagents.max_depth,
+    1,
+    'Enter a whole number, 1 or greater.',
+  );
+  const reserve = requireInteger(
+    errors,
+    'agent.compaction.reserve_tokens',
+    draft.compaction.reserve_tokens,
+    1,
+    'Enter a whole number, 1 or greater.',
+  );
+  const keep = requireInteger(
+    errors,
+    'agent.compaction.keep_recent_tokens',
+    draft.compaction.keep_recent_tokens,
+    1,
+    'Enter a whole number, 1 or greater.',
+  );
+  const compactionModel = modelRefError(
+    draft.compaction.model,
+    'agent.compaction.model',
+    errors,
+  );
   if (
     Object.keys(errors).length > 0 ||
     maxSteps === null ||
@@ -89,17 +100,23 @@ export function agentUpdateBody(draft: AgentDraft): DraftResult<AgentUpdateBody>
   };
 }
 
+function normalizedAgentDraft(draft: AgentDraft): Record<string, string> {
+  return {
+    default_model: modelRefValue(draft.default_model),
+    max_steps: draft.max_steps.trim(),
+    system_prompt: draft.system_prompt,
+    append_system_prompt: draft.append_system_prompt,
+    compaction_enabled: String(draft.compaction.enabled),
+    reserve_tokens: draft.compaction.reserve_tokens.trim(),
+    keep_recent_tokens: draft.compaction.keep_recent_tokens.trim(),
+    compaction_model: modelRefValue(draft.compaction.model),
+    max_depth: draft.subagents.max_depth.trim(),
+  };
+}
+
 export function isAgentDraftDirty(draft: AgentDraft, agent: AgentSettings): boolean {
-  const baseline = agentDraftFromSettings(agent);
-  return (
-    modelRefValue(draft.default_model) !== baseline.default_model.select ||
-    draft.max_steps.trim() !== baseline.max_steps ||
-    draft.system_prompt !== baseline.system_prompt ||
-    draft.append_system_prompt !== baseline.append_system_prompt ||
-    draft.compaction.enabled !== baseline.compaction.enabled ||
-    draft.compaction.reserve_tokens.trim() !== baseline.compaction.reserve_tokens ||
-    draft.compaction.keep_recent_tokens.trim() !== baseline.compaction.keep_recent_tokens ||
-    modelRefValue(draft.compaction.model) !== baseline.compaction.model.select ||
-    draft.subagents.max_depth.trim() !== baseline.subagents.max_depth
+  return draftFieldsDiffer(
+    normalizedAgentDraft(draft),
+    normalizedAgentDraft(agentDraftFromSettings(agent)),
   );
 }

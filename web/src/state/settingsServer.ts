@@ -1,4 +1,4 @@
-import type { ServerSettings, ServerUpdateBody } from './types.ts';
+import type { ServerSettings, ServerUpdateBody } from './settingsTypes.ts';
 import type { DraftResult } from './settingsDrafts.ts';
 
 const SERVER_ADDR_ERROR = 'Addr must be host:port with port 1-65535; use [::1]:8080 for IPv6.';
@@ -30,7 +30,7 @@ function isValidIPv6(host: string): boolean {
   }
 }
 
-export function serverAddrError(raw: string): string | null {
+function serverAddrError(raw: string): string | null {
   const value = raw.trim();
   if (!value) return SERVER_ADDR_ERROR;
   let host: string;
@@ -60,7 +60,7 @@ export function serverAddrError(raw: string): string | null {
   return isValidHostname(host) ? null : SERVER_ADDR_ERROR;
 }
 
-export function isLoopbackHost(host: string): boolean {
+function isLoopbackHost(host: string): boolean {
   const value = host.trim().toLowerCase();
   if (value === 'localhost' || value === '::1') return true;
   return isValidIPv4(value) && value.startsWith('127.');
@@ -93,4 +93,10 @@ export function serverUpdateBody(draft: string): DraftResult<ServerUpdateBody> {
 
 export function isServerDraftDirty(draft: string, server: ServerSettings): boolean {
   return draft.trim() !== server.addr;
+}
+
+export function serverSavedMessage(server: ServerSettings): string {
+  return server.restart_required
+    ? `Saved. Restart goru to listen on ${server.addr}. This server is still listening on ${server.active_addr}.`
+    : 'Saved.';
 }

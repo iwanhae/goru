@@ -1,4 +1,4 @@
-import type { SettingsMutationFailure } from './types.ts';
+import type { SettingsMutationFailure } from './settingsTypes.ts';
 
 export type ProviderTestFailureRoute =
   | { kind: 'field'; field: string; message: string }

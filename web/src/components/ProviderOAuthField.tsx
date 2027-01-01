@@ -1,12 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import {
+  INITIAL_OAUTH_FLOW_STATE,
   OAuthFlowController,
   safeOAuthLink,
   type OAuthFlow,
-} from '../state/settings';
+  type OAuthFlowState,
+} from '../state/settingsOAuth';
 import type { SettingsActions } from '../state/settingsDrafts';
-import type { ProviderSettings, SettingsMutationFailure } from '../state/types';
+import type { ProviderSettings, SettingsMutationFailure } from '../state/settingsTypes';
 import { Notice } from './SettingsForm';
 
 interface ProviderOAuthFieldProps {
@@ -30,88 +32,74 @@ export function ProviderOAuthField({
   dirty,
   onError,
 }: ProviderOAuthFieldProps) {
-  const [flow, setFlow] = useState<OAuthFlow>({ phase: 'idle' });
-  const [busy, setBusy] = useState(false);
-  const mountedRef = useRef(true);
-  const seqRef = useRef(0);
-  const busyRef = useRef(false);
+  const [oauthState, setOAuthState] = useState<OAuthFlowState>(INITIAL_OAUTH_FLOW_STATE);
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const controllerRef = useRef<OAuthFlowController | null>(null);
-  if (!controllerRef.current) {
-    controllerRef.current = new OAuthFlowController({
-      actions: {
-        startProviderOAuth: (name) => actionsRef.current.startProviderOAuth(name),
-        pollProviderOAuth: (name, loginId) =>
-          actionsRef.current.pollProviderOAuth(name, loginId),
-        cancelProviderOAuth: (name, loginId) =>
-          actionsRef.current.cancelProviderOAuth(name, loginId),
-        selectProviderOAuthOrg: (name, loginId, orgId) =>
-          actionsRef.current.selectProviderOAuthOrg(name, loginId, orgId),
-      },
-      onChange: setFlow,
-      onError: (failure) => onErrorRef.current(failure),
-      now: () => Date.now(),
-      setTimer: (callback, delayMs) => window.setTimeout(callback, delayMs),
-      clearTimer: (handle) => window.clearTimeout(handle as number),
-    });
-  }
-  const controller = controllerRef.current;
   const labelId = useId();
   const primaryRef = useRef<HTMLButtonElement | null>(null);
   const flowContainerRef = useRef<HTMLDivElement | null>(null);
   const linkRef = useRef<HTMLAnchorElement | null>(null);
   const firstOrgRef = useRef<HTMLButtonElement | null>(null);
-  const prevPhaseRef = useRef<OAuthFlow['phase']>(flow.phase);
   const savedProvider = provider && provider.auth_method === 'oauth' ? provider : null;
   const contextName = savedProvider?.name ?? null;
   const contextType = savedProvider?.type ?? null;
   const contextAuth = savedProvider?.auth_method ?? null;
 
   useEffect(() => {
-    mountedRef.current = true;
+    setOAuthState(INITIAL_OAUTH_FLOW_STATE);
+    const controller = new OAuthFlowController({
+      actions: {
+        startProviderOAuth: (name) => actionsRef.current.startProviderOAuth(name),
+        pollProviderOAuth: (name, loginId) => actionsRef.current.pollProviderOAuth(name, loginId),
+        cancelProviderOAuth: (name, loginId) =>
+          actionsRef.current.cancelProviderOAuth(name, loginId),
+        selectProviderOAuthOrg: (name, loginId, orgId) =>
+          actionsRef.current.selectProviderOAuthOrg(name, loginId, orgId),
+        signOutProviderOAuth: (name, baseRevision) =>
+          actionsRef.current.signOutProviderOAuth(name, baseRevision),
+      },
+      context:
+        contextName && contextType && contextAuth
+          ? { name: contextName, type: contextType, authMethod: contextAuth }
+          : null,
+      onChange: setOAuthState,
+      onError: (failure) => onErrorRef.current(failure),
+      now: () => Date.now(),
+      setTimer: (callback, delayMs) => window.setTimeout(callback, delayMs),
+      clearTimer: (handle) => window.clearTimeout(handle as number),
+    });
+    controllerRef.current = controller;
     return () => {
-      mountedRef.current = false;
-      seqRef.current += 1;
+      controllerRef.current = null;
+      controller.dispose();
     };
-  }, []);
-
-  useEffect(() => {
-    const current = controllerRef.current;
-    current?.activate();
-    return () => current?.dispose();
-  }, []);
-
-  useEffect(() => {
-    controllerRef.current?.setContext(
-      contextName && contextType && contextAuth
-        ? { name: contextName, type: contextType, authMethod: contextAuth }
-        : null,
-    );
   }, [contextName, contextType, contextAuth]);
 
+  const { flow, busy } = oauthState;
+  const phase = flow.phase;
+  const prevPhaseRef = useRef<OAuthFlow['phase']>(phase);
   useEffect(() => {
     const previous = prevPhaseRef.current;
-    prevPhaseRef.current = flow.phase;
-    if (flow.phase === 'waiting') {
+    prevPhaseRef.current = phase;
+    if (phase === 'waiting') {
       (linkRef.current ?? flowContainerRef.current)?.focus();
       return;
     }
-    if (flow.phase === 'choosing') {
+    if (phase === 'choosing') {
       const firstOrg = firstOrgRef.current;
       if (firstOrg && !firstOrg.disabled) firstOrg.focus();
       else flowContainerRef.current?.focus();
       return;
     }
-    const wasActive =
-      previous === 'starting' || previous === 'waiting' || previous === 'choosing';
-    const settled = flow.phase === 'idle' || flow.phase === 'expired';
+    const wasActive = previous === 'starting' || previous === 'waiting' || previous === 'choosing';
+    const settled = phase === 'idle' || phase === 'expired';
     if (wasActive && settled) primaryRef.current?.focus();
-  }, [flow.phase]);
+  }, [phase]);
 
-  const flowActive = flow.phase === 'starting' || flow.phase === 'waiting' || flow.phase === 'choosing';
+  const flowActive = phase === 'starting' || phase === 'waiting' || phase === 'choosing';
   const controlsDisabled = pending || busy || dirty || stale || !canMutate;
   const orgDisabled = pending || busy || stale || !canMutate;
   const startDisabled = controlsDisabled || flowActive;
@@ -122,45 +110,22 @@ export function ProviderOAuthField({
 
   const startSignIn = () => {
     if (startDisabled) return;
-    controller.start();
+    controllerRef.current?.start();
   };
 
-  const signOut = async () => {
-    if (!savedProvider || controlsDisabled || flowActive || busyRef.current) return;
-    onError(null);
-    busyRef.current = true;
-    setBusy(true);
-    const seq = seqRef.current;
-    const outcome = await actions.signOutProviderOAuth(savedProvider.name, revision);
-    busyRef.current = false;
-    if (!mountedRef.current) return;
-    setBusy(false);
-    if (seq !== seqRef.current) return;
-    onError(outcome.ok ? null : outcome.failure);
+  const signOut = () => {
+    if (!savedProvider || controlsDisabled || flowActive) return;
+    void controllerRef.current?.signOut(revision);
   };
 
-  const runCancel = async () => {
-    if (!savedProvider || busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    const seq = seqRef.current;
-    await controller.cancel();
-    busyRef.current = false;
-    if (!mountedRef.current) return;
-    setBusy(false);
-    if (seq !== seqRef.current) return;
+  const runCancel = () => {
+    if (!savedProvider || pending || busy) return;
+    void controllerRef.current?.cancel();
   };
 
-  const runSelectOrg = async (orgIdValue: string) => {
-    if (!savedProvider || pending || stale || !canMutate || busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    const seq = seqRef.current;
-    await controller.selectOrg(orgIdValue);
-    busyRef.current = false;
-    if (!mountedRef.current) return;
-    setBusy(false);
-    if (seq !== seqRef.current) return;
+  const runSelectOrg = (orgIdValue: string) => {
+    if (!savedProvider || pending || stale || !canMutate || busy) return;
+    void controllerRef.current?.selectOrg(orgIdValue);
   };
 
   return (
@@ -189,7 +154,7 @@ export function ProviderOAuthField({
                     type="button"
                     className="settings-btn settings-btn-secondary"
                     disabled={controlsDisabled || flowActive}
-                    onClick={() => void signOut()}
+                    onClick={signOut}
                   >
                     Sign out
                   </button>
@@ -264,7 +229,7 @@ export function ProviderOAuthField({
                     type="button"
                     className="settings-btn settings-btn-secondary"
                     disabled={pending || busy}
-                    onClick={() => void runCancel()}
+                    onClick={runCancel}
                   >
                     Cancel
                   </button>
@@ -287,7 +252,7 @@ export function ProviderOAuthField({
                         type="button"
                         className="settings-oauth-org-btn"
                         disabled={orgDisabled}
-                        onClick={() => void runSelectOrg(org.id)}
+                        onClick={() => runSelectOrg(org.id)}
                       >
                         <span>{org.name}</span>
                         <span className="settings-oauth-org-id">{org.id}</span>
@@ -300,7 +265,7 @@ export function ProviderOAuthField({
                     type="button"
                     className="settings-btn settings-btn-secondary"
                     disabled={pending || busy}
-                    onClick={() => void runCancel()}
+                    onClick={runCancel}
                   >
                     Cancel
                   </button>

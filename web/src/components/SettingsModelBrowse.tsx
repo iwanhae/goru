@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react';
-import type { DiscoveredModel } from '../state/types';
+import type { DiscoveredModel } from '../state/settingsTypes';
 import { formatTokensCompact } from '../state/contextMetrics';
 
 export type DiscoverEntry =

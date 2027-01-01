@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import type { SettingsChangeKind, SettingsSection } from '../state/types';
+import type { SettingsChangeKind, SettingsSection } from '../state/settingsTypes';
 import { useSettings } from './useSettings';
 
 interface UseSettingsDialogOptions {

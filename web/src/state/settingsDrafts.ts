@@ -16,7 +16,7 @@ import type {
   SettingsMutationResult,
   SettingsSnapshot,
   ToolsUpdateBody,
-} from './types.ts';
+} from './settingsTypes.ts';
 
 export type FieldErrors = Record<string, string>;
 export type DraftResult<T> = { ok: true; body: T } | { ok: false; errors: FieldErrors };
@@ -111,6 +111,54 @@ export interface SettingsActions {
   saveServer: (body: ServerUpdateBody, baseRevision: number) => Promise<SettingsMutationResult>;
 }
 
+export interface FormFeedback {
+  fieldErrors: FieldErrors;
+  serverError: SettingsMutationFailure | null;
+  saved: boolean;
+}
+
+export interface FormState<TDraft> {
+  draft: TDraft;
+  feedback: FormFeedback;
+}
+
+export interface ProviderEditorState extends FormState<ProviderDraft> {
+  target: string | null;
+}
+
+export interface ModelEditorState extends FormState<ModelAliasDraft> {
+  target: string | null;
+}
+
+export interface SettingsDraftState {
+  providers: ProviderEditorState | null;
+  models: ModelEditorState | null;
+  agent: FormState<AgentDraft>;
+  tools: FormState<ToolsDraft>;
+  server: FormState<string>;
+}
+
+export type SettingsDraftAction =
+  | { type: 'openProviderEditor'; target: string | null }
+  | { type: 'closeProviderEditor' }
+  | { type: 'updateProviderDraft'; draft: ProviderDraft }
+  | { type: 'discardProviderDraft' }
+  | { type: 'setProviderFeedback'; feedback: FormFeedback }
+  | { type: 'openModelEditor'; target: string | null }
+  | { type: 'closeModelEditor' }
+  | { type: 'updateModelDraft'; draft: ModelAliasDraft }
+  | { type: 'discardModelDraft' }
+  | { type: 'setModelFeedback'; feedback: FormFeedback }
+  | { type: 'updateAgentDraft'; draft: AgentDraft }
+  | { type: 'discardAgentDraft' }
+  | { type: 'setAgentFeedback'; feedback: FormFeedback }
+  | { type: 'updateToolsDraft'; draft: ToolsDraft }
+  | { type: 'discardToolsDraft' }
+  | { type: 'setToolsFeedback'; feedback: FormFeedback }
+  | { type: 'updateServerDraft'; draft: string }
+  | { type: 'discardServerDraft' }
+  | { type: 'setServerFeedback'; feedback: FormFeedback };
+
 export interface SettingsState {
   snapshot: SettingsSnapshot | null;
   status: 'idle' | 'loading' | 'ready' | 'error';
@@ -118,7 +166,8 @@ export interface SettingsState {
   stale: boolean;
   pending: boolean;
   pendingKind: SettingsChangeKind | null;
-  resetKey: number;
+  drafts: SettingsDraftState | null;
+  dispatchDraft: (action: SettingsDraftAction) => void;
   actions: SettingsActions;
   load: () => Promise<void>;
 }

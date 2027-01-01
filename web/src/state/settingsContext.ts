@@ -1,4 +1,5 @@
-import type { ContextWindowUpdate, SettingsSnapshot } from './types.ts';
+import type { ContextWindowUpdate } from './types.ts';
+import type { SettingsSnapshot } from './settingsTypes.ts';
 
 export function modelContextUpdate(
   snapshot: SettingsSnapshot,

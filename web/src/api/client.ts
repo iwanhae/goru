@@ -1,23 +1,25 @@
 import type {
   AgentUpdateBody,
-  Config,
   ModelCreateBody,
   ModelUpdateBody,
   OAuthLoginStart,
   OAuthLoginStatus,
   ProviderCreateBody,
-  ProviderQuota,
   ProviderTestBody,
   ProviderTestResult,
   ProviderUpdateBody,
   ServerUpdateBody,
-  SessionDetail,
-  SessionEvent,
-  SessionSummary,
   SettingsErrorBody,
   SettingsErrorCode,
   SettingsSnapshot,
   ToolsUpdateBody,
+} from '../state/settingsTypes';
+import type {
+  Config,
+  ProviderQuota,
+  SessionDetail,
+  SessionEvent,
+  SessionSummary,
   TurnView,
 } from '../state/types';
 

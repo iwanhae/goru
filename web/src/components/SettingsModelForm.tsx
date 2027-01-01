@@ -1,33 +1,29 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { errorMessage } from '../state/errors';
 import {
-  emptyModelAliasDraft,
-  isModelAliasDraftDirty,
-  modelAliasCreateBody,
-  modelAliasDraftFromAlias,
-  modelAliasUpdateBody,
-} from '../state/settings';
-import type { FieldErrors, ModelAliasDraft, SettingsActions } from '../state/settingsDrafts';
+  modelAliasWriteFromDraft,
+  submitModelWrite,
+} from '../state/settingsModels';
+import type {
+  ModelAliasDraft,
+  ModelEditorState,
+  SettingsActions,
+} from '../state/settingsDrafts';
 import type {
   ModelAliasSettings,
-  SettingsMutationFailure,
   SettingsSnapshot,
-} from '../state/types';
+} from '../state/settingsTypes';
 import { ConfirmDialog } from './ConfirmDialog';
-import {
-  Field,
-  Notice,
-  NumberInput,
-  Select,
-  TextInput,
-} from './SettingsForm';
-import { FormFooter, focusFirstInvalidField, type FormStatus } from './SettingsFooter';
+import { Field, Notice, NumberInput, Select, TextInput } from './SettingsForm';
+import { FormFooter } from './SettingsFooter';
 import { SettingsModelBrowse, type DiscoverEntry } from './SettingsModelBrowse';
-import { useDirtyReporter } from './useDirtyReporter';
+import { useSettingsDrafts } from './SettingsDraftContext';
+import { useSettingsForm } from './useSettingsForm';
 
 interface SettingsModelFormProps {
   model: ModelAliasSettings | null;
+  editor: ModelEditorState;
   snapshot: SettingsSnapshot;
   actions: SettingsActions;
   pending: boolean;
@@ -36,7 +32,6 @@ interface SettingsModelFormProps {
   canMutate: boolean;
   onSaved: (alias: string) => void;
   onCancel: () => void;
-  onDirtyChange: (dirty: boolean) => void;
 }
 
 const FIELD_IDS = {
@@ -49,6 +44,7 @@ const FIELD_IDS = {
 
 export function SettingsModelForm({
   model,
+  editor,
   snapshot,
   actions,
   pending,
@@ -57,50 +53,56 @@ export function SettingsModelForm({
   canMutate,
   onSaved,
   onCancel,
-  onDirtyChange,
 }: SettingsModelFormProps) {
   const isEdit = Boolean(model);
-  const defaultProvider = snapshot.providers[0]?.name ?? '';
+  const { dispatchDraft, dirty } = useSettingsDrafts();
+  const dirtySection = dirty.models;
   const backRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     backRef.current?.focus();
   }, []);
-  const [draft, setDraft] = useState<ModelAliasDraft>(() =>
-    model ? modelAliasDraftFromAlias(model) : emptyModelAliasDraft(defaultProvider),
-  );
-  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  const [serverError, setServerError] = useState<SettingsMutationFailure | null>(null);
   const [browseOpen, setBrowseOpen] = useState(false);
   const [cache, setCache] = useState<Record<string, DiscoverEntry>>({});
   const [leaveConfirm, setLeaveConfirm] = useState(false);
   const discoverSeqRef = useRef(0);
-  const dirty = isModelAliasDraftDirty(draft, model, defaultProvider);
-  useDirtyReporter(dirty, onDirtyChange);
+  const { draft, feedback } = editor;
 
-  const errorFor = (field: string) =>
-    fieldErrors[field] ?? (serverError?.field === field ? serverError.message : undefined);
-
-  const updateDraft = (next: ModelAliasDraft) => {
-    setDraft(next);
-    setFieldErrors({});
-    setServerError(null);
+  const changeDraft = (next: ModelAliasDraft) => {
+    dispatchDraft({ type: 'updateModelDraft', draft: next });
   };
 
-  const initialDraft = () =>
-    model ? modelAliasDraftFromAlias(model) : emptyModelAliasDraft(defaultProvider);
-
-  const discardChanges = () => {
+  const discard = () => {
     discoverSeqRef.current += 1;
-    setDraft(initialDraft());
     setCache({});
     setBrowseOpen(false);
-    setFieldErrors({});
-    setServerError(null);
+    dispatchDraft({ type: 'discardModelDraft' });
   };
+
+  const form = useSettingsForm({
+    draft,
+    feedback,
+    dirty: dirtySection,
+    saving,
+    pending,
+    stale,
+    canMutate,
+    revision: snapshot.revision,
+    validate: (value) =>
+      modelAliasWriteFromDraft(value, model?.alias ?? null, snapshot.models),
+    submit: (write, revision) => submitModelWrite(actions, write, revision),
+    fieldIds: () => FIELD_IDS,
+    changeDraft,
+    changeFeedback: (next) => dispatchDraft({ type: 'setModelFeedback', feedback: next }),
+    discard,
+    onSaved: () => onSaved(model?.alias ?? draft.alias.trim()),
+  });
+
+  const updateDraft = form.updateDraft;
+  const errorFor = form.errorFor;
 
   const attemptCancel = () => {
     if (pending) return;
-    if (dirty) {
+    if (dirtySection) {
       setLeaveConfirm(true);
       return;
     }
@@ -146,66 +148,12 @@ export function SettingsModelForm({
     if (!cache[draft.provider]) void loadDiscover(draft.provider);
   };
 
-  const handleCreate = async () => {
-    const result = modelAliasCreateBody(draft);
-    const errors: FieldErrors = result.ok ? {} : { ...result.errors };
-    const trimmedAlias = draft.alias.trim();
-    if (!errors.alias && snapshot.models.some((item) => item.alias === trimmedAlias)) {
-      errors.alias = 'A model alias with this name already exists.';
-    }
-    if (!result.ok || Object.keys(errors).length > 0) {
-      setFieldErrors(errors);
-      setServerError(null);
-      focusFirstInvalidField(errors, FIELD_IDS);
-      return;
-    }
-    const outcome = await actions.createModel(result.body, snapshot.revision);
-    if (outcome.ok) {
-      onDirtyChange(false);
-      onSaved(trimmedAlias);
-      return;
-    }
-    setServerError(outcome.failure);
-  };
-
-  const handleSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (pending || stale || !canMutate) return;
-    setFieldErrors({});
-    setServerError(null);
-    if (model) {
-      const result = modelAliasUpdateBody(draft);
-      if (!result.ok) {
-        setFieldErrors(result.errors);
-        focusFirstInvalidField(result.errors, FIELD_IDS);
-        return;
-      }
-      const outcome = await actions.updateModel(model.alias, result.body, snapshot.revision);
-      if (outcome.ok) {
-        onDirtyChange(false);
-        onSaved(model.alias);
-        return;
-      }
-      setServerError(outcome.failure);
-      return;
-    }
-    await handleCreate();
-  };
-
-  const status: FormStatus = saving
-    ? 'saving'
-    : serverError
-      ? 'error'
-      : dirty
-        ? 'dirty'
-        : 'idle';
-
   const entry = cache[draft.provider];
   const browseLoading = browseOpen && (!entry || entry.status === 'loading');
 
   return (
     <>
-      <form className="settings-form" onSubmit={(event) => void handleSubmit(event)} noValidate>
+      <form className="settings-form" onSubmit={(event) => void form.handleSubmit(event)} noValidate>
         <fieldset className="settings-form-fieldset" disabled={pending}>
           <div className="settings-form-scroll">
             <div className="settings-form-grid">
@@ -219,7 +167,9 @@ export function SettingsModelForm({
                 <ArrowLeft size={14} aria-hidden="true" />
                 <span>Models</span>
               </button>
-              {serverError && <Notice tone="danger">{serverError.message}</Notice>}
+              {feedback.serverError && (
+                <Notice tone="danger">{feedback.serverError.message}</Notice>
+              )}
               <Field
                 label="Alias"
                 htmlFor="model-form-alias"
@@ -314,14 +264,14 @@ export function SettingsModelForm({
           </div>
         </fieldset>
         <FormFooter
-          status={status}
-          error={serverError?.message}
-          dirty={dirty}
+          status={form.status}
+          error={feedback.serverError?.message}
+          dirty={dirtySection}
           pending={pending}
           canMutate={canMutate}
           stale={stale}
           saveLabel="Save changes"
-          onDiscard={discardChanges}
+          onDiscard={form.discardChanges}
         />
       </form>
       {leaveConfirm && (
@@ -337,7 +287,6 @@ export function SettingsModelForm({
               onClick: () => {
                 if (pending) return;
                 setLeaveConfirm(false);
-                onDirtyChange(false);
                 onCancel();
               },
             },
