@@ -28,7 +28,7 @@ func (r *Runtime) pumpParentLocked(parentID string) {
 	now := time.Now().UTC()
 	if sess.meta.ParentID != "" {
 		rec := store.TurnRecord{ID: newTurnID(), Kind: store.TurnContinue, State: store.TurnQueued, QueuedAt: now}
-		if err := r.appendCommitLocked(sess, store.Commit{Turn: &rec}); err != nil {
+		if _, err := r.appendCommitLocked(sess, store.Commit{Turn: &rec}); err != nil {
 			log.Printf("warning: enqueue continuation for session %s: %v", parentID, err)
 			return
 		}
@@ -81,7 +81,7 @@ func (r *Runtime) cancelQueuedTurnsLocked(sess *session) error {
 		rec.State = store.TurnCanceled
 		rec.Input = ""
 		rec.EndedAt = now
-		if err := r.appendCommitLocked(sess, store.Commit{Turn: &rec}); err != nil {
+		if _, err := r.appendCommitLocked(sess, store.Commit{Turn: &rec}); err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("cancel queued turn %s on session %s: %w", rec.ID, sess.meta.ID, err)
 			}
@@ -153,7 +153,7 @@ func (r *Runtime) cancelSessionLocked(sess *session) (bool, []context.CancelFunc
 		if len(refs) == 0 {
 			continue
 		}
-		if err := r.appendCommitLocked(parent, store.Commit{Consumed: refs}); err != nil && firstErr == nil {
+		if _, err := r.appendCommitLocked(parent, store.Commit{Consumed: refs}); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("dismiss pending results for session %s: %w", parentID, err)
 		}
 	}

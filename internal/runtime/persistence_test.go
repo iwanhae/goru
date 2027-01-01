@@ -66,7 +66,7 @@ func discoveringHarness(t *testing.T, p *scriptedProvider, sessionID string, ent
 		t.Fatalf("seed session without a model: %v", err)
 	}
 	if len(entries) > 0 {
-		if err := deps.store.AppendCommit(sessionID, store.Commit{Messages: entries}); err != nil {
+		if _, err := deps.store.AppendCommit(sessionID, store.Commit{Messages: entries}); err != nil {
 			t.Fatalf("seed transcript: %v", err)
 		}
 	}
@@ -323,7 +323,7 @@ func TestSubagentTerminalPersistFailureReleasesSlotAndPumpsParent(t *testing.T) 
 	}
 	found := false
 	for _, entry := range sessionNotificationEntries(t, h, parent.ID) {
-		if entry.SubagentResult != nil && entry.SubagentResult.TaskID == firstID && entry.SubagentResult.IsError && entry.SubagentResult.Status == store.SubagentStatusFailed {
+		if entry.SubagentResult != nil && entry.SubagentResult.TaskID == firstID && entry.SubagentResult.IsError() && entry.SubagentResult.Status == store.SubagentStatusFailed {
 			found = true
 		}
 	}
@@ -553,5 +553,40 @@ func TestPatchSessionRejectsOverlongTitle(t *testing.T) {
 	title = strings.Repeat("t", userTitleMaxRunes)
 	if _, err := h.rt.PatchSession(context.Background(), detail.ID, PatchSessionInput{Title: &title}); err != nil {
 		t.Fatalf("a title at the cap must be accepted: %v", err)
+	}
+}
+
+func TestPersistedMalformedToolHistoryFailsTheTurnExplicitly(t *testing.T) {
+	const sessionID = "1111222233334444"
+	cfg := testConfig()
+	h := newSeededSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}}, func(st *store.Store, workdir string) {
+		now := time.Now().UTC()
+		if err := st.CreateSession(store.SessionMeta{ID: sessionID, Workdir: workdir, Model: "local", Shell: "auto", CreatedAt: now, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AppendCommit(sessionID, store.Commit{Messages: []store.MessageEntry{
+			{Message: llm.Message{Role: llm.RoleUser, Content: "first"}},
+			{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+				{ID: "c1", Name: "read", Arguments: `{"path":"x"}`},
+				{ID: "c2", Name: "read", Arguments: `{"path":"y"}`},
+			}}},
+			{Message: llm.Message{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "read", Content: "only one result"}},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	res := h.chatRun(t, sessionID, "continue")
+	if res.err == nil || !strings.Contains(res.err.Error(), "has no matching tool result") {
+		t.Fatalf("malformed persisted history must fail the turn explicitly, got %v", res.err)
+	}
+	if h.providers["p"].requestCount() != 0 {
+		t.Fatalf("malformed history must fail before calling the provider, got %d requests", h.providers["p"].requestCount())
+	}
+	detail, err := h.rt.GetSession(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.LastTurn == nil || detail.LastTurn.State != string(store.TurnFailed) || !strings.Contains(detail.LastTurn.Error, "has no matching tool result") {
+		t.Fatalf("turn failure must expose the history validation error, got %+v", detail.LastTurn)
 	}
 }

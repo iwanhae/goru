@@ -7,7 +7,6 @@ test('a structured subagent_result entry restores as a notification card with me
   const messages: StoredMessage[] = [
     { role: 'user', content: 'delegate this' },
     {
-      kind: 'subagent_result',
       subagent_result: {
         task_id: 'child-1',
         agent: 'general',
@@ -58,7 +57,6 @@ test('a structured subagent_result entry restores as a notification card with me
 test('subagent notifications preserve failed, interrupted, and truncated metadata without XML parsing', () => {
   const messages: StoredMessage[] = [
     {
-      kind: 'subagent_result',
       subagent_result: {
         task_id: 'child-1',
         agent: 'general',
@@ -67,18 +65,15 @@ test('subagent notifications preserve failed, interrupted, and truncated metadat
         content: 'Task failed: permission denied',
         output_bytes: 4096,
         truncated: true,
-        is_error: true,
       },
     },
     {
-      kind: 'subagent_result',
       subagent_result: {
         task_id: 'child-2',
         agent: 'reviewer',
         status: 'interrupted',
         content: 'subagent run interrupted by restart',
         output_bytes: 35,
-        is_error: true,
       },
     },
     { role: 'user', content: 'ordinary message' },

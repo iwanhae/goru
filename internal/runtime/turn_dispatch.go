@@ -57,7 +57,7 @@ func (r *Runtime) startQueuedChildTurnLocked(sess *session, t *turn) {
 			rec.State = store.TurnCanceled
 			rec.EndedAt = now
 			t.rec = rec
-			if err := r.appendCommitLocked(sess, store.Commit{Turn: &rec}); err != nil {
+			if _, err := r.appendCommitLocked(sess, store.Commit{Turn: &rec}); err != nil {
 				log.Printf("warning: cancel empty queued continuation %s on session %s: %v", rec.ID, sess.meta.ID, err)
 				r.notifyChangedLocked()
 				return
@@ -72,7 +72,7 @@ func (r *Runtime) startQueuedChildTurnLocked(sess *session, t *turn) {
 		rec.Error = "unsupported queued turn kind " + string(rec.Kind)
 		rec.EndedAt = now
 		t.rec = rec
-		if err := r.appendCommitLocked(sess, store.Commit{Turn: &rec}); err != nil {
+		if _, err := r.appendCommitLocked(sess, store.Commit{Turn: &rec}); err != nil {
 			log.Printf("warning: fail queued turn %s on session %s: %v", rec.ID, sess.meta.ID, err)
 			r.notifyChangedLocked()
 			return
@@ -82,14 +82,15 @@ func (r *Runtime) startQueuedChildTurnLocked(sess *session, t *turn) {
 		return
 	}
 	commit := store.Commit{Turn: &rec, Messages: messages, Consumed: consumed}
-	if err := r.appendCommitLocked(sess, commit); err != nil {
+	normalized, err := r.appendCommitLocked(sess, commit)
+	if err != nil {
 		log.Printf("warning: start queued turn %s on session %s: %v", rec.ID, sess.meta.ID, err)
 		failed := rec
 		failed.State = store.TurnFailed
 		failed.Error = err.Error()
 		failed.EndedAt = now
 		t.rec = failed
-		if appendErr := r.appendCommitLocked(sess, store.Commit{Turn: &failed}); appendErr != nil {
+		if _, appendErr := r.appendCommitLocked(sess, store.Commit{Turn: &failed}); appendErr != nil {
 			log.Printf("warning: persist failed start turn %s on session %s: %v", failed.ID, sess.meta.ID, appendErr)
 			r.notifyChangedLocked()
 			return
@@ -104,7 +105,7 @@ func (r *Runtime) startQueuedChildTurnLocked(sess *session, t *turn) {
 	t.cancel = func() { cancel() }
 	sess.active = t
 	r.notifyChangedLocked()
-	r.publishLocked(sess.meta.ID, SessionEvent{Type: "turn", Turn: t.view(), Messages: slices.Clone(commit.Messages)})
+	r.publishLocked(sess.meta.ID, SessionEvent{Type: "turn", Turn: t.view(), Messages: slices.Clone(normalized.Messages)})
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()

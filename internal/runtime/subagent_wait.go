@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"goru/internal/store"
 	"goru/internal/tool"
 )
 
@@ -55,23 +54,22 @@ func (r *Runtime) WaitSubagents(ctx context.Context, callerSessionID string, req
 				r.mu.Unlock()
 				return tool.WaitSubagentsResult{}, err
 			}
-			inspection := r.inspectChildLocked(child, maxDepth, concurrency)
+			inspection := r.inspectChildLocked(child, maxDepth, concurrency, false)
+			idleState := r.childIdleStateLocked(child)
 			settled := r.childQuiescentLocked(child)
 			var output *tool.SubagentOutputSlice
 			if settled {
 				settledCount++
-				results := r.settledChildResultsLocked(child)
-				if len(results) > 0 {
-					output = sliceOutputUTF8(results[len(results)-1].RawContent, 0, waitOutputMaxBytes)
-					inspection.Consumed = resultConsumptionRefs(results)
+				if len(idleState.results) > 0 {
+					output = sliceOutputUTF8(idleState.results[len(idleState.results)-1].RawContent, 0, waitOutputMaxBytes)
+					inspection.Consumed = resultConsumptionRefs(idleState.results)
 				}
 			}
-			status, errText := childIdleStatus(child)
 			items[i] = tool.SubagentWaitItem{
 				Inspection: inspection,
 				Settled:    settled,
-				Status:     status,
-				Error:      errText,
+				Status:     string(idleState.status),
+				Error:      idleState.errText,
 				Output:     output,
 			}
 		}
@@ -96,24 +94,6 @@ func (r *Runtime) WaitSubagents(ctx context.Context, callerSessionID string, req
 	}
 }
 
-func childIdleStatus(child *session) (string, string) {
-	last := lastTerminalTurn(child)
-	if last == nil {
-		return "", ""
-	}
-	status := ""
-	if st, ok := resultStatusForTurn(last.rec.State); ok {
-		status = string(st)
-	} else if last.rec.State == store.TurnCanceled {
-		status = string(store.SubagentStatusCanceled)
-	}
-	errText := ""
-	if last.rec.State == store.TurnFailed || last.rec.State == store.TurnInterrupted {
-		errText = boundLastError(last.rec.Error)
-	}
-	return status, errText
-}
-
 func (r *Runtime) waitTimeout(callerSessionID string, mode tool.WaitSubagentMode, taskIDs []string) (tool.WaitSubagentsResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -132,18 +112,13 @@ func (r *Runtime) waitTimeout(callerSessionID string, mode tool.WaitSubagentMode
 		if err != nil {
 			return tool.WaitSubagentsResult{}, err
 		}
-		inspection := r.inspectChildLocked(child, maxDepth, concurrency)
-		settled := r.childQuiescentLocked(child)
-		if settled && inspection.Idle != nil {
-			inspection.Idle.Last = ""
-			inspection.Idle.LastError = ""
-		}
-		status, errText := childIdleStatus(child)
+		inspection := r.inspectChildLocked(child, maxDepth, concurrency, true)
+		idleState := r.childIdleStateLocked(child)
 		items[i] = tool.SubagentWaitItem{
 			Inspection: inspection,
-			Settled:    settled,
-			Status:     status,
-			Error:      errText,
+			Settled:    r.childQuiescentLocked(child),
+			Status:     string(idleState.status),
+			Error:      idleState.errText,
 		}
 	}
 	return tool.WaitSubagentsResult{Mode: mode, TimedOut: true, Items: items}, nil

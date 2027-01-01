@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"goru/internal/llm"
+	"goru/internal/record"
 	"goru/internal/textutil"
 )
 
@@ -20,16 +21,7 @@ var wireAttrReplacer = strings.NewReplacer(
 	"\t", " ",
 )
 
-type SubagentResult struct {
-	TaskID      string
-	Agent       string
-	Title       string
-	Status      string
-	Content     string
-	OutputBytes int
-	Truncated   bool
-	IsError     bool
-}
+type SubagentResult = record.SubagentResult
 
 type HistoryEntry struct {
 	Message        llm.Message
@@ -54,12 +46,15 @@ func projectHistoryEntry(entry HistoryEntry) llm.Message {
 	return entry.Message
 }
 
-func projectHistory(entries []HistoryEntry) []llm.Message {
+func projectHistory(entries []HistoryEntry) ([]llm.Message, error) {
 	out := make([]llm.Message, len(entries))
 	for i, entry := range entries {
 		out[i] = projectHistoryEntry(entry)
 	}
-	return out
+	if err := validateToolHistory(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func boundWireAttr(value string) string {
@@ -69,7 +64,7 @@ func boundWireAttr(value string) string {
 
 func formatSubagentResultWire(res *SubagentResult) string {
 	content := res.Content
-	if res.IsError && strings.TrimSpace(content) == "" {
+	if res.IsError() && strings.TrimSpace(content) == "" {
 		content = "subagent failed"
 	}
 	var attrs strings.Builder
@@ -77,12 +72,12 @@ func formatSubagentResultWire(res *SubagentResult) string {
 		boundWireAttr(res.TaskID),
 		boundWireAttr(res.Agent),
 		boundWireAttr(res.Title),
-		boundWireAttr(res.Status),
+		boundWireAttr(string(res.Status)),
 	)
 	if res.Truncated {
 		fmt.Fprintf(&attrs, ` truncated="true" output_bytes="%d"`, res.OutputBytes)
 	}
-	if res.IsError {
+	if res.IsError() {
 		attrs.WriteString(` is_error="true"`)
 	}
 	return fmt.Sprintf("<subagent-result %s>\n%s\n</subagent-result>", attrs.String(), content)

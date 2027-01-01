@@ -955,7 +955,7 @@ func TestCompactSessionRedactsShortKeys(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed session: %v", err)
 		}
-		if err := deps.store.AppendCommit(seededID, store.Commit{Messages: measuredTranscript()}); err != nil {
+		if _, err := deps.store.AppendCommit(seededID, store.Commit{Messages: measuredTranscript()}); err != nil {
 			t.Fatalf("seed transcript: %v", err)
 		}
 		return startHarness(t, deps, providers)

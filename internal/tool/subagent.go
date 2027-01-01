@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"goru/internal/record"
 )
 
 type SubagentStatus string
@@ -164,10 +166,7 @@ type WaitSubagentsResult struct {
 	Items    []SubagentWaitItem
 }
 
-type ResultRef struct {
-	ChildID string
-	TurnID  string
-}
+type ResultRef = record.ResultRef
 
 type SubagentService interface {
 	ScheduleSubagent(ctx context.Context, callerSessionID string, req ScheduleSubagentRequest) (ScheduleSubagentResult, error)

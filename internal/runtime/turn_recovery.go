@@ -36,7 +36,7 @@ func (r *Runtime) recoverTurns() error {
 			rec.Error = interruptedMessage
 			rec.EndedAt = now
 			commit := store.Commit{Turn: &rec, Messages: messages}
-			if err := r.appendCommitLocked(sess, commit); err != nil {
+			if _, err := r.appendCommitLocked(sess, commit); err != nil {
 				return err
 			}
 		}

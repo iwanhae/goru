@@ -169,7 +169,7 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 	}
 	meta.Shell = normalizeSessionShell(meta.Shell)
 	meta.UpdatedAt = time.Now().UTC()
-	if err := r.appendCommitLocked(sess, store.Commit{Meta: &meta}); err != nil {
+	if _, err := r.appendCommitLocked(sess, store.Commit{Meta: &meta}); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return SessionSummary{}, sessionNotFound(id)
 		}

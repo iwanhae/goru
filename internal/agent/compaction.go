@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"goru/internal/llm"
+	"goru/internal/record"
 	"goru/internal/textutil"
 )
 
@@ -60,12 +61,6 @@ const (
 
 var ErrNothingToCompact = errors.New("nothing to compact")
 
-type CompactionState struct {
-	Summary       string
-	ReadFiles     []string
-	ModifiedFiles []string
-}
-
 type CompactionRunConfig struct {
 	Enabled          bool
 	ReserveTokens    int
@@ -74,17 +69,7 @@ type CompactionRunConfig struct {
 	Model            string
 }
 
-type CompactionResult struct {
-	ID             string    `json:"id"`
-	Trigger        string    `json:"trigger"`
-	FirstKeptIndex int       `json:"first_kept_index"`
-	AtMessageIndex int       `json:"at_message_index"`
-	TokensBefore   int       `json:"tokens_before"`
-	Summary        string    `json:"summary"`
-	ReadFiles      []string  `json:"read_files,omitempty"`
-	ModifiedFiles  []string  `json:"modified_files,omitempty"`
-	Timestamp      time.Time `json:"ts"`
-}
+type CompactionResult = record.CompactionEntry
 
 type CompactRequest struct {
 	Provider           llm.Provider
@@ -92,7 +77,7 @@ type CompactRequest struct {
 	SessionID          string
 	Messages           []HistoryEntry
 	BaseMessageIndex   int
-	PreviousCompaction *CompactionState
+	PreviousCompaction *CompactionResult
 	KeepRecentTokens   int
 	Trigger            string
 	CustomInstructions string
@@ -238,7 +223,7 @@ func serializeConversation(messages []HistoryEntry) string {
 			if res.Title != "" {
 				fmt.Fprintf(&header, " title=%q", res.Title)
 			}
-			if res.IsError {
+			if res.IsError() {
 				header.WriteString(" error=true")
 			}
 			header.WriteString("]: ")
@@ -409,7 +394,7 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 
 	previous := req.PreviousCompaction
 	if previous == nil {
-		previous = &CompactionState{}
+		previous = &CompactionResult{}
 	}
 
 	var summaryParts []string

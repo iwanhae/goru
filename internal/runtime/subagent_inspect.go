@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 
-	"goru/internal/store"
 	"goru/internal/textutil"
 	"goru/internal/tool"
 )
@@ -17,7 +16,7 @@ func lastTerminalTurn(sess *session) *turn {
 	return nil
 }
 
-func (r *Runtime) inspectChildLocked(child *session, maxDepth, concurrency int) tool.SubagentInspection {
+func (r *Runtime) inspectChildLocked(child *session, maxDepth, concurrency int, metadataOnly bool) tool.SubagentInspection {
 	meta := child.meta
 	inspection := tool.SubagentInspection{
 		ID:       meta.ID,
@@ -64,21 +63,19 @@ func (r *Runtime) inspectChildLocked(child *session, maxDepth, concurrency int) 
 		}
 		return inspection
 	}
-	last := lastTerminalTurn(child)
+	idleState := r.childIdleStateLocked(child)
 	idle := &tool.SubagentIdleState{}
-	if last != nil {
-		idle.LastActivity = last.rec.EndedAt
-		if status, ok := resultStatusForTurn(last.rec.State); ok {
-			idle.LastStatus = string(status)
-		} else if last.rec.State == store.TurnCanceled {
-			idle.LastStatus = string(store.SubagentStatusCanceled)
+	if idleState.last != nil {
+		idle.LastActivity = idleState.last.rec.EndedAt
+		idle.LastStatus = string(idleState.status)
+		if !metadataOnly {
+			idle.LastError = idleState.errText
 		}
-		if last.rec.State == store.TurnFailed || last.rec.State == store.TurnInterrupted {
-			idle.LastError = boundLastError(last.rec.Error)
-		}
-		if res, ok := r.latestChildResultLocked(child); ok {
+		if res, ok := idleState.latestResult(); ok {
 			idle.OutputBytes = len(res.RawContent)
-			idle.Last = textutil.TrimTailUTF8(res.RawContent, idleLastMaxBytes)
+			if !metadataOnly {
+				idle.Last = textutil.TrimTailUTF8(res.RawContent, idleLastMaxBytes)
+			}
 		}
 	}
 	if idle.LastActivity.IsZero() {
@@ -104,7 +101,7 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 		return tool.SubagentInspection{}, err
 	}
 	cfg, _ := r.config.CurrentWithGeneration()
-	inspection := r.inspectChildLocked(child, cfg.Agent.Subagents.MaxDepth, cfg.Agent.Subagents.Concurrency)
+	inspection := r.inspectChildLocked(child, cfg.Agent.Subagents.MaxDepth, cfg.Agent.Subagents.Concurrency, false)
 	if opts.IncludeOutput && r.childQuiescentLocked(child) {
 		results := r.settledChildResultsLocked(child)
 		raw := ""

@@ -113,7 +113,6 @@ export interface SubagentResult {
   content?: string;
   output_bytes?: number;
   truncated?: boolean;
-  is_error?: boolean;
 }
 
 export interface StoredMessage {
@@ -123,7 +122,6 @@ export interface StoredMessage {
   tool_calls?: StoredToolCall[];
   tool_call_id?: string;
   tool_name?: string;
-  kind?: string;
   subagent_result?: SubagentResult;
   is_error?: boolean;
   duration_ms?: number;

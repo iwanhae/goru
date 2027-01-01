@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
 	"goru/internal/agent"
 	"goru/internal/llm"
@@ -75,10 +74,6 @@ func (r *Runtime) persistMessage(sess *session, t *turn, record agent.MessageRec
 	if sess.active != t {
 		return -1, fmt.Errorf("turn %s is not active on session %s", t.rec.ID, sess.meta.ID)
 	}
-	var refs []store.ResultRef
-	for _, ref := range record.Consumed {
-		refs = append(refs, store.ResultRef{ChildID: ref.ChildID, TurnID: ref.TurnID})
-	}
 	entry := store.MessageEntry{
 		Message:    record.Message,
 		IsError:    record.IsError,
@@ -86,16 +81,14 @@ func (r *Runtime) persistMessage(sess *session, t *turn, record agent.MessageRec
 		Usage:      record.Usage,
 		Timestamp:  record.Timestamp,
 	}
-	if entry.Timestamp.IsZero() {
-		entry.Timestamp = time.Now().UTC()
-	}
-	commit := store.Commit{Messages: []store.MessageEntry{entry}, Consumed: refs}
-	if err := r.appendCommitLocked(sess, commit); err != nil {
+	commit := store.Commit{Messages: []store.MessageEntry{entry}, Consumed: record.Consumed}
+	normalized, err := r.appendCommitLocked(sess, commit)
+	if err != nil {
 		return -1, err
 	}
 	index := len(sess.entries) - 1
 	r.notifyChangedLocked()
-	r.publishLocked(sess.meta.ID, SessionEvent{Type: "records", Messages: slices.Clone(commit.Messages)})
+	r.publishLocked(sess.meta.ID, SessionEvent{Type: "records", Messages: slices.Clone(normalized.Messages)})
 	return index, nil
 }
 
@@ -108,14 +101,11 @@ func (r *Runtime) persistCompaction(sess *session, t *turn, res agent.Compaction
 	if sess.active != t {
 		return fmt.Errorf("turn %s is not active on session %s", t.rec.ID, sess.meta.ID)
 	}
-	entry := store.CompactionEntry(res)
-	if entry.Timestamp.IsZero() {
-		entry.Timestamp = time.Now().UTC()
-	}
-	if err := r.appendCommitLocked(sess, store.Commit{Compaction: &entry}); err != nil {
+	normalized, err := r.appendCommitLocked(sess, store.Commit{Compaction: &res})
+	if err != nil {
 		return fmt.Errorf("persist compaction: %w", err)
 	}
 	r.notifyChangedLocked()
-	r.publishLocked(sess.meta.ID, SessionEvent{Type: "records", Compaction: &entry})
+	r.publishLocked(sess.meta.ID, SessionEvent{Type: "records", Compaction: normalized.Compaction})
 	return nil
 }

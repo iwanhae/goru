@@ -173,7 +173,7 @@ func sessionNotificationEntries(t *testing.T, h *harness, sessionID string) []Me
 	}
 	var out []Message
 	for _, entry := range detail.Messages {
-		if entry.Kind == store.MessageKindSubagentResult {
+		if entry.SubagentResult != nil {
 			out = append(out, entry)
 		}
 	}

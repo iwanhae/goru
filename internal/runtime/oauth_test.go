@@ -339,7 +339,7 @@ func newOAuthRuntimeWithSession(t *testing.T, cfg store.Config, auth *llm.OpenCo
 		t.Fatalf("seed session: %v", err)
 	}
 	if len(entries) > 0 {
-		if err := deps.store.AppendCommit(sessionID, store.Commit{Messages: entries}); err != nil {
+		if _, err := deps.store.AppendCommit(sessionID, store.Commit{Messages: entries}); err != nil {
 			t.Fatalf("seed transcript: %v", err)
 		}
 	}

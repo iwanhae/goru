@@ -84,7 +84,7 @@ func TestCompactIterativeAndSplitTurn(t *testing.T) {
 		Model:              "m",
 		Messages:           MessagesHistory(msgs...),
 		BaseMessageIndex:   10,
-		PreviousCompaction: &CompactionState{Summary: "## Goal\nPrior goal", ReadFiles: []string{"prev.go"}},
+		PreviousCompaction: &CompactionResult{Summary: "## Goal\nPrior goal", ReadFiles: []string{"prev.go"}},
 		KeepRecentTokens:   40,
 		Trigger:            "auto",
 	})
@@ -131,7 +131,7 @@ func TestCompactManualKeepsWholeFinalTurn(t *testing.T) {
 		Model:              "m",
 		Messages:           MessagesHistory(msgs...),
 		BaseMessageIndex:   2,
-		PreviousCompaction: &CompactionState{Summary: "## Goal\nPrior goal"},
+		PreviousCompaction: &CompactionResult{Summary: "## Goal\nPrior goal"},
 		KeepRecentTokens:   3,
 		Trigger:            "manual",
 	})
@@ -601,7 +601,6 @@ func TestSubagentResultWireProjectionAndCompaction(t *testing.T) {
 			Content:     "lint failed in auth.go",
 			OutputBytes: 4096,
 			Truncated:   true,
-			IsError:     true,
 		},
 	}
 	history := []HistoryEntry{

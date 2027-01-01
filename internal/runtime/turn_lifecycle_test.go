@@ -192,7 +192,7 @@ func TestWaitTimeoutDoesNotConsumeUntilInspectOutput(t *testing.T) {
 			t.Fatalf("timeout snapshot must not consume final results, got %+v", item.Inspection.Consumed)
 		}
 		if item.Inspection.Idle != nil && (item.Inspection.Idle.Last != "" || item.Inspection.Idle.LastError != "") {
-			t.Fatalf("timeout snapshot must not render final content previews, got %+v", item.Inspection.Idle)
+			t.Fatalf("timeout snapshot must be a metadata-only projection, got %+v", item.Inspection.Idle)
 		}
 	}
 	inspection, err := h.rt.InspectSubagent(context.Background(), parent.ID, fastID, tool.InspectSubagentOptions{IncludeOutput: true})
@@ -201,7 +201,7 @@ func TestWaitTimeoutDoesNotConsumeUntilInspectOutput(t *testing.T) {
 	}
 	var refs []store.ResultRef
 	for _, ref := range inspection.Consumed {
-		refs = append(refs, store.ResultRef{ChildID: ref.ChildID, TurnID: ref.TurnID})
+		refs = append(refs, store.ResultRef(ref))
 	}
 	if len(refs) != 1 || refs[0].ChildID != fastID {
 		t.Fatalf("include_output inspection must expose the settled child's consumption ref, got %+v", refs)
@@ -288,7 +288,7 @@ func TestBackgroundContinuationIsVisibleOnSessionStream(t *testing.T) {
 			}
 			if ev.Turn.Kind == string(store.TurnContinue) && ev.Turn.State == string(store.TurnRunning) {
 				seenContinue = true
-				if len(ev.Messages) != 1 || ev.Messages[0].Kind != store.MessageKindSubagentResult {
+				if len(ev.Messages) != 1 || ev.Messages[0].SubagentResult == nil {
 					t.Fatalf("continuation start must expose its notification input, got %+v", ev.Messages)
 				}
 			}

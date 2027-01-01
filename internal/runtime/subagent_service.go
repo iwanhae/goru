@@ -250,7 +250,7 @@ func (r *Runtime) enqueueChildTurnLocked(child *session, input string) error {
 		Input:    input,
 		QueuedAt: time.Now().UTC(),
 	}
-	if err := r.appendCommitLocked(child, store.Commit{Turn: &rec}); err != nil {
+	if _, err := r.appendCommitLocked(child, store.Commit{Turn: &rec}); err != nil {
 		return fmt.Errorf("persist subagent queued turn: %w", err)
 	}
 	t := findTurn(child, rec.ID)

@@ -195,7 +195,7 @@ func (r *Runtime) executeCompactTurn(ctx context.Context, sess *session, t *turn
 		SessionID:          meta.ID,
 		Messages:           raw,
 		BaseMessageIndex:   baseIndex,
-		PreviousCompaction: compactionState(latest),
+		PreviousCompaction: latest,
 		KeepRecentTokens:   cfg.Agent.Compaction.KeepRecentTokens,
 		Trigger:            agent.TriggerManual,
 		CustomInstructions: strings.TrimSpace(t.instructions),
