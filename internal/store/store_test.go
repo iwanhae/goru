@@ -867,15 +867,15 @@ func TestValidateName(t *testing.T) {
 func TestValidateModelKey(t *testing.T) {
 	providers := map[string]ProviderConfig{"p": {Type: ProviderTypeOpenAI, BaseURL: "http://p/v1"}}
 	for _, key := range []string{"fast", "my-alias_1.2", "p/dynamic", "p/org/model"} {
-		if err := ValidateModelKey(key, providers); err != nil {
-			t.Errorf("ValidateModelKey(%q) unexpected error: %v", key, err)
+		if err := validateModelKey(key, providers); err != nil {
+			t.Errorf("validateModelKey(%q) unexpected error: %v", key, err)
 		}
 	}
 	for _, key := range []string{"", " spaced ", "p/", "/model", "ghost/model", "p/ dynamic", "p /dynamic", "bad/name"} {
-		err := ValidateModelKey(key, providers)
+		err := validateModelKey(key, providers)
 		var fieldErr *FieldError
 		if err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != "alias" {
-			t.Errorf("ValidateModelKey(%q) expected alias FieldError, got %v", key, err)
+			t.Errorf("validateModelKey(%q) expected alias FieldError, got %v", key, err)
 		}
 	}
 }
@@ -924,7 +924,7 @@ func TestValidateServerAddr(t *testing.T) {
 
 func TestValidateShellErrors(t *testing.T) {
 	valid := ShellToolConfig{DefaultTimeoutSec: 10, MaxTimeoutSec: 20, SpillRetentionDays: 3}
-	if err := ValidateShell(valid); err != nil {
+	if err := validateShell(valid); err != nil {
 		t.Fatalf("valid shell rejected: %v", err)
 	}
 	cases := []struct {
@@ -941,7 +941,7 @@ func TestValidateShellErrors(t *testing.T) {
 		{name: "retention overflow", shell: ShellToolConfig{DefaultTimeoutSec: 10, MaxTimeoutSec: 20, SpillRetentionDays: int(maxSpillRetentionDays) + 1}, field: "tools.shell.spill_retention_days"},
 	}
 	for _, tc := range cases {
-		err := ValidateShell(tc.shell)
+		err := validateShell(tc.shell)
 		var fieldErr *FieldError
 		if err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != tc.field {
 			t.Errorf("%s: expected FieldError %q, got %#v", tc.name, tc.field, err)

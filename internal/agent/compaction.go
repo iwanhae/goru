@@ -82,7 +82,7 @@ type CompactRequest struct {
 	Trigger            string
 	CustomInstructions string
 	TokensBefore       int
-	Redact             TextRedactor
+	Redact             func(string) string
 }
 
 type cutResult struct {

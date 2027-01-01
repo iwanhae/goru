@@ -109,7 +109,7 @@ type RunRequest struct {
 	SubagentService      tool.SubagentService
 	OnMessage            func(MessageRecord) error
 	OnCompaction         func(CompactionResult) error
-	Redact               TextRedactor
+	Redact               func(string) string
 }
 
 type UsageBaseline struct {

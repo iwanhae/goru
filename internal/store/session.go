@@ -17,7 +17,7 @@ import (
 	"goru/internal/record"
 )
 
-const SessionSchemaVersion = 3
+const sessionSchemaVersion = 3
 
 type SessionMeta struct {
 	ID        string    `json:"id"`
@@ -176,7 +176,7 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 
 	rec := sessionRecord{
 		Type:   recordTypeMeta,
-		Schema: SessionSchemaVersion,
+		Schema: sessionSchemaVersion,
 		TS:     time.Now().UTC(),
 		Meta:   &meta,
 	}
@@ -436,10 +436,10 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 		}
 		if !seenMeta {
 			if rec.Type != recordTypeMeta || rec.Meta == nil {
-				return nil, fmt.Errorf("session %s line %d: first record must be schema %d meta", id, lineNo, SessionSchemaVersion)
+				return nil, fmt.Errorf("session %s line %d: first record must be schema %d meta", id, lineNo, sessionSchemaVersion)
 			}
-			if rec.Schema != SessionSchemaVersion {
-				return nil, fmt.Errorf("session %s line %d: unsupported schema %d (want %d)", id, lineNo, rec.Schema, SessionSchemaVersion)
+			if rec.Schema != sessionSchemaVersion {
+				return nil, fmt.Errorf("session %s line %d: unsupported schema %d (want %d)", id, lineNo, rec.Schema, sessionSchemaVersion)
 			}
 			ss.Meta = *rec.Meta
 			if ss.Meta.ID == "" {
@@ -503,7 +503,7 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 		}
 	}
 	if !seenMeta {
-		return nil, fmt.Errorf("session %s: missing schema %d meta record", id, SessionSchemaVersion)
+		return nil, fmt.Errorf("session %s: missing schema %d meta record", id, sessionSchemaVersion)
 	}
 	ApplyCommitMeta(&ss.Meta, Commit{})
 	return ss, nil

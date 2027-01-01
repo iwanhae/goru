@@ -4,8 +4,6 @@ import (
 	"goru/internal/llm"
 )
 
-type TextRedactor func(string) string
-
 type redactedHookError struct {
 	err error
 	msg string
@@ -19,14 +17,14 @@ func (e *redactedHookError) Unwrap() error {
 	return e.err
 }
 
-func applyRedactor(redact TextRedactor, text string) string {
+func applyRedactor(redact func(string) string, text string) string {
 	if redact == nil || text == "" {
 		return text
 	}
 	return redact(text)
 }
 
-func redactErrorWith(redact TextRedactor, err error) error {
+func redactErrorWith(redact func(string) string, err error) error {
 	if err == nil || redact == nil {
 		return err
 	}
@@ -37,7 +35,7 @@ func redactErrorWith(redact TextRedactor, err error) error {
 	return &redactedHookError{err: err, msg: msg}
 }
 
-func redactMessage(redact TextRedactor, msg llm.Message) llm.Message {
+func redactMessage(redact func(string) string, msg llm.Message) llm.Message {
 	if redact == nil {
 		return msg
 	}
@@ -56,7 +54,7 @@ func redactMessage(redact TextRedactor, msg llm.Message) llm.Message {
 	return out
 }
 
-func redactHistoryEntries(redact TextRedactor, entries []HistoryEntry) []HistoryEntry {
+func redactHistoryEntries(redact func(string) string, entries []HistoryEntry) []HistoryEntry {
 	if redact == nil {
 		return entries
 	}
@@ -73,7 +71,7 @@ func redactHistoryEntries(redact TextRedactor, entries []HistoryEntry) []History
 	return out
 }
 
-func redactCompaction(redact TextRedactor, res CompactionResult) CompactionResult {
+func redactCompaction(redact func(string) string, res CompactionResult) CompactionResult {
 	if redact == nil {
 		return res
 	}
