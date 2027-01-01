@@ -75,9 +75,9 @@ func New(cfg Config) (*Runtime, error) {
 		return nil, fmt.Errorf("runtime: provider factory is required")
 	}
 
-	metas, err := cfg.Store.ListSessions()
+	stored, err := cfg.Store.LoadSessions()
 	if err != nil {
-		return nil, fmt.Errorf("runtime: list persisted sessions: %w", err)
+		return nil, fmt.Errorf("runtime: load persisted sessions: %w", err)
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	auth := cfg.OpenCodeAuth
@@ -98,7 +98,7 @@ func New(cfg Config) (*Runtime, error) {
 		logins:      make(map[string]*oauthLogin),
 		oauthEpoch:  make(map[string]uint64),
 		now:         time.Now,
-		sessions:    make(map[string]*session, len(metas)),
+		sessions:    make(map[string]*session, len(stored)),
 		subs:        make(map[string]map[*subscription]struct{}),
 		changed:     make(chan struct{}),
 		wake:        make(chan struct{}, 1),
@@ -106,9 +106,9 @@ func New(cfg Config) (*Runtime, error) {
 		bgCancel:    bgCancel,
 	}
 	rt.catalog = newModelCatalog(rt.wrapProviderFactory(cfg.ProviderFactory))
-	for _, meta := range metas {
-		meta.Shell = normalizeSessionShell(meta.Shell)
-		rt.sessions[meta.ID] = &session{meta: meta}
+	for _, ss := range stored {
+		sess := sessionFromStored(ss)
+		rt.sessions[sess.meta.ID] = sess
 	}
 	if err := rt.recoverTurns(); err != nil {
 		rt.Close()

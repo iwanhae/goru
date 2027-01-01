@@ -1,3 +1,4 @@
+import { subagentResultIsError } from './recordProjection.ts';
 import type {
   ClosedThinkingItem,
   CompactionEntry,
@@ -126,7 +127,7 @@ export function messagesToTimeline(
       toolByCallId = new Map();
     }
 
-    if (msg.kind === 'subagent_result' && msg.subagent_result) {
+    if (msg.subagent_result) {
       const res = msg.subagent_result;
       items.push({
         id: makeRestoreId('notif'),
@@ -138,7 +139,7 @@ export function messagesToTimeline(
         status: res.status,
         outputBytes: res.output_bytes,
         truncated: res.truncated === true,
-        isError: res.is_error === true,
+        isError: subagentResultIsError(res),
       });
       continue;
     }

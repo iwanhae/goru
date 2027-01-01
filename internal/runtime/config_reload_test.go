@@ -680,24 +680,24 @@ func TestSettingsSnapshotReportsViewsReferencesAndCounts(t *testing.T) {
 		},
 	}
 	cfg.Tools.Shell = store.ShellToolConfig{DefaultTimeoutSec: 11, MaxTimeoutSec: 22, SpillRetentionDays: 3}
-	h := newHarness(t, cfg, map[string]*scriptedProvider{"alpha": {}, "beta": {}, "zeta": {}})
-
-	h.createSession(t, "fast")
-	h.createSession(t, "alpha/m1")
-	h.createSession(t, "slow")
-	emptySession := h.createSession(t, "fast")
-	ghostSession := h.createSession(t, "fast")
-	setModel := func(id, model string) {
-		sess, err := h.rt.lookup(id)
-		if err != nil {
-			t.Fatalf("lookup session %s: %v", id, err)
+	providers := map[string]*scriptedProvider{"alpha": {}, "beta": {}, "zeta": {}}
+	deps := buildDependencies(t, "", "", providers)
+	deps.writeConfig(t, cfg)
+	now := time.Now().UTC()
+	for _, seeded := range []struct{ id, model string }{
+		{"0000000000000001", "fast"},
+		{"0000000000000002", "alpha/m1"},
+		{"0000000000000003", "slow"},
+		{"0000000000000004", ""},
+		{"0000000000000005", "ghost"},
+	} {
+		if err := deps.store.CreateSession(store.SessionMeta{
+			ID: seeded.id, Workdir: deps.workdir, Model: seeded.model, Shell: "auto", CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed session %s: %v", seeded.id, err)
 		}
-		h.rt.mu.Lock()
-		sess.meta.Model = model
-		h.rt.mu.Unlock()
 	}
-	setModel(emptySession.ID, "")
-	setModel(ghostSession.ID, "ghost")
+	h := startHarness(t, deps, providers)
 
 	snapshot := settingsOf(t, h)
 	_, wantRevision := h.mgr.CurrentWithGeneration()

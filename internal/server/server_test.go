@@ -468,7 +468,7 @@ func TestSessionRoutesExposeSubagentMetadata(t *testing.T) {
 		get: runtime.SessionDetail{
 			ID: "child1", Title: "Inspect code", Shell: "auto", ParentID: "parent1", Agent: "general", Status: "idle",
 			CreatedAt: now, UpdatedAt: now,
-			Messages:    []runtime.Message{decodeMessage(t, `{"kind":"subagent_result","subagent_result":{"task_id":"child1","agent":"general","title":"Inspect code","status":"failed","content":"done","output_bytes":4,"is_error":true}}`)},
+			Messages:    []runtime.Message{decodeMessage(t, `{"subagent_result":{"task_id":"child1","agent":"general","title":"Inspect code","status":"failed","content":"done","output_bytes":4}}`)},
 			Compactions: []runtime.Compaction{},
 		},
 	}
@@ -488,7 +488,7 @@ func TestSessionRoutesExposeSubagentMetadata(t *testing.T) {
 	if resp.Status != http.StatusOK {
 		t.Fatalf("get child session status=%d body=%s", resp.Status, resp.Body)
 	}
-	for _, field := range []string{`"parent_id":"parent1"`, `"agent":"general"`, `"status":"idle"`, `"kind":"subagent_result"`, `"subagent_result":{`, `"task_id":"child1"`, `"status":"failed"`, `"output_bytes":4`, `"is_error":true`} {
+	for _, field := range []string{`"parent_id":"parent1"`, `"agent":"general"`, `"status":"idle"`, `"subagent_result":{`, `"task_id":"child1"`, `"status":"failed"`, `"output_bytes":4`} {
 		if !strings.Contains(resp.Body, field) {
 			t.Fatalf("session detail dropped %s: %s", field, resp.Body)
 		}

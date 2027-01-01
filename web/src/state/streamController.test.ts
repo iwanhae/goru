@@ -182,7 +182,6 @@ test('a background continuation turn is visible without a local send', async () 
     turn: { id: 'turn-bg', kind: 'continue', state: 'running' },
     messages: [
       {
-        kind: 'subagent_result',
         subagent_result: { task_id: 'child', status: 'completed', content: 'done' },
       },
     ],

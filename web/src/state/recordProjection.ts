@@ -1,10 +1,20 @@
 import type {
   RunStatus,
   StoredMessage,
+  SubagentResult,
+  SubagentResultStatus,
   TimelineItem,
   TimelineState,
   TurnView,
 } from './types.ts';
+
+export function subagentStatusIsError(status: SubagentResultStatus | undefined): boolean {
+  return status === 'failed' || status === 'interrupted';
+}
+
+export function subagentResultIsError(res: SubagentResult): boolean {
+  return subagentStatusIsError(res.status);
+}
 
 export function runStatusFromTurn(
   turn: TurnView | undefined,
@@ -33,7 +43,7 @@ export function appendTurnInputs(
   let nextSeq = state.nextSeq;
   const appended: TimelineItem[] = [];
   for (const msg of messages) {
-    if (msg.kind === 'subagent_result' && msg.subagent_result) {
+    if (msg.subagent_result) {
       const res = msg.subagent_result;
       appended.push({
         id: `notif-${nextSeq++}`,
@@ -45,7 +55,7 @@ export function appendTurnInputs(
         status: res.status,
         outputBytes: res.output_bytes,
         truncated: res.truncated === true,
-        isError: res.is_error === true,
+        isError: subagentResultIsError(res),
       });
       continue;
     }

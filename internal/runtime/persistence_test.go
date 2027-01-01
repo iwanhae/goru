@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"goru/internal/agent"
 	"goru/internal/llm"
 	"goru/internal/store"
+	"goru/internal/tool"
 )
 
 func (h *harness) sessionPath(id string) string {
@@ -65,8 +65,10 @@ func discoveringHarness(t *testing.T, p *scriptedProvider, sessionID string, ent
 	if err := deps.store.CreateSession(store.SessionMeta{ID: sessionID, Workdir: deps.workdir, CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatalf("seed session without a model: %v", err)
 	}
-	if err := deps.store.AppendMessages(sessionID, entries...); err != nil {
-		t.Fatalf("seed transcript: %v", err)
+	if len(entries) > 0 {
+		if _, err := deps.store.AppendCommit(sessionID, store.Commit{Messages: entries}); err != nil {
+			t.Fatalf("seed transcript: %v", err)
+		}
 	}
 	return startHarness(t, deps, map[string]*scriptedProvider{"p": p})
 }
@@ -78,7 +80,7 @@ func TestChatFailsBeforeStreamingWhenTheTurnCannotBePersisted(t *testing.T) {
 	makeReadOnly(t, h.sessionPath(detail.ID))
 
 	started := false
-	err := h.rt.Chat(context.Background(), detail.ID, "hello", func() { started = true }, nil)
+	err := chatSession(h, detail.ID, "hello", func() { started = true }, nil)
 	if err == nil || !strings.Contains(err.Error(), "persist turn") {
 		t.Fatalf("expected the turn write to fail before streaming, got %v", err)
 	}
@@ -98,7 +100,7 @@ func TestChatFailsBeforeStreamingWhenTheTurnCannotBePersisted(t *testing.T) {
 
 	makeReadOnly(t, h.sessionPath(detail.ID))
 	started = false
-	err = h.rt.Chat(context.Background(), detail.ID, "turn two", func() { started = true }, nil)
+	err = chatSession(h, detail.ID, "turn two", func() { started = true }, nil)
 	if err == nil || !strings.Contains(err.Error(), "persist turn") {
 		t.Fatalf("expected the turn write to fail before streaming, got %v", err)
 	}
@@ -117,7 +119,7 @@ func TestChatLeavesNothingBehindWhenTheFirstTurnCannotBePersisted(t *testing.T) 
 	linesBefore := countLines(t, transcript)
 	makeReadOnly(t, transcript)
 
-	err := h.rt.Chat(context.Background(), detail.ID, "first message", nil, nil)
+	err := chatSession(h, detail.ID, "first message", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "persist turn") {
 		t.Fatalf("expected the turn write to fail, got %v", err)
 	}
@@ -150,7 +152,7 @@ func TestChatWithInvalidRunRequestFailsTheTurnVisibly(t *testing.T) {
 	h := startHarness(t, deps, nil)
 	detail := h.createSession(t, "local")
 
-	err := h.rt.Chat(context.Background(), detail.ID, "hello", nil, nil)
+	err := chatSession(h, detail.ID, "hello", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "agent: provider is required") {
 		t.Fatalf("expected the run request validation to fail the turn, got %v", err)
 	}
@@ -175,7 +177,7 @@ func TestChatFailsTheRunWhenStepMessagesCannotBePersisted(t *testing.T) {
 	})
 
 	res := h.chatRun(t, detail.ID, "hello")
-	if res.err == nil || !errors.Is(res.err, fs.ErrPermission) {
+	if res.err == nil || !strings.Contains(res.err.Error(), "permission denied") {
 		t.Fatalf("expected the persistence failure to fail the run, got %v", res.err)
 	}
 	events := res.events
@@ -201,7 +203,7 @@ func TestCompactAndPatchPersistBeforeCommittingToMemory(t *testing.T) {
 	h.chat(t, detail.ID, "turn two")
 	makeReadOnly(t, h.sessionPath(detail.ID))
 
-	if _, err := h.rt.CompactSession(context.Background(), detail.ID, ""); err == nil || !strings.Contains(err.Error(), "persist turn") {
+	if _, err := compactSession(h, detail.ID, ""); err == nil || !strings.Contains(err.Error(), "persist turn") {
 		t.Fatalf("expected the compaction write to fail, got %v", err)
 	}
 	title := "Renamed"
@@ -249,7 +251,7 @@ func TestChatPrefixesAFailedAutoCompactionWriteOnce(t *testing.T) {
 	})
 
 	res := h.chatRun(t, detail.ID, "turn two")
-	if res.err == nil || !errors.Is(res.err, fs.ErrPermission) {
+	if res.err == nil || !strings.Contains(res.err.Error(), "permission denied") {
 		t.Fatalf("expected the compaction write failure to fail the turn, got %v", res.err)
 	}
 	if got, want := res.err.Error(), "run agent: auto compaction: persist compaction: "; !strings.HasPrefix(got, want) || strings.Count(got, "persist compaction") != 1 {
@@ -261,6 +263,82 @@ func TestChatPrefixesAFailedAutoCompactionWriteOnce(t *testing.T) {
 	if stored, _ := h.rt.GetSession(detail.ID); len(stored.Compactions) != 0 {
 		t.Fatalf("an unpersisted compaction must not be committed to memory: %+v", stored.Compactions)
 	}
+}
+
+func TestSubagentTerminalPersistFailureReleasesSlotAndPumpsParent(t *testing.T) {
+	requireUnprivileged(t)
+	cfg := subagentTestConfig(1)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	parent := h.createSession(t, "local")
+	firstChmodded := make(chan struct{})
+	releaseFirst := newReleaseGate(t)
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		last := lastUserContent(req)
+		if strings.HasPrefix(last, "<subagent-result") {
+			return respond(ctx, textReply("parent ack", llm.Usage{}), onDelta)
+		}
+		switch last {
+		case "failing":
+			if err := os.Chmod(h.sessionPath(req.SessionID), 0o400); err != nil {
+				return llm.ChatResponse{}, err
+			}
+			close(firstChmodded)
+			releaseFirst.wait()
+			return respond(ctx, textReply("cannot persist", llm.Usage{}), onDelta)
+		case "second":
+			return respond(ctx, textReply("second done", llm.Usage{}), onDelta)
+		default:
+			return llm.ChatResponse{}, errors.New("unexpected prompt " + last)
+		}
+	})
+
+	firstID := scheduleSubagent(t, h, parent.ID, "failing child", "failing")
+	firstPath := h.sessionPath(firstID)
+	t.Cleanup(func() { _ = os.Chmod(firstPath, 0o600) })
+	awaitSignal(t, firstChmodded)
+	secondID := scheduleSubagent(t, h, parent.ID, "second child", "second")
+	awaitChildStatus(t, h, parent.ID, secondID, tool.SubagentQueued)
+	releaseFirst.release()
+
+	awaitChildStatus(t, h, parent.ID, firstID, tool.SubagentIdle)
+	awaitChildStatus(t, h, parent.ID, secondID, tool.SubagentIdle)
+	waitForCondition(t, "parent continuation after terminal persist failure", func() bool {
+		detail, err := h.rt.GetSession(parent.ID)
+		return err == nil && len(notificationEntriesOf(detail.Messages)) >= 1 && sessionHasAssistantContent(detail, "parent ack")
+	})
+	first, err := h.rt.GetSession(firstID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Status != "idle" || first.LastTurn == nil || first.LastTurn.State != string(store.TurnFailed) || !strings.Contains(first.LastTurn.Error, "permission denied") {
+		t.Fatalf("terminal persist failure must stay visible in memory as a failed turn, got %+v", first.LastTurn)
+	}
+	second, err := h.rt.GetSession(secondID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Status != "idle" || second.LastTurn == nil || second.LastTurn.State != string(store.TurnCompleted) {
+		t.Fatalf("terminal persist failure must release the child slot for queued work, got %+v", second.LastTurn)
+	}
+	found := false
+	for _, entry := range sessionNotificationEntries(t, h, parent.ID) {
+		if entry.SubagentResult != nil && entry.SubagentResult.TaskID == firstID && entry.SubagentResult.IsError() && entry.SubagentResult.Status == store.SubagentStatusFailed {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("parent pump must deliver the failed child result after terminal persist failure, got %+v", notificationEntriesOf(mustSession(t, h, parent.ID).Messages))
+	}
+}
+
+func mustSession(t *testing.T, h *harness, id string) SessionDetail {
+	t.Helper()
+	detail, err := h.rt.GetSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return detail
 }
 
 func TestDeleteSessionKeepsTheSessionWhenFileRemovalFails(t *testing.T) {
@@ -346,7 +424,7 @@ func TestChatOpeningATurnOnADeletedTranscriptReportsNotFound(t *testing.T) {
 		t.Fatalf("remove transcript behind the registry: %v", err)
 	}
 
-	err := h.rt.Chat(context.Background(), detail.ID, "turn after the delete", func() {
+	err := chatSession(h, detail.ID, "turn after the delete", func() {
 		t.Error("onStart must not fire for a turn that cannot be persisted")
 	}, nil)
 	if !errors.Is(err, ErrSessionNotFound) {
@@ -382,7 +460,7 @@ func TestCancelSessionInterruptsManualCompaction(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := h.rt.CompactSession(context.Background(), detail.ID, "")
+		_, err := compactSession(h, detail.ID, "")
 		done <- err
 	}()
 	awaitSignal(t, started)
@@ -415,7 +493,7 @@ func TestChatReportsNotFoundWhenSessionIsDeletedDuringModelResolution(t *testing
 
 	done := make(chan error, 1)
 	go func() {
-		done <- h.rt.Chat(context.Background(), sessionID, "hello", func() {}, nil)
+		done <- chatSession(h, sessionID, "hello", func() {}, nil)
 	}()
 	awaitSignal(t, entered)
 
@@ -475,5 +553,130 @@ func TestPatchSessionRejectsOverlongTitle(t *testing.T) {
 	title = strings.Repeat("t", userTitleMaxRunes)
 	if _, err := h.rt.PatchSession(context.Background(), detail.ID, PatchSessionInput{Title: &title}); err != nil {
 		t.Fatalf("a title at the cap must be accepted: %v", err)
+	}
+}
+
+func malformedToolHistoryEntries() []store.MessageEntry {
+	return []store.MessageEntry{
+		{Message: llm.Message{Role: llm.RoleUser, Content: "first"}},
+		{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+			{ID: "c1", Name: "read", Arguments: `{"path":"x"}`},
+			{ID: "c2", Name: "read", Arguments: `{"path":"y"}`},
+		}}},
+		{Message: llm.Message{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "read", Content: "only one result"}},
+	}
+}
+
+func newMalformedHistoryHarness(t *testing.T, sessionID string) *harness {
+	t.Helper()
+	return newSeededSubagentHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}}, func(st *store.Store, workdir string) {
+		now := time.Now().UTC()
+		if err := st.CreateSession(store.SessionMeta{ID: sessionID, Workdir: workdir, Model: "local", Shell: "auto", CreatedAt: now, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AppendCommit(sessionID, store.Commit{Messages: malformedToolHistoryEntries()}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestPersistedMalformedToolHistoryFailsTheTurnExplicitly(t *testing.T) {
+	const sessionID = "1111222233334444"
+	h := newMalformedHistoryHarness(t, sessionID)
+	res := h.chatRun(t, sessionID, "continue")
+	if res.err == nil || !strings.Contains(res.err.Error(), "has no matching tool result") {
+		t.Fatalf("malformed persisted history must fail the turn explicitly, got %v", res.err)
+	}
+	if h.providers["p"].requestCount() != 0 {
+		t.Fatalf("malformed history must fail before calling the provider, got %d requests", h.providers["p"].requestCount())
+	}
+	detail, err := h.rt.GetSession(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.LastTurn == nil || detail.LastTurn.State != string(store.TurnFailed) || !strings.Contains(detail.LastTurn.Error, "has no matching tool result") {
+		t.Fatalf("turn failure must expose the history validation error, got %+v", detail.LastTurn)
+	}
+	if got, want := storedRoles(detail.Messages), "user,assistant,tool,user"; got != want {
+		t.Fatalf("failed turn must not synthesize a tool result after the new user message: got roles %s want %s (%+v)", got, want, detail.Messages)
+	}
+	if last := detail.Messages[len(detail.Messages)-1]; last.Role != llm.RoleUser || last.Content != "continue" {
+		t.Fatalf("the new user message must remain the transcript tail: %+v", last)
+	}
+
+	restarted := h.restart(t)
+	again := restarted.chatRun(t, sessionID, "continue again")
+	if again.err == nil || !strings.Contains(again.err.Error(), "has no matching tool result") || strings.Contains(again.err.Error(), "does not match any assistant tool call") {
+		t.Fatalf("reloaded malformed history must keep reporting the original validation error, got %v", again.err)
+	}
+	stored, err := restarted.st.LoadSession(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := storedRoles(stored.Messages), "user,assistant,tool,user,user"; got != want {
+		t.Fatalf("no synthetic tool result may be appended after either user message: got roles %s want %s (%+v)", got, want, stored.Messages)
+	}
+}
+
+func TestManualCompactRejectsMalformedPersistedHistory(t *testing.T) {
+	const sessionID = "5555666677778888"
+	h := newMalformedHistoryHarness(t, sessionID)
+	p := h.providers["p"]
+	_, err := compactSession(h, sessionID, "")
+	if err == nil || !strings.Contains(err.Error(), "has no matching tool result") {
+		t.Fatalf("manual compaction must reject malformed history explicitly, got %v", err)
+	}
+	if p.requestCount() != 0 {
+		t.Fatalf("malformed history compaction must not call any provider, got %d requests", p.requestCount())
+	}
+	detail, err := h.rt.GetSession(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Compactions) != 0 || detail.LastTurn == nil || detail.LastTurn.State != string(store.TurnFailed) || !strings.Contains(detail.LastTurn.Error, "has no matching tool result") {
+		t.Fatalf("failed manual compaction must persist nothing and stay visible: %+v last=%+v", detail.Compactions, detail.LastTurn)
+	}
+	persisted, err := h.st.LoadSession(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.Compactions) != 0 {
+		t.Fatalf("failed manual compaction must not persist a compaction: %+v", persisted.Compactions)
+	}
+}
+
+func TestCommitUpdatedAtMatchesReloadedMetaForNonMonotonicMessages(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	detail := h.createSession(t, "local")
+	newer := time.Now().UTC().Add(2 * time.Hour)
+	older := time.Now().UTC().Add(time.Hour)
+
+	h.rt.mu.Lock()
+	sess := h.rt.sessions[detail.ID]
+	_, err := h.rt.appendCommitLocked(sess, store.Commit{Messages: []store.MessageEntry{
+		{Message: llm.Message{Role: llm.RoleUser, Content: "newer first"}, Timestamp: newer},
+		{Message: llm.Message{Role: llm.RoleAssistant, Content: "older last"}, Timestamp: older},
+	}})
+	inMemory := sess.meta.UpdatedAt
+	h.rt.mu.Unlock()
+	if err != nil {
+		t.Fatalf("append non-monotonic commit: %v", err)
+	}
+	if !inMemory.Equal(newer) {
+		t.Fatalf("in-memory updated_at must use the max commit timestamp %v, got %v", newer, inMemory)
+	}
+	stored, err := h.st.LoadSession(detail.ID)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if !stored.Meta.UpdatedAt.Equal(inMemory) {
+		t.Fatalf("reloaded updated_at must match in-memory updated_at: loaded=%v memory=%v", stored.Meta.UpdatedAt, inMemory)
+	}
+	reloadedDetail, err := h.rt.GetSession(detail.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloadedDetail.UpdatedAt.Equal(inMemory) {
+		t.Fatalf("session detail updated_at must match in-memory updated_at: detail=%v memory=%v", reloadedDetail.UpdatedAt, inMemory)
 	}
 }

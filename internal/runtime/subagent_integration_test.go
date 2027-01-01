@@ -10,7 +10,6 @@ import (
 
 	"goru/internal/agent"
 	"goru/internal/llm"
-	"goru/internal/store"
 	"goru/internal/tool"
 )
 
@@ -142,7 +141,7 @@ func sessionHasAssistantContent(detail SessionDetail, content string) bool {
 func notificationEntriesOf(messages []Message) []Message {
 	var out []Message
 	for _, entry := range messages {
-		if entry.Kind == store.MessageKindSubagentResult {
+		if entry.SubagentResult != nil {
 			out = append(out, entry)
 		}
 	}

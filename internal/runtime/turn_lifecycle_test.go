@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -123,16 +124,24 @@ func TestSubagentInspectOutputCommitsConsumptionWithToolResult(t *testing.T) {
 
 func TestWaitTimeoutDoesNotConsumeUntilInspectOutput(t *testing.T) {
 	cfg := subagentTestConfig(2)
-	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}}, tool.NewInspectTool())
 	p := h.providers["p"]
 	parent := h.createSession(t, "local")
 	parentStarted := make(chan struct{})
 	parentGate := newReleaseGate(t)
 	slowRelease := make(chan struct{})
+	var fastID string
 	var mu sync.Mutex
 	parentCalls := 0
+	parentResumed := false
 	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
 		if req.SessionID == parent.ID {
+			if strings.HasPrefix(lastUserContent(req), "<subagent-result") {
+				mu.Lock()
+				parentResumed = true
+				mu.Unlock()
+				return respond(ctx, textReply("unexpected parent resume", llm.Usage{}), onDelta)
+			}
 			mu.Lock()
 			parentCalls++
 			call := parentCalls
@@ -140,6 +149,12 @@ func TestWaitTimeoutDoesNotConsumeUntilInspectOutput(t *testing.T) {
 			if call == 1 {
 				close(parentStarted)
 				parentGate.wait()
+				return respond(ctx, reply{tools: []llm.ToolCall{{
+					ID: "inspect_fast", Name: "task_inspect",
+					Arguments: fmt.Sprintf(`{"task_id":%q,"include_output":true}`, fastID),
+				}}}, onDelta)
+			}
+			if call == 2 {
 				return respond(ctx, textReply("parent done", llm.Usage{}), onDelta)
 			}
 			return respond(ctx, textReply("unexpected parent resume", llm.Usage{}), onDelta)
@@ -156,7 +171,7 @@ func TestWaitTimeoutDoesNotConsumeUntilInspectOutput(t *testing.T) {
 	})
 	held := startChat(h, parent.ID, "hold parent")
 	awaitSignal(t, parentStarted)
-	fastID := scheduleSubagent(t, h, parent.ID, "Fast", "fast work")
+	fastID = scheduleSubagent(t, h, parent.ID, "Fast", "fast work")
 	slowID := scheduleSubagent(t, h, parent.ID, "Slow", "slow work")
 	awaitChildStatus(t, h, parent.ID, fastID, tool.SubagentIdle)
 	awaitChildStatus(t, h, parent.ID, slowID, tool.SubagentRunning)
@@ -177,7 +192,7 @@ func TestWaitTimeoutDoesNotConsumeUntilInspectOutput(t *testing.T) {
 			t.Fatalf("timeout snapshot must not consume final results, got %+v", item.Inspection.Consumed)
 		}
 		if item.Inspection.Idle != nil && (item.Inspection.Idle.Last != "" || item.Inspection.Idle.LastError != "") {
-			t.Fatalf("timeout snapshot must not render final content previews, got %+v", item.Inspection.Idle)
+			t.Fatalf("timeout snapshot must be a metadata-only projection, got %+v", item.Inspection.Idle)
 		}
 	}
 	inspection, err := h.rt.InspectSubagent(context.Background(), parent.ID, fastID, tool.InspectSubagentOptions{IncludeOutput: true})
@@ -186,22 +201,11 @@ func TestWaitTimeoutDoesNotConsumeUntilInspectOutput(t *testing.T) {
 	}
 	var refs []store.ResultRef
 	for _, ref := range inspection.Consumed {
-		refs = append(refs, store.ResultRef{ChildID: ref.ChildID, TurnID: ref.TurnID})
+		refs = append(refs, store.ResultRef(ref))
 	}
 	if len(refs) != 1 || refs[0].ChildID != fastID {
 		t.Fatalf("include_output inspection must expose the settled child's consumption ref, got %+v", refs)
 	}
-	h.rt.mu.Lock()
-	parentSess, err := h.rt.lookupLoadedLocked(parent.ID)
-	if err != nil {
-		h.rt.mu.Unlock()
-		t.Fatal(err)
-	}
-	if err := h.rt.appendCommitLocked(parentSess, store.Commit{Consumed: refs}); err != nil {
-		h.rt.mu.Unlock()
-		t.Fatal(err)
-	}
-	h.rt.mu.Unlock()
 	parentGate.release()
 	outcome := await(t, "held parent chat", held)
 	if outcome.err != nil {
@@ -214,9 +218,10 @@ func TestWaitTimeoutDoesNotConsumeUntilInspectOutput(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	mu.Lock()
 	calls := parentCalls
+	resumed := parentResumed
 	mu.Unlock()
-	if calls != 1 {
-		t.Fatalf("consumed timeout snapshot must not start a parent resume, parent calls=%d", calls)
+	if resumed || calls != 2 {
+		t.Fatalf("consumed timeout snapshot must not start a parent resume, parent calls=%d resumed=%v", calls, resumed)
 	}
 }
 
@@ -283,7 +288,7 @@ func TestBackgroundContinuationIsVisibleOnSessionStream(t *testing.T) {
 			}
 			if ev.Turn.Kind == string(store.TurnContinue) && ev.Turn.State == string(store.TurnRunning) {
 				seenContinue = true
-				if len(ev.Messages) != 1 || ev.Messages[0].Kind != store.MessageKindSubagentResult {
+				if len(ev.Messages) != 1 || ev.Messages[0].SubagentResult == nil {
 					t.Fatalf("continuation start must expose its notification input, got %+v", ev.Messages)
 				}
 			}
@@ -338,7 +343,16 @@ func TestCancelParentDismissesEarlierFailedResultOfActiveChild(t *testing.T) {
 	p := h.providers["p"]
 	firstRelease := newReleaseGate(t)
 	secondStarted := make(chan struct{})
+	var mu sync.Mutex
+	parentCalls := 0
+	parent := h.createSession(t, "local")
 	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if req.SessionID == parent.ID {
+			mu.Lock()
+			parentCalls++
+			mu.Unlock()
+			return llm.ChatResponse{}, errors.New("unexpected parent resume")
+		}
 		switch lastUserContent(req) {
 		case "first":
 			firstRelease.wait()
@@ -351,30 +365,32 @@ func TestCancelParentDismissesEarlierFailedResultOfActiveChild(t *testing.T) {
 			return respond(ctx, textReply("unexpected", llm.Usage{}), onDelta)
 		}
 	})
-	parent := h.createSession(t, "local")
 	childID := scheduleSubagent(t, h, parent.ID, "child", "first")
 	if err := h.rt.SendSubagentMessage(context.Background(), parent.ID, childID, "second"); err != nil {
 		t.Fatal(err)
 	}
 	firstRelease.release()
 	awaitSignal(t, secondStarted)
-	if _, err := h.rt.CancelSession(parent.ID); err != nil {
-		t.Fatalf("cancel parent: %v", err)
+	if cancelled, err := h.rt.CancelSession(parent.ID); err != nil || !cancelled {
+		t.Fatalf("cancel parent: cancelled=%v err=%v", cancelled, err)
 	}
 	waitForCondition(t, "child to settle after cancel", func() bool {
 		inspection, err := h.rt.InspectSubagent(context.Background(), parent.ID, childID, tool.InspectSubagentOptions{})
 		return err == nil && inspection.Status == tool.SubagentIdle
 	})
-	h.rt.mu.Lock()
-	parentSess, err := h.rt.lookupLoadedLocked(parent.ID)
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	calls := parentCalls
+	mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("cancel must dismiss earlier failed results even while the child was active, parent calls=%d", calls)
+	}
+	detail, err := h.rt.GetSession(parent.ID)
 	if err != nil {
-		h.rt.mu.Unlock()
 		t.Fatal(err)
 	}
-	pending := h.rt.pendingResultsLocked(parentSess)
-	h.rt.mu.Unlock()
-	if len(pending) != 0 {
-		t.Fatalf("cancel must dismiss earlier failed results even while the child was active, pending=%+v", pending)
+	if len(detail.Messages) != 0 {
+		t.Fatalf("cancel must not persist a parent continuation, got %+v", detail.Messages)
 	}
 }
 
@@ -557,7 +573,7 @@ func TestProviderReturnedContextCanceledIsAFailedTurn(t *testing.T) {
 	h.providers["p"].setHandler(func(context.Context, int, llm.ChatRequest, func(llm.StreamDelta)) (llm.ChatResponse, error) {
 		return llm.ChatResponse{}, context.Canceled
 	})
-	err := h.rt.Chat(context.Background(), detail.ID, "provider cancellation", nil, nil)
+	err := chatSession(h, detail.ID, "provider cancellation", nil, nil)
 	if err == nil {
 		t.Fatal("expected failed turn")
 	}

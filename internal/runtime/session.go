@@ -105,7 +105,6 @@ func (r *Runtime) CreateSession(ctx context.Context, model string) (SessionDetai
 		entries:  []store.MessageEntry{},
 		turns:    []*turn{},
 		consumed: make(map[store.ResultRef]struct{}),
-		loaded:   true,
 	}
 	r.mu.Lock()
 	r.sessions[meta.ID] = sess
@@ -117,7 +116,7 @@ func (r *Runtime) CreateSession(ctx context.Context, model string) (SessionDetai
 func (r *Runtime) GetSession(id string) (SessionDetail, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	sess, err := r.lookupLoadedLocked(id)
+	sess, err := r.lookupLocked(id)
 	if err != nil {
 		return SessionDetail{}, err
 	}
@@ -133,7 +132,7 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	sess, err := r.lookupLoadedLocked(id)
+	sess, err := r.lookupLocked(id)
 	if err != nil {
 		return SessionSummary{}, err
 	}
@@ -170,7 +169,7 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 	}
 	meta.Shell = normalizeSessionShell(meta.Shell)
 	meta.UpdatedAt = time.Now().UTC()
-	if err := r.appendCommitLocked(sess, store.Commit{Meta: &meta}); err != nil {
+	if _, err := r.appendCommitLocked(sess, store.Commit{Meta: &meta}); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return SessionSummary{}, sessionNotFound(id)
 		}
@@ -183,7 +182,7 @@ func (r *Runtime) PatchSession(ctx context.Context, id string, patch PatchSessio
 
 func (r *Runtime) DeleteSession(id string) error {
 	r.mu.Lock()
-	sess, err := r.lookupLoadedLocked(id)
+	sess, err := r.lookupLocked(id)
 	if err != nil {
 		r.mu.Unlock()
 		return err
@@ -203,9 +202,6 @@ func (r *Runtime) DeleteSession(id string) error {
 	}
 	var cancels []context.CancelFunc
 	for _, node := range tree {
-		if !node.loaded {
-			_ = r.loadLocked(node)
-		}
 		node.deleting = true
 		if node.active != nil {
 			node.active.cancelRequested = true
@@ -228,7 +224,7 @@ func (r *Runtime) DeleteSession(id string) error {
 
 func (r *Runtime) CancelSession(id string) (bool, error) {
 	r.mu.Lock()
-	sess, err := r.lookupLoadedLocked(id)
+	sess, err := r.lookupLocked(id)
 	if err != nil {
 		r.mu.Unlock()
 		return false, err
@@ -237,28 +233,15 @@ func (r *Runtime) CancelSession(id string) (bool, error) {
 		r.mu.Unlock()
 		return false, sessionNotFound(id)
 	}
-	cancelled, firstCancel, cancelErr := r.cancelSessionLocked(sess)
+	cancelled, cancels, cancelErr := r.cancelSessionLocked(sess)
 	r.mu.Unlock()
-	if firstCancel != nil {
-		firstCancel()
+	for _, cancel := range cancels {
+		cancel()
 	}
 	if cancelErr != nil {
 		return cancelled, cancelErr
 	}
 	return cancelled, nil
-}
-
-func (r *Runtime) lookup(id string) (*session, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	sess, err := r.lookupLocked(id)
-	if err != nil {
-		return nil, err
-	}
-	if err := r.loadLocked(sess); err != nil {
-		return nil, err
-	}
-	return sess, nil
 }
 
 func sessionNotFound(id string) error {

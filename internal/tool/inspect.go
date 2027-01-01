@@ -148,12 +148,14 @@ func formatSubagentInspectionLines(inspection SubagentInspection) []string {
 			lines = append(lines, "last_activity: "+idle.LastActivity.UTC().Format(time.RFC3339))
 		}
 		if idle.LastStatus != "" {
-			lines = append(lines, "last_status: "+idle.LastStatus)
+			lines = append(lines, "last_status: "+string(idle.LastStatus))
 		}
 		if idle.OutputBytes > 0 {
 			lines = append(lines, fmt.Sprintf("output_bytes: %d", idle.OutputBytes))
 		}
-		lines = append(lines, "last: "+idle.Last)
+		if idle.Last != "" {
+			lines = append(lines, "last: "+idle.Last)
+		}
 		if idle.LastError != "" {
 			lines = append(lines, "last_error: "+idle.LastError)
 		}

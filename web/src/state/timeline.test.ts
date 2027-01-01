@@ -1162,7 +1162,6 @@ test('appendTurnInputs appends user and subagent_result inputs once with unique 
     [
       { role: 'user', content: 'hello' },
       {
-        kind: 'subagent_result',
         subagent_result: {
           task_id: 'c1',
           agent: 'general',

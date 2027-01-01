@@ -325,6 +325,27 @@ func newOAuthRuntime(t *testing.T, cfg store.Config, auth *llm.OpenCodeAuthClien
 	return startHarness(t, deps, nil), cap
 }
 
+func newOAuthRuntimeWithSession(t *testing.T, cfg store.Config, auth *llm.OpenCodeAuthClient, prov provider, sessionID, model string, entries ...store.MessageEntry) (*harness, *oauthFactoryCapture) {
+	t.Helper()
+	deps := buildDependencies(t, "", "", nil)
+	cap := &oauthFactoryCapture{provider: prov}
+	deps.factory = cap.factory
+	deps.auth = auth
+	deps.writeConfig(t, cfg)
+	now := time.Now().UTC()
+	if err := deps.store.CreateSession(store.SessionMeta{
+		ID: sessionID, Workdir: deps.workdir, Model: model, Shell: "auto", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	if len(entries) > 0 {
+		if _, err := deps.store.AppendCommit(sessionID, store.Commit{Messages: entries}); err != nil {
+			t.Fatalf("seed transcript: %v", err)
+		}
+	}
+	return startHarness(t, deps, nil), cap
+}
+
 func oauthBaseConfig() store.Config {
 	cfg := store.DefaultConfig()
 	cfg.Server.Addr = "127.0.0.1:8080"
@@ -696,7 +717,7 @@ func TestOAuthAnyRunningGuardsAndApprovedTokenWaits(t *testing.T) {
 	})
 	done := make(chan error, 1)
 	go func() {
-		done <- h.rt.Chat(context.Background(), session.ID, "hello", func() {}, func(Event) {})
+		done <- chatSession(h, session.ID, "hello", func() {}, func(Event) {})
 	}()
 	select {
 	case <-started:
@@ -765,7 +786,7 @@ func TestOAuthApprovedTokenWaitsForRunningTurnThenPersists(t *testing.T) {
 	})
 	done := make(chan error, 1)
 	go func() {
-		done <- h.rt.Chat(context.Background(), session.ID, "hello", func() {}, func(Event) {})
+		done <- chatSession(h, session.ID, "hello", func() {}, func(Event) {})
 	}()
 	select {
 	case <-started:
@@ -1262,8 +1283,8 @@ func TestOAuthRefreshSingleFlightAndFailureNoFallback(t *testing.T) {
 		one := h.createSession(t, "local")
 		two := h.createSession(t, "local")
 		done := make(chan error, 2)
-		go func() { done <- h.rt.Chat(context.Background(), one.ID, "one", func() {}, func(Event) {}) }()
-		go func() { done <- h.rt.Chat(context.Background(), two.ID, "two", func() {}, func(Event) {}) }()
+		go func() { done <- chatSession(h, one.ID, "one", func() {}, func(Event) {}) }()
+		go func() { done <- chatSession(h, two.ID, "two", func() {}, func(Event) {}) }()
 		select {
 		case <-started:
 		case <-time.After(5 * time.Second):
@@ -1289,7 +1310,7 @@ func TestOAuthRefreshSingleFlightAndFailureNoFallback(t *testing.T) {
 		before := settingsOf(t, h)
 		session := h.createSession(t, "local")
 		eventErr := ""
-		err := h.rt.Chat(context.Background(), session.ID, "hello", func() {}, func(ev Event) {
+		err := chatSession(h, session.ID, "hello", func() {}, func(ev Event) {
 			if ev.Error != "" {
 				eventErr = ev.Error
 			}
@@ -1341,7 +1362,7 @@ func TestOAuthSignedOutSnapshotAndChatErrors(t *testing.T) {
 		t.Fatalf("signed-out provider factory must not be called, calls=%d", cap.callCount())
 	}
 	session := h.createSession(t, "local")
-	err = h.rt.Chat(context.Background(), session.ID, "hello", func() {}, func(Event) {})
+	err = chatSession(h, session.ID, "hello", func() {}, func(Event) {})
 	if err == nil || !strings.Contains(err.Error(), `provider "go": OpenCode account is not signed in`) {
 		t.Fatalf("unexpected signed-out chat error: %v", err)
 	}
@@ -1374,10 +1395,10 @@ func TestOAuthRedactionInChatDiscoveryAndQuota(t *testing.T) {
 	h.rt.now = func() time.Time { return now }
 	session := h.createSession(t, "local")
 	var events []Event
-	err := h.rt.Chat(context.Background(), session.ID, "hello", func() {}, func(ev Event) {
+	err := chatSession(h, session.ID, "hello", func() {}, func(ev Event) {
 		events = append(events, ev)
 	})
-	if err == nil || strings.Contains(err.Error(), access) || strings.Contains(err.Error(), refresh) || !strings.Contains(err.Error(), "***") || !errors.Is(err, sentinel) {
+	if err == nil || strings.Contains(err.Error(), access) || strings.Contains(err.Error(), refresh) || !strings.Contains(err.Error(), "***") || !strings.Contains(err.Error(), sentinel.Error()) {
 		t.Fatalf("chat error redaction failed: %v", err)
 	}
 	foundError := false

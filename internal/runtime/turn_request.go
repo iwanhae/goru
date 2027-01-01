@@ -50,7 +50,7 @@ func (r *Runtime) buildRequestForMeta(ctx context.Context, cfg store.Config, gen
 	raw, latest, baseIndex := activeWindow(entries, compactions)
 	req.History = raw
 	req.BaseMessageIndex = baseIndex
-	req.PreviousCompaction = compactionState(latest)
+	req.PreviousCompaction = latest
 	req.UsageBaseline = usageBaseline(entries, baseIndex, latest)
 	if err := agent.ValidateRunRequest(req); err != nil {
 		return agent.RunRequest{}, modelKey, err
@@ -238,20 +238,8 @@ func (r *Runtime) resolveCompactionModel(ctx context.Context, cfg store.Config, 
 func activeWindow(entries []store.MessageEntry, compactions []store.CompactionEntry) ([]agent.HistoryEntry, *agent.CompactionResult, int) {
 	messages := make([]agent.HistoryEntry, len(entries))
 	for i, entry := range entries {
-		if entry.Kind == store.MessageKindSubagentResult && entry.SubagentResult != nil {
-			res := entry.SubagentResult
-			messages[i] = agent.HistoryEntry{
-				SubagentResult: &agent.SubagentResult{
-					TaskID:      res.TaskID,
-					Agent:       res.Agent,
-					Title:       res.Title,
-					Status:      string(res.Status),
-					Content:     res.Content,
-					OutputBytes: res.OutputBytes,
-					Truncated:   res.Truncated,
-					IsError:     res.IsError,
-				},
-			}
+		if entry.SubagentResult != nil {
+			messages[i] = agent.HistoryEntry{SubagentResult: entry.SubagentResult}
 			continue
 		}
 		messages[i] = agent.HistoryEntry{Message: entry.Message}
@@ -259,9 +247,9 @@ func activeWindow(entries []store.MessageEntry, compactions []store.CompactionEn
 	if len(compactions) == 0 {
 		return messages, nil, 0
 	}
-	latest := agent.CompactionResult(compactions[len(compactions)-1])
-	baseIndex := agent.FirstActiveIndex(&latest, len(messages))
-	return messages[baseIndex:], &latest, baseIndex
+	latest := &compactions[len(compactions)-1]
+	baseIndex := agent.FirstActiveIndex(latest, len(messages))
+	return messages[baseIndex:], latest, baseIndex
 }
 
 func tokensBefore(entries []store.MessageEntry, baseIndex int, latest *agent.CompactionResult) int {
@@ -282,15 +270,4 @@ func usageBaseline(entries []store.MessageEntry, baseIndex int, latest *agent.Co
 		}
 	}
 	return nil
-}
-
-func compactionState(latest *agent.CompactionResult) *agent.CompactionState {
-	if latest == nil {
-		return nil
-	}
-	return &agent.CompactionState{
-		Summary:       latest.Summary,
-		ReadFiles:     latest.ReadFiles,
-		ModifiedFiles: latest.ModifiedFiles,
-	}
 }

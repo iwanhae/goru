@@ -14,9 +14,10 @@ import (
 	"time"
 
 	"goru/internal/llm"
+	"goru/internal/record"
 )
 
-const SessionSchemaVersion = 2
+const SessionSchemaVersion = 3
 
 type SessionMeta struct {
 	ID        string    `json:"id"`
@@ -31,31 +32,19 @@ type SessionMeta struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-type SubagentResultStatus string
+type SubagentResultStatus = record.SubagentResultStatus
 
 const (
-	SubagentStatusCompleted   SubagentResultStatus = "completed"
-	SubagentStatusFailed      SubagentResultStatus = "failed"
-	SubagentStatusCanceled    SubagentResultStatus = "canceled"
-	SubagentStatusInterrupted SubagentResultStatus = "interrupted"
+	SubagentStatusCompleted   = record.SubagentStatusCompleted
+	SubagentStatusFailed      = record.SubagentStatusFailed
+	SubagentStatusCanceled    = record.SubagentStatusCanceled
+	SubagentStatusInterrupted = record.SubagentStatusInterrupted
 )
 
-const MessageKindSubagentResult = "subagent_result"
-
-type SubagentResult struct {
-	TaskID      string               `json:"task_id"`
-	Agent       string               `json:"agent,omitempty"`
-	Title       string               `json:"title,omitempty"`
-	Status      SubagentResultStatus `json:"status"`
-	Content     string               `json:"content,omitempty"`
-	OutputBytes int                  `json:"output_bytes,omitempty"`
-	Truncated   bool                 `json:"truncated,omitempty"`
-	IsError     bool                 `json:"is_error,omitempty"`
-}
+type SubagentResult = record.SubagentResult
 
 type MessageEntry struct {
 	llm.Message
-	Kind           string          `json:"kind,omitempty"`
 	SubagentResult *SubagentResult `json:"subagent_result,omitempty"`
 	IsError        bool            `json:"is_error,omitempty"`
 	DurationMs     int64           `json:"duration_ms,omitempty"`
@@ -63,22 +52,9 @@ type MessageEntry struct {
 	Timestamp      time.Time       `json:"ts,omitempty"`
 }
 
-type CompactionEntry struct {
-	ID             string    `json:"id"`
-	Trigger        string    `json:"trigger"`
-	FirstKeptIndex int       `json:"first_kept_index"`
-	AtMessageIndex int       `json:"at_message_index"`
-	TokensBefore   int       `json:"tokens_before"`
-	Summary        string    `json:"summary"`
-	ReadFiles      []string  `json:"read_files,omitempty"`
-	ModifiedFiles  []string  `json:"modified_files,omitempty"`
-	Timestamp      time.Time `json:"ts"`
-}
+type CompactionEntry = record.CompactionEntry
 
-type ResultRef struct {
-	ChildID string `json:"child_id"`
-	TurnID  string `json:"turn_id"`
-}
+type ResultRef = record.ResultRef
 
 type TurnKind string
 
@@ -219,29 +195,45 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	return nil
 }
 
-func (s *Store) normalizeCommit(id string, commit Commit) (sessionRecord, error) {
+func ApplyCommitMeta(meta *SessionMeta, commit Commit) {
+	if commit.Meta != nil {
+		*meta = *commit.Meta
+	}
+	for _, entry := range commit.Messages {
+		if entry.Timestamp.After(meta.UpdatedAt) {
+			meta.UpdatedAt = entry.Timestamp
+		}
+	}
+	if commit.Compaction != nil && commit.Compaction.Timestamp.After(meta.UpdatedAt) {
+		meta.UpdatedAt = commit.Compaction.Timestamp
+	}
+	if meta.UpdatedAt.IsZero() {
+		meta.UpdatedAt = meta.CreatedAt
+	}
+}
+
+func normalizeCommit(id string, commit Commit, now time.Time) (Commit, error) {
 	if commit.Meta != nil && commit.Meta.ID != "" && commit.Meta.ID != id {
-		return sessionRecord{}, fmt.Errorf("session id mismatch: %q != %q", id, commit.Meta.ID)
+		return Commit{}, fmt.Errorf("session id mismatch: %q != %q", id, commit.Meta.ID)
 	}
 	if commit.Meta == nil && commit.Turn == nil && len(commit.Messages) == 0 && commit.Compaction == nil && len(commit.Consumed) == 0 {
-		return sessionRecord{}, fmt.Errorf("empty session commit for %s", id)
+		return Commit{}, fmt.Errorf("empty session commit for %s", id)
 	}
 	if commit.Turn != nil {
 		if strings.TrimSpace(commit.Turn.ID) == "" {
-			return sessionRecord{}, fmt.Errorf("turn id is required in session commit for %s", id)
+			return Commit{}, fmt.Errorf("turn id is required in session commit for %s", id)
 		}
 		if strings.TrimSpace(string(commit.Turn.Kind)) == "" || strings.TrimSpace(string(commit.Turn.State)) == "" {
-			return sessionRecord{}, fmt.Errorf("turn kind and state are required for turn %q in session %s", commit.Turn.ID, id)
+			return Commit{}, fmt.Errorf("turn kind and state are required for turn %q in session %s", commit.Turn.ID, id)
 		}
 	}
-	now := time.Now().UTC()
-	rec := sessionRecord{Type: recordTypeCommit, TS: now}
+	normalized := Commit{}
 	if commit.Meta != nil {
 		meta := *commit.Meta
 		if meta.ID == "" {
 			meta.ID = id
 		}
-		rec.Meta = &meta
+		normalized.Meta = &meta
 	}
 	if commit.Turn != nil {
 		turn := *commit.Turn
@@ -254,7 +246,7 @@ func (s *Store) normalizeCommit(id string, commit Commit) (sessionRecord, error)
 		if turn.EndedAt.IsZero() && turn.State.Terminal() {
 			turn.EndedAt = now
 		}
-		rec.Turn = &turn
+		normalized.Turn = &turn
 	}
 	if len(commit.Messages) > 0 {
 		msgs := make([]MessageEntry, len(commit.Messages))
@@ -264,33 +256,43 @@ func (s *Store) normalizeCommit(id string, commit Commit) (sessionRecord, error)
 			}
 			msgs[i] = entry
 		}
-		rec.Messages = msgs
+		normalized.Messages = msgs
 	}
 	if commit.Compaction != nil {
 		cp := *commit.Compaction
 		if cp.Timestamp.IsZero() {
 			cp.Timestamp = now
 		}
-		rec.Compaction = &cp
+		normalized.Compaction = &cp
 	}
 	if len(commit.Consumed) > 0 {
-		rec.Consumed = cloneResultRefs(commit.Consumed)
+		normalized.Consumed = cloneResultRefs(commit.Consumed)
 	}
-	return rec, nil
+	return normalized, nil
 }
 
-func (s *Store) AppendCommit(id string, commit Commit) error {
-	rec, err := s.normalizeCommit(id, commit)
+func (s *Store) AppendCommit(id string, commit Commit) (Commit, error) {
+	now := time.Now().UTC()
+	normalized, err := normalizeCommit(id, commit, now)
 	if err != nil {
-		return err
+		return Commit{}, err
 	}
 	p, err := s.sessionPath(id)
 	if err != nil {
-		return err
+		return Commit{}, err
+	}
+	rec := sessionRecord{
+		Type:       recordTypeCommit,
+		TS:         now,
+		Meta:       normalized.Meta,
+		Turn:       normalized.Turn,
+		Messages:   normalized.Messages,
+		Compaction: normalized.Compaction,
+		Consumed:   normalized.Consumed,
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {
-		return fmt.Errorf("marshal session commit: %w", err)
+		return Commit{}, fmt.Errorf("marshal session commit: %w", err)
 	}
 	line = append(line, '\n')
 
@@ -299,24 +301,24 @@ func (s *Store) AppendCommit(id string, commit Commit) error {
 	defer mu.Unlock()
 	f, err := os.OpenFile(p, os.O_RDWR, 0o600)
 	if err != nil {
-		return fmt.Errorf("open session file %s: %w", p, err)
+		return Commit{}, fmt.Errorf("open session file %s: %w", p, err)
 	}
 	if err := repairTornTail(f); err != nil {
 		_ = f.Close()
-		return err
+		return Commit{}, err
 	}
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("seek session file %s: %w", p, err)
+		return Commit{}, fmt.Errorf("seek session file %s: %w", p, err)
 	}
 	if _, err := f.Write(line); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("append session commit %s: %w", p, err)
+		return Commit{}, fmt.Errorf("append session commit %s: %w", p, err)
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("close session file %s: %w", p, err)
+		return Commit{}, fmt.Errorf("close session file %s: %w", p, err)
 	}
-	return nil
+	return normalized, nil
 }
 
 func repairTornTail(f *os.File) error {
@@ -350,14 +352,6 @@ func repairTornTail(f *os.File) error {
 		end = start
 	}
 	return fmt.Errorf("session file %s holds one unterminated record of %d bytes; refusing to append after it", f.Name(), size)
-}
-
-func (s *Store) UpdateSessionMeta(id string, meta SessionMeta) error {
-	if meta.ID != "" && meta.ID != id {
-		return fmt.Errorf("session id mismatch: %q != %q", id, meta.ID)
-	}
-	meta.ID = id
-	return s.AppendCommit(id, Commit{Meta: &meta})
 }
 
 func (s *Store) LoadSession(id string) (*StoredSession, error) {
@@ -455,23 +449,18 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 			for i := range rec.Messages {
 				entry := rec.Messages[i]
 				if entry.Timestamp.IsZero() {
-					entry.Timestamp = rec.TS
-				}
-				if entry.Timestamp.After(ss.Meta.UpdatedAt) {
-					ss.Meta.UpdatedAt = entry.Timestamp
+					return nil, fmt.Errorf("session %s line %d: message timestamp is required", id, lineNo)
 				}
 				ss.Messages = append(ss.Messages, entry)
 			}
 			if rec.Compaction != nil {
 				cp := *rec.Compaction
 				if cp.Timestamp.IsZero() {
-					cp.Timestamp = rec.TS
-				}
-				if cp.Timestamp.After(ss.Meta.UpdatedAt) {
-					ss.Meta.UpdatedAt = cp.Timestamp
+					return nil, fmt.Errorf("session %s line %d: compaction timestamp is required", id, lineNo)
 				}
 				ss.Compactions = append(ss.Compactions, cp)
 			}
+			ApplyCommitMeta(&ss.Meta, Commit{Messages: rec.Messages, Compaction: rec.Compaction})
 			for _, ref := range rec.Consumed {
 				if _, ok := consumedSeen[ref]; ok {
 					continue
@@ -487,21 +476,19 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 	if !seenMeta {
 		return nil, fmt.Errorf("session %s: missing schema %d meta record", id, SessionSchemaVersion)
 	}
-	if ss.Meta.UpdatedAt.IsZero() {
-		ss.Meta.UpdatedAt = ss.Meta.CreatedAt
-	}
+	ApplyCommitMeta(&ss.Meta, Commit{})
 	return ss, nil
 }
 
-func (s *Store) ListSessions() ([]SessionMeta, error) {
+func (s *Store) LoadSessions() ([]*StoredSession, error) {
 	entries, err := os.ReadDir(s.SessionsDir())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return []SessionMeta{}, nil
+			return []*StoredSession{}, nil
 		}
 		return nil, fmt.Errorf("read sessions dir: %w", err)
 	}
-	out := make([]SessionMeta, 0, len(entries))
+	out := make([]*StoredSession, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 			continue
@@ -518,7 +505,7 @@ func (s *Store) ListSessions() ([]SessionMeta, error) {
 		if loadErr != nil {
 			return nil, fmt.Errorf("load session %s: %w", id, loadErr)
 		}
-		out = append(out, ss.Meta)
+		out = append(out, ss)
 	}
 	return out, nil
 }

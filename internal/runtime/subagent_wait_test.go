@@ -18,7 +18,7 @@ import (
 
 func TestWaitSubagentsAnyAndAllModesWithDeduplication(t *testing.T) {
 	cfg := subagentTestConfig(2)
-	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}}, tool.NewInspectTool())
 	p := h.providers["p"]
 	parent := h.createSession(t, "local")
 
@@ -27,19 +27,36 @@ func TestWaitSubagentsAnyAndAllModesWithDeduplication(t *testing.T) {
 	parentStarted := make(chan struct{})
 	parentGate := newReleaseGate(t)
 	parentResumed := make(chan struct{}, 1)
+	var childA, childB string
+	var mu sync.Mutex
+	parentCalls := 0
 
 	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
 		if req.SessionID == parent.ID {
-			if lastUserContent(req) == "hold parent" {
+			if strings.HasPrefix(lastUserContent(req), "<subagent-result") {
+				select {
+				case parentResumed <- struct{}{}:
+				default:
+				}
+				return respond(ctx, textReply("unexpected parent resume", llm.Usage{}), onDelta)
+			}
+			mu.Lock()
+			parentCalls++
+			call := parentCalls
+			mu.Unlock()
+			switch call {
+			case 1:
 				close(parentStarted)
 				parentGate.wait()
+				return respond(ctx, reply{tools: []llm.ToolCall{
+					{ID: "inspect_a", Name: "task_inspect", Arguments: fmt.Sprintf(`{"task_id":%q,"include_output":true}`, childA)},
+					{ID: "inspect_b", Name: "task_inspect", Arguments: fmt.Sprintf(`{"task_id":%q,"include_output":true}`, childB)},
+				}}, onDelta)
+			case 2:
 				return respond(ctx, textReply("parent done", llm.Usage{}), onDelta)
-			}
-			select {
-			case parentResumed <- struct{}{}:
 			default:
+				return llm.ChatResponse{}, errors.New("unexpected parent call")
 			}
-			return respond(ctx, textReply("unexpected parent resume", llm.Usage{}), onDelta)
 		}
 		prompt := lastUserContent(req)
 		if strings.Contains(prompt, "task-A") {
@@ -60,8 +77,8 @@ func TestWaitSubagentsAnyAndAllModesWithDeduplication(t *testing.T) {
 
 	held := startChat(h, parent.ID, "hold parent")
 	awaitSignal(t, parentStarted)
-	childA := scheduleSubagent(t, h, parent.ID, "Task A", "run task-A")
-	childB := scheduleSubagent(t, h, parent.ID, "Task B", "run task-B")
+	childA = scheduleSubagent(t, h, parent.ID, "Task A", "run task-A")
+	childB = scheduleSubagent(t, h, parent.ID, "Task B", "run task-B")
 	awaitChildStatus(t, h, parent.ID, childA, tool.SubagentRunning)
 	awaitChildStatus(t, h, parent.ID, childB, tool.SubagentRunning)
 
@@ -132,23 +149,6 @@ func TestWaitSubagentsAnyAndAllModesWithDeduplication(t *testing.T) {
 		t.Fatalf("childB output mismatch: %+v", allRes.Items[1])
 	}
 
-	var refs []store.ResultRef
-	for _, item := range allRes.Items {
-		for _, ref := range item.Inspection.Consumed {
-			refs = append(refs, store.ResultRef{ChildID: ref.ChildID, TurnID: ref.TurnID})
-		}
-	}
-	h.rt.mu.Lock()
-	parentSess, err := h.rt.lookupLoadedLocked(parent.ID)
-	if err != nil {
-		h.rt.mu.Unlock()
-		t.Fatal(err)
-	}
-	if err := h.rt.appendCommitLocked(parentSess, store.Commit{Consumed: refs}); err != nil {
-		h.rt.mu.Unlock()
-		t.Fatal(err)
-	}
-	h.rt.mu.Unlock()
 	parentGate.release()
 	outcome := await(t, "held parent chat", held)
 	if outcome.err != nil {
@@ -162,6 +162,19 @@ func TestWaitSubagentsAnyAndAllModesWithDeduplication(t *testing.T) {
 	}
 	if entries := sessionNotificationEntries(t, h, parent.ID); len(entries) != 0 {
 		t.Fatalf("expected 0 async notifications after wait deduplication, got %d", len(entries))
+	}
+	detail, err := h.rt.GetSession(parent.ID)
+	if err != nil {
+		t.Fatalf("get parent: %v", err)
+	}
+	var toolOutputs []string
+	for _, entry := range detail.Messages {
+		if entry.Role == llm.RoleTool && entry.ToolName == "task_inspect" {
+			toolOutputs = append(toolOutputs, entry.Content)
+		}
+	}
+	if len(toolOutputs) != 2 || !strings.Contains(toolOutputs[0], "result from A") || !strings.Contains(toolOutputs[1], "result from B") {
+		t.Fatalf("parent inspect tool results must render both settled children, got %+v", toolOutputs)
 	}
 }
 
@@ -443,4 +456,94 @@ func (s *staticResultTool) Spec() llm.ToolSpec {
 
 func (s *staticResultTool) Execute(_ context.Context, _ json.RawMessage) tool.Result {
 	return tool.Result{Output: s.output}
+}
+
+func TestWaitSubagentsTimeoutSnapshotIsMetadataOnlyAndNonConsuming(t *testing.T) {
+	cfg := subagentTestConfig(2)
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	p := h.providers["p"]
+	parent := h.createSession(t, "local")
+	parentStarted := make(chan struct{})
+	var parentOnce sync.Once
+	releaseBlock := make(chan struct{})
+	p.setHandler(func(ctx context.Context, _ int, req llm.ChatRequest, onDelta func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		if req.SessionID == parent.ID {
+			if strings.HasPrefix(lastUserContent(req), "<subagent-result") {
+				return respond(ctx, textReply("parent resume", llm.Usage{}), onDelta)
+			}
+			parentOnce.Do(func() { close(parentStarted) })
+			<-ctx.Done()
+			return llm.ChatResponse{}, ctx.Err()
+		}
+		switch lastUserContent(req) {
+		case "fail":
+			return llm.ChatResponse{}, errors.New("boom failure payload")
+		case "block":
+			select {
+			case <-releaseBlock:
+				return respond(ctx, textReply("blocked done", llm.Usage{}), onDelta)
+			case <-ctx.Done():
+				return llm.ChatResponse{}, ctx.Err()
+			}
+		default:
+			return llm.ChatResponse{}, errors.New("unexpected prompt")
+		}
+	})
+	held := startChat(h, parent.ID, "hold parent")
+	awaitSignal(t, parentStarted)
+	failedID := scheduleSubagent(t, h, parent.ID, "fail quick", "fail")
+	blockedID := scheduleSubagent(t, h, parent.ID, "block slow", "block")
+	awaitChildStatus(t, h, parent.ID, blockedID, tool.SubagentRunning)
+	fullInspection := awaitChildStatus(t, h, parent.ID, failedID, tool.SubagentIdle)
+	if fullInspection.Idle == nil || fullInspection.Idle.Last == "" || fullInspection.Idle.LastError == "" {
+		t.Fatalf("normal inspection must project content and error: %+v", fullInspection.Idle)
+	}
+
+	waitRes, err := h.rt.WaitSubagents(context.Background(), parent.ID, tool.WaitSubagentsRequest{
+		TaskIDs: []string{failedID, blockedID},
+		Mode:    tool.WaitModeAll,
+		Timeout: 80 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("WaitSubagents timeout: %v", err)
+	}
+	if !waitRes.TimedOut || len(waitRes.Items) != 2 {
+		t.Fatalf("expected timed-out snapshot for both children, got %+v", waitRes)
+	}
+	settled := waitRes.Items[0]
+	if !settled.Settled || settled.Status != "" || settled.Error != "" {
+		t.Fatalf("timeout item must omit result status and error fields, got %+v", settled)
+	}
+	if settled.Inspection.Idle == nil || settled.Inspection.Idle.LastStatus != store.SubagentStatusFailed {
+		t.Fatalf("expected idle status metadata, got %+v", settled.Inspection)
+	}
+	if settled.Inspection.Idle.Last != "" || settled.Inspection.Idle.LastError != "" {
+		t.Fatalf("timeout snapshot must omit idle content and error text: %+v", settled.Inspection.Idle)
+	}
+	if settled.Inspection.Idle.OutputBytes == 0 || len(settled.Inspection.Consumed) != 0 || settled.Output != nil {
+		t.Fatalf("timeout snapshot must be metadata-only and non-consuming: %+v", settled)
+	}
+	if waitRes.Items[1].Settled || waitRes.Items[1].Inspection.Running == nil {
+		t.Fatalf("expected running child snapshot, got %+v", waitRes.Items[1])
+	}
+
+	insp, err := h.rt.InspectSubagent(context.Background(), parent.ID, failedID, tool.InspectSubagentOptions{IncludeOutput: true})
+	if err != nil {
+		t.Fatalf("InspectSubagent after timeout: %v", err)
+	}
+	if insp.Idle == nil || insp.Idle.Last == "" || insp.Idle.LastError == "" || insp.Output == nil || !strings.Contains(insp.Output.Content, "boom failure payload") {
+		t.Fatalf("timeout snapshot must not consume or hide the result from explicit inspection: %+v", insp)
+	}
+	if len(insp.Consumed) == 0 {
+		t.Fatalf("explicit output inspection must still return consumption refs after a timeout snapshot: %+v", insp)
+	}
+
+	if _, err := h.rt.CancelSession(parent.ID); err != nil {
+		t.Fatalf("cancel held parent: %v", err)
+	}
+	close(releaseBlock)
+	outcome := await(t, "held parent chat", held)
+	if outcome.err == nil {
+		t.Fatal("cancelled held parent must finish with an error")
+	}
 }

@@ -41,6 +41,7 @@ internal/
   runtime/           # Session registry, model catalog, orchestration
   agent/             # ReAct loop, system prompt, context compaction
   store/             # Config and per-session JSONL persistence
+  record/            # Canonical persisted record types
   llm/               # Provider interface and OpenAI-compatible client
   tool/              # Built-in tools
   runner/            # Shell detection and command runners

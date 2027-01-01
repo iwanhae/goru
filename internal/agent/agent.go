@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"goru/internal/llm"
+	"goru/internal/record"
 	"goru/internal/runner"
 	"goru/internal/tool"
 )
@@ -102,7 +103,7 @@ type RunRequest struct {
 	ContextWindow        int
 	ContextWindowDefault bool
 	BaseMessageIndex     int
-	PreviousCompaction   *CompactionState
+	PreviousCompaction   *CompactionResult
 	Compaction           *CompactionRunConfig
 	Subagent             *SubagentRole
 	SubagentService      tool.SubagentService
@@ -166,6 +167,9 @@ func ValidateRunRequest(req RunRequest) error {
 			return fmt.Errorf("agent: compaction reserve_tokens must be positive when enabled")
 		}
 	}
+	if _, err := projectHistory(req.History); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -216,7 +220,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 	copy(rawMessages, req.History)
 
 	baseIndex := req.BaseMessageIndex
-	var prevCompaction *CompactionState
+	var prevCompaction *CompactionResult
 	if req.PreviousCompaction != nil {
 		cp := *req.PreviousCompaction
 		prevCompaction = &cp
@@ -246,17 +250,20 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 		lastUsageActiveIdx = len(buildActiveMessages()) - len(rawMessages) + baseline.Index
 	}
 
-	buildRequestMessages := func(includeLastStepPrompt bool) []llm.Message {
-		active := projectHistory(buildActiveMessages())
+	buildRequestMessages := func(includeLastStepPrompt bool) ([]llm.Message, error) {
+		active, err := projectHistory(buildActiveMessages())
+		if err != nil {
+			return nil, err
+		}
 		reqMsgs := make([]llm.Message, 0, len(active)+2)
 		if systemPrompt != "" {
 			reqMsgs = append(reqMsgs, llm.Message{Role: llm.RoleSystem, Content: systemPrompt})
 		}
-		reqMsgs = appendCompletedToolResults(reqMsgs, active)
+		reqMsgs = append(reqMsgs, active...)
 		if includeLastStepPrompt {
 			reqMsgs = append(reqMsgs, llm.Message{Role: llm.RoleUser, Content: lastStepPrompt})
 		}
-		return reqMsgs
+		return reqMsgs, nil
 	}
 
 	recordAssistantMessage := func(msg llm.Message, usagePtr *llm.Usage) {
@@ -303,11 +310,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 
 		rawMessages = slices.Clone(rawMessages[res.FirstKeptIndex-baseIndex:])
 		baseIndex = res.FirstKeptIndex
-		prevCompaction = &CompactionState{
-			Summary:       res.Summary,
-			ReadFiles:     res.ReadFiles,
-			ModifiedFiles: res.ModifiedFiles,
-		}
+		prevCompaction = &res
 		lastUsage = nil
 		lastUsageActiveIdx = -1
 
@@ -363,7 +366,10 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 		var err error
 		overflowRecovered := false
 		for {
-			reqMsgs := buildRequestMessages(isLastStep && step > 1)
+			reqMsgs, reqErr := buildRequestMessages(isLastStep && step > 1)
+			if reqErr != nil {
+				return RunResult{}, abort(reqErr)
+			}
 			resp, err = req.Provider.Chat(ctx, llm.ChatRequest{
 				Model:     model,
 				Messages:  reqMsgs,
@@ -470,7 +476,7 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 
 		processed := 0
 		closeStep := func(cause error) error {
-			content := unansweredToolContent(cause)
+			content := record.UnansweredToolContent(cause)
 			for _, tc := range assistantMsg.ToolCalls[processed:] {
 				toolMsg := llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, ToolName: tc.Name, Content: content}
 				emit(Event{Type: EventToolCall, ToolCallID: tc.ID, ToolName: tc.Name, Arguments: toolCallArguments(tc)})
