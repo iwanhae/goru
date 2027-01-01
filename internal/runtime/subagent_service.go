@@ -14,13 +14,6 @@ import (
 	"goru/internal/tool"
 )
 
-func (r *Runtime) subagentsClosed() bool {
-	r.mu.Lock()
-	closed := r.closed
-	r.mu.Unlock()
-	return closed
-}
-
 func subagentsUnavailableError() error {
 	return fmt.Errorf("%w: runtime is closed", tool.ErrSubagentsUnavailable)
 }
@@ -358,7 +351,7 @@ func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID stri
 	if !hasWork {
 		return false, nil
 	}
-	_, firstCancel, cancelErr := r.cancelSessionLocked(child, true)
+	_, firstCancel, cancelErr := r.cancelSessionLocked(child)
 	if firstCancel != nil {
 		firstCancel()
 	}

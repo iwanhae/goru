@@ -500,5 +500,3 @@ func unansweredToolContentForState(state store.TurnState, errText string) string
 }
 
 const cancelledToolResult = "[cancelled before it ran]"
-
-var _ = fmt.Sprintf

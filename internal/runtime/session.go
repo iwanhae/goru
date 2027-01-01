@@ -237,7 +237,7 @@ func (r *Runtime) CancelSession(id string) (bool, error) {
 		r.mu.Unlock()
 		return false, sessionNotFound(id)
 	}
-	cancelled, firstCancel, cancelErr := r.cancelSessionLocked(sess, true)
+	cancelled, firstCancel, cancelErr := r.cancelSessionLocked(sess)
 	r.mu.Unlock()
 	if firstCancel != nil {
 		firstCancel()

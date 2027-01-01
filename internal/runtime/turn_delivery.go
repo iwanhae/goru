@@ -100,11 +100,8 @@ func terminalResultState(state store.TurnState) bool {
 	return state == store.TurnCompleted || state == store.TurnFailed || state == store.TurnInterrupted
 }
 
-func (r *Runtime) cancelSessionLocked(sess *session, cascade bool) (bool, context.CancelFunc, error) {
-	nodes := []*session{sess}
-	if cascade {
-		nodes = r.sessionTreeLocked(sess.meta.ID)
-	}
+func (r *Runtime) cancelSessionLocked(sess *session) (bool, context.CancelFunc, error) {
+	nodes := r.sessionTreeLocked(sess.meta.ID)
 	for _, node := range nodes {
 		if !node.loaded {
 			if err := r.loadLocked(node); err != nil {

@@ -12,7 +12,10 @@ import (
 const waitOutputMaxBytes = 16384
 
 func (r *Runtime) WaitSubagents(ctx context.Context, callerSessionID string, req tool.WaitSubagentsRequest) (tool.WaitSubagentsResult, error) {
-	if r.subagentsClosed() {
+	r.mu.Lock()
+	closed := r.closed
+	r.mu.Unlock()
+	if closed {
 		return tool.WaitSubagentsResult{}, subagentsUnavailableError()
 	}
 	if len(req.TaskIDs) == 0 {
