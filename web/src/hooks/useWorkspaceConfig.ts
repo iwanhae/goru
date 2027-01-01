@@ -1,19 +1,14 @@
 import { useCallback, useRef, useState, type RefObject } from 'react';
 import { fetchConfig } from '../api/client';
 import { errorMessage } from '../state/errors';
-import type { ContextWindowTarget } from '../state/contextMetrics';
-import {
-  applyIfNewest,
-  contextWindowFromConfig,
-  createRequestSequence,
-  effectiveSessionModel,
-} from '../state/workspace';
+import { sessionTargetFor, type SessionTarget } from '../state/sessionTarget';
+import { applyIfNewest, contextWindowFromConfig, createRequestSequence } from '../state/workspace';
 import type { Config, ConfigLoad, ContextWindowUpdate } from '../state/types';
 
 interface UseWorkspaceConfigOptions {
   sessionIdRef: RefObject<string | null>;
   sessionModelRef: RefObject<string>;
-  applyContext: (update: ContextWindowUpdate | null, target: ContextWindowTarget) => void;
+  applyContext: (update: ContextWindowUpdate | null, target: SessionTarget) => void;
   onError: (message: string) => void;
 }
 
@@ -32,13 +27,11 @@ export function useWorkspaceConfig(options: UseWorkspaceConfigOptions) {
     const current = optionsRef.current;
     configRef.current = nextConfig;
     setConfigLoad({ status: 'ready', config: nextConfig });
-    const target = {
-      sessionId: current.sessionIdRef.current,
-      model: effectiveSessionModel(
-        current.sessionModelRef.current,
-        nextConfig.default_model,
-      ),
-    };
+    const target = sessionTargetFor(
+      current.sessionIdRef.current,
+      current.sessionModelRef.current,
+      nextConfig,
+    );
     current.applyContext(contextWindowFromConfig(nextConfig, current.sessionModelRef.current), target);
   }, []);
 

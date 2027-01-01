@@ -4,11 +4,11 @@ import {
   appendErrorMessage,
   createInitialTimelineState,
   createTimelineFromSession,
-  failureText,
   finalizeStream,
   reduceAgentEvent,
   setRunStatus,
 } from './timeline.ts';
+import { failureText } from './timelineItems.ts';
 import { deriveContextWindow, formatTokensCompact } from './contextMetrics.ts';
 import { appendTurnInputs, runStatusFromTurn } from './recordProjection.ts';
 import type {

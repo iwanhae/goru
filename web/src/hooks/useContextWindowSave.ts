@@ -2,10 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 import { fetchConfig, fetchSettings, updateModelContextWindow } from '../api/client';
 import { errorMessage } from '../state/errors';
 import { modelContextUpdate } from '../state/settings';
-import {
-  sameSessionFieldTarget,
-  type SessionFieldTarget,
-} from '../state/optimisticField';
+import { sameSessionTarget, type SessionTarget } from '../state/sessionTarget';
 import { applyIfNewest } from '../state/workspace';
 import type { Config, ContextWindowUpdate } from '../state/types';
 
@@ -17,9 +14,11 @@ interface RequestSequence {
 
 interface ContextWindowSaveOptions {
   configRequests: RequestSequence;
-  activeModelTarget: () => SessionFieldTarget<string>;
-  applyContextWindow: (update: ContextWindowUpdate, target: SessionFieldTarget<string>) => void;
+  activeModelTarget: () => SessionTarget;
+  applyContextWindow: (update: ContextWindowUpdate, target: SessionTarget) => void;
   applyConfig: (config: Config) => void;
+  onSaveStart?: (target: SessionTarget) => void;
+  onSaveEnd?: (target: SessionTarget) => void;
   onError: (message: string) => void;
 }
 
@@ -33,7 +32,7 @@ export function useContextWindowSave(options: ContextWindowSaveOptions) {
     const current = optionsRef.current;
     const target = current.activeModelTarget();
     if (savingRef.current) return;
-    if (!target.value) {
+    if (!target.model) {
       current.onError('Select a model before setting the context window.');
       return;
     }
@@ -41,17 +40,18 @@ export function useContextWindowSave(options: ContextWindowSaveOptions) {
     savingRef.current = true;
     const ticket = current.configRequests.next();
     setSavingCtxWindow(true);
+    current.onSaveStart?.(target);
     try {
       const settings = await fetchSettings();
       const rounded = Math.round(value);
       const updated = await updateModelContextWindow(
-        target.value,
+        target.model,
         rounded,
         settings.revision,
       );
-      if (sameSessionFieldTarget(target, current.activeModelTarget())) {
+      if (sameSessionTarget(target, current.activeModelTarget())) {
         current.applyContextWindow(
-          modelContextUpdate(updated, target.value, rounded),
+          modelContextUpdate(updated, target.model, rounded),
           target,
         );
       }
@@ -62,6 +62,7 @@ export function useContextWindowSave(options: ContextWindowSaveOptions) {
     } catch (err) {
       if (current.configRequests.isCurrent(ticket)) current.onError(errorMessage(err));
     } finally {
+      current.onSaveEnd?.(target);
       savingRef.current = false;
       setSavingCtxWindow(false);
     }

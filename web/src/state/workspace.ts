@@ -1,5 +1,5 @@
 import { deriveContextWindow } from './contextMetrics.ts';
-import type { SessionFieldTarget } from './optimisticField.ts';
+import { effectiveSessionModel } from './sessionTarget.ts';
 import type {
   Config,
   ConfigLoad,
@@ -41,30 +41,17 @@ export function setToolExpanded(
   return { baselineOpen: state.baselineOpen, overrides };
 }
 
-export type SessionLockReason = 'idle' | 'busy' | 'read-only' | 'busy-read-only';
-
 export interface SessionLock {
-  reason: SessionLockReason;
   sessionActionsLocked: boolean;
   chatLocked: boolean;
-  readOnly: boolean;
   settingsMutable: boolean;
 }
 
 export function sessionLock(streaming: boolean, busy: boolean, readOnly: boolean): SessionLock {
   const busyBlocked = streaming || busy;
-  const reason: SessionLockReason = busyBlocked
-    ? readOnly
-      ? 'busy-read-only'
-      : 'busy'
-    : readOnly
-      ? 'read-only'
-      : 'idle';
   return {
-    reason,
     sessionActionsLocked: busyBlocked,
     chatLocked: busyBlocked || readOnly,
-    readOnly,
     settingsMutable: !streaming,
   };
 }
@@ -262,13 +249,6 @@ export async function settleDeletion(
   if (wasActive) await effects.replaceActiveSession(refresh.sessions);
 }
 
-export function effectiveSessionModel(
-  shownModel: string,
-  defaultModel: string | null | undefined,
-): string {
-  return shownModel || defaultModel || '';
-}
-
 export function contextWindowFromConfig(
   config: Config | null,
   shownModel: string,
@@ -277,17 +257,6 @@ export function contextWindowFromConfig(
   const key = effectiveSessionModel(shownModel, config.default_model);
   const option = config.models?.find((item) => item.id === key);
   return deriveContextWindow(option);
-}
-
-export function activeModelTargetFor(
-  sessionId: string | null,
-  shownModel: string,
-  config: Config | null,
-): SessionFieldTarget<string> {
-  return {
-    sessionId,
-    value: shownModel || config?.default_model || '',
-  };
 }
 
 export function shellDisplayLabel(

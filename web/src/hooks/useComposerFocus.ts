@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { composerFocusDecision } from '../state/composerFocus';
 
 interface UseComposerFocusOptions {
   locked: boolean;
@@ -16,24 +17,25 @@ export function useComposerFocus({
   const consumedFocusRef = useRef(0);
   const focusTimerRef = useRef<number | undefined>(undefined);
   const mountedRef = useRef(true);
-  const latestRef = useRef({ dialogOpen, textareaRef });
-  latestRef.current = { dialogOpen, textareaRef };
+  const latestRef = useRef({ textareaRef });
+  latestRef.current = { textareaRef };
 
   const resetScroll = useCallback(() => setScrollResetKey((count) => count + 1), []);
   const requestFocus = useCallback(() => setFocusRequest((count) => count + 1), []);
 
   useEffect(() => {
-    if (locked || consumedFocusRef.current === focusRequest) return;
-    consumedFocusRef.current = focusRequest;
     const active = document.activeElement;
-    if (
-      latestRef.current.dialogOpen ||
-      (active instanceof HTMLElement && active.closest('dialog'))
-    ) {
-      return;
-    }
+    const decision = composerFocusDecision({
+      request: focusRequest,
+      consumed: consumedFocusRef.current,
+      locked,
+      dialogOpen,
+      activeInDialog: active instanceof HTMLElement && Boolean(active.closest('dialog')),
+    });
+    if (decision !== 'focus') return;
+    consumedFocusRef.current = focusRequest;
     latestRef.current.textareaRef.current?.focus();
-  }, [focusRequest, locked]);
+  }, [focusRequest, locked, dialogOpen]);
 
   useEffect(() => {
     mountedRef.current = true;

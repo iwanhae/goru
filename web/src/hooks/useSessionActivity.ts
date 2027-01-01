@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { getSession } from '../api/client';
 import { pollDelayMs, sessionSummaryKey, shouldSyncSessionDetail } from '../state/activity';
+import type { DetailRevision } from '../state/detailFreshness';
 import type { SessionDetail, SessionListRefresh, SessionSummary } from '../state/types';
 
 interface SessionActivityOptions {
@@ -9,7 +10,8 @@ interface SessionActivityOptions {
   activeDetail: SessionDetail | null;
   streaming: boolean;
   refreshSessions: (signal?: AbortSignal) => Promise<SessionListRefresh>;
-  onActiveDetail: (detail: SessionDetail) => void;
+  captureDetailRevision: () => DetailRevision;
+  onActiveDetail: (detail: SessionDetail, revision: DetailRevision) => void;
 }
 
 export function useSessionActivity(options: SessionActivityOptions): void {
@@ -66,11 +68,12 @@ export function useSessionActivity(options: SessionActivityOptions): void {
         ) {
           return;
         }
+        const revision = latestRef.current.captureDetailRevision();
         const detailResponse = await getSession(activeId, current.signal);
         if (disposed || current.signal.aborted) return;
         const after = latestRef.current;
         if (after.activeId !== activeId || after.streaming) return;
-        after.onActiveDetail(detailResponse);
+        after.onActiveDetail(detailResponse, revision);
       } catch {
         return;
       } finally {

@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { cancelSession, startChat, startCompact, subscribeSession } from '../api/client';
+import { INITIAL_DETAIL_REVISION, type DetailRevision } from '../state/detailFreshness';
 import { createInitialTimelineState } from '../state/timeline';
 import { createStreamController } from '../state/streamController';
-import type { SessionDetail, TimelineState } from '../state/types';
+import type { ContextWindowUpdate, SessionDetail, TimelineState } from '../state/types';
 
 interface UseChatStreamOptions {
-  onSnapshotDetail?: (detail: SessionDetail) => void;
+  captureDetailRevision?: () => DetailRevision;
+  onSnapshotDetail?: (detail: SessionDetail, revision: DetailRevision) => void;
+  onContextWindow?: (sessionId: string, update: ContextWindowUpdate) => void;
 }
 
 export function useChatStream(options: UseChatStreamOptions = {}) {
@@ -21,7 +24,12 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
       cancelSession,
       subscribeSession,
       commit,
-      onSnapshotDetail: (detail) => optionsRef.current.onSnapshotDetail?.(detail),
+      captureDetailRevision: () =>
+        optionsRef.current.captureDetailRevision?.() ?? INITIAL_DETAIL_REVISION,
+      onSnapshotDetail: (detail, revision) =>
+        optionsRef.current.onSnapshotDetail?.(detail, revision),
+      onContextWindow: (sessionId, update) =>
+        optionsRef.current.onContextWindow?.(sessionId, update),
     }),
   );
 

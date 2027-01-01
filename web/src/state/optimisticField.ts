@@ -18,7 +18,10 @@ export interface FieldPatch<T extends string> {
 export interface FieldPatchQueue<T extends string> {
   enqueue(sessionId: string, value: T): void;
   isLatest(patch: FieldPatch<T>): boolean;
+  isPending(sessionId: string): boolean;
 }
+
+export type SessionFieldChangeSource = 'local' | 'persisted' | 'settlement';
 
 export function createFieldPatchQueue<T extends string>(
   persist: (patch: FieldPatch<T>) => Promise<unknown>,
@@ -26,18 +29,27 @@ export function createFieldPatchQueue<T extends string>(
 ): FieldPatchQueue<T> {
   let chain: Promise<void> = Promise.resolve();
   const latest = new Map<string, FieldPatch<T>>();
+  const pending = new Map<string, number>();
   const isLatest = (patch: FieldPatch<T>) => latest.get(patch.sessionId) === patch;
   return {
     isLatest,
+    isPending: (sessionId) => (pending.get(sessionId) ?? 0) > 0,
     enqueue(sessionId, value) {
       const patch: FieldPatch<T> = { sessionId, value };
       latest.set(sessionId, patch);
+      pending.set(sessionId, (pending.get(sessionId) ?? 0) + 1);
       chain = chain.then(async () => {
-        if (!isLatest(patch)) return;
         try {
-          await persist(patch);
-        } catch (reason) {
-          if (isLatest(patch)) onFailed(patch, reason);
+          if (!isLatest(patch)) return;
+          try {
+            await persist(patch);
+          } catch (reason) {
+            if (isLatest(patch)) onFailed(patch, reason);
+          }
+        } finally {
+          const remaining = (pending.get(sessionId) ?? 1) - 1;
+          if (remaining > 0) pending.set(sessionId, remaining);
+          else pending.delete(sessionId);
         }
       });
     },

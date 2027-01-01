@@ -16,6 +16,7 @@ import { useSettingsDialog } from './hooks/useSettingsDialog';
 import { useTheme } from './hooks/useTheme';
 import { useWorkspace } from './hooks/useWorkspace';
 import { errorMessage } from './state/errors';
+import { INITIAL_DETAIL_REVISION, type DetailRevision } from './state/detailFreshness';
 import { readSidebarWidth, writeSidebarWidth } from './state/storage';
 import {
   INITIAL_TOOL_EXPANSION,
@@ -26,7 +27,12 @@ import {
   setToolExpanded,
   toggleAllTools as toggleAllToolExpansion,
 } from './state/workspace';
-import type { SessionDetail, ToolExpansionState, WorkspaceAlert } from './state/types';
+import type {
+  ContextWindowUpdate,
+  SessionDetail,
+  ToolExpansionState,
+  WorkspaceAlert,
+} from './state/types';
 
 function runAndReport(action: Promise<unknown>, onError: (message: string) => void): void {
   void action.catch((err: unknown) => onError(errorMessage(err)));
@@ -40,13 +46,21 @@ export default function App() {
   const [workspaceAlert, setWorkspaceAlert] = useState<WorkspaceAlert | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const snapshotDetailRef = useRef<(detail: SessionDetail) => void>(() => undefined);
+  const snapshotDetailRef = useRef<(detail: SessionDetail, revision: DetailRevision) => void>(
+    () => undefined,
+  );
+  const captureRevisionRef = useRef<() => DetailRevision>(() => ({ ...INITIAL_DETAIL_REVISION }));
+  const usageContextRef = useRef<(sessionId: string, update: ContextWindowUpdate) => void>(
+    () => undefined,
+  );
   const resetConversationRef = useRef<() => void>(() => undefined);
 
   const { themeMode, cycleTheme } = useTheme();
   const { state: providerQuotas, refresh: refreshProviderQuotas } = useProviderQuotas();
   const chat = useChatStream({
-    onSnapshotDetail: (detail) => snapshotDetailRef.current(detail),
+    captureDetailRevision: () => captureRevisionRef.current(),
+    onSnapshotDetail: (detail, revision) => snapshotDetailRef.current(detail, revision),
+    onContextWindow: (sessionId, update) => usageContextRef.current(sessionId, update),
   });
   const { streaming, items, runStatus, contextTokens } = chat;
 
@@ -68,7 +82,11 @@ export default function App() {
     onWorkspaceError: showWorkspaceAlert,
     onMobileCloseSidebar: () => setSidebarOpen(false),
   });
-  snapshotDetailRef.current = (detail) => workspace.applyActiveDetail(detail, 'snapshot');
+  snapshotDetailRef.current = (detail, revision) =>
+    workspace.applyActiveDetail(detail, 'snapshot', revision);
+  captureRevisionRef.current = workspace.captureDetailRevision;
+  usageContextRef.current = (sessionId, update) =>
+    workspace.applyUsageContextWindow(update, sessionId);
   const {
     config,
     sessions,
@@ -99,13 +117,11 @@ export default function App() {
     deleteSession,
     applyActiveDetail,
     applyUsageContextWindow,
+    captureDetailRevision,
   } = workspace;
 
   const readOnly = Boolean(activeSummary?.parent_id);
   const interaction = sessionLock(streaming, busy, readOnly);
-  const subagentNotice = readOnly
-    ? 'Subagent session; resume via send from the parent.'
-    : undefined;
 
   const {
     open: settingsOpen,
@@ -143,7 +159,8 @@ export default function App() {
     activeDetail,
     streaming,
     refreshSessions,
-    onActiveDetail: (detail) => applyActiveDetail(detail, 'poll'),
+    captureDetailRevision,
+    onActiveDetail: (detail, revision) => applyActiveDetail(detail, 'poll', revision),
   });
 
   const openSessionById = useCallback(
@@ -301,7 +318,6 @@ export default function App() {
       locked={interaction.chatLocked}
       readOnly={readOnly}
       runStatus={runStatus}
-      notice={subagentNotice}
       onOpenSettings={() => openSettings('providers')}
     />
   );

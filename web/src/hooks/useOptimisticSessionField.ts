@@ -8,6 +8,7 @@ import {
   type FieldPatchQueue,
   type FieldSettlement,
   type FieldView,
+  type SessionFieldChangeSource,
 } from '../state/optimisticField';
 import { sessionListRefreshFailed } from '../state/workspace';
 import type { SessionListRefresh } from '../state/types';
@@ -21,7 +22,7 @@ interface OptimisticSessionFieldOptions<T extends string> {
   refreshSessions: () => Promise<SessionListRefresh>;
   errorLabel: string;
   onError: (message: string) => void;
-  onValueChange?: (value: T) => void;
+  onValueChange?: (value: T, source: SessionFieldChangeSource) => void;
   adoptNormalized?: boolean;
   skipUnchanged?: boolean;
   requireSession?: boolean;
@@ -39,17 +40,17 @@ export function useOptimisticSessionField<T extends string>(
   valueRef.current = value;
   const persistedRef = useRef<T>(value);
 
-  const show = useCallback((next: T) => {
+  const show = useCallback((next: T, source: SessionFieldChangeSource) => {
     const normalized = optionsRef.current.normalize(next);
     valueRef.current = normalized;
     setValue(normalized);
-    optionsRef.current.onValueChange?.(normalized);
+    optionsRef.current.onValueChange?.(normalized, source);
   }, [valueRef]);
 
   const applySettlement = useCallback(
     (settlement: FieldSettlement<T>) => {
       if (settlement.persisted !== undefined) persistedRef.current = settlement.persisted;
-      if (settlement.shown !== undefined) show(settlement.shown);
+      if (settlement.shown !== undefined) show(settlement.shown, 'settlement');
     },
     [show],
   );
@@ -93,7 +94,7 @@ export function useOptimisticSessionField<T extends string>(
     (next: T | undefined) => {
       const normalized = optionsRef.current.normalize(next);
       persistedRef.current = normalized;
-      show(normalized);
+      show(normalized, 'persisted');
     },
     [show],
   );
@@ -105,11 +106,16 @@ export function useOptimisticSessionField<T extends string>(
       if (current.skipUnchanged && normalized === valueRef.current) return;
       const sessionId = current.sessionIdRef.current;
       if (current.requireSession && !sessionId) return;
-      show(normalized);
+      show(normalized, 'local');
       if (sessionId) queue.enqueue(sessionId, normalized);
     },
     [queue, show, valueRef],
   );
 
-  return { value, valueRef, applyPersisted, change };
+  const isPending = useCallback(
+    (sessionId: string | null) => sessionId !== null && queue.isPending(sessionId),
+    [queue],
+  );
+
+  return { value, valueRef, applyPersisted, change, isPending };
 }

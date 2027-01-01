@@ -1,34 +1,24 @@
+import { sameSessionTarget, type SessionTarget } from './sessionTarget.ts';
 import type { ContextWindowUpdate } from './types.ts';
-
-export type ContextWindowOrigin = 'detail' | 'config' | 'settings' | 'usage';
-
-export interface ContextWindowTarget {
-  sessionId: string | null;
-  model: string;
-}
 
 export interface ContextWindowState {
   update: ContextWindowUpdate | null;
-  origin: ContextWindowOrigin | null;
-  target: ContextWindowTarget;
+  target: SessionTarget | null;
+}
+
+export interface TargetedContextWindowUpdate {
+  update: ContextWindowUpdate | null;
+  target: SessionTarget;
 }
 
 export const EMPTY_CONTEXT_WINDOW_STATE: ContextWindowState = {
   update: null,
-  origin: null,
-  target: { sessionId: null, model: '' },
+  target: null,
 };
 
 interface ContextWindowSource {
   context_window: number;
   context_window_default?: boolean;
-}
-
-export function sameContextWindowTarget(
-  a: ContextWindowTarget,
-  b: ContextWindowTarget,
-): boolean {
-  return a.sessionId === b.sessionId && a.model === b.model;
 }
 
 export function deriveContextWindow(
@@ -45,13 +35,11 @@ export function deriveContextWindow(
 
 export function applyContextWindowUpdate(
   current: ContextWindowState,
-  next: ContextWindowUpdate | null,
-  origin: ContextWindowOrigin,
-  target: ContextWindowTarget,
-  activeTarget: ContextWindowTarget,
+  incoming: TargetedContextWindowUpdate | null,
+  activeTarget: SessionTarget,
 ): ContextWindowState {
-  if (!next || !sameContextWindowTarget(target, activeTarget)) return current;
-  return { update: next, origin, target };
+  if (!incoming?.update || !sameSessionTarget(incoming.target, activeTarget)) return current;
+  return { update: incoming.update, target: incoming.target };
 }
 
 export function formatTokensCompact(n: number): string {

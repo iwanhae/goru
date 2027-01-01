@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStreamController, type SendChatContext, type StreamControllerDeps } from './streamController.ts';
 import { createInitialTimelineState } from './timeline.ts';
+import type { DetailRevision } from './detailFreshness.ts';
 import type { ContextWindowUpdate, SessionDetail, SessionEvent, TurnView } from './types.ts';
 
 const SESSION: SessionDetail = {
@@ -528,7 +529,9 @@ test('a cancel posted while session creation is pending settles the send and sti
   assert.equal(ctx.completions, 1);
   cancel.reject(new Error('HTTP 500: cancel failed'));
   await stop;
-  assert.deepEqual(h.current.items, []);
+  assert.ok(
+    h.current.items.some((item) => item.kind === 'error' && item.text === 'HTTP 500: cancel failed'),
+  );
   assert.equal(h.streaming, false);
 });
 
@@ -630,6 +633,11 @@ test('an accepted cancel swallows a start failure while the chat POST is still i
   assert.equal(ctx.completions, 1);
   assert.equal(h.current.items.some((item) => item.kind === 'error'), false);
   assert.equal(h.streaming, false);
+  h.emit({ type: 'turn', turn: { id: 'bg-1', kind: 'continue', state: 'running' } });
+  h.emit({ type: 'turn', turn: { id: 'bg-1', kind: 'continue', state: 'failed', error: 'background failed' } });
+  assert.ok(
+    h.current.items.some((item) => item.kind === 'error' && item.text === 'background failed'),
+  );
 });
 
 test('a rejected cancel after switching sessions does not report into the new session', async () => {
@@ -656,4 +664,112 @@ test('dispose unsubscribes without canceling the run and ignores later events', 
   oldListener({ type: 'turn', turn: { ...RUNNING_TURN, state: 'completed' } });
   assert.equal(h.streaming, true);
   assert.equal(h.current.items.length, 0);
+});
+
+test('background continuation usage reports context windows through the controller callback after a send settles', async () => {
+  const updates: Array<[string, ContextWindowUpdate]> = [];
+  const h = createHarness({
+    onContextWindow: (sessionId, update) => updates.push([sessionId, update]),
+  });
+  h.controller.loadSession(SESSION);
+  h.emit({ type: 'snapshot', session: SESSION });
+  const ctx = context();
+  const promise = h.controller.send('hello', ctx);
+  await flush();
+  h.emit({ type: 'turn', turn: RUNNING_TURN, messages: [{ role: 'user', content: 'hello' }] });
+  h.emit({ type: 'turn', turn: { ...RUNNING_TURN, state: 'completed' } });
+  await promise;
+  assert.deepEqual(ctx.contextUpdates, []);
+
+  h.emit({ type: 'turn', turn: { id: 'turn-bg', kind: 'continue', state: 'running' } });
+  h.emit({
+    type: 'agent',
+    event: { type: 'usage', context_tokens: 12, context_window: 64000, context_window_default: false },
+  });
+  assert.deepEqual(updates, [['s1', { contextWindow: 64000, isDefault: false }]]);
+  h.emit({ type: 'turn', turn: { id: 'turn-bg', kind: 'continue', state: 'completed' } });
+});
+
+test('snapshot active turn without max_steps keeps the submission max steps for status and later step events', async () => {
+  const chat = deferred<TurnView>();
+  const h = createHarness({
+    startChat() {
+      return chat.promise;
+    },
+  });
+  const steady: TurnView = {
+    id: 'turn-1',
+    kind: 'chat',
+    state: 'running',
+    step: 1,
+    started_at: '2026-01-01T00:00:00.000Z',
+  };
+  const ctx = context({ maxSteps: 7 });
+  const promise = h.controller.send('hello', ctx);
+  h.emit({ type: 'snapshot', session: { ...SESSION, active_turn: steady } });
+  await flush();
+  assert.equal(h.current.runStatus?.maxSteps, 7);
+  h.emit({ type: 'agent', event: { type: 'step_start', step: 2 } });
+  assert.equal(h.current.runStatus?.maxSteps, 7);
+  chat.resolve(steady);
+  await flush();
+  h.emit({ type: 'turn', turn: steady });
+  h.emit({ type: 'turn', turn: { ...steady, state: 'completed' } });
+  await promise;
+});
+
+test('snapshot clears an accepted cancel so a later turn error is still reported', async () => {
+  const h = createHarness();
+  h.controller.loadSession({ ...SESSION, active_turn: RUNNING_TURN });
+  await h.controller.cancel('s1');
+  h.emit({
+    type: 'snapshot',
+    session: { ...SESSION, active_turn: { ...RUNNING_TURN, id: 'turn-2' } },
+  });
+  h.emit({ type: 'agent', event: { type: 'error', error: 'new turn failed' } });
+  assert.ok(h.current.items.some((item) => item.kind === 'error' && item.text === 'new turn failed'));
+});
+
+test('a cancel awaiting the POST response is not bound to an unrelated running turn', async () => {
+  const chat = deferred<TurnView>();
+  const h = createHarness({
+    startChat() {
+      return chat.promise;
+    },
+  });
+  h.controller.loadSession(SESSION);
+  h.emit({ type: 'snapshot', session: SESSION });
+  const promise = h.controller.send('hello', context());
+  await flush();
+  await h.controller.cancel('s1');
+  h.emit({ type: 'turn', turn: { id: 'bg', kind: 'continue', state: 'running' } });
+  h.emit({
+    type: 'agent',
+    turn: { id: 'bg', kind: 'continue', state: 'running' },
+    event: { type: 'error', error: 'unrelated failure' },
+  });
+  assert.ok(h.current.items.some((item) => item.kind === 'error' && item.text === 'unrelated failure'));
+  chat.resolve({ ...RUNNING_TURN, state: 'canceled' });
+  await promise;
+});
+
+test('SSE subscriptions capture the detail revision at subscription start', () => {
+  let revision: DetailRevision = { model: 1, shell: 2, context: 3 };
+  const seen: Array<[string, DetailRevision]> = [];
+  const h = createHarness({
+    captureDetailRevision: () => ({ ...revision }),
+    onSnapshotDetail: (detail, captured) => seen.push([detail.id, captured]),
+  });
+  h.controller.loadSession(SESSION);
+  h.emit({ type: 'snapshot', session: SESSION });
+  revision = { model: 4, shell: 5, context: 6 };
+  h.emit({ type: 'snapshot', session: SESSION });
+  assert.deepEqual(seen, [
+    ['s1', { model: 1, shell: 2, context: 3 }],
+    ['s1', { model: 1, shell: 2, context: 3 }],
+  ]);
+
+  h.controller.loadSession({ ...SESSION, id: 's2' });
+  h.emit({ type: 'snapshot', session: { ...SESSION, id: 's2' } });
+  assert.deepEqual(seen[2], ['s2', { model: 4, shell: 5, context: 6 }]);
 });

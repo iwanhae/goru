@@ -4,87 +4,79 @@ import {
   EMPTY_CONTEXT_WINDOW_STATE,
   applyContextWindowUpdate,
   deriveContextWindow,
-  sameContextWindowTarget,
 } from './contextMetrics.ts';
 
-test('context window updates apply only to the active session and model target', () => {
+test('context window updates are dropped when their target differs from the active target', () => {
   const active = { sessionId: 's1', model: 'fast' };
   const update = { contextWindow: 64000, isDefault: false };
 
   assert.equal(
     applyContextWindowUpdate(
       EMPTY_CONTEXT_WINDOW_STATE,
-      update,
-      'config',
-      { sessionId: 's0', model: 'fast' },
+      { update, target: { sessionId: 's0', model: 'fast' } },
       active,
     ),
     EMPTY_CONTEXT_WINDOW_STATE,
   );
-
-  const configured = applyContextWindowUpdate(
-    EMPTY_CONTEXT_WINDOW_STATE,
-    update,
-    'config',
-    active,
-    active,
-  );
-  assert.deepEqual(configured, { update, origin: 'config', target: active });
-
   assert.equal(
     applyContextWindowUpdate(
-      configured,
-      { contextWindow: 128000, isDefault: true },
-      'detail',
-      { sessionId: 's2', model: 'fast' },
+      EMPTY_CONTEXT_WINDOW_STATE,
+      { update, target: { sessionId: 's1', model: 'slow' } },
       active,
     ),
-    configured,
+    EMPTY_CONTEXT_WINDOW_STATE,
+  );
+  assert.equal(
+    applyContextWindowUpdate(EMPTY_CONTEXT_WINDOW_STATE, null, active),
+    EMPTY_CONTEXT_WINDOW_STATE,
   );
 
-  const observed = applyContextWindowUpdate(
-    configured,
-    { contextWindow: 128000, isDefault: true },
-    'detail',
-    active,
+  const accepted = applyContextWindowUpdate(
+    EMPTY_CONTEXT_WINDOW_STATE,
+    { update, target: { sessionId: 's1', model: 'fast' } },
     active,
   );
-  assert.deepEqual(observed, {
-    update: { contextWindow: 128000, isDefault: true },
-    origin: 'detail',
-    target: active,
+  assert.deepEqual(accepted, {
+    update,
+    target: { sessionId: 's1', model: 'fast' },
   });
-
-  const saved = applyContextWindowUpdate(
-    observed,
-    { contextWindow: 32000, isDefault: false },
-    'settings',
-    active,
-    active,
-  );
-  assert.deepEqual(saved.update, { contextWindow: 32000, isDefault: false });
-  assert.deepEqual(configured.update, update);
 });
 
-test('context window targets compare session and model together', () => {
-  assert.equal(
-    sameContextWindowTarget({ sessionId: 's1', model: 'm1' }, { sessionId: 's1', model: 'm1' }),
-    true,
+test('a stale detail target cannot replace a saved active context window', () => {
+  const active = { sessionId: 's1', model: 'fast' };
+  const saved = { contextWindow: 32000, isDefault: false };
+  const staleDetail = { contextWindow: 128000, isDefault: true };
+
+  const savedState = applyContextWindowUpdate(
+    EMPTY_CONTEXT_WINDOW_STATE,
+    { update: saved, target: { sessionId: 's1', model: 'fast' } },
+    active,
   );
-  assert.equal(
-    sameContextWindowTarget({ sessionId: 's1', model: 'm1' }, { sessionId: 's2', model: 'm1' }),
-    false,
+  const afterStaleDetail = applyContextWindowUpdate(
+    savedState,
+    { update: staleDetail, target: { sessionId: 's1', model: 'old-model' } },
+    active,
   );
-  assert.equal(
-    sameContextWindowTarget({ sessionId: 's1', model: 'm1' }, { sessionId: 's1', model: 'm2' }),
-    false,
+  assert.equal(afterStaleDetail, savedState);
+
+  const freshDetail = applyContextWindowUpdate(
+    savedState,
+    { update: staleDetail, target: { sessionId: 's1', model: 'fast' } },
+    active,
   );
-  assert.equal(
-    sameContextWindowTarget({ sessionId: null, model: '' }, { sessionId: null, model: '' }),
-    true,
-  );
+  assert.deepEqual(freshDetail.update, staleDetail);
+});
+
+test('deriveContextWindow maps positive server windows and rejects missing values', () => {
   assert.deepEqual(deriveContextWindow({ context_window: 32000 }), {
     contextWindow: 32000,
     isDefault: false,
   });
+  assert.deepEqual(deriveContextWindow({ context_window: 64000, context_window_default: true }), {
+    contextWindow: 64000,
+    isDefault: true,
+  });
+  assert.equal(deriveContextWindow(undefined), null);
+  assert.equal(deriveContextWindow({ context_window: 0 }), null);
+  assert.equal(deriveContextWindow({ context_window: Number.NaN }), null);
 });

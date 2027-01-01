@@ -241,3 +241,23 @@ test('field settlements update persisted state only for the active session and r
     true,
   );
 });
+
+test('field patch queue reports pending patches per session until the latest write settles', async () => {
+  const gate = deferred<void>();
+  const queue = createFieldPatchQueue<string>(
+    (patch) => (patch.value === 'slow' ? gate.promise : Promise.resolve()),
+    () => undefined,
+  );
+  assert.equal(queue.isPending('s1'), false);
+  queue.enqueue('s1', 'slow');
+  queue.enqueue('s2', 'fast');
+  assert.equal(queue.isPending('s1'), true);
+  assert.equal(queue.isPending('s2'), true);
+  await flush();
+  assert.equal(queue.isPending('s2'), true);
+  assert.equal(queue.isPending('s1'), true);
+  gate.resolve();
+  await flush();
+  assert.equal(queue.isPending('s1'), false);
+  assert.equal(queue.isPending('s2'), false);
+});

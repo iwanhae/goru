@@ -27,7 +27,6 @@ import type {
   TimelineState,
 } from './types.ts';
 
-export { failureText } from './timelineItems.ts';
 
 const LIVE_OUTPUT_TAIL_CHARS = 50 * 1024;
 

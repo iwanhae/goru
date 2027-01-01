@@ -1,6 +1,7 @@
 import type { RefObject } from 'react';
 import { patchSession } from '../api/client';
 import { shellDisplayLabel, shellOptions } from '../state/workspace';
+import type { SessionFieldChangeSource } from '../state/optimisticField';
 import type { Config, SessionListRefresh, ShellOption } from '../state/types';
 import { useOptimisticSessionField } from './useOptimisticSessionField';
 
@@ -9,6 +10,7 @@ interface UseSessionShellOptions {
   config: Config | null;
   refreshSessions: () => Promise<SessionListRefresh>;
   onError: (message: string) => void;
+  onValueChange?: (value: string, source: SessionFieldChangeSource) => void;
 }
 
 interface SessionShellState {
@@ -17,6 +19,7 @@ interface SessionShellState {
   shellOptions: ShellOption[];
   applyShell: (shell: string | undefined) => void;
   changeShell: (shell: string) => void;
+  isShellPending: (sessionId: string | null) => boolean;
 }
 
 export function useSessionShell({
@@ -24,6 +27,7 @@ export function useSessionShell({
   config,
   refreshSessions,
   onError,
+  onValueChange,
 }: UseSessionShellOptions): SessionShellState {
   const field = useOptimisticSessionField<string>({
     sessionIdRef,
@@ -39,6 +43,7 @@ export function useSessionShell({
     adoptNormalized: true,
     skipUnchanged: true,
     requireSession: true,
+    onValueChange: (value, source) => onValueChange?.(value, source),
   });
 
   const currentShell = field.value || 'auto';
@@ -55,5 +60,6 @@ export function useSessionShell({
     shellOptions: options,
     applyShell: field.applyPersisted,
     changeShell: field.change,
+    isShellPending: field.isPending,
   };
 }

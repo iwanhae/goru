@@ -8,7 +8,6 @@ import {
   applyIfNewest,
   contextWindowFromConfig,
   createRequestSequence,
-  effectiveSessionModel,
   ensureActivation,
   initErrorMessage,
   isMobileViewport,
@@ -28,6 +27,7 @@ import {
   type RenameCommit,
   type RenameTarget,
 } from './workspace.ts';
+import { effectiveSessionModel } from './sessionTarget.ts';
 import type { Config, ConfigLoad, SessionSummary } from './types.ts';
 
 const ACTIVATION_SUPERSEDED =
@@ -470,38 +470,28 @@ test('tool expansion keeps a shared baseline with per-tool overrides and resets 
 
 test('session lock separates session actions, chat input, and settings mutability', () => {
   assert.deepEqual(sessionLock(false, false, false), {
-    reason: 'idle',
     sessionActionsLocked: false,
     chatLocked: false,
-    readOnly: false,
     settingsMutable: true,
   });
   assert.deepEqual(sessionLock(false, true, false), {
-    reason: 'busy',
     sessionActionsLocked: true,
     chatLocked: true,
-    readOnly: false,
     settingsMutable: true,
   });
   assert.deepEqual(sessionLock(true, false, false), {
-    reason: 'busy',
     sessionActionsLocked: true,
     chatLocked: true,
-    readOnly: false,
     settingsMutable: false,
   });
   assert.deepEqual(sessionLock(false, false, true), {
-    reason: 'read-only',
     sessionActionsLocked: false,
     chatLocked: true,
-    readOnly: true,
     settingsMutable: true,
   });
   assert.deepEqual(sessionLock(true, true, true), {
-    reason: 'busy-read-only',
     sessionActionsLocked: true,
     chatLocked: true,
-    readOnly: true,
     settingsMutable: false,
   });
 });

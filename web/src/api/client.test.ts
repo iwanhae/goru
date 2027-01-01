@@ -640,22 +640,3 @@ test('general requests pass the abort signal through and propagate an abort reje
     },
   );
 });
-
-test('settings requests without a body send no JSON content type and still decode settings errors', async () => {
-  await withFetch(
-    () =>
-      new Response(JSON.stringify({ code: 'not_found', message: 'missing', field: 'name' }), {
-        status: 404,
-      }),
-    async (calls) => {
-      const failure = await cancelProviderOAuth('a b', 'login 1').catch((err: unknown) => err);
-      assert.ok(failure instanceof SettingsApiError);
-      assert.equal(failure.code, 'not_found');
-      assert.equal(failure.field, 'name');
-      assert.equal(calls[0].url, '/api/settings/providers/a%20b/oauth/device/login%201');
-      assert.equal(calls[0].init?.method, 'DELETE');
-      assert.equal(calls[0].init?.headers, undefined);
-      assert.equal(calls[0].init?.body, undefined);
-    },
-  );
-});

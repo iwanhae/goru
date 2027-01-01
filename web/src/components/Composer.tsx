@@ -7,6 +7,7 @@ import { StatusBar } from './StatusBar';
 import type { RunStatus } from '../state/types';
 
 const TEXTAREA_MAX_HEIGHT_PX = 240;
+const SUBAGENT_NOTICE = 'Subagent session; resume via send from the parent.';
 
 type PopoverName = 'model' | 'shell' | 'context';
 
@@ -40,7 +41,6 @@ interface ComposerProps {
   locked: boolean;
   readOnly: boolean;
   runStatus: RunStatus | null;
-  notice?: string;
   onOpenSettings: () => void;
 }
 
@@ -55,7 +55,6 @@ export function Composer({
   locked,
   readOnly,
   runStatus,
-  notice,
   onOpenSettings,
 }: ComposerProps) {
   const [openPopover, setOpenPopover] = useState<PopoverName | null>(null);
@@ -86,9 +85,9 @@ export function Composer({
   return (
     <div className="composer-shell">
       {runStatus && <StatusBar status={runStatus} />}
-      {notice && (
+      {readOnly && (
         <div className="composer-notice" role="status">
-          {notice}
+          {SUBAGENT_NOTICE}
         </div>
       )}
 
