@@ -96,9 +96,40 @@ func NewOpenAIProvider(cfg OpenAIConfig) *OpenAIProvider {
 	}
 }
 
-func (p *OpenAIProvider) applyExtraHeaders(req *http.Request) {
+type requestOptions struct {
+	body        io.Reader
+	contentType string
+	accept      string
+	sessionID   string
+}
+
+func (p *OpenAIProvider) newRequest(ctx context.Context, method, endpoint string, opts requestOptions) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, opts.body)
+	if err != nil {
+		return nil, err
+	}
+	p.applyHeaders(req, opts)
+	return req, nil
+}
+
+func (p *OpenAIProvider) applyHeaders(req *http.Request, opts requestOptions) {
 	for key, value := range p.extraHeaders {
 		req.Header.Set(key, value)
+	}
+	if opts.contentType != "" {
+		req.Header.Set("Content-Type", opts.contentType)
+	}
+	if opts.accept != "" {
+		req.Header.Set("Accept", opts.accept)
+	}
+	if p.userAgent != "" {
+		req.Header.Set("User-Agent", p.userAgent)
+	}
+	if p.sessionHeader != "" && opts.sessionID != "" {
+		req.Header.Set(p.sessionHeader, opts.sessionID)
+	}
+	if p.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
 }
 
@@ -184,10 +215,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 			if len(m.ToolCalls) > 0 {
 				om.ToolCalls = make([]openAIToolCall, 0, len(m.ToolCalls))
 				for _, tc := range m.ToolCalls {
-					args := tc.Arguments
-					if strings.TrimSpace(args) == "" {
-						args = "{}"
-					}
+					args := toolArgumentsOrDefault(tc.Arguments)
 					om.ToolCalls = append(om.ToolCalls, openAIToolCall{
 						ID:   tc.ID,
 						Type: "function",
@@ -226,21 +254,14 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 	}
 
 	endpoint := p.baseURL + "/chat/completions"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	httpReq, err := p.newRequest(ctx, http.MethodPost, endpoint, requestOptions{
+		body:        bytes.NewReader(body),
+		contentType: "application/json",
+		accept:      "text/event-stream",
+		sessionID:   req.SessionID,
+	})
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("openai provider: create request: %w", err)
-	}
-	p.applyExtraHeaders(httpReq)
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	if p.userAgent != "" {
-		httpReq.Header.Set("User-Agent", p.userAgent)
-	}
-	if p.sessionHeader != "" && req.SessionID != "" {
-		httpReq.Header.Set(p.sessionHeader, req.SessionID)
-	}
-	if p.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
 
 	resp, err := p.client.Do(httpReq)
@@ -311,10 +332,7 @@ func (p *OpenAIProvider) decodeJSONResponse(r io.Reader, onDelta func(StreamDelt
 	if len(choiceMsg.ToolCalls) > 0 {
 		out.ToolCalls = make([]ToolCall, 0, len(choiceMsg.ToolCalls))
 		for _, tc := range choiceMsg.ToolCalls {
-			args := strings.TrimSpace(tc.Function.Arguments)
-			if args == "" {
-				args = "{}"
-			}
+			args := toolArgumentsOrDefault(strings.TrimSpace(tc.Function.Arguments))
 			out.ToolCalls = append(out.ToolCalls, ToolCall{
 				ID:        tc.ID,
 				Name:      tc.Function.Name,
@@ -345,17 +363,9 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	}
 
 	endpoint := p.baseURL + "/models"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	httpReq, err := p.newRequest(ctx, http.MethodGet, endpoint, requestOptions{accept: "application/json"})
 	if err != nil {
 		return nil, fmt.Errorf("openai provider: create models request: %w", err)
-	}
-	p.applyExtraHeaders(httpReq)
-	httpReq.Header.Set("Accept", "application/json")
-	if p.userAgent != "" {
-		httpReq.Header.Set("User-Agent", p.userAgent)
-	}
-	if p.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
 
 	resp, err := p.client.Do(httpReq)
@@ -376,10 +386,18 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 		return nil, fmt.Errorf("openai provider: API error: %s", p.redact(parsed.Error.Message))
 	}
 
-	seen := make(map[string]struct{}, len(parsed.Data))
 	models := make([]ModelInfo, 0, len(parsed.Data))
 	for _, m := range parsed.Data {
-		id := strings.TrimSpace(m.ID)
+		models = append(models, ModelInfo{ID: m.ID})
+	}
+	return normalizeModels(models), nil
+}
+
+func normalizeModels(models []ModelInfo) []ModelInfo {
+	seen := make(map[string]struct{}, len(models))
+	out := make([]ModelInfo, 0, len(models))
+	for _, model := range models {
+		id := strings.TrimSpace(model.ID)
 		if id == "" {
 			continue
 		}
@@ -387,8 +405,16 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 			continue
 		}
 		seen[id] = struct{}{}
-		models = append(models, ModelInfo{ID: id})
+		model.ID = id
+		out = append(out, model)
 	}
-	slices.SortFunc(models, func(a, b ModelInfo) int { return strings.Compare(a.ID, b.ID) })
-	return models, nil
+	slices.SortFunc(out, func(a, b ModelInfo) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+func toolArgumentsOrDefault(arguments string) string {
+	if strings.TrimSpace(arguments) == "" {
+		return "{}"
+	}
+	return arguments
 }

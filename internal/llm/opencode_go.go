@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 )
@@ -27,7 +26,6 @@ type OpenCodeGoConfig struct {
 type OpenCodeGoProvider struct {
 	modelsURL string
 	usageURL  string
-	orgID     string
 	chat      *OpenAIProvider
 }
 
@@ -66,7 +64,6 @@ func NewOpenCodeGoProvider(cfg OpenCodeGoConfig) (*OpenCodeGoProvider, error) {
 	return &OpenCodeGoProvider{
 		modelsURL: modelsURL,
 		usageURL:  usageURL,
-		orgID:     orgID,
 		chat:      chat,
 	}, nil
 }
@@ -110,25 +107,18 @@ func (p *OpenCodeGoProvider) ListModels(ctx context.Context) ([]ModelInfo, error
 		return nil, fmt.Errorf("opencode-go provider: API error: %s", p.chat.redact(parsed.Error.Message))
 	}
 
-	seen := make(map[string]struct{}, len(parsed.Data))
 	models := make([]ModelInfo, 0, len(parsed.Data))
 	for _, m := range parsed.Data {
-		id := strings.TrimSpace(m.ID)
-		if id == "" || m.Type != "chat" {
+		if m.Type != "chat" {
 			continue
 		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
 		models = append(models, ModelInfo{
-			ID:            id,
+			ID:            m.ID,
 			Name:          strings.TrimSpace(m.Name),
 			ContextWindow: m.Limit.Context,
 		})
 	}
-	slices.SortFunc(models, func(a, b ModelInfo) int { return strings.Compare(a.ID, b.ID) })
-	return models, nil
+	return normalizeModels(models), nil
 }
 
 type openCodeGoUsageMeter struct {
@@ -149,7 +139,7 @@ type openCodeGoUsageResponse struct {
 }
 
 func (p *OpenCodeGoProvider) Quota(ctx context.Context) (Quota, error) {
-	req, err := p.newRequest(ctx, p.usageURL)
+	req, err := p.chat.newRequest(ctx, http.MethodGet, p.usageURL, requestOptions{accept: "application/json"})
 	if err != nil {
 		return Quota{}, quotaError(QuotaErrorUnavailable, "opencode-go provider: create quota request: %v", err)
 	}
@@ -242,7 +232,7 @@ func quotaError(code, format string, args ...any) *QuotaError {
 }
 
 func (p *OpenCodeGoProvider) get(ctx context.Context, endpoint, prefix string) (*http.Response, error) {
-	req, err := p.newRequest(ctx, endpoint)
+	req, err := p.chat.newRequest(ctx, http.MethodGet, endpoint, requestOptions{accept: "application/json"})
 	if err != nil {
 		return nil, fmt.Errorf("%s: create request: %w", prefix, err)
 	}
@@ -251,22 +241,4 @@ func (p *OpenCodeGoProvider) get(ctx context.Context, endpoint, prefix string) (
 		return nil, fmt.Errorf("%s failed: %w", prefix, p.chat.redactErr(err))
 	}
 	return resp, nil
-}
-
-func (p *OpenCodeGoProvider) newRequest(ctx context.Context, endpoint string) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	if p.chat.userAgent != "" {
-		req.Header.Set("User-Agent", p.chat.userAgent)
-	}
-	if p.chat.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+p.chat.apiKey)
-	}
-	if p.orgID != "" {
-		req.Header.Set("x-opencode-org-id", p.orgID)
-	}
-	return req, nil
 }

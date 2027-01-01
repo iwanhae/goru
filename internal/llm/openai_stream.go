@@ -230,10 +230,7 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 		out.ToolCalls = make([]ToolCall, 0, len(indices))
 		for _, idx := range indices {
 			acc := toolCalls[idx]
-			args := strings.TrimSpace(acc.args.String())
-			if args == "" {
-				args = "{}"
-			}
+			args := toolArgumentsOrDefault(strings.TrimSpace(acc.args.String()))
 			out.ToolCalls = append(out.ToolCalls, ToolCall{
 				ID:        acc.id,
 				Name:      acc.name,
