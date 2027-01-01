@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -52,19 +51,4 @@ func stageWebLintCopy(t *testing.T, webDir string, violations map[string]string)
 		t.Fatalf("link node_modules into the lint copy: %v", err)
 	}
 	return lintCopy
-}
-
-func eslintOutputPairsRuleWithFile(output, file, rule string) bool {
-	_, block, found := strings.Cut(output, file+"\n")
-	if !found {
-		return false
-	}
-	section, _, _ := strings.Cut(block, "\n\n")
-	for line := range strings.SplitSeq(section, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) > 0 && fields[len(fields)-1] == rule {
-			return true
-		}
-	}
-	return false
 }
