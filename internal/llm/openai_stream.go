@@ -216,7 +216,7 @@ func (p *OpenAIProvider) decodeSSEResponse(ctx context.Context, body io.ReadClos
 		return ChatResponse{}, fmt.Errorf("openai provider: stream idle timeout after %s", p.chunkIdleTimeout)
 	}
 	if !sawData {
-		return ChatResponse{}, fmt.Errorf("openai provider: unexpected response (content-type %q, no SSE data)", contentType)
+		return ChatResponse{}, fmt.Errorf("openai provider: unexpected response (content-type %q, no SSE data)", p.redact(contentType))
 	}
 
 	out := Message{

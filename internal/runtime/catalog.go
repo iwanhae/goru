@@ -249,26 +249,12 @@ func (c *modelCatalog) discover(ctx context.Context, cfg store.Config, gen uint6
 	fetched, err := providers[provName].ListModels(dctx)
 	cancel()
 	if err != nil {
-		message := sanitizeProviderError(err, pcfg.BaseURL)
-		message = redactSecretsText(message, providerSecrets(pcfg)...)
+		message := sanitizeProviderError(err, pcfg.BaseURL, providerSecrets(pcfg)...)
 		log.Printf("warning: model auto-discovery failed for provider %q (%s): %s", provName, publicBaseURL(pcfg.BaseURL), message)
 		return nil, &DiscoveryError{Provider: provName, Error: message}
 	}
 	c.storeModels(gen, provName, pcfg, fetched)
 	return fetched, nil
-}
-
-type redactedProviderError struct {
-	msg string
-	err error
-}
-
-func (e *redactedProviderError) Error() string {
-	return e.msg
-}
-
-func (e *redactedProviderError) Unwrap() error {
-	return e.err
 }
 
 func redactRunKeys(cfg store.Config, modelKey string) []string {
@@ -294,16 +280,6 @@ func redactRunKeys(cfg store.Config, modelKey string) []string {
 	return slices.Compact(keys)
 }
 
-func redactRunText(cfg store.Config, modelKey, text string) string {
-	if text == "" {
-		return text
-	}
-	for _, key := range redactRunKeys(cfg, modelKey) {
-		text = strings.ReplaceAll(text, key, "***")
-	}
-	return text
-}
-
 func (r *Runtime) runRedactionKeys(cfg store.Config, modelKey string) []string {
 	keys := redactRunKeys(cfg, modelKey)
 	if r != nil && r.config != nil {
@@ -315,38 +291,14 @@ func (r *Runtime) runRedactionKeys(cfg store.Config, modelKey string) []string {
 }
 
 func (r *Runtime) redactRunText(cfg store.Config, modelKey, text string) string {
-	if text == "" {
-		return text
-	}
-	for _, key := range r.runRedactionKeys(cfg, modelKey) {
-		text = strings.ReplaceAll(text, key, "***")
-	}
-	return text
+	return llm.RedactSecrets(text, r.runRedactionKeys(cfg, modelKey)...)
 }
 
 func (r *Runtime) redactRunError(cfg store.Config, modelKey string, err error) error {
-	if err == nil {
-		return nil
-	}
-	text := r.redactRunText(cfg, modelKey, err.Error())
-	if text == err.Error() {
-		return err
-	}
-	return &redactedProviderError{msg: text, err: err}
+	return llm.RedactError(err, r.runRedactionKeys(cfg, modelKey)...)
 }
 
-func redactRunError(cfg store.Config, modelKey string, err error) error {
-	if err == nil {
-		return nil
-	}
-	text := redactRunText(cfg, modelKey, err.Error())
-	if text == err.Error() {
-		return err
-	}
-	return &redactedProviderError{msg: text, err: err}
-}
-
-func sanitizeProviderError(err error, baseURL string) string {
+func sanitizeProviderError(err error, baseURL string, secrets ...string) string {
 	text := err.Error()
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) && urlErr.URL != "" {
@@ -359,7 +311,7 @@ func sanitizeProviderError(err error, baseURL string) string {
 			text = strings.ReplaceAll(text, trimmed, safe)
 		}
 	}
-	return text
+	return llm.RedactSecrets(text, secrets...)
 }
 
 func (c *modelCatalog) listOptions(ctx context.Context, cfg store.Config, gen uint64, forceRefresh bool) ([]ModelOption, []DiscoveryError, error) {

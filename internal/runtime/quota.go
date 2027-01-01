@@ -217,11 +217,11 @@ func quotaDTOError(err error, baseURL string, secrets ...string) *ProviderQuotaE
 	if errors.As(err, &quotaErr) {
 		return &ProviderQuotaError{
 			Code:    quotaErr.Code,
-			Message: redactSecretsText(sanitizeProviderError(quotaErr, baseURL), secrets...),
+			Message: sanitizeProviderError(quotaErr, baseURL, secrets...),
 		}
 	}
 	return &ProviderQuotaError{
 		Code:    llm.QuotaErrorUnavailable,
-		Message: redactSecretsText(sanitizeProviderError(err, baseURL), secrets...),
+		Message: sanitizeProviderError(err, baseURL, secrets...),
 	}
 }

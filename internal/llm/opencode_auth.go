@@ -123,7 +123,7 @@ func (c *OpenCodeAuthClient) do(ctx context.Context, method, endpoint string, pa
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
-		return 0, nil, authRedactedError(fmt.Errorf("opencode auth: create request: %w", err), secrets...)
+		return 0, nil, RedactError(fmt.Errorf("opencode auth: create request: %w", err), secrets...)
 	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -135,12 +135,12 @@ func (c *OpenCodeAuthClient) do(ctx context.Context, method, endpoint string, pa
 	}
 	resp, err := c.effectiveHTTPClient().Do(req)
 	if err != nil {
-		return 0, nil, authRedactedError(fmt.Errorf("opencode auth: request failed: %w", err), secrets...)
+		return 0, nil, RedactError(fmt.Errorf("opencode auth: request failed: %w", err), secrets...)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxOpenCodeAuthBodyBytes+1))
 	if readErr != nil {
-		return 0, nil, authRedactedError(fmt.Errorf("opencode auth: read response: %w", readErr), secrets...)
+		return 0, nil, RedactError(fmt.Errorf("opencode auth: read response: %w", readErr), secrets...)
 	}
 	if len(raw) > maxOpenCodeAuthBodyBytes {
 		return 0, nil, fmt.Errorf("opencode auth: response exceeds %d bytes", maxOpenCodeAuthBodyBytes)
@@ -345,7 +345,7 @@ func (c *OpenCodeAuthClient) ListOrgs(ctx context.Context, accessToken string) (
 	}
 	var orgs []OpenCodeOrg
 	if err := json.Unmarshal(body, &orgs); err != nil {
-		return nil, openCodeMalformedResponse(status, "decode organizations response: %v", redactOpenCodeSecrets(err.Error(), accessToken))
+		return nil, openCodeMalformedResponse(status, "decode organizations response: %v", RedactSecrets(err.Error(), accessToken))
 	}
 	return orgs, nil
 }
@@ -353,7 +353,7 @@ func (c *OpenCodeAuthClient) ListOrgs(ctx context.Context, accessToken string) (
 func decodeOpenCodeToken(body []byte, secrets ...string) (OpenCodeAuthToken, error) {
 	var parsed OpenCodeAuthToken
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		message := redactOpenCodeSecrets(err.Error(), secrets...)
+		message := RedactSecrets(err.Error(), secrets...)
 		return OpenCodeAuthToken{}, &OpenCodeAuthError{Code: "malformed_response", Message: "opencode auth: decode token response: " + message}
 	}
 	parsed.AccessToken = strings.TrimSpace(parsed.AccessToken)
@@ -437,7 +437,7 @@ func openCodeBodySnippet(body []byte) string {
 }
 
 func openCodeHTTPError(status int, code, message string, secrets ...string) *OpenCodeAuthError {
-	cleanMessage := redactOpenCodeSecrets(strings.TrimSpace(message), secrets...)
+	cleanMessage := RedactSecrets(strings.TrimSpace(message), secrets...)
 	cleanCode := strings.TrimSpace(code)
 	if cleanMessage == "" {
 		cleanMessage = cleanCode
@@ -452,7 +452,7 @@ func openCodeHTTPError(status int, code, message string, secrets ...string) *Ope
 	if cleanCode != "" && !strings.Contains(strings.ToLower(cleanMessage), strings.ToLower(cleanCode)) {
 		text += " [" + cleanCode + "]"
 	}
-	return &OpenCodeAuthError{StatusCode: status, Code: cleanCode, Message: redactOpenCodeSecrets(text, secrets...)}
+	return &OpenCodeAuthError{StatusCode: status, Code: cleanCode, Message: RedactSecrets(text, secrets...)}
 }
 
 func openCodeRateLimitedError(status int) *OpenCodeAuthError {
@@ -462,25 +462,4 @@ func openCodeRateLimitedError(status int) *OpenCodeAuthError {
 		Message:    fmt.Sprintf("opencode auth: rate limited (HTTP %d)", status),
 		Err:        ErrOAuthRateLimited,
 	}
-}
-
-func redactOpenCodeSecrets(text string, secrets ...string) string {
-	for _, secret := range secrets {
-		if secret == "" {
-			continue
-		}
-		text = strings.ReplaceAll(text, secret, "***")
-	}
-	return text
-}
-
-func authRedactedError(err error, secrets ...string) error {
-	if err == nil {
-		return nil
-	}
-	sanitized := redactOpenCodeSecrets(err.Error(), secrets...)
-	if sanitized == err.Error() {
-		return err
-	}
-	return &redactedError{err: err, msg: sanitized}
 }

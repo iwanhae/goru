@@ -952,37 +952,6 @@ func TestManualCompactionWorksWhileAutoCompactionIsDisabled(t *testing.T) {
 	}
 }
 
-func TestRedactRunErrorHelper(t *testing.T) {
-	cfg := testConfig()
-	pcfg := cfg.Providers["p"]
-	pcfg.APIKey = "abc"
-	cfg.Providers["p"] = pcfg
-	sentinel := errors.New("sentinel")
-	plain := errors.New("plain failure")
-	if got := redactRunError(cfg, "local", plain); !errors.Is(got, plain) || strings.Contains(got.Error(), "***") {
-		t.Fatalf("error without key must be returned unchanged, got %v", got)
-	}
-	noKeyCfg := testConfig()
-	leaked := errors.New("key abc rejected")
-	if got := redactRunError(noKeyCfg, "local", leaked); !errors.Is(got, leaked) || strings.Contains(got.Error(), "***") {
-		t.Fatalf("configuration without key must be a no-op, got %v", got)
-	}
-	wrapped := fmt.Errorf("upstream abc rejected: %w", sentinel)
-	redacted := redactRunError(cfg, "local", wrapped)
-	if redacted.Error() == wrapped.Error() || strings.Contains(redacted.Error(), "abc") || !strings.Contains(redacted.Error(), "***") {
-		t.Fatalf("unexpected redacted error: %v", redacted)
-	}
-	if !errors.Is(redacted, sentinel) || !errors.Is(redacted, wrapped) {
-		t.Fatalf("redaction must preserve unwrapping: %v", redacted)
-	}
-	if got := redactRunText(cfg, "local", "abc failed"); got != "*** failed" {
-		t.Fatalf("redactRunText = %q", got)
-	}
-	if got := redactRunText(noKeyCfg, "local", "abc failed"); got != "abc failed" {
-		t.Fatalf("redactRunText without key = %q", got)
-	}
-}
-
 func TestChatRedactsShortKeyInErrorEventAndReturnedError(t *testing.T) {
 	cfg := testConfig()
 	pcfg := cfg.Providers["p"]
@@ -1007,6 +976,34 @@ func TestChatRedactsShortKeyInErrorEventAndReturnedError(t *testing.T) {
 			foundErrorEvent = true
 			if strings.Contains(ev.Error, "abc") || !strings.Contains(ev.Error, "***") {
 				t.Fatalf("emitted error event leaked or missed redaction: %+v", ev)
+			}
+		}
+	}
+	if !foundErrorEvent {
+		t.Fatalf("expected an error event, got %v", eventTypes(events))
+	}
+}
+
+func TestChatWithoutAPIKeyLeavesProviderErrorUnchanged(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	sentinel := errors.New("provider sentinel")
+	h.providers["p"].setHandler(func(context.Context, int, llm.ChatRequest, func(llm.StreamDelta)) (llm.ChatResponse, error) {
+		return llm.ChatResponse{}, fmt.Errorf("provider rejected key abc: %w", sentinel)
+	})
+	detail := h.createSession(t, "local")
+	var events []Event
+	err := h.rt.Chat(context.Background(), detail.ID, "hello", func() {}, func(ev Event) {
+		events = append(events, ev)
+	})
+	if err == nil || !strings.Contains(err.Error(), "provider rejected key abc") || strings.Contains(err.Error(), "***") || !errors.Is(err, sentinel) {
+		t.Fatalf("returned chat error without configured key must stay unchanged and preserve unwrap, got %v", err)
+	}
+	foundErrorEvent := false
+	for _, ev := range events {
+		if ev.Type == agent.EventError {
+			foundErrorEvent = true
+			if !strings.Contains(ev.Error, "provider rejected key abc") || strings.Contains(ev.Error, "***") {
+				t.Fatalf("error event without configured key must stay unchanged, got %+v", ev)
 			}
 		}
 	}

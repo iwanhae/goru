@@ -43,20 +43,12 @@ type OpenAIProvider struct {
 	extraHeaders     map[string]string
 }
 
-const minRedactableKeyLength = 8
-
 func (p *OpenAIProvider) redact(text string) string {
-	if len(p.apiKey) < minRedactableKeyLength {
-		return text
-	}
-	return strings.ReplaceAll(text, p.apiKey, "***")
+	return RedactSecrets(text, p.apiKey)
 }
 
 func (p *OpenAIProvider) redactErr(err error) error {
-	if len(p.apiKey) < minRedactableKeyLength || !strings.Contains(err.Error(), p.apiKey) {
-		return err
-	}
-	return &redactedError{err: err, msg: p.redact(err.Error())}
+	return RedactError(err, p.apiKey)
 }
 
 func NewOpenAIProvider(cfg OpenAIConfig) *OpenAIProvider {
@@ -261,12 +253,12 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 		return ChatResponse{}, p.statusError(resp, "openai provider: HTTP", maxChatErrorBodyBytes)
 	}
 
-	ct := strings.ToLower(p.redact(resp.Header.Get("Content-Type")))
-	if strings.Contains(ct, "application/json") {
+	contentType := resp.Header.Get("Content-Type")
+	if strings.Contains(strings.ToLower(contentType), "application/json") {
 		return p.decodeJSONResponse(resp.Body, onDelta)
 	}
 
-	return p.decodeSSEResponse(ctx, resp.Body, ct, onDelta)
+	return p.decodeSSEResponse(ctx, resp.Body, contentType, onDelta)
 }
 
 func (p *OpenAIProvider) statusError(resp *http.Response, prefix string, bodyLimit int64) error {

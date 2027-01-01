@@ -74,13 +74,13 @@ func (r *Runtime) TestProvider(ctx context.Context, req ProviderTestRequest) (Pr
 	normalized.OAuth = nil
 	p, err := r.baseFactory(req.Name, normalized)
 	if err != nil {
-		return ProviderTestResult{OK: false, Error: sanitizeProviderErrorWithKey(err, normalized.BaseURL, resolvedKey)}, nil
+		return ProviderTestResult{OK: false, Error: sanitizeProviderError(err, normalized.BaseURL, resolvedKey)}, nil
 	}
 	listCtx, cancel := context.WithTimeout(ctx, modelDiscoverTimeout)
 	models, err := p.ListModels(listCtx)
 	cancel()
 	if err != nil {
-		return ProviderTestResult{OK: false, Error: sanitizeProviderErrorWithKey(err, normalized.BaseURL, resolvedKey)}, nil
+		return ProviderTestResult{OK: false, Error: sanitizeProviderError(err, normalized.BaseURL, resolvedKey)}, nil
 	}
 	return ProviderTestResult{OK: true, Models: discoveredModels(models)}, nil
 }
@@ -111,12 +111,4 @@ func discoveredModels(models []llm.ModelInfo) []DiscoveredModel {
 		})
 	}
 	return out
-}
-
-func sanitizeProviderErrorWithKey(err error, baseURL, key string) string {
-	return sanitizeProviderErrorWithSecrets(err, baseURL, key)
-}
-
-func sanitizeProviderErrorWithSecrets(err error, baseURL string, secrets ...string) string {
-	return redactSecretsText(sanitizeProviderError(err, baseURL), secrets...)
 }

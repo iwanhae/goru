@@ -40,7 +40,7 @@ func (p *oauthProvider) build(ctx context.Context) (provider, store.ProviderConf
 	}
 	prov, err := p.baseFactory(p.name, fresh)
 	if err != nil {
-		return nil, store.ProviderConfig{}, redactErrorSecrets(err, providerSecrets(fresh)...)
+		return nil, store.ProviderConfig{}, llm.RedactError(err, providerSecrets(fresh)...)
 	}
 	if prov == nil {
 		return nil, store.ProviderConfig{}, fmt.Errorf("provider %q factory returned no provider", p.name)
@@ -55,7 +55,7 @@ func (p *oauthProvider) Chat(ctx context.Context, req llm.ChatRequest, onDelta f
 	}
 	resp, err := prov.Chat(ctx, req, onDelta)
 	if err != nil {
-		return llm.ChatResponse{}, redactErrorSecrets(err, providerSecrets(fresh)...)
+		return llm.ChatResponse{}, llm.RedactError(err, providerSecrets(fresh)...)
 	}
 	return resp, nil
 }
@@ -67,7 +67,7 @@ func (p *oauthProvider) ListModels(ctx context.Context) ([]llm.ModelInfo, error)
 	}
 	models, err := prov.ListModels(ctx)
 	if err != nil {
-		return nil, redactErrorSecrets(err, providerSecrets(fresh)...)
+		return nil, llm.RedactError(err, providerSecrets(fresh)...)
 	}
 	return models, nil
 }
@@ -86,7 +86,7 @@ func (p *oauthProvider) Quota(ctx context.Context) (llm.Quota, error) {
 	}
 	quota, err := reporter.Quota(ctx)
 	if err != nil {
-		return llm.Quota{}, redactErrorSecrets(err, providerSecrets(fresh)...)
+		return llm.Quota{}, llm.RedactError(err, providerSecrets(fresh)...)
 	}
 	return quota, nil
 }
@@ -149,8 +149,7 @@ func (r *Runtime) refreshOAuthProvider(ctx context.Context, name string) (store.
 		secrets := []string{pcfg.OAuth.AccessToken, pcfg.OAuth.RefreshToken}
 		token, err := r.auth.RefreshToken(ctx, refreshToken)
 		if err != nil {
-			message := redactSecretsText(fmt.Sprintf("provider %q: refresh OpenCode account token failed: %v", name, err), secrets...)
-			return store.ProviderConfig{}, &redactedProviderError{msg: message, err: err}
+			return store.ProviderConfig{}, llm.RedactError(fmt.Errorf("provider %q: refresh OpenCode account token failed: %w", name, err), secrets...)
 		}
 		if strings.TrimSpace(token.AccessToken) == "" {
 			return store.ProviderConfig{}, fmt.Errorf("provider %q: refresh OpenCode account token failed: response is missing access_token", name)
@@ -189,8 +188,7 @@ func (r *Runtime) refreshOAuthProvider(ctx context.Context, name string) (store.
 			if errors.As(err, &settingsErr) {
 				return store.ProviderConfig{}, settingsErr
 			}
-			message := redactSecretsText(err.Error(), append(secrets, token.AccessToken, newRefresh)...)
-			return store.ProviderConfig{}, &redactedProviderError{msg: message, err: err}
+			return store.ProviderConfig{}, llm.RedactError(err, append(secrets, token.AccessToken, newRefresh)...)
 		}
 		fresh, exists := updated.Providers[name]
 		if !exists {
@@ -215,25 +213,4 @@ func providerSecrets(pcfg store.ProviderConfig) []string {
 		}
 	}
 	return secrets
-}
-
-func redactSecretsText(text string, secrets ...string) string {
-	for _, secret := range secrets {
-		if secret == "" {
-			continue
-		}
-		text = strings.ReplaceAll(text, secret, "***")
-	}
-	return text
-}
-
-func redactErrorSecrets(err error, secrets ...string) error {
-	if err == nil {
-		return nil
-	}
-	sanitized := redactSecretsText(err.Error(), secrets...)
-	if sanitized == err.Error() {
-		return err
-	}
-	return &redactedProviderError{msg: sanitized, err: err}
 }
