@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"goru/internal/llm"
+	"goru/internal/record"
 )
 
 type subagentScheduleCall struct {
@@ -30,12 +31,6 @@ type subagentStopCall struct {
 type subagentInspectCall struct {
 	caller string
 	taskID string
-	opts   InspectSubagentOptions
-}
-
-type subagentWaitCall struct {
-	caller string
-	req    WaitSubagentsRequest
 }
 
 type fakeSubagentService struct {
@@ -57,10 +52,6 @@ type fakeSubagentService struct {
 	inspectCalls  []subagentInspectCall
 	inspectResult SubagentInspection
 	inspectErr    error
-
-	waitCalls  []subagentWaitCall
-	waitResult WaitSubagentsResult
-	waitErr    error
 }
 
 func (f *fakeSubagentService) ScheduleSubagent(_ context.Context, caller string, req ScheduleSubagentRequest) (ScheduleSubagentResult, error) {
@@ -83,18 +74,13 @@ func (f *fakeSubagentService) ListSubagents(_ context.Context, caller string) (S
 	return f.listResult, f.listErr
 }
 
-func (f *fakeSubagentService) InspectSubagent(_ context.Context, caller, taskID string, opts InspectSubagentOptions) (SubagentInspection, error) {
-	f.inspectCalls = append(f.inspectCalls, subagentInspectCall{caller: caller, taskID: taskID, opts: opts})
+func (f *fakeSubagentService) InspectSubagent(_ context.Context, caller, taskID string) (SubagentInspection, error) {
+	f.inspectCalls = append(f.inspectCalls, subagentInspectCall{caller: caller, taskID: taskID})
 	return f.inspectResult, f.inspectErr
 }
 
-func (f *fakeSubagentService) WaitSubagents(_ context.Context, caller string, req WaitSubagentsRequest) (WaitSubagentsResult, error) {
-	f.waitCalls = append(f.waitCalls, subagentWaitCall{caller: caller, req: req})
-	return f.waitResult, f.waitErr
-}
-
 func (f *fakeSubagentService) callCount() int {
-	return len(f.scheduleCalls) + len(f.sendCalls) + len(f.stopCalls) + len(f.listCalls) + len(f.inspectCalls) + len(f.waitCalls)
+	return len(f.scheduleCalls) + len(f.sendCalls) + len(f.stopCalls) + len(f.listCalls) + len(f.inspectCalls)
 }
 
 func withSubagentTestContext(svc SubagentService, caller string) context.Context {
@@ -146,10 +132,13 @@ func TestTaskToolSpecListsAgentsDynamically(t *testing.T) {
 	if spec.Name != "task_create" {
 		t.Fatalf("name = %q, want task_create", spec.Name)
 	}
-	for _, phrase := range []string{"background", "task_id", "task_wait", "task_inspect", "fresh context", "no parent conversation history", "prompt", "child session title", "max_depth (currently 1)"} {
+	for _, phrase := range []string{"immediately", "task_id", "task_inspect", "task_send", "fresh context", "no parent conversation history", "prompt", "child session title", "max_depth (currently 1)"} {
 		if !strings.Contains(spec.Description, phrase) {
 			t.Fatalf("description %q does not contain %q", spec.Description, phrase)
 		}
+	}
+	if strings.Contains(spec.Description, "task_wait") {
+		t.Fatalf("description %q must not mention removed task_wait", spec.Description)
 	}
 	for _, param := range []string{"workdir", "shell", "model"} {
 		if desc := subagentParamDescription(t, spec, param); !strings.Contains(desc, "Optional") {
@@ -187,8 +176,7 @@ func TestTaskToolValidatesAndSchedules(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &fakeSubagentService{scheduleResult: ScheduleSubagentResult{
-		ID: "task-1", Status: SubagentRunning, Active: 1, Concurrency: 5, Queued: 0,
-		Workdir: "/repo", Shell: "sh", Model: "p/m", Depth: 1, MaxDepth: 1,
+		ID: "task-1", Workdir: "/repo", Shell: "sh", Model: "p/m", Depth: 1, MaxDepth: 1,
 	}}
 	ctx := withSubagentTestContext(svc, "parent-1")
 
@@ -216,7 +204,7 @@ func TestTaskToolValidatesAndSchedules(t *testing.T) {
 		t.Fatalf("invalid arguments called service %d times", len(svc.scheduleCalls))
 	}
 
-	wantOutput := "task_id: task-1\nstatus: running\nactive: 1/5\nqueued: 0\nworkdir: /repo\nshell: sh\nmodel: p/m\ndepth: 1/1"
+	wantOutput := "task_id: task-1\nworkdir: /repo\nshell: sh\nmodel: p/m\ndepth: 1/1"
 	res := task.Execute(ctx, json.RawMessage(`{"description":"  fix build  ","prompt":"  run tests and fix  "}`))
 	if res.IsError || res.Output != wantOutput {
 		t.Fatalf("schedule result = %+v, want %q", res, wantOutput)
@@ -244,13 +232,12 @@ func TestTaskToolValidatesAndSchedules(t *testing.T) {
 	}
 
 	svc.scheduleResult = ScheduleSubagentResult{
-		ID: "task-2", Status: SubagentQueued, QueuePosition: 2, Ahead: 1, Active: 5, Concurrency: 5, Queued: 2,
-		Workdir: "/repo", Shell: "auto", Model: "p/m", Depth: 1, MaxDepth: 2,
+		ID: "task-2", Workdir: "/repo", Shell: "auto", Model: "p/m", Depth: 1, MaxDepth: 2,
 	}
-	res = task.Execute(ctx, json.RawMessage(`{"description":"queued","prompt":"wait"}`))
-	wantQueued := "task_id: task-2\nstatus: queued\nqueue_position: 2\nahead: 1\nactive: 5/5\nqueued: 2\nworkdir: /repo\nshell: auto\nmodel: p/m\ndepth: 1/2"
-	if res.IsError || res.Output != wantQueued {
-		t.Fatalf("queued schedule result = %+v, want %q", res, wantQueued)
+	res = task.Execute(ctx, json.RawMessage(`{"description":"second","prompt":"go"}`))
+	wantSecond := "task_id: task-2\nworkdir: /repo\nshell: auto\nmodel: p/m\ndepth: 1/2"
+	if res.IsError || res.Output != wantSecond {
+		t.Fatalf("second schedule result = %+v, want %q", res, wantSecond)
 	}
 
 	svc.scheduleErr = UnknownSubagentTypeError{Type: "reviewer", Available: []string{"general", "coder"}}
@@ -259,9 +246,9 @@ func TestTaskToolValidatesAndSchedules(t *testing.T) {
 		t.Fatalf("unknown type result = %+v", res)
 	}
 
-	svc.scheduleErr = errors.New("queue is full")
+	svc.scheduleErr = errors.New("session limit reached")
 	res = task.Execute(ctx, json.RawMessage(`{"description":"review","prompt":"check it"}`))
-	if !res.IsError || res.Output != "queue is full" {
+	if !res.IsError || res.Output != "session limit reached" {
 		t.Fatalf("service error result = %+v", res)
 	}
 }
@@ -321,7 +308,7 @@ func TestSendToolValidatesAndSends(t *testing.T) {
 	}
 
 	res = send.Execute(ctx, json.RawMessage(`{"task_id":" task-1 ","message":"follow up"}`))
-	if res.IsError || res.Output != "queued message for subagent task-1" {
+	if res.IsError || !strings.Contains(res.Output, "message sent to subagent task-1") || !strings.Contains(res.Output, "not durable") {
 		t.Fatalf("send result = %+v", res)
 	}
 	if len(svc.sendCalls) != 1 {
@@ -338,10 +325,16 @@ func TestSendToolValidatesAndSends(t *testing.T) {
 		t.Fatalf("not found result = %+v", res)
 	}
 
-	svc.sendErr = errors.New("queue closed")
+	svc.sendErr = errors.New("session closed")
 	res = send.Execute(ctx, json.RawMessage(`{"task_id":"task-1","message":"hi"}`))
-	if !res.IsError || res.Output != "queue closed" {
+	if !res.IsError || res.Output != "session closed" {
 		t.Fatalf("service error result = %+v", res)
+	}
+	description := send.Spec().Description
+	for _, want := range []string{"idle", "starts a new child run", "best-effort", "not durable", "process restarts"} {
+		if !strings.Contains(description, want) {
+			t.Fatalf("task_send description %q does not document %q", description, want)
+		}
 	}
 }
 
@@ -381,9 +374,9 @@ func TestListToolFormatsSubagents(t *testing.T) {
 	svc := &fakeSubagentService{}
 	ctx := withSubagentTestContext(svc, "parent-1")
 
-	svc.listResult = SubagentList{Capacity: SubagentCapacity{Concurrency: 5}}
+	svc.listResult = SubagentList{}
 	res := list.Execute(ctx, json.RawMessage(`{}`))
-	if res.IsError || res.Output != "active: 0/5, queued: 0\nNo subagents" {
+	if res.IsError || res.Output != "No subagents" {
 		t.Fatalf("empty list result = %+v", res)
 	}
 	if len(svc.listCalls) != 1 || svc.listCalls[0] != "parent-1" {
@@ -391,14 +384,13 @@ func TestListToolFormatsSubagents(t *testing.T) {
 	}
 
 	svc.listResult = SubagentList{
-		Capacity: SubagentCapacity{Active: 1, Concurrency: 5, Queued: 1},
 		Subagents: []SubagentSummary{
 			{ID: "task-1", Agent: "general", Title: "Fix build", Status: SubagentRunning},
-			{ID: "task-2", Agent: "coder", Title: "Add tests", Status: SubagentQueued},
+			{ID: "task-2", Agent: "coder", Title: "Add tests", Status: SubagentIdle},
 		},
 	}
 	res = list.Execute(ctx, json.RawMessage(`{}`))
-	want := "active: 1/5, queued: 1\ntask-1  running  general  Fix build\ntask-2  queued  coder  Add tests"
+	want := "task-1  running  general  Fix build\ntask-2  idle  coder  Add tests"
 	if res.IsError || res.Output != want {
 		t.Fatalf("list result = %+v, want %q", res, want)
 	}
@@ -419,29 +411,12 @@ func TestInspectToolFormatsStates(t *testing.T) {
 	inspect := NewInspectTool()
 	svc := &fakeSubagentService{}
 	ctx := withSubagentTestContext(svc, "parent-1")
-	since := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	activity := time.Date(2026, 1, 3, 4, 5, 6, 0, time.FixedZone("KST", 9*3600))
 	cases := []struct {
 		name       string
 		inspection SubagentInspection
 		want       string
 	}{
-		{
-			name: "queued",
-			inspection: SubagentInspection{
-				ID:       "task-1",
-				Agent:    "coder",
-				Title:    "Fix bug",
-				Status:   SubagentQueued,
-				Workdir:  "/repo",
-				Shell:    "sh",
-				Model:    "p/m",
-				Depth:    1,
-				MaxDepth: 2,
-				Queued:   &SubagentQueuedState{Position: 2, Ahead: 1, Running: 3, Concurrency: 5, Queued: 4, Since: since},
-			},
-			want: "id: task-1\nagent: coder\ntitle: Fix bug\nstatus: queued\nworkdir: /repo\nshell: sh\nmodel: p/m\ndepth: 1/2\nqueue_position: 2\nahead: 1\nrunning: 3\nconcurrency: 5\nqueued: 4\nqueued_since: 2026-01-02T03:04:05Z",
-		},
 		{
 			name: "running with max steps",
 			inspection: SubagentInspection{
@@ -482,9 +457,9 @@ func TestInspectToolFormatsStates(t *testing.T) {
 				Agent:  "coder",
 				Title:  "Fix bug",
 				Status: SubagentIdle,
-				Idle:   &SubagentIdleState{LastActivity: activity, Last: "waiting for user", LastError: "step failed"},
+				Idle:   &SubagentIdleState{LastActivity: activity, LastStatus: record.SubagentStatusFailed, OutputBytes: 12, LastError: "step failed"},
 			},
-			want: "id: task-1\nagent: coder\ntitle: Fix bug\nstatus: idle\nlast_activity: 2026-01-02T19:05:06Z\nlast: waiting for user\nlast_error: step failed",
+			want: "id: task-1\nagent: coder\ntitle: Fix bug\nstatus: idle\nlast_activity: 2026-01-02T19:05:06Z\nlast_status: failed\noutput_bytes: 12\nlast_error: step failed",
 		},
 	}
 	for _, tc := range cases {
@@ -502,6 +477,9 @@ func TestInspectToolFormatsStates(t *testing.T) {
 	for _, call := range svc.inspectCalls {
 		if call.caller != "parent-1" || call.taskID != "task-1" {
 			t.Fatalf("inspect call = %+v", call)
+		}
+		if strings.Contains(call.taskID, " ") {
+			t.Fatalf("inspect task id must be trimmed: %q", call.taskID)
 		}
 	}
 
@@ -534,10 +512,10 @@ func TestInspectToolRejectsInvalidStateAndMapsErrors(t *testing.T) {
 	}
 
 	mismatches := []SubagentInspection{
-		{ID: "task-1", Status: SubagentQueued},
-		{ID: "task-1", Status: SubagentQueued, Queued: &SubagentQueuedState{}, Running: &SubagentRunningState{}},
-		{ID: "task-1", Status: SubagentRunning, Queued: &SubagentQueuedState{}},
-		{ID: "task-1", Status: SubagentStatus("unknown"), Idle: &SubagentIdleState{}},
+		{ID: "task-1", Status: SubagentStatus("unknown")},
+		{ID: "task-1", Status: SubagentRunning, Idle: &SubagentIdleState{}},
+		{ID: "task-1", Status: SubagentIdle, Running: &SubagentRunningState{}},
+		{ID: "task-1", Status: SubagentStatus("queued"), Idle: &SubagentIdleState{}},
 	}
 	for i, inspection := range mismatches {
 		svc.inspectResult = inspection
@@ -562,7 +540,7 @@ func TestSubagentToolsRequireServiceAndCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &fakeSubagentService{
-		scheduleResult: ScheduleSubagentResult{ID: "task-1", Status: SubagentRunning, Workdir: "/repo", Shell: "auto", Model: "p/m", Depth: 1, MaxDepth: 1},
+		scheduleResult: ScheduleSubagentResult{ID: "task-1", Workdir: "/repo", Shell: "auto", Model: "p/m", Depth: 1, MaxDepth: 1},
 		stopResult:     true,
 		inspectResult:  SubagentInspection{ID: "task-1", Status: SubagentIdle, Idle: &SubagentIdleState{}},
 	}
@@ -576,7 +554,6 @@ func TestSubagentToolsRequireServiceAndCaller(t *testing.T) {
 		{"task_stop", NewStopTool(), `{"task_id":"task-1"}`},
 		{"task_list", NewListTool(), `{}`},
 		{"task_inspect", NewInspectTool(), `{"task_id":"task-1"}`},
-		{"task_wait", NewWaitTool(), `{"task_ids":["task-1"]}`},
 	}
 	contexts := []struct {
 		name string
@@ -602,8 +579,28 @@ func TestSubagentToolsRequireServiceAndCaller(t *testing.T) {
 	}
 }
 
-func TestInspectToolFormatsTraceAndPaginatedOutput(t *testing.T) {
+func TestInspectToolIsReadOnlyAndFormatsTrace(t *testing.T) {
 	inspect := NewInspectTool()
+	spec := inspect.Spec()
+	if spec.Description == "" {
+		t.Fatal("task_inspect description must not be empty")
+	}
+	for _, removed := range []string{"include_output", "output_offset", "output_limit", "task_wait", "consume"} {
+		if strings.Contains(spec.Description, removed) {
+			t.Fatalf("task_inspect description must not mention %q:\n%s", removed, spec.Description)
+		}
+	}
+	props, ok := spec.Parameters["properties"].(map[string]any)
+	if !ok || len(props) != 1 {
+		t.Fatalf("task_inspect properties = %#v, want only task_id", spec.Parameters["properties"])
+	}
+	if _, ok := props["task_id"]; !ok {
+		t.Fatalf("task_inspect properties missing task_id: %#v", props)
+	}
+	if _, ok := spec.Parameters["required"].([]string); !ok {
+		t.Fatalf("task_inspect required = %#v, want []string", spec.Parameters["required"])
+	}
+
 	svc := &fakeSubagentService{
 		inspectResult: SubagentInspection{
 			ID:     "task-1",
@@ -622,37 +619,29 @@ func TestInspectToolFormatsTraceAndPaginatedOutput(t *testing.T) {
 					{Step: 1, Tool: "read", Arguments: `{"path":"a.go"}`, Outcome: "ok", DurationMs: 12, Snippet: "package main"},
 				},
 			},
-			Output: &SubagentOutputSlice{
-				Content:    "hello world",
-				TotalBytes: 25,
-				Offset:     0,
-				Returned:   11,
-				HasMore:    true,
-			},
 		},
 	}
 	ctx := withSubagentTestContext(svc, "parent-1")
 
-	res := inspect.Execute(ctx, json.RawMessage(`{"task_id":"task-1","output_offset":0,"output_limit":11}`))
+	res := inspect.Execute(ctx, json.RawMessage(`{"task_id":"task-1"}`))
 	if res.IsError {
 		t.Fatalf("unexpected error: %+v", res)
 	}
-	if len(svc.inspectCalls) != 1 || !svc.inspectCalls[0].opts.IncludeOutput || svc.inspectCalls[0].opts.OutputLimit != 11 {
-		t.Fatalf("inspect call opts = %+v", svc.inspectCalls)
+	if len(svc.inspectCalls) != 1 || svc.inspectCalls[0].caller != "parent-1" || svc.inspectCalls[0].taskID != "task-1" {
+		t.Fatalf("inspect call = %+v", svc.inspectCalls)
 	}
 	for _, want := range []string{
 		`in_flight: shell {"command":"sleep 20"} (elapsed 3s)`,
 		`recent_trace:`,
 		`  - step 1: read {"path":"a.go"} -> ok (12ms): package main`,
-		"output_bytes: 25",
-		"output_offset: 0",
-		"output_returned: 11",
-		"output_more: true",
-		"hello world",
-		`[Output truncated; showing bytes 0..11 of 25. Call task_inspect with task_id="task-1", include_output=true, output_offset=11 to read more.]`,
 	} {
 		if !strings.Contains(res.Output, want) {
 			t.Fatalf("expected %q in inspect output:\n%s", want, res.Output)
+		}
+	}
+	for _, removed := range []string{"output_bytes", "output_offset", "output_returned", "output_more", "output:"} {
+		if strings.Contains(res.Output, removed) {
+			t.Fatalf("inspect output must be read-only metadata, found %q:\n%s", removed, res.Output)
 		}
 	}
 
@@ -661,9 +650,9 @@ func TestInspectToolFormatsTraceAndPaginatedOutput(t *testing.T) {
 		raw  string
 		want string
 	}{
-		{`{"task_id":"task-1","output_offset":-1}`, "output_offset must be >= 0"},
-		{`{"task_id":"task-1","output_limit":0}`, "output_limit must be > 0"},
-		{`{"task_id":"task-1","output_limit":999999}`, "output_limit must be <= 65536"},
+		{`{"task_id":"task-1","include_output":true}`, `invalid arguments: unknown field "include_output" (allowed: task_id)`},
+		{`{"task_id":"task-1","output_offset":0}`, `invalid arguments: unknown field "output_offset" (allowed: task_id)`},
+		{`{"task_id":"task-1","output_limit":10}`, `invalid arguments: unknown field "output_limit" (allowed: task_id)`},
 	} {
 		r := inspect.Execute(ctx, json.RawMessage(tc.raw))
 		if !r.IsError || r.Output != tc.want {
@@ -672,97 +661,5 @@ func TestInspectToolFormatsTraceAndPaginatedOutput(t *testing.T) {
 	}
 	if len(svc.inspectCalls) != prevCalls {
 		t.Fatalf("validation errors called service %d times", len(svc.inspectCalls)-prevCalls)
-	}
-}
-
-func TestWaitToolValidatesAndFormatsResults(t *testing.T) {
-	wait := NewWaitTool()
-	svc := &fakeSubagentService{}
-	ctx := withSubagentTestContext(svc, "parent-1")
-
-	for _, tc := range []struct {
-		raw  string
-		want string
-	}{
-		{`{}`, "task_ids is required"},
-		{`{"task_ids":[]}`, "task_ids is required"},
-		{`{"task_ids":["task-1","  "]}`, "task_ids must not contain empty values"},
-		{`{"task_ids":["task-1"],"mode":"first"}`, `invalid mode "first"; allowed: any, all`},
-		{`{"task_ids":["task-1"],"timeout_seconds":0}`, "timeout_seconds must be between 1 and 600"},
-		{`{"task_ids":["task-1"],"timeout_seconds":601}`, "timeout_seconds must be between 1 and 600"},
-		{`{"task_ids":["task-1"],"extra":true}`, `invalid arguments: unknown field "extra" (allowed: task_ids, mode, timeout_seconds)`},
-	} {
-		res := wait.Execute(ctx, json.RawMessage(tc.raw))
-		if !res.IsError || res.Output != tc.want {
-			t.Fatalf("raw %s => %+v, want error %q", tc.raw, res, tc.want)
-		}
-	}
-	if len(svc.waitCalls) != 0 {
-		t.Fatalf("validation errors called service %d times", len(svc.waitCalls))
-	}
-
-	svc.waitResult = WaitSubagentsResult{
-		Mode:     WaitModeAll,
-		TimedOut: false,
-		Items: []SubagentWaitItem{{
-			Inspection: SubagentInspection{ID: "task-1", Agent: "general", Title: "Work", Status: SubagentIdle, Idle: &SubagentIdleState{}},
-			Settled:    true,
-			Status:     "completed",
-			Output:     &SubagentOutputSlice{Content: "done!", TotalBytes: 5, Offset: 0, Returned: 5, HasMore: false},
-		}},
-	}
-	res := wait.Execute(ctx, json.RawMessage(`{"task_ids":[" task-1 ","task-1"],"mode":"all","timeout_seconds":15}`))
-	if res.IsError {
-		t.Fatalf("unexpected error: %+v", res)
-	}
-	if len(svc.waitCalls) != 1 || len(svc.waitCalls[0].req.TaskIDs) != 1 || svc.waitCalls[0].req.TaskIDs[0] != "task-1" || svc.waitCalls[0].req.Mode != WaitModeAll || svc.waitCalls[0].req.Timeout != 15*time.Second {
-		t.Fatalf("wait call = %+v", svc.waitCalls)
-	}
-	if !strings.Contains(res.Output, "timed_out: false") || !strings.Contains(res.Output, "result_status: completed") || !strings.Contains(res.Output, "done!") {
-		t.Fatalf("unexpected wait output:\n%s", res.Output)
-	}
-
-	svc.waitResult = WaitSubagentsResult{
-		Mode:     WaitModeAny,
-		TimedOut: true,
-		Items: []SubagentWaitItem{{
-			Inspection: SubagentInspection{
-				ID:      "task-1",
-				Agent:   "general",
-				Title:   "Slow",
-				Status:  SubagentRunning,
-				Running: &SubagentRunningState{Step: 1, MaxSteps: 5, InFlight: &SubagentToolInFlight{Tool: "shell", Arguments: `{"command":"sleep 20"}`}},
-			},
-			Settled: false,
-		}},
-	}
-	res = wait.Execute(ctx, json.RawMessage(`{"task_ids":["task-1"],"timeout_seconds":5}`))
-	if res.IsError || !strings.Contains(res.Output, "timed_out: true") || !strings.Contains(res.Output, "[Wait timed out after 5s]") || !strings.Contains(res.Output, "in_flight: shell") {
-		t.Fatalf("unexpected timeout output: %+v", res)
-	}
-
-	svc.waitResult = WaitSubagentsResult{
-		Mode:     WaitModeAll,
-		TimedOut: true,
-		Items: []SubagentWaitItem{{
-			Inspection: SubagentInspection{
-				ID:     "task-2",
-				Agent:  "general",
-				Title:  "Done",
-				Status: SubagentIdle,
-				Idle:   &SubagentIdleState{LastStatus: "failed", OutputBytes: 12},
-			},
-			Settled: true,
-		}},
-	}
-	res = wait.Execute(ctx, json.RawMessage(`{"task_ids":["task-2"],"timeout_seconds":5}`))
-	if res.IsError || !strings.Contains(res.Output, "timed_out: true") || !strings.Contains(res.Output, "last_status: failed") || !strings.Contains(res.Output, "output_bytes: 12") || strings.Contains(res.Output, "\nlast:") || strings.Contains(res.Output, "last_error:") || strings.Contains(res.Output, "result_status:") {
-		t.Fatalf("metadata-only timeout output leaked content or result fields: %+v", res)
-	}
-
-	svc.waitErr = context.Canceled
-	res = wait.Execute(ctx, json.RawMessage(`{"task_ids":["task-1"]}`))
-	if !res.IsError || res.Output != "[Wait cancelled]" {
-		t.Fatalf("cancel result = %+v", res)
 	}
 }

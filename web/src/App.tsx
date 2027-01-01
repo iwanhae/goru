@@ -65,7 +65,7 @@ export default function App() {
     onSnapshotDetail: (detail, revision) => snapshotDetailRef.current(detail, revision),
     onContextWindow: (sessionId, update) => usageContextRef.current(sessionId, update),
   });
-  const { streaming, items, runStatus, contextTokens } = chat;
+  const { streaming, items, runStatus, contextTokens, queuedInputs } = chat;
 
   const showWorkspaceAlert = useCallback(
     (message: string) => setWorkspaceAlert((current) => reportedWorkspaceAlert(current, message)),
@@ -371,13 +371,14 @@ export default function App() {
           />
         )}
 
-        {items.length === 0 ? (
+        {items.length === 0 && queuedInputs.length === 0 ? (
           <EmptyState>{renderComposer('centered')}</EmptyState>
         ) : (
           <>
             <ChatTimeline
               key={sessionId ?? 'new'}
               items={items}
+              queuedInputs={queuedInputs}
               runStatus={runStatus}
               toolExpansion={toolExpansion}
               resetScrollKey={scrollResetKey}

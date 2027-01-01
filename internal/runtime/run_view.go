@@ -3,34 +3,20 @@ package runtime
 import (
 	"slices"
 
-	"goru/internal/store"
 	"goru/internal/tool"
 )
 
-func (t *turn) view() *TurnView {
-	state := string(t.rec.State)
-	errText := ""
-	if t.rec.State == store.TurnFailed || t.rec.State == store.TurnInterrupted || t.rec.State == store.TurnCanceled {
-		errText = t.rec.Error
-	}
-	input := ""
-	if t.rec.State == store.TurnQueued {
-		input = t.rec.Input
-	}
-	return &TurnView{
-		ID:        t.rec.ID,
-		Kind:      string(t.rec.Kind),
-		State:     state,
-		Input:     input,
-		Step:      t.step,
-		MaxSteps:  t.maxSteps,
-		Activity:  t.activity,
-		Latest:    t.latest,
-		InFlight:  cloneInFlight(t.inFlight),
-		Trace:     cloneTrace(t.trace),
-		Error:     errText,
-		StartedAt: t.rec.StartedAt,
-		EndedAt:   t.rec.EndedAt,
+func (r *run) view() *RunView {
+	return &RunView{
+		ID:        r.id,
+		Kind:      r.kind,
+		Step:      r.step,
+		MaxSteps:  r.maxSteps,
+		Activity:  r.activity,
+		Latest:    r.latest,
+		InFlight:  cloneInFlight(r.inFlight),
+		Trace:     cloneTrace(r.trace),
+		StartedAt: r.startedAt,
 	}
 }
 
@@ -74,11 +60,6 @@ func (r *Runtime) detachSubscriptionLocked(sub *subscription) {
 	close(sub.events)
 }
 
-func (r *Runtime) notifyChangedLocked() {
-	close(r.changed)
-	r.changed = make(chan struct{})
-}
-
 func (r *Runtime) publishLocked(sessionID string, ev SessionEvent) {
 	set := r.subs[sessionID]
 	if len(set) == 0 {
@@ -114,4 +95,11 @@ func appendTraceEntry(trace []tool.SubagentTraceEntry, entry tool.SubagentTraceE
 		trace = append([]tool.SubagentTraceEntry(nil), trace[len(trace)-subagentTraceMaxEntries:]...)
 	}
 	return trace
+}
+
+func sessionStatus(sess *session) string {
+	if sess.active != nil {
+		return SessionStatusRunning
+	}
+	return SessionStatusIdle
 }

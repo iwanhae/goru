@@ -61,13 +61,14 @@ func TestRunCancelDuringFirstOfTwoToolCallsAnswersEveryCall(t *testing.T) {
 	}()
 
 	var events []Event
-	steps := &stepRecorder{}
+	steps := newStepRecorder(1)
 	_, err := ag.Run(ctx, RunRequest{
-		Provider:  p,
-		Model:     "test",
-		Registry:  reg,
-		History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "run two tools"}),
-		OnMessage: steps.onMessage,
+		Provider: p,
+		Model:    "test",
+		Registry: reg,
+		History:  messagesHistory(llm.Message{Role: llm.RoleUser, Content: "run two tools"}),
+		OnModel:  steps.onModel,
+		OnTool:   steps.onTool,
 	}, func(ev Event) { events = append(events, ev) })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got: %v", err)
@@ -79,13 +80,13 @@ func TestRunCancelDuringFirstOfTwoToolCallsAnswersEveryCall(t *testing.T) {
 	if len(steps.records) != 3 {
 		t.Fatalf("the interrupted step must persist the assistant call and two tool results, got %+v", steps.records)
 	}
-	if steps.records[0].Message.Role != llm.RoleAssistant || len(steps.records[0].Message.ToolCalls) != 2 {
+	if steps.records[0].Kind != record.KindModel || len(steps.records[0].Model.ToolCalls) != 2 {
 		t.Fatalf("the first record must be the assistant tool call message: %+v", steps.records[0])
 	}
-	if steps.records[1].Message.ToolCallID != "c1" || !steps.records[1].IsError || steps.records[1].Message.Content != "[Command cancelled]" {
+	if steps.records[1].Kind != record.KindTool || steps.records[1].Tool.CallID != "c1" || !steps.records[1].Tool.IsError || steps.records[1].Tool.Content != "[Command cancelled]" {
 		t.Fatalf("the real result of the first call must come second: %+v", steps.records[1])
 	}
-	if steps.records[2].Message.Role != llm.RoleTool || steps.records[2].Message.ToolCallID != "c2" || steps.records[2].Message.ToolName != "write" || !steps.records[2].IsError || steps.records[2].Message.Content != record.CancelledToolResult {
+	if steps.records[2].Kind != record.KindTool || steps.records[2].Tool.CallID != "c2" || steps.records[2].Tool.Name != "write" || !steps.records[2].Tool.IsError || steps.records[2].Tool.Content != record.CancelledToolResult {
 		t.Fatalf("the unanswered call must be answered after it: %+v", steps.records[2])
 	}
 	if got := unansweredToolCalls(steps.messages()); len(got) != 0 {
@@ -115,13 +116,14 @@ func TestRunCancelDuringFirstOfTwoToolCallsAnswersEveryCall(t *testing.T) {
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "next turn"}}, nil
 		},
 	}
-	next := &stepRecorder{}
+	nextHistory := messagesHistory(steps.messages()...)
+	next := newStepRecorder(len(nextHistory))
 	if _, err := ag.Run(context.Background(), RunRequest{
-		Provider:  replay,
-		Model:     "test",
-		Registry:  reg,
-		History:   messagesHistory(steps.messages()...),
-		OnMessage: next.onMessage,
+		Provider: replay,
+		Model:    "test",
+		Registry: reg,
+		History:  nextHistory,
+		OnModel:  next.onModel,
 	}, nil); err != nil {
 		t.Fatalf("replaying the interrupted transcript: %v", err)
 	}
@@ -141,14 +143,15 @@ func TestRunPersistsTheUnansweredCallsWhenTheProviderCancelsTheRun(t *testing.T)
 	}
 	reg := tool.NewRegistry()
 	ag := mustNewAgent(t, Config{})
-	steps := &stepRecorder{}
+	steps := newStepRecorder(1)
 	var events []Event
 	_, err := ag.Run(ctx, RunRequest{
-		Provider:  p,
-		Model:     "test",
-		Registry:  reg,
-		History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "cancel while answering"}),
-		OnMessage: steps.onMessage,
+		Provider: p,
+		Model:    "test",
+		Registry: reg,
+		History:  messagesHistory(llm.Message{Role: llm.RoleUser, Content: "cancel while answering"}),
+		OnModel:  steps.onModel,
+		OnTool:   steps.onTool,
 	}, func(ev Event) { events = append(events, ev) })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got: %v", err)
@@ -157,15 +160,15 @@ func TestRunPersistsTheUnansweredCallsWhenTheProviderCancelsTheRun(t *testing.T)
 	if len(steps.records) != 3 {
 		t.Fatalf("the cancelled run must persist the assistant record and one result per call, got %+v", steps.records)
 	}
-	if steps.records[0].Message.Role != llm.RoleAssistant || len(steps.records[0].Message.ToolCalls) != 2 {
+	if steps.records[0].Kind != record.KindModel || len(steps.records[0].Model.ToolCalls) != 2 {
 		t.Fatalf("the first record must be the assistant tool-call record: %+v", steps.records[0])
 	}
 	for i, call := range twoCallStep() {
 		result := steps.records[i+1]
-		if result.Message.Role != llm.RoleTool || result.Message.ToolCallID != call.ID || result.Message.ToolName != call.Name {
+		if result.Kind != record.KindTool || result.Tool.CallID != call.ID || result.Tool.Name != call.Name {
 			t.Fatalf("call %s must be answered in the recorded transcript, got %+v", call.ID, result)
 		}
-		if !result.IsError || result.Message.Content != record.CancelledToolResult {
+		if !result.Tool.IsError || result.Tool.Content != record.CancelledToolResult {
 			t.Fatalf("call %s never ran, so its recorded result must say so, got %+v", call.ID, result)
 		}
 	}
@@ -193,13 +196,14 @@ func TestRunReportsAnExpiredDeadlineAsNotRunInsteadOfCancelled(t *testing.T) {
 	}
 	reg := tool.NewRegistry()
 	ag := mustNewAgent(t, Config{})
-	steps := &stepRecorder{}
+	steps := newStepRecorder(1)
 	_, err := ag.Run(ctx, RunRequest{
-		Provider:  p,
-		Model:     "test",
-		Registry:  reg,
-		History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "outlive the deadline"}),
-		OnMessage: steps.onMessage,
+		Provider: p,
+		Model:    "test",
+		Registry: reg,
+		History:  messagesHistory(llm.Message{Role: llm.RoleUser, Content: "outlive the deadline"}),
+		OnModel:  steps.onModel,
+		OnTool:   steps.onTool,
 	}, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected context.DeadlineExceeded, got: %v", err)
@@ -211,10 +215,10 @@ func TestRunReportsAnExpiredDeadlineAsNotRunInsteadOfCancelled(t *testing.T) {
 	}
 	for i, call := range twoCallStep() {
 		result := steps.records[i+1]
-		if result.Message.Role != llm.RoleTool || result.Message.ToolCallID != call.ID || result.Message.ToolName != call.Name {
+		if result.Kind != record.KindTool || result.Tool.CallID != call.ID || result.Tool.Name != call.Name {
 			t.Fatalf("call %s must be answered in the recorded transcript, got %+v", call.ID, result)
 		}
-		if !result.IsError || result.Message.Content != want {
+		if !result.Tool.IsError || result.Tool.Content != want {
 			t.Fatalf("a deadline is not a cancellation, so the recorded result must name the cause, got %+v want content %q", result, want)
 		}
 	}
@@ -242,19 +246,24 @@ func TestRunReportsThePersistenceFailureWhenClosingAnInterruptedStep(t *testing.
 	}()
 
 	var events []Event
-	var persisted [][]MessageRecord
+	var persisted [][]record.Record
+	nextSeq := 1
+	persist := func(rec record.Record) (int, error) {
+		persisted = append(persisted, []record.Record{rec})
+		if len(persisted) < 3 {
+			seq := nextSeq
+			nextSeq++
+			return seq, nil
+		}
+		return 0, errors.New("disk full")
+	}
 	_, err := ag.Run(ctx, RunRequest{
 		Provider: p,
 		Model:    "test",
 		Registry: reg,
 		History:  messagesHistory(llm.Message{Role: llm.RoleUser, Content: "run two tools"}),
-		OnMessage: func(record MessageRecord) error {
-			persisted = append(persisted, []MessageRecord{record})
-			if len(persisted) < 3 {
-				return nil
-			}
-			return errors.New("disk full")
-		},
+		OnModel:  persist,
+		OnTool:   persist,
 	}, func(ev Event) { events = append(events, ev) })
 	if err == nil || !strings.Contains(err.Error(), "persist step messages: disk full") {
 		t.Fatalf("a failed write of the interrupted step must fail the run, got %v", err)
@@ -287,20 +296,21 @@ func TestRunFillsInMissingToolCallIDsBeforeRecordingAStep(t *testing.T) {
 	}
 	reg := tool.NewRegistry(tool.NewWriteTool(writeDir))
 	ag := mustNewAgent(t, Config{})
-	steps := &stepRecorder{}
+	steps := newStepRecorder(1)
 	if _, err := ag.Run(context.Background(), RunRequest{
-		Provider:  p,
-		Model:     "test",
-		Registry:  reg,
-		History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
-		OnMessage: steps.onMessage,
+		Provider: p,
+		Model:    "test",
+		Registry: reg,
+		History:  messagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
+		OnModel:  steps.onModel,
+		OnTool:   steps.onTool,
 	}, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if steps.records[0].Message.ToolCalls[0].ID != "call_1_1" || steps.records[0].Message.ToolCalls[1].ID != "call_1_2" {
-		t.Fatalf("generated ids must be written back into the recorded assistant message: %+v", steps.records[0].Message.ToolCalls)
+	if steps.records[0].Model.ToolCalls[0].ID != "call_1_1" || steps.records[0].Model.ToolCalls[1].ID != "call_1_2" {
+		t.Fatalf("generated ids must be written back into the recorded assistant message: %+v", steps.records[0].Model.ToolCalls)
 	}
-	if steps.records[1].Message.ToolCallID != "call_1_1" || steps.records[2].Message.ToolCallID != "call_1_2" {
+	if steps.records[1].Tool.CallID != "call_1_1" || steps.records[2].Tool.CallID != "call_1_2" {
 		t.Fatalf("results must reference the generated ids: %+v", steps.records[1:])
 	}
 	if got := unansweredToolCalls(steps.messages()); len(got) != 0 {
@@ -327,13 +337,13 @@ func TestRunProjectsValidToolHistory(t *testing.T) {
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "ok"}}, nil
 		},
 	}
-	steps := &stepRecorder{}
+	steps := newStepRecorder(len(history))
 	if _, err := mustNewAgent(t, Config{}).Run(context.Background(), RunRequest{
-		Provider:  p,
-		Model:     "test",
-		Registry:  tool.NewRegistry(),
-		History:   messagesHistory(history...),
-		OnMessage: steps.onMessage,
+		Provider: p,
+		Model:    "test",
+		Registry: tool.NewRegistry(),
+		History:  messagesHistory(history...),
+		OnModel:  steps.onModel,
 	}, nil); err != nil {
 		t.Fatalf("valid tool history must project: %v", err)
 	}
@@ -356,7 +366,7 @@ func TestRunProjectsValidToolHistory(t *testing.T) {
 	if string(afterJSON) != string(originalJSON) {
 		t.Fatalf("the request builder must not rewrite the caller's history: %s", afterJSON)
 	}
-	if len(steps.records) != 1 || steps.records[0].Message.Role != llm.RoleAssistant {
+	if len(steps.records) != 1 || steps.records[0].Kind != record.KindModel {
 		t.Fatalf("only the final answer may be persisted: %+v", steps.records)
 	}
 }
@@ -375,24 +385,6 @@ func TestRunRejectsInvalidStoredToolHistory(t *testing.T) {
 				{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "block", Content: "c1 ran"},
 			},
 			want: "has no matching tool result",
-		},
-		{
-			name: "stored call without id",
-			history: []llm.Message{
-				{Role: llm.RoleUser, Content: "run one tool"},
-				{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{Name: "write", Arguments: "{}"}}},
-				{Role: llm.RoleTool, ToolCallID: "call_1", ToolName: "write", Content: "ran"},
-			},
-			want: "has no id",
-		},
-		{
-			name: "tool result without tool_call_id",
-			history: []llm.Message{
-				{Role: llm.RoleUser, Content: "run one tool"},
-				{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "write", Arguments: "{}"}}},
-				{Role: llm.RoleTool, ToolName: "write", Content: "ran"},
-			},
-			want: "has no tool_call_id",
 		},
 		{
 			name: "unmatched tool result",
@@ -419,14 +411,14 @@ func TestRunRejectsInvalidStoredToolHistory(t *testing.T) {
 					return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "must not run"}}, nil
 				},
 			}
-			steps := &stepRecorder{}
+			steps := newStepRecorder(len(tc.history))
 			var events []Event
 			_, err := mustNewAgent(t, Config{}).Run(context.Background(), RunRequest{
-				Provider:  p,
-				Model:     "test",
-				Registry:  tool.NewRegistry(),
-				History:   messagesHistory(tc.history...),
-				OnMessage: steps.onMessage,
+				Provider: p,
+				Model:    "test",
+				Registry: tool.NewRegistry(),
+				History:  messagesHistory(tc.history...),
+				OnModel:  steps.onModel,
 			}, func(ev Event) { events = append(events, ev) })
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("invalid history must fail with %q, got %v", tc.want, err)
@@ -464,13 +456,14 @@ func TestRunReplaysAnIDlessProviderStepWithTheIDsItRecorded(t *testing.T) {
 	}
 	reg := tool.NewRegistry(tool.NewWriteTool(writeDir))
 	ag := mustNewAgent(t, Config{})
-	steps := &stepRecorder{}
+	steps := newStepRecorder(1)
 	if _, err := ag.Run(context.Background(), RunRequest{
-		Provider:  p,
-		Model:     "test",
-		Registry:  reg,
-		History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
-		OnMessage: steps.onMessage,
+		Provider: p,
+		Model:    "test",
+		Registry: reg,
+		History:  messagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
+		OnModel:  steps.onModel,
+		OnTool:   steps.onTool,
 	}, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -511,13 +504,14 @@ func TestRunFillsInAnIDThatNoOtherCallOfTheStepHolds(t *testing.T) {
 	reg := tool.NewRegistry(tool.NewWriteTool(writeDir))
 	ag := mustNewAgent(t, Config{})
 	var eventIDs []string
-	steps := &stepRecorder{}
+	steps := newStepRecorder(1)
 	if _, err := ag.Run(context.Background(), RunRequest{
-		Provider:  p,
-		Model:     "test",
-		Registry:  reg,
-		History:   messagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
-		OnMessage: steps.onMessage,
+		Provider: p,
+		Model:    "test",
+		Registry: reg,
+		History:  messagesHistory(llm.Message{Role: llm.RoleUser, Content: "write twice"}),
+		OnModel:  steps.onModel,
+		OnTool:   steps.onTool,
 	}, func(ev Event) {
 		if ev.Type == EventToolCall {
 			eventIDs = append(eventIDs, ev.ToolCallID)
@@ -528,7 +522,7 @@ func TestRunFillsInAnIDThatNoOtherCallOfTheStepHolds(t *testing.T) {
 	if p.calls != 2 {
 		t.Fatalf("expected the tool step and one replay, got %d provider calls", p.calls)
 	}
-	if got, want := toolCallIDs(steps.records[0].Message), "call_1_2,call_1_2_2"; got != want {
+	if got, want := toolCallIDs(steps.messages()[0]), "call_1_2,call_1_2_2"; got != want {
 		t.Fatalf("a generated id must not repeat an id the provider gave another call of the step, got %q want %q", got, want)
 	}
 	if got, want := strings.Join(eventIDs, ","), "call_1_2,call_1_2_2"; got != want {
@@ -683,7 +677,7 @@ func TestRunRejectsMalformedHistoryBeforeStepStartAndAutoCompaction(t *testing.T
 			return llm.ChatResponse{}, errors.New("provider must not be called for malformed history")
 		},
 	}
-	steps := &stepRecorder{}
+	steps := newStepRecorder(len(malformedToolHistory()))
 	var events []Event
 	_, err := mustNewAgent(t, Config{}).Run(context.Background(), RunRequest{
 		Provider:      p,
@@ -698,7 +692,7 @@ func TestRunRejectsMalformedHistoryBeforeStepStartAndAutoCompaction(t *testing.T
 			Provider:         p,
 			Model:            "compact",
 		},
-		OnMessage: steps.onMessage,
+		OnModel: steps.onModel,
 	}, func(ev Event) { events = append(events, ev) })
 	if err == nil || !strings.Contains(err.Error(), "has no matching tool result") {
 		t.Fatalf("malformed history must fail before the run loop, got %v", err)
@@ -724,7 +718,7 @@ func TestCompactRejectsMalformedHistoryBeforeProviderCall(t *testing.T) {
 		Provider:         p,
 		Model:            "compact",
 		SessionID:        "session-1",
-		Messages:         messagesHistory(malformedToolHistory()...),
+		Records:          messagesHistory(malformedToolHistory()...),
 		KeepRecentTokens: 1,
 		Trigger:          TriggerManual,
 	})

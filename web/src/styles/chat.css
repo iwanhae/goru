@@ -114,6 +114,48 @@
   overflow-wrap: anywhere;
 }
 
+.system-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-left: 2px solid var(--border-l2);
+  color: var(--fg-secondary);
+  font-size: 12.5px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.system-notice-label {
+  font-size: 11px;
+  font-weight: 525;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--fg-tertiary);
+}
+
+.system-notice-text {
+  white-space: pre-wrap;
+}
+
+.queued-bubble {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  opacity: 0.72;
+}
+
+.queued-kind {
+  flex-shrink: 0;
+}
+
+.queued-label {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--fg-tertiary);
+}
+
 .jump-latest-btn {
   position: absolute;
   right: 24px;

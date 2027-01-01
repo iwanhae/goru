@@ -15,12 +15,12 @@ import type {
   ToolsUpdateBody,
 } from '../state/settingsTypes';
 import type {
+  AcceptedInput,
   Config,
   ProviderQuota,
   SessionDetail,
   SessionEvent,
   SessionSummary,
-  TurnView,
 } from '../state/types';
 
 type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -215,15 +215,15 @@ export async function cancelSession(sessionId: string): Promise<boolean> {
   return result.cancelled === true;
 }
 
-export function startCompact(sessionId: string, instructions?: string): Promise<TurnView> {
-  return requestJson<TurnView>(sessionUrl(sessionId, '/compact'), 'failed to compact session', {
+export function startCompact(sessionId: string, instructions?: string): Promise<AcceptedInput> {
+  return requestJson<AcceptedInput>(sessionUrl(sessionId, '/compact'), 'failed to compact session', {
     method: 'POST',
     body: instructions ? { instructions } : {},
   });
 }
 
-export function startChat(sessionId: string, message: string): Promise<TurnView> {
-  return requestJson<TurnView>(sessionUrl(sessionId, '/chat'), 'failed to send the message', {
+export function startChat(sessionId: string, message: string): Promise<AcceptedInput> {
+  return requestJson<AcceptedInput>(sessionUrl(sessionId, '/chat'), 'failed to send the message', {
     method: 'POST',
     body: { message },
   });

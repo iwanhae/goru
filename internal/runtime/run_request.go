@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"goru/internal/agent"
+	"goru/internal/record"
 	"goru/internal/runner"
 	"goru/internal/store"
 	"goru/internal/tool"
@@ -25,12 +26,7 @@ type runRequestOptions struct {
 	service   tool.SubagentService
 }
 
-func (r *Runtime) buildRunRequest(ctx context.Context, sess *session) (agent.RunRequest, string, error) {
-	meta, entries, compactions, cfg, gen := r.sessionRunSnapshot(sess)
-	return r.buildRequestForMeta(ctx, cfg, gen, meta, entries, compactions)
-}
-
-func (r *Runtime) buildRequestForMeta(ctx context.Context, cfg store.Config, gen uint64, meta store.SessionMeta, entries []store.MessageEntry, compactions []store.CompactionEntry) (agent.RunRequest, string, error) {
+func (r *Runtime) buildRequestForMeta(ctx context.Context, cfg store.Config, gen uint64, meta store.SessionMeta, records []record.Record) (agent.RunRequest, string, error) {
 	var req agent.RunRequest
 	var modelKey string
 	var err error
@@ -42,11 +38,14 @@ func (r *Runtime) buildRequestForMeta(ctx context.Context, cfg store.Config, gen
 	if err != nil {
 		return agent.RunRequest{}, modelKey, err
 	}
-	raw, latest, baseIndex := activeWindow(entries, compactions)
-	req.History = raw
-	req.BaseMessageIndex = baseIndex
-	req.PreviousCompaction = latest
-	req.UsageBaseline = usageBaseline(entries, baseIndex, latest)
+	history, previous, baseSeq, latestSeq, err := activeWindow(records)
+	if err != nil {
+		return agent.RunRequest{}, modelKey, err
+	}
+	req.History = history
+	req.BaseSeq = baseSeq
+	req.PreviousCompaction = previous
+	req.UsageBaseline = usageBaseline(records, baseSeq, latestSeq)
 	if err := agent.ValidateRunRequest(req); err != nil {
 		return agent.RunRequest{}, modelKey, err
 	}
@@ -231,56 +230,69 @@ func (r *Runtime) resolveCompactionModel(ctx context.Context, cfg store.Config, 
 	return rm, nil
 }
 
-func activeWindow(entries []store.MessageEntry, compactions []store.CompactionEntry) ([]agent.HistoryEntry, *agent.CompactionResult, int) {
-	messages := make([]agent.HistoryEntry, len(entries))
-	for i, entry := range entries {
-		if entry.SubagentResult != nil {
-			messages[i] = agent.HistoryEntry{SubagentResult: entry.SubagentResult}
-			continue
+func activeWindow(records []record.Record) ([]record.Record, *record.CompactionEntry, int, int, error) {
+	latest := -1
+	var latestEntry *record.CompactionEntry
+	for i := len(records) - 1; i >= 0; i-- {
+		rec := records[i]
+		if rec.Kind == record.KindCompaction && rec.Compaction != nil {
+			latest = i
+			entry := *rec.Compaction
+			latestEntry = &entry
+			break
 		}
-		messages[i] = agent.HistoryEntry{Message: entry.Message}
 	}
-	if len(compactions) == 0 {
-		return messages, nil, 0
+	if latest < 0 {
+		return slices.Clone(records), nil, 0, -1, nil
 	}
-	latest := &compactions[len(compactions)-1]
-	baseIndex := agent.FirstActiveIndex(latest, len(messages))
-	return messages[baseIndex:], latest, baseIndex
+	entry := *latestEntry
+	baseSeq := entry.FirstKept
+	if baseSeq < 0 || baseSeq > latest || baseSeq >= len(records) {
+		return nil, nil, 0, 0, fmt.Errorf("compaction first_kept %d outside record log", baseSeq)
+	}
+	return slices.Clone(records[baseSeq:]), &entry, baseSeq, latest, nil
 }
 
-func tokensBefore(entries []store.MessageEntry, baseIndex int, latest *agent.CompactionResult) int {
-	if baseline := usageBaseline(entries, baseIndex, latest); baseline != nil {
+func usageBaseline(records []record.Record, baseSeq, latestCompactionSeq int) *agent.UsageBaseline {
+	from := baseSeq
+	if latestCompactionSeq >= 0 {
+		from = latestCompactionSeq + 1
+	}
+	for i := len(records) - 1; i >= from; i-- {
+		rec := records[i]
+		if rec.Kind != record.KindModel || rec.Model == nil {
+			continue
+		}
+		if rec.Model.Usage.EffectiveTotal() > 0 {
+			return &agent.UsageBaseline{Usage: rec.Model.Usage, Seq: i}
+		}
+	}
+	return nil
+}
+
+func tokensBefore(records []record.Record, baseSeq, latestCompactionSeq int) int {
+	if baseline := usageBaseline(records, baseSeq, latestCompactionSeq); baseline != nil {
 		return baseline.Usage.EffectiveTotal()
 	}
 	return 0
 }
 
-func (r *Runtime) newCompactRequest(sessionID string, cfg store.Config, compactionModel resolvedModel, entries []store.MessageEntry, compactions []store.CompactionEntry, trigger, instructions string) agent.CompactRequest {
-	raw, latest, baseIndex := activeWindow(entries, compactions)
+func (r *Runtime) newCompactRequest(sessionID string, cfg store.Config, compactionModel resolvedModel, records []record.Record, trigger, instructions string) (agent.CompactRequest, error) {
+	history, previous, baseSeq, latestSeq, err := activeWindow(records)
+	if err != nil {
+		return agent.CompactRequest{}, err
+	}
 	return agent.CompactRequest{
 		Provider:           compactionModel.Provider,
 		Model:              compactionModel.ModelID,
 		SessionID:          sessionID,
-		Messages:           raw,
-		BaseMessageIndex:   baseIndex,
-		PreviousCompaction: latest,
+		Records:            history,
+		BaseSeq:            baseSeq,
+		PreviousCompaction: previous,
 		KeepRecentTokens:   cfg.Agent.Compaction.KeepRecentTokens,
 		Trigger:            trigger,
-		CustomInstructions: strings.TrimSpace(instructions),
-		TokensBefore:       tokensBefore(entries, baseIndex, latest),
+		CustomInstructions: r.redactRunText(cfg, compactionModel.Key, strings.TrimSpace(instructions)),
+		TokensBefore:       tokensBefore(records, baseSeq, latestSeq),
 		Redact:             func(text string) string { return r.redactRunText(cfg, compactionModel.Key, text) },
-	}
-}
-
-func usageBaseline(entries []store.MessageEntry, baseIndex int, latest *agent.CompactionResult) *agent.UsageBaseline {
-	from := baseIndex
-	if latest != nil && latest.AtMessageIndex > from {
-		from = latest.AtMessageIndex
-	}
-	for i := len(entries) - 1; i >= from; i-- {
-		if entries[i].Usage != nil && entries[i].Usage.EffectiveTotal() > 0 {
-			return &agent.UsageBaseline{Usage: *entries[i].Usage, Index: i - baseIndex}
-		}
-	}
-	return nil
+	}, nil
 }

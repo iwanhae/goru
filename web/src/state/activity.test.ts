@@ -22,11 +22,11 @@ const summary = (
   ...overrides,
 });
 
-test('pollDelayMs polls quickly while any session is queued or running and backs off when everything is idle', () => {
+test('pollDelayMs polls quickly while any session is running and backs off when everything is idle', () => {
   assert.equal(hasPendingActivity([]), false);
   assert.equal(pollDelayMs([]), IDLE_POLL_MS);
   assert.equal(pollDelayMs([summary('a'), summary('b', { status: 'idle' })]), IDLE_POLL_MS);
-  assert.equal(pollDelayMs([summary('a'), summary('child', { parent_id: 'a', status: 'queued' })]), ACTIVE_POLL_MS);
+  assert.equal(pollDelayMs([summary('a'), summary('child', { parent_id: 'a', status: 'idle' })]), IDLE_POLL_MS);
   assert.equal(pollDelayMs([summary('a', { status: 'running' })]), ACTIVE_POLL_MS);
 });
 

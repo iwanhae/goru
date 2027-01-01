@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"goru/internal/record"
 	"goru/internal/store"
 	"goru/internal/tool"
 )
@@ -202,97 +203,54 @@ func (r *Runtime) ScheduleSubagent(ctx context.Context, callerSessionID string, 
 	if err != nil {
 		return tool.ScheduleSubagentResult{}, err
 	}
-	callerMeta := caller.meta
 	if caller.active != nil && caller.active.cancelRequested {
 		return tool.ScheduleSubagentResult{}, context.Canceled
 	}
 	currentCfg, _ := r.config.CurrentWithGeneration()
-	if callerMeta.Depth >= currentCfg.Agent.Subagents.MaxDepth {
-		return tool.ScheduleSubagentResult{}, fmt.Errorf("%w: subagent depth limit reached (depth %d, max_depth %d)", ErrInvalidInput, callerMeta.Depth, currentCfg.Agent.Subagents.MaxDepth)
+	if caller.meta.Depth >= currentCfg.Agent.Subagents.MaxDepth {
+		return tool.ScheduleSubagentResult{}, fmt.Errorf("%w: subagent depth limit reached (depth %d, max_depth %d)", ErrInvalidInput, caller.meta.Depth, currentCfg.Agent.Subagents.MaxDepth)
 	}
-	modelKey := resolved.Key
 	now := time.Now().UTC()
 	childMeta := r.redactSessionMeta(currentCfg, store.SessionMeta{
 		ID:        newSessionID(),
 		Title:     planValue.description,
 		Workdir:   planValue.workdir,
-		Model:     modelKey,
+		Model:     resolved.Key,
 		Shell:     planValue.shell,
 		ParentID:  callerSessionID,
-		Depth:     planValue.parentMeta.Depth + 1,
+		Depth:     caller.meta.Depth + 1,
 		Agent:     planValue.selected.Name,
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
-	child := &session{
-		meta:     childMeta,
-		entries:  []store.MessageEntry{},
-		turns:    []*turn{},
-		consumed: make(map[store.ResultRef]struct{}),
+	rollback := func() {
+		delete(r.sessions, childMeta.ID)
+		_ = r.store.DeleteSession(childMeta.ID)
 	}
 	if err := r.store.CreateSession(childMeta); err != nil {
 		return tool.ScheduleSubagentResult{}, fmt.Errorf("persist session: %w", err)
 	}
+	child := &session{
+		meta:    childMeta,
+		records: []record.Record{newMetaRecord(childMeta, true)},
+	}
 	r.sessions[childMeta.ID] = child
-	if err := r.enqueueChildTurnLocked(child, planValue.prompt); err != nil {
-		delete(r.sessions, childMeta.ID)
-		_ = r.store.DeleteSession(childMeta.ID)
+	if _, _, err := r.appendRecordLocked(child, userRecord(planValue.prompt, time.Now().UTC())); err != nil {
+		rollback()
+		return tool.ScheduleSubagentResult{}, fmt.Errorf("persist subagent prompt: %w", err)
+	}
+	if err := r.startAgentRunLocked(child, RunKindChild, ""); err != nil {
+		rollback()
 		return tool.ScheduleSubagentResult{}, err
 	}
-	return r.scheduleResultLocked(child, planValue.maxDepth), nil
-}
-
-func (r *Runtime) enqueueChildTurnLocked(child *session, input string) error {
-	rec := store.TurnRecord{
-		ID:       newTurnID(),
-		Kind:     store.TurnChild,
-		State:    store.TurnQueued,
-		Input:    input,
-		QueuedAt: time.Now().UTC(),
-	}
-	if _, err := r.appendCommitLocked(child, store.Commit{Turn: &rec}); err != nil {
-		return fmt.Errorf("persist subagent queued turn: %w", err)
-	}
-	t := findTurn(child, rec.ID)
-	if t == nil {
-		return fmt.Errorf("persist subagent queued turn: missing turn %s", rec.ID)
-	}
-	r.notifyChangedLocked()
-	r.publishLocked(child.meta.ID, SessionEvent{Type: "turn", Turn: t.view()})
-	r.startReadyChildTurnsLocked()
-	r.wakeDispatcherLocked()
-	return nil
-}
-
-func (r *Runtime) scheduleResultLocked(child *session, maxDepth int) tool.ScheduleSubagentResult {
-	concurrency := r.childConcurrencyLocked()
-	result := tool.ScheduleSubagentResult{
-		ID:          child.meta.ID,
-		Status:      tool.SubagentQueued,
-		Active:      r.childActive,
-		Concurrency: concurrency,
-		Queued:      r.queuedChildCountLocked(),
-		Workdir:     child.meta.Workdir,
-		Shell:       child.meta.Shell,
-		Model:       child.meta.Model,
-		Depth:       child.meta.Depth,
-		MaxDepth:    maxDepth,
-	}
-	if child.active != nil {
-		result.Status = tool.SubagentRunning
-		return result
-	}
-	queue := r.runnableQueueLocked()
-	if queued := firstQueuedTurn(child); queued != nil {
-		for i, t := range queue {
-			if t == queued {
-				result.QueuePosition = i + 1
-				result.Ahead = i
-				break
-			}
-		}
-	}
-	return result
+	return tool.ScheduleSubagentResult{
+		ID:       childMeta.ID,
+		Workdir:  childMeta.Workdir,
+		Shell:    childMeta.Shell,
+		Model:    childMeta.Model,
+		Depth:    childMeta.Depth,
+		MaxDepth: currentCfg.Agent.Subagents.MaxDepth,
+	}, nil
 }
 
 func (r *Runtime) SendSubagentMessage(ctx context.Context, callerSessionID, taskID, message string) error {
@@ -318,7 +276,22 @@ func (r *Runtime) SendSubagentMessage(ctx context.Context, callerSessionID, task
 	if strings.TrimSpace(message) == "" {
 		return fmt.Errorf("%w: message is required", ErrInvalidInput)
 	}
-	return r.enqueueChildTurnLocked(child, message)
+	cfg, _ := r.config.CurrentWithGeneration()
+	if child.active == nil && len(child.mailbox) == 0 {
+		if _, _, err := r.appendRecordLocked(child, userRecord(message, time.Now().UTC())); err != nil {
+			return fmt.Errorf("persist input: %w", r.redactRunError(cfg, "", err))
+		}
+		return r.startAgentRunLocked(child, RunKindChild, "")
+	}
+	item := mailboxItem{
+		kind:       mailboxUser,
+		id:         newInputID(),
+		text:       message,
+		arrivalSeq: r.nextArrivalSeqLocked(),
+	}
+	child.mailbox = append(child.mailbox, item)
+	r.publishMailboxLocked(child)
+	return r.startNextLocked(child)
 }
 
 func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID string) (bool, error) {
@@ -336,19 +309,11 @@ func (r *Runtime) StopSubagent(ctx context.Context, callerSessionID, taskID stri
 		r.mu.Unlock()
 		return false, err
 	}
-	tree := r.sessionTreeLocked(child.meta.ID)
-	hasWork := false
-	for _, node := range tree {
-		if node.active != nil || hasQueuedTurn(node) {
-			hasWork = true
-		}
-	}
-	if !hasWork {
+	if !r.hasWorkInTreeLocked(child.meta.ID) {
 		r.mu.Unlock()
 		return false, nil
 	}
 	_, cancels, cancelErr := r.cancelSessionLocked(child)
-	r.wakeDispatcherLocked()
 	r.mu.Unlock()
 	for _, cancel := range cancels {
 		cancel()
@@ -369,39 +334,29 @@ func (r *Runtime) ListSubagents(ctx context.Context, callerSessionID string) (to
 	if _, err := r.requireCallerSessionLocked(callerSessionID); err != nil {
 		return empty, err
 	}
-	concurrency := r.childConcurrencyLocked()
-	metas := make([]store.SessionMeta, 0)
+	cfg, _ := r.config.CurrentWithGeneration()
+	children := make([]*session, 0)
 	for _, sess := range r.sessions {
 		if sess.deleting || sess.meta.ParentID != callerSessionID {
 			continue
 		}
-		metas = append(metas, sess.meta)
+		children = append(children, sess)
 	}
-	slices.SortFunc(metas, func(a, b store.SessionMeta) int {
-		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	slices.SortFunc(children, func(a, b *session) int {
+		return cmp.Or(a.meta.CreatedAt.Compare(b.meta.CreatedAt), cmp.Compare(a.meta.ID, b.meta.ID))
 	})
-	summaries := make([]tool.SubagentSummary, 0, len(metas))
-	for _, meta := range metas {
-		sess := r.sessions[meta.ID]
+	summaries := make([]tool.SubagentSummary, 0, len(children))
+	for _, child := range children {
 		status := tool.SubagentIdle
-		if sess.active != nil {
+		if child.active != nil {
 			status = tool.SubagentRunning
-		} else if hasQueuedTurn(sess) {
-			status = tool.SubagentQueued
 		}
 		summaries = append(summaries, tool.SubagentSummary{
-			ID:     meta.ID,
-			Agent:  meta.Agent,
-			Title:  meta.Title,
+			ID:     child.meta.ID,
+			Agent:  child.meta.Agent,
+			Title:  r.sessionTitleLocked(cfg, child),
 			Status: status,
 		})
 	}
-	return tool.SubagentList{
-		Capacity: tool.SubagentCapacity{
-			Active:      r.childActive,
-			Concurrency: concurrency,
-			Queued:      r.queuedChildCountLocked(),
-		},
-		Subagents: summaries,
-	}, nil
+	return tool.SubagentList{Subagents: summaries}, nil
 }

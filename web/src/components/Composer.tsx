@@ -152,7 +152,18 @@ export function Composer({
               </button>
             )}
 
-            {streaming ? (
+            {(!streaming || hasInput) && (
+              <button
+                type="submit"
+                className={`icon-btn composer-send-btn${hasInput && !locked ? ' active' : ''}`}
+                disabled={!hasInput || locked}
+                title={streaming ? 'Queue message (Enter)' : 'Send (Enter)'}
+                aria-label={streaming ? 'Queue message' : 'Send message'}
+              >
+                <ArrowUp size={16} strokeWidth={2.25} />
+              </button>
+            )}
+            {streaming && (
               <button
                 type="button"
                 className="icon-btn composer-stop-btn"
@@ -161,16 +172,6 @@ export function Composer({
                 aria-label="Stop generation"
               >
                 <Square size={12} fill="currentColor" />
-              </button>
-            ) : (
-              <button
-                type="submit"
-                className={`icon-btn composer-send-btn${hasInput && !locked ? ' active' : ''}`}
-                disabled={!hasInput || locked}
-                title="Send (Enter)"
-                aria-label="Send message"
-              >
-                <ArrowUp size={16} strokeWidth={2.25} />
               </button>
             )}
           </div>

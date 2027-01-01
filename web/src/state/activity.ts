@@ -4,7 +4,7 @@ export const ACTIVE_POLL_MS = 1500;
 export const IDLE_POLL_MS = 5000;
 
 export function hasPendingActivity(sessions: SessionSummary[]): boolean {
-  return sessions.some((session) => session.status === 'queued' || session.status === 'running');
+  return sessions.some((session) => session.status === 'running');
 }
 
 export function pollDelayMs(sessions: SessionSummary[]): number {

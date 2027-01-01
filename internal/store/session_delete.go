@@ -53,6 +53,7 @@ func (s *Store) DeleteSessions(ids []string) error {
 	}
 	defer func() {
 		for i := len(unique) - 1; i >= 0; i-- {
+			s.clearAppendState(unique[i])
 			s.deleteSessionLock(unique[i], locks[i])
 			locks[i].Unlock()
 		}
@@ -130,6 +131,7 @@ func (s *Store) writeDeletionManifest(ids []string) (string, error) {
 
 func (s *Store) deleteSessionFiles(ids []string) error {
 	for _, id := range ids {
+		s.clearAppendState(id)
 		path, err := s.sessionPath(id)
 		if err != nil {
 			return err

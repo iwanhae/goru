@@ -4,13 +4,28 @@ import (
 	"time"
 
 	"goru/internal/agent"
-	"goru/internal/store"
+	"goru/internal/record"
 	"goru/internal/tool"
 )
 
+const (
+	RunKindChat    = "chat"
+	RunKindCompact = "compact"
+	RunKindChild   = "child"
+	RunKindWake    = "wake"
+
+	SessionStatusRunning = "running"
+	SessionStatusIdle    = "idle"
+
+	InputKindChat    = "chat"
+	InputKindCompact = "compact"
+
+	InputStateRunning = "running"
+	InputStateQueued  = "queued"
+)
+
 type (
-	Message    = store.MessageEntry
-	Compaction = store.CompactionEntry
+	Compaction = record.CompactionEntry
 	Event      = agent.Event
 )
 
@@ -19,10 +34,10 @@ type SessionSummary struct {
 	Title     string    `json:"title"`
 	Workdir   string    `json:"workdir,omitempty"`
 	Model     string    `json:"model,omitempty"`
-	Shell     string    `json:"shell,omitempty"`
+	Shell     string    `json:"shell"`
 	ParentID  string    `json:"parent_id,omitempty"`
 	Agent     string    `json:"agent,omitempty"`
-	Status    string    `json:"status,omitempty"`
+	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -73,49 +88,58 @@ type ConfigSnapshot struct {
 	DiscoveryErrors []DiscoveryError `json:"discovery_errors,omitempty"`
 }
 
-type SessionDetail struct {
-	ID                   string       `json:"id"`
-	Title                string       `json:"title"`
-	Workdir              string       `json:"workdir,omitempty"`
-	Model                string       `json:"model,omitempty"`
-	Shell                string       `json:"shell"`
-	ParentID             string       `json:"parent_id,omitempty"`
-	Agent                string       `json:"agent,omitempty"`
-	Status               string       `json:"status,omitempty"`
-	ActiveTurn           *TurnView    `json:"active_turn,omitempty"`
-	QueuedTurns          []TurnView   `json:"queued_turns,omitempty"`
-	LastTurn             *TurnView    `json:"last_turn,omitempty"`
-	ContextWindow        int          `json:"context_window"`
-	ContextWindowDefault bool         `json:"context_window_default,omitempty"`
-	CreatedAt            time.Time    `json:"created_at"`
-	UpdatedAt            time.Time    `json:"updated_at"`
-	Messages             []Message    `json:"messages"`
-	Compactions          []Compaction `json:"compactions"`
-}
-
-type TurnView struct {
+type RunView struct {
 	ID        string                     `json:"id"`
 	Kind      string                     `json:"kind"`
-	State     string                     `json:"state"`
-	Input     string                     `json:"input,omitempty"`
 	Step      int                        `json:"step,omitempty"`
 	MaxSteps  int                        `json:"max_steps,omitempty"`
 	Activity  string                     `json:"activity,omitempty"`
 	Latest    string                     `json:"latest,omitempty"`
 	InFlight  *tool.SubagentToolInFlight `json:"in_flight,omitempty"`
 	Trace     []tool.SubagentTraceEntry  `json:"trace,omitempty"`
-	Error     string                     `json:"error,omitempty"`
 	StartedAt time.Time                  `json:"started_at,omitempty"`
-	EndedAt   time.Time                  `json:"ended_at,omitempty"`
+}
+
+type QueuedInput struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+	Seq  uint64 `json:"seq"`
+}
+
+type AcceptedInput struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Text  string `json:"text"`
+	Seq   uint64 `json:"seq"`
+	State string `json:"state"`
+}
+
+type SessionDetail struct {
+	ID                   string          `json:"id"`
+	Title                string          `json:"title"`
+	Workdir              string          `json:"workdir,omitempty"`
+	Model                string          `json:"model,omitempty"`
+	Shell                string          `json:"shell"`
+	ParentID             string          `json:"parent_id,omitempty"`
+	Agent                string          `json:"agent,omitempty"`
+	Status               string          `json:"status"`
+	ActiveRun            *RunView        `json:"active_run,omitempty"`
+	ContextWindow        int             `json:"context_window"`
+	ContextWindowDefault bool            `json:"context_window_default,omitempty"`
+	CreatedAt            time.Time       `json:"created_at"`
+	UpdatedAt            time.Time       `json:"updated_at"`
+	Records              []record.Record `json:"records"`
+	QueuedInputs         []QueuedInput   `json:"queued_inputs"`
 }
 
 type SessionEvent struct {
-	Type       string         `json:"type"`
-	Session    *SessionDetail `json:"session,omitempty"`
-	Turn       *TurnView      `json:"turn,omitempty"`
-	Messages   []Message      `json:"messages,omitempty"`
-	Compaction *Compaction    `json:"compaction,omitempty"`
-	Event      *Event         `json:"event,omitempty"`
+	Type         string         `json:"type"`
+	Session      *SessionDetail `json:"session,omitempty"`
+	Record       *record.Record `json:"record,omitempty"`
+	Run          *RunView       `json:"run,omitempty"`
+	QueuedInputs *[]QueuedInput `json:"queued_inputs,omitempty"`
+	Event        *Event         `json:"event,omitempty"`
 }
 
 type PatchSessionInput struct {

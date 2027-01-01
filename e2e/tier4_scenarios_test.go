@@ -79,12 +79,20 @@ func TestTier4_Scenario_FullCodingAgentWorkflowWithRestart(t *testing.T) {
 
 	ts2 := ts.Restart(t)
 	detailAfter, _ := ts2.GetSession(t, sess.ID)
-	if len(detailAfter.Messages) != len(detailBefore.Messages) {
-		t.Fatalf("message count mismatch after restart: before=%d after=%d", len(detailBefore.Messages), len(detailAfter.Messages))
+	if detailAfter.Title != detailBefore.Title {
+		t.Fatalf("title mismatch after restart: before=%q after=%q", detailBefore.Title, detailAfter.Title)
+	}
+	if len(detailAfter.Records) != len(detailBefore.Records) {
+		t.Fatalf("record count mismatch after restart: before=%d after=%d", len(detailBefore.Records), len(detailAfter.Records))
+	}
+	for i := range detailBefore.Records {
+		if string(detailAfter.Records[i]) != string(detailBefore.Records[i]) {
+			t.Fatalf("record %d mismatch after restart: before=%s after=%s", i, string(detailBefore.Records[i]), string(detailAfter.Records[i]))
+		}
 	}
 
 	ev4 := ChatStreamMustSucceed(t, ts2, sess.ID, "Summarize what changed")
 	if got := collectEventText(ev4, "assistant_delta"); got != "Post-restart continuation complete" {
-		t.Fatalf("unexpected turn 4 response: %q", got)
+		t.Fatalf("unexpected follow-up response: %q", got)
 	}
 }

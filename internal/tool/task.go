@@ -33,7 +33,7 @@ func (t *taskTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name: "task_create",
 		Description: fmt.Sprintf(
-			"Start a direct child subagent in the background. Returns a task_id immediately; use task_wait to wait for results, task_inspect for progress or full output, and task_list to list subagents. The child has fresh context and no parent conversation history, so include all needed context in prompt. The description is used as the child session title. Subagent nesting is bounded by agent.subagents.max_depth (currently %d); sessions at the maximum depth cannot create subagents.",
+			"Start a direct child subagent in the background; the child run starts immediately and this call returns a task_id without waiting for it to finish. Use task_inspect for progress, task_send to deliver follow-up messages, and task_list to list subagents. The child has fresh context and no parent conversation history, so include all needed context in prompt. The description is used as the child session title. Subagent nesting is bounded by agent.subagents.max_depth (currently %d); sessions at the maximum depth cannot create subagents.",
 			t.maxDepth(),
 		),
 		Parameters: map[string]any{
@@ -133,23 +133,11 @@ func (t *taskTool) Execute(ctx context.Context, raw json.RawMessage) Result {
 }
 
 func formatScheduledSubagent(res ScheduleSubagentResult) string {
-	lines := []string{
+	return strings.Join([]string{
 		"task_id: " + res.ID,
-		"status: " + string(res.Status),
-	}
-	if res.Status == SubagentQueued {
-		lines = append(lines,
-			fmt.Sprintf("queue_position: %d", res.QueuePosition),
-			fmt.Sprintf("ahead: %d", res.Ahead),
-		)
-	}
-	lines = append(lines,
-		fmt.Sprintf("active: %d/%d", res.Active, res.Concurrency),
-		fmt.Sprintf("queued: %d", res.Queued),
-		"workdir: "+res.Workdir,
-		"shell: "+res.Shell,
-		"model: "+res.Model,
+		"workdir: " + res.Workdir,
+		"shell: " + res.Shell,
+		"model: " + res.Model,
 		fmt.Sprintf("depth: %d/%d", res.Depth, res.MaxDepth),
-	)
-	return strings.Join(lines, "\n")
+	}, "\n")
 }

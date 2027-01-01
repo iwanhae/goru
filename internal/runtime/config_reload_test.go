@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"goru/internal/llm"
+	"goru/internal/record"
 	"goru/internal/store"
 )
 
@@ -439,8 +440,13 @@ func TestSessionsPersistAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get restored session: %v", err)
 	}
-	if stored.Title != "Restarted Session" || storedRoles(stored.Messages) != "user,assistant,tool,assistant" || stored.Messages[2].IsError {
+	if stored.Title != "Restarted Session" || recordRoles(stored.Records) != "user,assistant,tool,assistant" {
 		t.Fatalf("unexpected restored session detail: %+v", stored)
+	}
+	for _, rec := range stored.Records {
+		if rec.Kind == record.KindTool && rec.Tool != nil && rec.Tool.IsError {
+			t.Fatalf("restored tool record must not be an error: %+v", rec.Tool)
+		}
 	}
 
 	providers["p"].setQueue(textReply("after restart", llm.Usage{}))
@@ -1179,7 +1185,6 @@ func TestSettingsSubagentModelReferencesBlockDeletes(t *testing.T) {
 
 func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 	cfg := testConfig()
-	cfg.Agent.Subagents.Concurrency = 3
 	cfg.Agent.Subagents.Agents = map[string]store.SubagentConfig{
 		"reviewer": {Description: "Reviews code", Prompt: "Review carefully.", Tools: []string{"read"}},
 	}
@@ -1222,7 +1227,7 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 	if persisted.Agent.DefaultModel != "alt" || persisted.Agent.Compaction.Model != "local" || *persisted.Agent.Compaction.Enabled || persisted.Agent.Subagents.MaxDepth != 2 {
 		t.Fatalf("agent settings not persisted: %+v", persisted.Agent)
 	}
-	if persisted.Agent.Subagents.Concurrency != 3 || len(persisted.Agent.Subagents.Agents) != 1 {
+	if len(persisted.Agent.Subagents.Agents) != 1 {
 		t.Fatalf("agent settings update must preserve other subagent config: %+v", persisted.Agent.Subagents)
 	}
 	if _, ok := persisted.Agent.Subagents.Agents["reviewer"]; !ok {

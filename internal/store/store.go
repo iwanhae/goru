@@ -31,6 +31,7 @@ type Store struct {
 	homeDir      string
 	locksMu      sync.Mutex
 	sessionLocks map[string]*sync.Mutex
+	appendStates map[string]appendState
 }
 
 func Open(homeDir string) (*Store, error) {
@@ -45,6 +46,7 @@ func Open(homeDir string) (*Store, error) {
 	s := &Store{
 		homeDir:      absHome,
 		sessionLocks: make(map[string]*sync.Mutex),
+		appendStates: make(map[string]appendState),
 	}
 
 	for _, dir := range []string{s.homeDir, s.SessionsDir(), s.ShellSpillDir()} {

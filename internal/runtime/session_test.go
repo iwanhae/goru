@@ -53,18 +53,18 @@ func TestListSessionsSortsByUpdatedAtDescAndDeleteRemovesDiskFile(t *testing.T) 
 	h := sortedSessionsHarness(t)
 	h.providers["p"].setQueue(textReply("ok", llm.Usage{TotalTokens: 5}))
 	assertSessionOrder(t, h, "before the chat",
-		"eeee0005", "aaaa0001", "dddd0004", "cccc0003", "bbbb0002", "ffff0006")
+		"ffff0006", "dddd0004", "cccc0003", "bbbb0002", "aaaa0001", "eeee0005")
 
-	h.chat(t, "ffff0006", "bump oldest session")
+	h.chat(t, "eeee0005", "bump oldest session")
 
-	if list := h.rt.ListSessions(); list[0].ID != "ffff0006" || list[0].Title != "bump oldest session" {
+	if list := h.rt.ListSessions(); list[0].ID != "eeee0005" || list[0].Title != "bump oldest session" {
 		t.Fatalf("expected the chatted session first with its derived title, got %+v", list[0])
 	}
-	if chatted, err := h.rt.GetSession("ffff0006"); err != nil || len(chatted.Messages) != 2 {
-		t.Fatalf("expected the chat turn to be persisted on the chatted session, got %+v err=%v", chatted.Messages, err)
+	if chatted, err := h.rt.GetSession("eeee0005"); err != nil || len(chatted.Records) != 3 || chatted.Title != "bump oldest session" {
+		t.Fatalf("expected the chat records to be persisted on the chatted session, got %+v err=%v", chatted, err)
 	}
 	assertSessionOrder(t, h, "after the chat moved the oldest session to the front",
-		"ffff0006", "eeee0005", "aaaa0001", "dddd0004", "cccc0003", "bbbb0002")
+		"eeee0005", "ffff0006", "dddd0004", "cccc0003", "bbbb0002", "aaaa0001")
 
 	const deleted = "bbbb0002"
 	if err := h.rt.DeleteSession(deleted); err != nil {
@@ -79,7 +79,7 @@ func TestListSessionsSortsByUpdatedAtDescAndDeleteRemovesDiskFile(t *testing.T) 
 	if err := h.rt.DeleteSession(deleted); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("expected ErrSessionNotFound on second delete, got %v", err)
 	}
-	assertSessionOrder(t, h, "after the delete", "ffff0006", "eeee0005", "aaaa0001", "dddd0004", "cccc0003")
+	assertSessionOrder(t, h, "after the delete", "eeee0005", "ffff0006", "dddd0004", "cccc0003", "aaaa0001")
 }
 
 func TestPatchSessionAdvancesUpdatedAtSoTheSessionMovesToFront(t *testing.T) {

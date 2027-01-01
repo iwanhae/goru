@@ -1,37 +1,30 @@
 import { errorMessage } from './errors.ts';
-interface PendingSubmissionView {
-  sessionId: string | null;
-  turnId: string;
-  posted: boolean;
-}
 
 interface CancelTrackerHooks {
   cancelSession(sessionId: string): Promise<boolean>;
   reportError(text: string): void;
   currentSession(): string | null;
   activeWork(): boolean;
-  activeTurnId(): string | null;
-  queuedTurnId(): string | null;
-  pendingSubmission(): PendingSubmissionView | null;
-  settlePendingSubmission(): void;
-  markCancelAfterPost(): void;
+  activeRunId(): string | null;
+  hasPendingPost(sessionId: string): boolean;
+  settleUnposted(target: string | null): void;
+  clearQueuedInputs(sessionId: string): void;
+  markCancelAfterPost(sessionId: string): void;
 }
 
 interface CancelTracker {
   clear(): void;
-  bindTurn(sessionId: string, turnId: string): void;
-  swallow(text: string, turnId?: string | null): boolean;
-  completeTurn(turnId: string | null): void;
+  onRun(activeRunId: string | null): void;
+  swallowAgentError(text: string, runId?: string | null): boolean;
   cancel(sessionId: string | null): Promise<void>;
 }
 
 interface CancelState {
   sessionId: string;
-  turnId: string | null;
+  runId: string | null;
   accepted: boolean;
   pending: number;
   swallowed: string | null;
-  turnDone: boolean;
 }
 
 export function createCancelTracker(hooks: CancelTrackerHooks): CancelTracker {
@@ -41,69 +34,46 @@ export function createCancelTracker(hooks: CancelTrackerHooks): CancelTracker {
     state = null;
   };
 
-  const bindTurn = (sessionId: string, turnId: string) => {
-    if (state && state.sessionId === sessionId && state.turnId === null && !state.turnDone) {
-      state.turnId = turnId;
+  const onRun = (activeRunId: string | null) => {
+    const current = state;
+    if (!current) return;
+    if (activeRunId === null) {
+      if (current.accepted && current.pending === 0) state = null;
+      return;
     }
+    if (current.runId === null) current.runId = activeRunId;
+    else if (current.runId !== activeRunId) state = null;
   };
 
-  const swallow = (text: string, turnId?: string | null): boolean => {
+  const swallowAgentError = (text: string, runId?: string | null): boolean => {
     const current = state;
     if (!current || current.sessionId !== hooks.currentSession()) return false;
-    if (current.turnId !== null) {
-      if (turnId && current.turnId !== turnId) return false;
-    } else if (turnId) {
-      return false;
-    }
+    if (current.runId !== null && runId && current.runId !== runId) return false;
+    if (current.runId === null && runId) current.runId = runId;
     if (!current.accepted) current.swallowed = current.swallowed ?? text;
     return true;
   };
 
-  const completeTurn = (turnId: string | null) => {
-    const current = state;
-    if (!current) return;
-    if (turnId && current.turnId !== null && current.turnId !== turnId) return;
-    current.turnDone = true;
-    if (current.pending === 0) state = null;
-  };
-
   const cancel = async (sessionIdToCancel: string | null): Promise<void> => {
-    const submission = hooks.pendingSubmission();
-    if (submission && !submission.posted) {
-      hooks.settlePendingSubmission();
-      if (!sessionIdToCancel) return;
-      try {
-        await hooks.cancelSession(sessionIdToCancel);
-      } catch (err) {
-        const session = hooks.currentSession();
-        if (session === null || session === sessionIdToCancel) {
-          hooks.reportError(errorMessage(err));
-        }
-      }
-      return;
-    }
-    if (!sessionIdToCancel || hooks.currentSession() !== sessionIdToCancel) return;
-    if (!hooks.activeWork() && (!submission || submission.sessionId !== sessionIdToCancel)) {
-      return;
-    }
-    const targetTurnId =
-      hooks.activeTurnId() ??
-      hooks.queuedTurnId() ??
-      (submission?.turnId || null);
+    hooks.settleUnposted(sessionIdToCancel);
+    if (!sessionIdToCancel) return;
+    const currentSession = hooks.currentSession();
+    if (currentSession !== null && currentSession !== sessionIdToCancel) return;
+    if (!hooks.activeWork() && !hooks.hasPendingPost(sessionIdToCancel)) return;
+    const targetRunId = hooks.activeRunId();
     let current = state;
     if (
       !current ||
       current.sessionId !== sessionIdToCancel ||
-      (current.accepted && !submission) ||
-      (current.turnId !== null && targetTurnId !== null && current.turnId !== targetTurnId)
+      (current.accepted && current.runId !== targetRunId) ||
+      (current.runId !== null && targetRunId !== null && current.runId !== targetRunId)
     ) {
       current = {
         sessionId: sessionIdToCancel,
-        turnId: targetTurnId,
+        runId: targetRunId,
         accepted: false,
         pending: 0,
         swallowed: null,
-        turnDone: false,
       };
       state = current;
     }
@@ -116,33 +86,30 @@ export function createCancelTracker(hooks: CancelTrackerHooks): CancelTracker {
     } catch (err) {
       failure = errorMessage(err);
     }
-    if (state !== captured || hooks.currentSession() !== sessionIdToCancel) return;
+    if (state !== captured) return;
+    const nowCurrent = hooks.currentSession();
+    if (nowCurrent !== null && nowCurrent !== sessionIdToCancel) return;
     captured.pending -= 1;
     if (accepted) {
       captured.accepted = true;
       captured.swallowed = null;
-      if (captured.pending === 0 && captured.turnDone) state = null;
+      hooks.clearQueuedInputs(sessionIdToCancel);
+      if (captured.pending === 0 && !hooks.activeWork() && !hooks.hasPendingPost(sessionIdToCancel)) {
+        state = null;
+      }
       return;
     }
-    if (captured.accepted) {
-      if (captured.pending === 0 && captured.turnDone) state = null;
-      return;
-    }
-    const pendingSubmission = hooks.pendingSubmission();
-    if (
-      failure === undefined &&
-      pendingSubmission &&
-      pendingSubmission.sessionId === sessionIdToCancel &&
-      pendingSubmission.turnId === ''
-    ) {
-      hooks.markCancelAfterPost();
+    if (failure === undefined && hooks.hasPendingPost(sessionIdToCancel)) {
+      hooks.markCancelAfterPost(sessionIdToCancel);
     }
     if (captured.pending > 0) return;
     const swallowed = captured.swallowed;
     state = null;
-    if (swallowed !== null) hooks.reportError(swallowed);
-    else if (failure !== undefined) hooks.reportError(failure);
+    if (nowCurrent === null || nowCurrent === sessionIdToCancel) {
+      if (swallowed !== null) hooks.reportError(swallowed);
+      else if (failure !== undefined) hooks.reportError(failure);
+    }
   };
 
-  return { clear, bindTurn, swallow, completeTurn, cancel };
+  return { clear, onRun, swallowAgentError, cancel };
 }

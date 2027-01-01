@@ -40,9 +40,6 @@ func TestEnsureConfigNormalizesSubagentDefaults(t *testing.T) {
 	if !created {
 		t.Fatalf("expected a newly written config")
 	}
-	if cfg.Agent.Subagents.Concurrency != 5 {
-		t.Fatalf("omitted concurrency must default to 5, got %d", cfg.Agent.Subagents.Concurrency)
-	}
 	if cfg.Agent.Subagents.MaxDepth != 1 {
 		t.Fatalf("omitted max_depth must default to 1, got %d", cfg.Agent.Subagents.MaxDepth)
 	}
@@ -56,11 +53,14 @@ func TestEnsureConfigNormalizesSubagentDefaults(t *testing.T) {
 	if strings.Contains(string(raw), `"agents": null`) {
 		t.Fatalf("default config must not write a null agents map: %s", raw)
 	}
+	if strings.Contains(string(raw), `"concurrency"`) {
+		t.Fatalf("default config must not write a concurrency limit: %s", raw)
+	}
 	reloaded, err := st.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.Agent.Subagents.Concurrency != 5 || reloaded.Agent.Subagents.MaxDepth != 1 || len(reloaded.Agent.Subagents.Agents) != 0 {
+	if reloaded.Agent.Subagents.MaxDepth != 1 || len(reloaded.Agent.Subagents.Agents) != 0 {
 		t.Fatalf("reloaded default subagents mismatch: %+v", reloaded.Agent.Subagents)
 	}
 	effective := EffectiveSubagents(reloaded)
@@ -81,33 +81,10 @@ func TestLoadConfigRejectsExplicitZeroMaxDepth(t *testing.T) {
 	}
 }
 
-func TestSubagentsConcurrencyValidation(t *testing.T) {
+func TestSubagentsMaxDepthValidation(t *testing.T) {
 	cfg := subagentTestConfig()
-	cfg.Agent.Subagents.Concurrency = -1
-	err := normalizeAndValidate(&cfg)
-	var fieldErr *FieldError
-	if err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != "agent.subagents.concurrency" || err.Error() != "agent.subagents.concurrency must be >= 1" {
-		t.Fatalf("negative concurrency must be rejected with the documented error, got %v", err)
-	}
-
-	cfg = subagentTestConfig()
-	cfg.Agent.Subagents.Concurrency = 0
-	err = normalizeAndValidate(&cfg)
-	if err == nil || err.Error() != "agent.subagents.concurrency must be >= 1" {
-		t.Fatalf("explicit zero concurrency must be rejected with the documented error, got %v", err)
-	}
-	cfg = subagentTestConfig()
-	cfg.Agent.Subagents.Concurrency = 3
-	if err := normalizeAndValidate(&cfg); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Agent.Subagents.Concurrency != 3 {
-		t.Fatalf("explicit positive concurrency must be kept, got %d", cfg.Agent.Subagents.Concurrency)
-	}
-
-	cfg = subagentTestConfig()
 	cfg.Agent.Subagents.MaxDepth = -1
-	err = normalizeAndValidate(&cfg)
+	err := normalizeAndValidate(&cfg)
 	if err == nil || err.Error() != "agent.subagents.max_depth must be >= 1" {
 		t.Fatalf("negative max_depth must be rejected with the documented error, got %v", err)
 	}
@@ -124,6 +101,24 @@ func TestSubagentsConcurrencyValidation(t *testing.T) {
 	}
 	if cfg.Agent.Subagents.MaxDepth != 2 {
 		t.Fatalf("explicit positive max_depth must be kept, got %d", cfg.Agent.Subagents.MaxDepth)
+	}
+}
+
+func TestSubagentManagementToolsExcludeTaskWait(t *testing.T) {
+	got := SubagentManagementToolNames()
+	want := []string{"task_create", "task_send", "task_stop", "task_list", "task_inspect"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("management tools = %v, want %v", got, want)
+	}
+	cfg := subagentTestConfig()
+	cfg.Agent.Subagents.Agents = map[string]SubagentConfig{"reviewer": validSubagent()}
+	reviewer := cfg.Agent.Subagents.Agents["reviewer"]
+	reviewer.Tools = []string{"task_wait"}
+	cfg.Agent.Subagents.Agents["reviewer"] = reviewer
+	err := normalizeAndValidate(&cfg)
+	var fieldErr *FieldError
+	if err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != "agent.subagents.agents.reviewer.tools" || !strings.Contains(err.Error(), `"task_wait" is not allowed`) {
+		t.Fatalf("task_wait must not be assignable to a subagent, got %v", err)
 	}
 }
 
@@ -260,8 +255,7 @@ func TestSubagentsValidConfigAndEffectiveList(t *testing.T) {
 	cfg := subagentTestConfig()
 	maxSteps := 7
 	cfg.Agent.Subagents = SubagentsConfig{
-		Concurrency: 3,
-		MaxDepth:    1,
+		MaxDepth: 1,
 		Agents: map[string]SubagentConfig{
 			"zeta": {
 				Description: "  Zeta agent  ",
@@ -279,9 +273,6 @@ func TestSubagentsValidConfigAndEffectiveList(t *testing.T) {
 	}
 	if err := normalizeAndValidate(&cfg); err != nil {
 		t.Fatal(err)
-	}
-	if cfg.Agent.Subagents.Concurrency != 3 {
-		t.Fatalf("concurrency must stay 3, got %d", cfg.Agent.Subagents.Concurrency)
 	}
 	zeta := cfg.Agent.Subagents.Agents["zeta"]
 	if zeta.Description != "Zeta agent" {
@@ -330,8 +321,7 @@ func TestCloneConfigIsolatesSubagents(t *testing.T) {
 	maxSteps := 5
 	cfg := subagentTestConfig()
 	cfg.Agent.Subagents = SubagentsConfig{
-		Concurrency: 3,
-		MaxDepth:    1,
+		MaxDepth: 1,
 		Agents: map[string]SubagentConfig{
 			"reviewer": {
 				Description: "Reviewer",
@@ -344,7 +334,7 @@ func TestCloneConfigIsolatesSubagents(t *testing.T) {
 	}
 
 	clone := cloneConfig(cfg)
-	clone.Agent.Subagents.Concurrency = 9
+	clone.Agent.Subagents.MaxDepth = 9
 	cloned := clone.Agent.Subagents.Agents["reviewer"]
 	cloned.Description = "Changed"
 	cloned.Tools[0] = "shell"
@@ -353,7 +343,7 @@ func TestCloneConfigIsolatesSubagents(t *testing.T) {
 	clone.Agent.Subagents.Agents["extra"] = validSubagent()
 
 	original := cfg.Agent.Subagents.Agents["reviewer"]
-	if cfg.Agent.Subagents.Concurrency != 3 || original.Description != "Reviewer" || original.Tools[0] != "read" || *original.MaxSteps != 5 || len(cfg.Agent.Subagents.Agents) != 1 {
+	if cfg.Agent.Subagents.MaxDepth != 1 || original.Description != "Reviewer" || original.Tools[0] != "read" || *original.MaxSteps != 5 || len(cfg.Agent.Subagents.Agents) != 1 {
 		t.Fatalf("mutating the clone must not affect the original: %+v", cfg.Agent.Subagents)
 	}
 

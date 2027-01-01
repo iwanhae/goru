@@ -77,18 +77,17 @@ test('buildSessionTree nests children under parents, promotes orphans and cycles
 test('buildSessionTree propagates the most active status from descendants and collapsing hides descendants only', () => {
   const sessions: SessionSummary[] = [
     summary('parent-idle'),
-    summary('parent-queued', { status: 'queued' }),
+    summary('parent-active'),
     summary('child-running', { parent_id: 'parent-idle', status: 'running' }),
     summary('parent-running', { status: 'running' }),
-    summary('child-queued', { parent_id: 'parent-running', status: 'queued' }),
-    summary('idle-child', { parent_id: 'parent-queued', status: 'idle' }),
+    summary('idle-child', { parent_id: 'parent-active', status: 'idle' }),
     summary('sibling'),
   ];
   const tree = buildSessionTree(sessions);
   const statusOf = (id: string): SessionStatus | undefined => tree.byId.get(id)?.status;
   assert.equal(statusOf('parent-idle'), 'running');
   assert.equal(statusOf('parent-running'), 'running');
-  assert.equal(statusOf('parent-queued'), 'queued');
+  assert.equal(statusOf('parent-active'), 'idle');
   assert.equal(statusOf('idle-child'), 'idle');
   assert.equal(statusOf('sibling'), 'idle');
   assert.equal(sessionStatus(summary('plain')), 'idle');
@@ -96,7 +95,7 @@ test('buildSessionTree propagates the most active status from descendants and co
   const visible = visibleSessionNodes(tree, new Set(['parent-idle', 'parent-running']));
   assert.deepEqual(
     visible.map((node) => node.session.id),
-    ['parent-idle', 'parent-queued', 'idle-child', 'parent-running', 'sibling'],
+    ['parent-active', 'idle-child', 'parent-idle', 'parent-running', 'sibling'],
   );
   assert.equal(visibleSessionNodes(tree, new Set()).length, tree.flattened.length);
 });

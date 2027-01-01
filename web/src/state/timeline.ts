@@ -1,34 +1,26 @@
 import { deriveContextWindow } from './contextMetrics.ts';
-import { restoreTimeline } from './restore.ts';
-import { createInitialTimelineState } from './messageProjection.ts';
-export { createInitialTimelineState };
 import {
   INTERRUPTED_TOOL_NOTE,
   activeThinkingItem,
   allocId,
-  allocateCompactionId,
   assistantItem,
   closeThinkingItem,
   closeThinkingInItems,
-  compactionItem,
+  createInitialTimelineState,
   errorItem,
-  failureText,
-  hasCompactionEntry,
   toolItem,
   updateThinkingItem,
   updateToolItem,
   usageTotal,
 } from './timelineItems.ts';
+export { createInitialTimelineState };
 import type {
   AgentEvent,
-  CompactionEntry,
   ReduceEventOptions,
   ReduceEventResult,
   RunStatus,
-  StoredMessage,
   TimelineState,
 } from './types.ts';
-
 
 const LIVE_OUTPUT_TAIL_CHARS = 50 * 1024;
 
@@ -36,7 +28,7 @@ function unhandledEvent(event: never): never {
   throw new Error(`Unsupported agent event: ${JSON.stringify(event)}`);
 }
 
-function getToolItemId(map: Record<string, string>, callId: string): string | undefined {
+function getToolItemId(map: { [key: string]: string }, callId: string): string | undefined {
   return Object.prototype.hasOwnProperty.call(map, callId) ? map[callId] : undefined;
 }
 
@@ -54,41 +46,6 @@ function runStatusFor(
     startedAt: prev?.startedAt ?? now,
   };
   return toolName === undefined ? status : { ...status, toolName };
-}
-
-export function createTimelineFromSession(
-  messages: StoredMessage[],
-  compactions: CompactionEntry[] = [],
-  now: number = Date.now(),
-  running = false,
-): TimelineState {
-  const restored = restoreTimeline(messages, compactions, now, running);
-  const toolItemIdByCallId: Record<string, string> = {};
-  for (const item of restored.items) {
-    if (item.kind === 'tool' && item.toolCallId && item.status === 'running') {
-      toolItemIdByCallId[item.toolCallId] = item.id;
-    }
-  }
-  return {
-    ...createInitialTimelineState(),
-    items: restored.items,
-    toolItemIdByCallId,
-    contextTokens: restored.contextTokens,
-    nextSeq: restored.nextSeq,
-  };
-}
-
-function appendCompactionEntry(
-  state: TimelineState,
-  entry: CompactionEntry,
-): TimelineState {
-  if (hasCompactionEntry(state.items, entry)) return state;
-  const [id, nextSeq] = allocateCompactionId(state.nextSeq, entry);
-  return {
-    ...state,
-    items: [...state.items, compactionItem(id, entry)],
-    nextSeq,
-  };
 }
 
 export function appendErrorMessage(state: TimelineState, text: string): TimelineState {
@@ -319,18 +276,21 @@ export function reduceAgentEvent(
     }
 
     case 'compaction_end': {
-      let next = event.compaction ? appendCompactionEntry(state, event.compaction) : state;
-      if (event.compaction) next = { ...next, contextTokens: 0 };
-      if (next.runStatus) {
-        next = { ...next, runStatus: { ...next.runStatus, phase: 'model', toolName: undefined } };
-      }
-      return { state: next };
+      if (!state.runStatus) return { state };
+      return {
+        state: {
+          ...state,
+          runStatus: {
+            ...state.runStatus,
+            phase: 'model',
+            toolName: undefined,
+          },
+        },
+      };
     }
 
     case 'error':
-      return {
-        state: appendErrorMessage(finalizeStream(state, now), failureText(event.error)),
-      };
+      return { state: finalizeStream(state, now) };
 
     case 'done':
       return { state: finalizeStream(state, now) };

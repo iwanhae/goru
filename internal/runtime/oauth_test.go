@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"goru/internal/llm"
+	"goru/internal/record"
 	"goru/internal/store"
 )
 
@@ -325,7 +326,7 @@ func newOAuthRuntime(t *testing.T, cfg store.Config, auth *llm.OpenCodeAuthClien
 	return startHarness(t, deps, nil), cap
 }
 
-func newOAuthRuntimeWithSession(t *testing.T, cfg store.Config, auth *llm.OpenCodeAuthClient, prov provider, sessionID, model string, entries ...store.MessageEntry) (*harness, *oauthFactoryCapture) {
+func newOAuthRuntimeWithSession(t *testing.T, cfg store.Config, auth *llm.OpenCodeAuthClient, prov provider, sessionID, model string, records ...record.Record) (*harness, *oauthFactoryCapture) {
 	t.Helper()
 	deps := buildDependencies(t, "", "", nil)
 	cap := &oauthFactoryCapture{provider: prov}
@@ -338,8 +339,8 @@ func newOAuthRuntimeWithSession(t *testing.T, cfg store.Config, auth *llm.OpenCo
 	}); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
-	if len(entries) > 0 {
-		if _, err := deps.store.AppendCommit(sessionID, store.Commit{Messages: entries}); err != nil {
+	for _, rec := range records {
+		if _, _, err := deps.store.AppendRecord(sessionID, rec); err != nil {
 			t.Fatalf("seed transcript: %v", err)
 		}
 	}

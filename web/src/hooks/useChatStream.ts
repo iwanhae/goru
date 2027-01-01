@@ -36,12 +36,16 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
   useEffect(() => () => controller.dispose(), [controller]);
 
   const { loadSession, syncSession, reset, send, cancel } = controller;
+  const running = timeline.status === 'running';
 
   return {
     items: timeline.items,
     runStatus: timeline.runStatus,
     contextTokens: timeline.contextTokens,
-    streaming: timeline.runStatus !== null,
+    status: timeline.status,
+    running,
+    streaming: running,
+    queuedInputs: timeline.queuedInputs,
     loadSession,
     syncSession,
     reset,

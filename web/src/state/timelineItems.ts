@@ -1,19 +1,34 @@
 import type {
   ActiveThinkingItem,
   ClosedThinkingItem,
-  CompactionEntry,
   CompactionItem,
+  CompactionRecord,
   NotificationItem,
-  SubagentResult,
+  SubagentResultRecord,
   SubagentResultStatus,
   ThinkingItem,
   TimelineItem,
+  TimelineState,
   ToolItem,
   Usage,
 } from './types.ts';
 
 export const INTERRUPTED_TOOL_NOTE = '[Stream ended before the tool reported a result]';
 export const TOOL_NEVER_RAN_NOTE = '[Interrupted before the tool ran]';
+
+export function createInitialTimelineState(): TimelineState {
+  return {
+    items: [],
+    runStatus: null,
+    activeThinkingId: null,
+    activeAssistantId: null,
+    toolItemIdByCallId: {},
+    contextTokens: 0,
+    nextSeq: 1,
+    status: 'idle',
+    queuedInputs: [],
+  };
+}
 
 export function allocId(nextSeq: number, prefix: string): [string, number] {
   return [`${prefix}-${nextSeq}`, nextSeq + 1];
@@ -32,27 +47,33 @@ export function subagentStatusIsError(status: SubagentResultStatus | undefined):
   return status === 'failed' || status === 'interrupted';
 }
 
-function subagentResultIsError(result: SubagentResult): boolean {
-  return subagentStatusIsError(result.status);
-}
-
 export function userItem(id: string, text: string): TimelineItem {
   return { id, kind: 'user', text };
 }
 
-export function notificationItem(id: string, result: SubagentResult): NotificationItem {
+export function notificationItem(
+  id: string,
+  result: Omit<SubagentResultRecord, 'kind' | 'ts'>,
+): NotificationItem {
   return {
     id,
     kind: 'notification',
     text: result.content ?? '',
-    childId: result.task_id || undefined,
+    childId: result.child || undefined,
     agent: result.agent || undefined,
     title: result.title || undefined,
     status: result.status,
-    outputBytes: result.output_bytes,
-    truncated: result.truncated === true,
-    isError: subagentResultIsError(result),
+    outputBytes: result.bytes,
+    isError: subagentStatusIsError(result.status),
   };
+}
+
+export function noticeItem(
+  id: string,
+  variant: 'canceled' | 'compact_request',
+  text: string,
+): TimelineItem {
+  return { id, kind: 'notice', variant, text };
 }
 
 export function assistantItem(id: string, text: string, streaming: boolean): TimelineItem {
@@ -80,30 +101,16 @@ export function errorItem(id: string, text: string): TimelineItem {
   return { id, kind: 'error', text };
 }
 
-export function compactionItem(id: string, entry: CompactionEntry): CompactionItem {
+export function compactionItem(id: string, record: CompactionRecord): CompactionItem {
   return {
     id,
     kind: 'compaction',
-    trigger: entry.trigger || 'manual',
-    tokensBefore: entry.tokens_before || 0,
-    summary: entry.summary || '',
-    readFiles: entry.read_files,
-    modifiedFiles: entry.modified_files,
+    trigger: record.trigger || 'manual',
+    tokensBefore: record.tokens_before || 0,
+    summary: record.summary || '',
+    readFiles: record.read_files,
+    modifiedFiles: record.modified_files,
   };
-}
-
-export function hasCompactionEntry(items: TimelineItem[], entry: CompactionEntry): boolean {
-  return (
-    Boolean(entry.id) &&
-    items.some((item) => item.kind === 'compaction' && item.id.startsWith(`cmp-${entry.id}-`))
-  );
-}
-
-export function allocateCompactionId(
-  nextSeq: number,
-  entry: CompactionEntry,
-): [string, number] {
-  return allocId(nextSeq, `cmp-${entry.id || 'x'}`);
 }
 
 interface ToolItemFields {

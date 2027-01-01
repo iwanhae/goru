@@ -190,7 +190,6 @@ func TestBuiltInToolSpecs(t *testing.T) {
 		NewStopTool(),
 		NewListTool(),
 		NewInspectTool(),
-		NewWaitTool(),
 	}
 	names := make(map[string]bool, len(tools))
 	for _, tool := range tools {

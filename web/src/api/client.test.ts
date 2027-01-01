@@ -142,9 +142,9 @@ test('non-2xx responses surface the trimmed server error text for every endpoint
   });
 
   await withFetch(
-    () => new Response('run already active', { status: 409 }),
+    () => new Response('session is deleting', { status: 409 }),
     async () => {
-      await assert.rejects(startChat('abc', 'hello'), { message: 'HTTP 409: run already active' });
+      await assert.rejects(startChat('abc', 'hello'), { message: 'HTTP 409: session is deleting' });
     },
   );
 });
@@ -236,14 +236,36 @@ test('cancelSession reports whether the server actually cancelled an active run'
   );
 });
 
-test('startChat and startCompact return the accepted turn view', async () => {
-  const turn = { id: 'turn-1', kind: 'chat', state: 'running' };
+test('startChat and startCompact return the accepted input', async () => {
+  const accepted = { id: 'input-1', kind: 'chat', text: 'hello', seq: 1, state: 'running' };
   await withFetch(
-    () => jsonResponse(202, turn),
+    (url, init) => {
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      const compact = url.endsWith('/compact');
+      return jsonResponse(202, {
+        ...accepted,
+        kind: compact ? 'compact' : 'chat',
+        text: compact ? String(body.instructions ?? '') : String(body.message ?? ''),
+        seq: compact ? 2 : 1,
+        state: compact ? 'queued' : 'running',
+      });
+    },
     async (calls) => {
-      assert.deepEqual(await startChat('a b', 'hello'), turn);
-      assert.deepEqual(await startCompact('abc', 'focus'), { ...turn });
-      assert.deepEqual(await startCompact('abc'), { ...turn });
+      assert.deepEqual(await startChat('a b', 'hello'), accepted);
+      assert.deepEqual(await startCompact('abc', 'focus'), {
+        ...accepted,
+        kind: 'compact',
+        text: 'focus',
+        seq: 2,
+        state: 'queued',
+      });
+      assert.deepEqual(await startCompact('abc'), {
+        ...accepted,
+        kind: 'compact',
+        text: '',
+        seq: 2,
+        state: 'queued',
+      });
       assert.deepEqual(
         calls.map((call) => [call.url, call.init?.method, bodyOf(call)]),
         [
@@ -284,7 +306,7 @@ test('subscribeSession parses session events and closes its EventSource', async 
     const source = created[0];
     assert.equal(source.url, '/api/sessions/a%20b/events');
     source.onmessage?.({ data: '{"type":"snapshot","session":{"id":"a b"}}' });
-    source.onmessage?.({ data: '{"type":"turn","turn":{"id":"t1","state":"running"}}' });
+    source.onmessage?.({ data: '{"type":"run","run":{"id":"r1","kind":"chat"}}' });
     source.onmessage?.({ data: '{nope' });
     source.onerror?.();
     assert.equal(events.length, 2);

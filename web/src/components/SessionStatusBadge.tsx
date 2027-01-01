@@ -6,7 +6,6 @@ interface SessionStatusBadgeProps {
 }
 
 const STATUS_LABELS: Record<SessionStatus, string> = {
-  queued: 'Queued',
   running: 'Running',
   idle: 'Idle',
 };

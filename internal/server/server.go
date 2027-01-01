@@ -51,8 +51,8 @@ type Service interface {
 	GetSession(id string) (runtime.SessionDetail, error)
 	PatchSession(ctx context.Context, id string, patch runtime.PatchSessionInput) (runtime.SessionSummary, error)
 	DeleteSession(id string) error
-	StartChat(id string, message string) (runtime.TurnView, error)
-	StartCompact(id string, instructions string) (runtime.TurnView, error)
+	StartChat(id string, message string) (runtime.AcceptedInput, error)
+	StartCompact(id string, instructions string) (runtime.AcceptedInput, error)
 	SubscribeSession(id string) (*runtime.SessionSubscription, error)
 	CancelSession(id string) (bool, error)
 }
@@ -263,12 +263,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	turn, err := s.svc.StartChat(r.PathValue("id"), req.Message)
+	accepted, err := s.svc.StartChat(r.PathValue("id"), req.Message)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, turn)
+	writeJSON(w, http.StatusAccepted, accepted)
 }
 
 func (s *Server) handleSessionEvents(w http.ResponseWriter, r *http.Request) {
@@ -322,12 +322,12 @@ func (s *Server) handleCompactSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	turn, err := s.svc.StartCompact(r.PathValue("id"), req.Instructions)
+	accepted, err := s.svc.StartCompact(r.PathValue("id"), req.Instructions)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, turn)
+	writeJSON(w, http.StatusAccepted, accepted)
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
@@ -381,8 +381,6 @@ func errorStatus(err error) int {
 		return statusCancelled
 	case errors.Is(err, runtime.ErrSessionNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, runtime.ErrSessionRunning):
-		return http.StatusConflict
 	case errors.Is(err, runtime.ErrInvalidModel),
 		errors.Is(err, runtime.ErrInvalidInput),
 		errors.Is(err, runtime.ErrNothingToCompact):

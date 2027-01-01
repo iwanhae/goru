@@ -73,17 +73,12 @@ type SubagentRole struct {
 	Instructions string
 }
 
-type RunResult struct {
-	Message llm.Message
-}
+type RecordCallback func(record.Record) (int, error)
 
-type MessageRecord struct {
-	Message    llm.Message
-	IsError    bool
-	DurationMs int64
-	Usage      *llm.Usage
-	Timestamp  time.Time
-	Consumed   []tool.ResultRef
+type RunResult struct {
+	Message     llm.Message
+	FinalRecord record.Record
+	FinalSeq    int
 }
 
 type RunRequest struct {
@@ -95,83 +90,22 @@ type RunRequest struct {
 	MaxDepth             int
 	Registry             *tool.Registry
 	Shell                runner.Runner
-	History              []HistoryEntry
+	History              []record.Record
+	BaseSeq              int
 	UsageBaseline        *UsageBaseline
 	MaxSteps             int
 	SystemPrompt         string
 	AppendSystemPrompt   string
 	ContextWindow        int
 	ContextWindowDefault bool
-	BaseMessageIndex     int
 	PreviousCompaction   *CompactionResult
 	Compaction           *CompactionRunConfig
 	Subagent             *SubagentRole
 	SubagentService      tool.SubagentService
-	OnMessage            func(MessageRecord) error
-	OnCompaction         func(CompactionResult) error
+	OnModel              RecordCallback
+	OnTool               RecordCallback
+	OnCompaction         RecordCallback
 	Redact               func(string) string
-}
-
-type UsageBaseline struct {
-	Usage llm.Usage
-	Index int
-}
-
-func ValidateRunRequest(req RunRequest) error {
-	if req.Provider == nil {
-		return fmt.Errorf("agent: provider is required")
-	}
-	if strings.TrimSpace(req.Model) == "" {
-		return fmt.Errorf("agent: model is required")
-	}
-	if req.Registry == nil {
-		return fmt.Errorf("agent: registry is required")
-	}
-	if req.SubagentService != nil && strings.TrimSpace(req.SessionID) == "" {
-		return fmt.Errorf("agent: session_id is required when subagents are available")
-	}
-	if req.Subagent != nil && strings.TrimSpace(req.Subagent.Name) == "" {
-		return fmt.Errorf("agent: subagent name is required")
-	}
-	if req.Subagent != nil && req.MaxDepth < 1 {
-		return fmt.Errorf("agent: max_depth must be positive for subagent runs")
-	}
-	if req.MaxSteps < 0 {
-		return fmt.Errorf("agent: max_steps must be non-negative")
-	}
-	if req.ContextWindow < 0 {
-		return fmt.Errorf("agent: context_window must be non-negative")
-	}
-	if req.Depth < 0 {
-		return fmt.Errorf("agent: depth must be non-negative")
-	}
-	if req.MaxDepth < 0 {
-		return fmt.Errorf("agent: max_depth must be non-negative")
-	}
-	if req.BaseMessageIndex < 0 {
-		return fmt.Errorf("agent: base_message_index must be non-negative")
-	}
-	if req.UsageBaseline != nil && (req.UsageBaseline.Index < 0 || req.UsageBaseline.Index >= len(req.History)) {
-		return fmt.Errorf("agent: usage_baseline index must point into history")
-	}
-	if req.Compaction != nil && req.Compaction.Enabled {
-		if req.Compaction.Provider == nil {
-			return fmt.Errorf("agent: compaction provider is required when enabled")
-		}
-		if strings.TrimSpace(req.Compaction.Model) == "" {
-			return fmt.Errorf("agent: compaction model is required when enabled")
-		}
-		if req.Compaction.KeepRecentTokens <= 0 {
-			return fmt.Errorf("agent: compaction keep_recent_tokens must be positive when enabled")
-		}
-		if req.Compaction.ReserveTokens <= 0 {
-			return fmt.Errorf("agent: compaction reserve_tokens must be positive when enabled")
-		}
-	}
-	if _, err := projectHistory(req.History); err != nil {
-		return err
-	}
-	return nil
 }
 
 func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (RunResult, error) {
@@ -219,44 +153,31 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 		Subagent:           req.Subagent,
 	})
 
-	rawMessages := redactHistoryEntries(redact, req.History)
-
-	baseIndex := req.BaseMessageIndex
-	var prevCompaction *CompactionResult
+	historyRecords := redactRecords(redact, req.History)
+	history := &runHistory{
+		baseSeq:      req.BaseSeq,
+		records:      make([]activeRecord, len(historyRecords)),
+		lastUsageSeq: -1,
+	}
+	for i, rec := range historyRecords {
+		history.records[i] = activeRecord{Seq: req.BaseSeq + i, Record: rec}
+	}
 	if req.PreviousCompaction != nil {
 		cp := redactCompaction(redact, *req.PreviousCompaction)
-		prevCompaction = &cp
+		history.previous = &cp
 	}
-
-	var lastUsage *llm.Usage
-	lastUsageActiveIdx := -1
-
-	buildActiveMessages := func() []HistoryEntry {
-		if prevCompaction == nil {
-			return rawMessages
-		}
-		out := make([]HistoryEntry, 0, len(rawMessages)+1)
-		out = append(out, HistoryEntry{
-			Message: llm.Message{
-				Role:    llm.RoleUser,
-				Content: formatCompactionCheckpoint(prevCompaction.Summary),
-			},
-		})
-		out = append(out, rawMessages...)
-		return out
-	}
-
 	if req.UsageBaseline != nil {
-		baseline := *req.UsageBaseline
-		lastUsage = &baseline.Usage
-		lastUsageActiveIdx = len(buildActiveMessages()) - len(rawMessages) + baseline.Index
+		baselineUsage := usageFromRecord(req.UsageBaseline.Usage)
+		history.lastUsage = &baselineUsage
+		history.lastUsageSeq = req.UsageBaseline.Seq
 	}
 
 	buildRequestMessages := func(includeLastStepPrompt bool) ([]llm.Message, error) {
-		active, err := projectHistory(buildActiveMessages())
+		items, err := history.project()
 		if err != nil {
 			return nil, err
 		}
+		active := historyMessages(items)
 		reqMsgs := make([]llm.Message, 0, len(active)+2)
 		if systemPrompt != "" {
 			reqMsgs = append(reqMsgs, llm.Message{Role: llm.RoleSystem, Content: systemPrompt})
@@ -268,29 +189,22 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 		return reqMsgs, nil
 	}
 
-	recordAssistantMessage := func(msg llm.Message, usagePtr *llm.Usage) {
-		rawMessages = append(rawMessages, HistoryEntry{Message: msg})
-		if usagePtr != nil {
-			lastUsage = usagePtr
-			lastUsageActiveIdx = len(buildActiveMessages()) - 1
-		}
-	}
-
-	contextTokens := func() int {
-		return estimateContextTokens(systemPrompt, buildActiveMessages(), lastUsage, lastUsageActiveIdx)
-	}
-
-	emitUsage := func(usagePtr *llm.Usage) {
+	emitUsage := func(usagePtr *llm.Usage) error {
 		if usagePtr == nil && req.ContextWindow <= 0 {
-			return
+			return nil
+		}
+		contextTokens, err := history.contextTokens(systemPrompt)
+		if err != nil {
+			return err
 		}
 		emit(Event{
 			Type:                 EventUsage,
 			Usage:                usagePtr,
-			ContextTokens:        contextTokens(),
+			ContextTokens:        contextTokens,
 			ContextWindow:        req.ContextWindow,
 			ContextWindowDefault: req.ContextWindowDefault,
 		})
+		return nil
 	}
 
 	runCompaction := func(trigger string, tokensBefore int) error {
@@ -299,9 +213,9 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 			Provider:           req.Compaction.Provider,
 			Model:              strings.TrimSpace(req.Compaction.Model),
 			SessionID:          req.SessionID,
-			Messages:           rawMessages,
-			BaseMessageIndex:   baseIndex,
-			PreviousCompaction: prevCompaction,
+			Records:            history.rawRecords(),
+			BaseSeq:            history.baseSeq,
+			PreviousCompaction: history.previous,
 			KeepRecentTokens:   req.Compaction.KeepRecentTokens,
 			Trigger:            trigger,
 			TokensBefore:       tokensBefore,
@@ -311,18 +225,26 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 			return err
 		}
 		res = redactCompaction(redact, res)
-
-		rawMessages = slices.Clone(rawMessages[res.FirstKeptIndex-baseIndex:])
-		baseIndex = res.FirstKeptIndex
-		prevCompaction = &res
-		lastUsage = nil
-		lastUsageActiveIdx = -1
-
-		if req.OnCompaction != nil {
-			if err := req.OnCompaction(res); err != nil {
-				return err
-			}
+		expectedSeq := history.nextSeq()
+		if res.FirstKept < history.baseSeq || res.FirstKept > expectedSeq {
+			return fmt.Errorf("compaction first_kept %d outside active window [%d, %d]", res.FirstKept, history.baseSeq, expectedSeq)
 		}
+		compactionRecord := record.Record{
+			Kind:       record.KindCompaction,
+			TS:         time.Now().UTC(),
+			Compaction: &res,
+		}
+		if err := persistRecord(req.OnCompaction, expectedSeq, compactionRecord); err != nil {
+			return err
+		}
+		history.append(expectedSeq, compactionRecord)
+		keepFrom := res.FirstKept - history.baseSeq
+		history.records = slices.Clone(history.records[keepFrom:])
+		history.baseSeq = res.FirstKept
+		history.previous = &res
+		history.lastUsage = nil
+		history.lastUsageSeq = -1
+
 		resCopy := res
 		emit(Event{
 			Type:       EventCompactionEnd,
@@ -350,7 +272,10 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 
 		if autoCompactionEnabled(req.Compaction) && req.ContextWindow > 0 {
 			reserve := effectiveCompactionReserve(req.Compaction.ReserveTokens, req.ContextWindow)
-			ctxTokens := contextTokens()
+			ctxTokens, err := history.contextTokens(systemPrompt)
+			if err != nil {
+				return RunResult{}, abort(err)
+			}
 			if req.ContextWindow > reserve && ctxTokens > req.ContextWindow-reserve {
 				if err := runCompaction(TriggerAuto, ctxTokens); err != nil {
 					if !errors.Is(err, ErrNothingToCompact) {
@@ -398,7 +323,11 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 			}
 			if !overflowRecovered && llm.IsContextOverflowError(err) && autoCompactionEnabled(req.Compaction) {
 				overflowRecovered = true
-				if cmpErr := runCompaction(TriggerOverflow, contextTokens()); cmpErr != nil {
+				ctxTokens, tokenErr := history.contextTokens(systemPrompt)
+				if tokenErr != nil {
+					return RunResult{}, abort(tokenErr)
+				}
+				if cmpErr := runCompaction(TriggerOverflow, ctxTokens); cmpErr != nil {
 					if errors.Is(cmpErr, ErrNothingToCompact) {
 						err = fmt.Errorf("%w; overflow recovery found nothing to compact", err)
 					} else {
@@ -427,19 +356,30 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 				responseMsg.ToolCalls = nil
 			}
 			assistantMsg := redactMessage(redact, responseMsg)
-			recordAssistantMessage(assistantMsg, usagePtr)
-			if req.OnMessage != nil {
-				if err := req.OnMessage(MessageRecord{
-					Message:   assistantMsg,
-					Usage:     usagePtr,
-					Timestamp: time.Now().UTC(),
-				}); err != nil {
-					return RunResult{}, fail("persist step messages", err)
-				}
+			modelRecord := record.Record{
+				Kind: record.KindModel,
+				TS:   time.Now().UTC(),
+				Model: &record.Model{
+					Text:      assistantMsg.Content,
+					Reasoning: assistantMsg.Reasoning,
+					ToolCalls: recordToolCalls(assistantMsg.ToolCalls),
+					Usage:     usageToRecord(resp.Usage),
+				},
 			}
-			emitUsage(usagePtr)
+			finalSeq := history.nextSeq()
+			if err := persistRecord(req.OnModel, finalSeq, modelRecord); err != nil {
+				return RunResult{}, fail("persist step messages", err)
+			}
+			history.append(finalSeq, modelRecord)
+			if usagePtr != nil {
+				history.lastUsage = usagePtr
+				history.lastUsageSeq = finalSeq
+			}
+			if err := emitUsage(usagePtr); err != nil {
+				return RunResult{}, abort(err)
+			}
 			emit(Event{Type: EventDone})
-			return RunResult{Message: assistantMsg}, nil
+			return RunResult{Message: assistantMsg, FinalRecord: modelRecord, FinalSeq: finalSeq}, nil
 		}
 
 		sig := toolCallsSignature(responseMsg.ToolCalls)
@@ -459,39 +399,50 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 		}
 		fillMissingToolCallIDs(step, responseMsg.ToolCalls)
 		assistantMsg := redactMessage(redact, responseMsg)
-
-		recordAssistantMessage(assistantMsg, usagePtr)
-		emitUsage(usagePtr)
-
-		persistRecord := func(record MessageRecord) error {
-			record.Message = redactMessage(redact, record.Message)
-			if req.OnMessage == nil {
-				return nil
-			}
-			if err := req.OnMessage(record); err != nil {
-				return fail("persist step messages", err)
-			}
-			return nil
+		modelRecord := record.Record{
+			Kind: record.KindModel,
+			TS:   time.Now().UTC(),
+			Model: &record.Model{
+				Text:      assistantMsg.Content,
+				Reasoning: assistantMsg.Reasoning,
+				ToolCalls: recordToolCalls(assistantMsg.ToolCalls),
+				Usage:     usageToRecord(resp.Usage),
+			},
 		}
-		if err := persistRecord(MessageRecord{
-			Message:   assistantMsg,
-			Usage:     usagePtr,
-			Timestamp: time.Now().UTC(),
-		}); err != nil {
-			return RunResult{}, err
+		modelSeq := history.nextSeq()
+		history.append(modelSeq, modelRecord)
+		if usagePtr != nil {
+			history.lastUsage = usagePtr
+			history.lastUsageSeq = modelSeq
+		}
+		if err := emitUsage(usagePtr); err != nil {
+			return RunResult{}, abort(err)
+		}
+		if err := persistRecord(req.OnModel, modelSeq, modelRecord); err != nil {
+			return RunResult{}, fail("persist step messages", err)
 		}
 
 		processed := 0
 		closeStep := func(cause error) error {
 			content := applyRedactor(redact, record.UnansweredToolContent(cause))
 			for _, tc := range assistantMsg.ToolCalls[processed:] {
-				toolMsg := llm.Message{Role: llm.RoleTool, ToolCallID: tc.ID, ToolName: tc.Name, Content: content}
 				emit(Event{Type: EventToolCall, ToolCallID: tc.ID, ToolName: tc.Name, Arguments: toolCallArguments(tc)})
 				emit(Event{Type: EventToolResult, ToolCallID: tc.ID, ToolName: tc.Name, Output: content, IsError: true})
-				rawMessages = append(rawMessages, HistoryEntry{Message: toolMsg})
-				if err := persistRecord(MessageRecord{Message: toolMsg, IsError: true, Timestamp: time.Now().UTC()}); err != nil {
-					return err
+				toolRecord := record.Record{
+					Kind: record.KindTool,
+					TS:   time.Now().UTC(),
+					Tool: &record.Tool{
+						CallID:  tc.ID,
+						Name:    tc.Name,
+						Content: content,
+						IsError: true,
+					},
 				}
+				seq := history.nextSeq()
+				if err := persistRecord(req.OnTool, seq, toolRecord); err != nil {
+					return fail("persist step messages", err)
+				}
+				history.append(seq, toolRecord)
 				processed++
 			}
 			return abort(cause)
@@ -552,22 +503,22 @@ func (a *Agent) Run(ctx context.Context, req RunRequest, onEvent func(Event)) (R
 				DurationMs: durationMs,
 			})
 
-			toolMsg := llm.Message{
-				Role:       llm.RoleTool,
-				ToolCallID: tc.ID,
-				ToolName:   tc.Name,
-				Content:    output,
+			toolRecord := record.Record{
+				Kind: record.KindTool,
+				TS:   time.Now().UTC(),
+				Tool: &record.Tool{
+					CallID:     tc.ID,
+					Name:       tc.Name,
+					Content:    output,
+					IsError:    res.IsError,
+					DurationMs: durationMs,
+				},
 			}
-			rawMessages = append(rawMessages, HistoryEntry{Message: toolMsg})
-			if err := persistRecord(MessageRecord{
-				Message:    toolMsg,
-				IsError:    res.IsError,
-				DurationMs: durationMs,
-				Timestamp:  time.Now().UTC(),
-				Consumed:   res.Consumed,
-			}); err != nil {
-				return RunResult{}, err
+			toolSeq := history.nextSeq()
+			if err := persistRecord(req.OnTool, toolSeq, toolRecord); err != nil {
+				return RunResult{}, fail("persist step messages", err)
 			}
+			history.append(toolSeq, toolRecord)
 			processed++
 		}
 	}

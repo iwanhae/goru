@@ -112,12 +112,6 @@
   opacity: 0.55;
 }
 
-.session-status.queued .session-status-dot {
-  border: 1.5px solid var(--fg-warning);
-  background: transparent;
-  opacity: 1;
-}
-
 .session-status.running .session-status-dot {
   background: var(--fg-accent);
   opacity: 1;
@@ -130,10 +124,6 @@
   line-height: 16px;
   color: var(--fg-secondary);
   white-space: nowrap;
-}
-
-.session-status.queued .session-status-label {
-  color: var(--fg-warning);
 }
 
 .session-status.running .session-status-label {
