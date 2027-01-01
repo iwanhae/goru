@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -190,11 +189,7 @@ type UnknownSubagentTypeError struct {
 }
 
 func (e UnknownSubagentTypeError) Error() string {
-	available := strings.Join(e.Available, ", ")
-	if available == "" {
-		available = "none"
-	}
-	return fmt.Sprintf("unknown subagent_type %q; available: %s", e.Type, available)
+	return fmt.Sprintf("unknown subagent_type %q; available: %s", e.Type, joinOrNone(e.Available))
 }
 
 type subagentServiceKey struct{}
