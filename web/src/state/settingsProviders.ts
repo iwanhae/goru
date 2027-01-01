@@ -108,21 +108,16 @@ function providerFieldsFromDraft(
   nameRequired: boolean,
 ): { errors: FieldErrors; fields: ProviderFields | null } {
   const errors: FieldErrors = {};
-  let name: string;
-  if (isEdit) {
-    name = draft.name;
-  } else {
-    name = draft.name.trim();
-    if (nameRequired) {
-      if (!name) errors.name = 'Name is required.';
-      else {
-        const nameError = validateSettingsName(name);
-        if (nameError) errors.name = nameError;
-      }
-    } else if (name) {
+  const name = isEdit ? draft.name : draft.name.trim();
+  if (nameRequired) {
+    if (!name) errors.name = 'Name is required.';
+    else {
       const nameError = validateSettingsName(name);
       if (nameError) errors.name = nameError;
     }
+  } else if (name) {
+    const nameError = validateSettingsName(name);
+    if (nameError) errors.name = nameError;
   }
   if (draft.type !== 'openai' && draft.type !== 'opencode-go') {
     errors.type = 'Choose a provider type.';
@@ -170,25 +165,18 @@ function providerFieldsFromDraft(
   };
 }
 
-export function providerCreateBody(
-  draft: ProviderDraft,
-  baseRevision: number,
-): DraftResult<ProviderCreateBody> {
+export function providerCreateBody(draft: ProviderDraft): DraftResult<ProviderCreateBody> {
   const { errors, fields } = providerFieldsFromDraft(draft, false, true);
   if (!fields || !fields.name) return { ok: false, errors };
-  return { ok: true, body: { base_revision: baseRevision, name: fields.name, ...fields } };
+  return { ok: true, body: { name: fields.name, ...fields } };
 }
 
-export function providerUpdateBody(
-  draft: ProviderDraft,
-  baseRevision: number,
-): DraftResult<ProviderUpdateBody> {
+export function providerUpdateBody(draft: ProviderDraft): DraftResult<ProviderUpdateBody> {
   const { errors, fields } = providerFieldsFromDraft(draft, true, false);
   if (!fields) return { ok: false, errors };
   return {
     ok: true,
     body: {
-      base_revision: baseRevision,
       type: fields.type,
       auth_method: fields.auth_method,
       base_url: fields.base_url,

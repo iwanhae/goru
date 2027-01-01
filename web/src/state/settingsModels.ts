@@ -26,7 +26,7 @@ export function emptyModelAliasDraft(provider: string): ModelAliasDraft {
 function modelAliasFields(
   draft: ModelAliasDraft,
   isEdit: boolean,
-): { errors: FieldErrors; fields: Omit<ModelCreateBody, 'base_revision'> | null } {
+): { errors: FieldErrors; fields: ModelCreateBody | null } {
   const errors: FieldErrors = {};
   const alias = draft.alias.trim();
   if (!isEdit) {
@@ -38,6 +38,10 @@ function modelAliasFields(
   }
   const provider = draft.provider;
   if (!provider) errors.provider = 'Choose a provider.';
+  else {
+    const providerError = validateSettingsName(provider, 'Provider');
+    if (providerError) errors.provider = providerError;
+  }
   const model = draft.model.trim();
   if (!model) errors.model = 'Model ID is required.';
   const rawContext = draft.context_window.trim();
@@ -57,25 +61,18 @@ function modelAliasFields(
   };
 }
 
-export function modelAliasCreateBody(
-  draft: ModelAliasDraft,
-  baseRevision: number,
-): DraftResult<ModelCreateBody> {
+export function modelAliasCreateBody(draft: ModelAliasDraft): DraftResult<ModelCreateBody> {
   const { errors, fields } = modelAliasFields(draft, false);
   if (!fields) return { ok: false, errors };
-  return { ok: true, body: { base_revision: baseRevision, ...fields } };
+  return { ok: true, body: fields };
 }
 
-export function modelAliasUpdateBody(
-  draft: ModelAliasDraft,
-  baseRevision: number,
-): DraftResult<ModelUpdateBody> {
+export function modelAliasUpdateBody(draft: ModelAliasDraft): DraftResult<ModelUpdateBody> {
   const { errors, fields } = modelAliasFields(draft, true);
   if (!fields) return { ok: false, errors };
   return {
     ok: true,
     body: {
-      base_revision: baseRevision,
       provider: fields.provider,
       model: fields.model,
       name: fields.name,

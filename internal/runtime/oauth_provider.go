@@ -26,7 +26,7 @@ type oauthProvider struct {
 
 func (r *Runtime) wrapProviderFactory(base ProviderFactory) ProviderFactory {
 	return func(name string, cfg store.ProviderConfig) (provider, error) {
-		if effectiveAuthMethod(cfg.AuthMethod) == store.ProviderAuthMethodOAuth {
+		if cfg.AuthMethod == store.ProviderAuthMethodOAuth {
 			return &oauthProvider{rt: r, name: name, baseFactory: base}, nil
 		}
 		return base(name, cfg)
@@ -112,7 +112,7 @@ func (r *Runtime) resolveOAuthProvider(ctx context.Context, name string) (store.
 	if !ok {
 		return store.ProviderConfig{}, fmt.Errorf("provider %q not found", name)
 	}
-	if effectiveAuthMethod(pcfg.AuthMethod) != store.ProviderAuthMethodOAuth {
+	if pcfg.AuthMethod != store.ProviderAuthMethodOAuth {
 		return store.ProviderConfig{}, fmt.Errorf("provider %q does not use OpenCode account authentication", name)
 	}
 	if pcfg.OAuth == nil || strings.TrimSpace(pcfg.OAuth.AccessToken) == "" {
@@ -133,7 +133,7 @@ func (r *Runtime) refreshOAuthProvider(ctx context.Context, name string) (store.
 		if !ok {
 			return store.ProviderConfig{}, fmt.Errorf("provider %q not found", name)
 		}
-		if effectiveAuthMethod(pcfg.AuthMethod) != store.ProviderAuthMethodOAuth {
+		if pcfg.AuthMethod != store.ProviderAuthMethodOAuth {
 			return store.ProviderConfig{}, fmt.Errorf("provider %q does not use OpenCode account authentication", name)
 		}
 		if pcfg.OAuth == nil || strings.TrimSpace(pcfg.OAuth.AccessToken) == "" {
@@ -164,7 +164,7 @@ func (r *Runtime) refreshOAuthProvider(ctx context.Context, name string) (store.
 			if !exists {
 				return errSettingsNotFound(fmt.Sprintf("provider %q not found", name))
 			}
-			if effectiveAuthMethod(current.AuthMethod) != store.ProviderAuthMethodOAuth || current.OAuth == nil {
+			if current.AuthMethod != store.ProviderAuthMethodOAuth || current.OAuth == nil {
 				return signedOutError(name)
 			}
 			if current.OAuth.RefreshToken != pcfg.OAuth.RefreshToken {

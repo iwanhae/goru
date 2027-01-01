@@ -29,8 +29,8 @@ type Service interface {
 	Config(ctx context.Context, forceRefresh bool) (runtime.ConfigSnapshot, error)
 	ProviderQuotas(ctx context.Context, forceRefresh bool) ([]runtime.ProviderQuota, error)
 	GetSettings(ctx context.Context) (runtime.SettingsSnapshot, error)
-	CreateProvider(ctx context.Context, req runtime.ProviderCreateRequest) (runtime.SettingsSnapshot, error)
-	UpdateProvider(ctx context.Context, name string, req runtime.ProviderUpdateRequest) (runtime.SettingsSnapshot, error)
+	CreateProvider(ctx context.Context, req runtime.ProviderCreateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error)
+	UpdateProvider(ctx context.Context, name string, req runtime.ProviderUpdateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error)
 	DeleteProvider(ctx context.Context, name string, baseRevision uint64) (runtime.SettingsSnapshot, error)
 	TestProvider(ctx context.Context, req runtime.ProviderTestRequest) (runtime.ProviderTestResult, error)
 	DiscoverProvider(ctx context.Context, name string) (runtime.ProviderTestResult, error)
@@ -39,13 +39,13 @@ type Service interface {
 	SelectProviderOAuthOrg(ctx context.Context, name, loginID, orgID string) (runtime.SettingsSnapshot, error)
 	CancelProviderOAuth(ctx context.Context, name, loginID string) error
 	SignOutProviderOAuth(ctx context.Context, name string, baseRevision uint64) (runtime.SettingsSnapshot, error)
-	CreateModelAlias(ctx context.Context, req runtime.ModelCreateRequest) (runtime.SettingsSnapshot, error)
-	UpdateModelAlias(ctx context.Context, alias string, req runtime.ModelUpdateRequest) (runtime.SettingsSnapshot, error)
+	CreateModelAlias(ctx context.Context, req runtime.ModelCreateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error)
+	UpdateModelAlias(ctx context.Context, alias string, req runtime.ModelUpdateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error)
 	DeleteModelAlias(ctx context.Context, alias string, baseRevision uint64) (runtime.SettingsSnapshot, error)
-	UpdateModelContextWindow(ctx context.Context, req runtime.ModelContextUpdateRequest) (runtime.SettingsSnapshot, error)
-	UpdateAgentSettings(ctx context.Context, req runtime.AgentUpdateRequest) (runtime.SettingsSnapshot, error)
-	UpdateToolsSettings(ctx context.Context, req runtime.ToolsUpdateRequest) (runtime.SettingsSnapshot, error)
-	UpdateServerSettings(ctx context.Context, req runtime.ServerUpdateRequest) (runtime.SettingsSnapshot, error)
+	UpdateModelContextWindow(ctx context.Context, req runtime.ModelContextUpdateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error)
+	UpdateAgentSettings(ctx context.Context, req runtime.AgentUpdateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error)
+	UpdateToolsSettings(ctx context.Context, req runtime.ToolsUpdateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error)
+	UpdateServerSettings(ctx context.Context, req runtime.ServerUpdateRequest, baseRevision uint64) (runtime.SettingsSnapshot, error)
 	ListSessions() []runtime.SessionSummary
 	CreateSession(ctx context.Context, model string) (runtime.SessionDetail, error)
 	GetSession(id string) (runtime.SessionDetail, error)
@@ -170,10 +170,13 @@ func (s *Server) serveIndexHTML(w http.ResponseWriter) {
 	_, _ = w.Write(data)
 }
 
-func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
+func queryForceRefresh(r *http.Request) bool {
 	refresh := r.URL.Query().Get("refresh")
-	forceRefresh := refresh == "1" || strings.EqualFold(refresh, "true")
-	snapshot, err := s.svc.Config(r.Context(), forceRefresh)
+	return refresh == "1" || strings.EqualFold(refresh, "true")
+}
+
+func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
+	snapshot, err := s.svc.Config(r.Context(), queryForceRefresh(r))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -183,9 +186,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleQuotas(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	refresh := r.URL.Query().Get("refresh")
-	forceRefresh := refresh == "1" || strings.EqualFold(refresh, "true")
-	quotas, err := s.svc.ProviderQuotas(r.Context(), forceRefresh)
+	quotas, err := s.svc.ProviderQuotas(r.Context(), queryForceRefresh(r))
 	if err != nil {
 		writeError(w, err)
 		return

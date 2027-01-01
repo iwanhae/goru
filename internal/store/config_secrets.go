@@ -13,12 +13,6 @@ func APIKeyEnvVar(raw string) (string, bool) {
 			return name, true
 		}
 	}
-	if strings.HasPrefix(trimmed, "$") && len(trimmed) > 1 {
-		name := trimmed[1:]
-		if isEnvVarName(name) {
-			return name, true
-		}
-	}
 	return "", false
 }
 
@@ -55,7 +49,7 @@ func NormalizeAPIKeyValue(raw string) (string, error) {
 	if strings.HasPrefix(trimmed, "$") {
 		name, ok := APIKeyEnvVar(trimmed)
 		if !ok {
-			return "", &FieldError{Field: "api_key", Message: "api_key environment reference must be $NAME or ${NAME}"}
+			return "", &FieldError{Field: "api_key", Message: "api_key environment reference must be ${NAME}"}
 		}
 		return "${" + name + "}", nil
 	}

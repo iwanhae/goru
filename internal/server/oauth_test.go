@@ -58,7 +58,7 @@ func TestSettingsOAuthRoutes(t *testing.T) {
 		t.Fatalf("unexpected poll call: %+v", last)
 	}
 
-	resp = doRequest(t, ts, http.MethodPost, "/api/settings/providers/go/oauth/device/login-1/org", `{"org_id":"org-1","base_revision":"bad"}`)
+	resp = doRequest(t, ts, http.MethodPost, "/api/settings/providers/go/oauth/device/login-1/org", `{"org_id":"org-1"}`)
 	if resp.Status != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("select status=%d headers=%v body=%s", resp.Status, resp.Header, resp.Body)
 	}

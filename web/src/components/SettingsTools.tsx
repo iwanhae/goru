@@ -72,13 +72,13 @@ export function SettingsTools({
     setFieldErrors({});
     setServerError(null);
     setSaved(false);
-    const result = toolsUpdateBody(draft, snapshot.revision);
+    const result = toolsUpdateBody(draft);
     if (!result.ok) {
       setFieldErrors(result.errors);
       focusFirstInvalidField(result.errors, FIELD_IDS);
       return;
     }
-    const outcome = await actions.saveTools(result.body);
+    const outcome = await actions.saveTools(result.body, snapshot.revision);
     if (!outcome.ok) {
       setServerError(outcome.failure);
       return;

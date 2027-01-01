@@ -33,7 +33,7 @@ func (r *Runtime) settingsSnapshot(cfg store.Config, revision uint64) SettingsSn
 		if aliases == nil {
 			aliases = []string{}
 		}
-		authMethod := effectiveAuthMethod(p.AuthMethod)
+		authMethod := p.AuthMethod
 		var oauth *OAuthSettings
 		if authMethod == store.ProviderAuthMethodOAuth {
 			oauth = &OAuthSettings{}
@@ -157,21 +157,48 @@ func apiKeyView(raw string) ApiKeyView {
 	return ApiKeyView{Configured: true, Source: "inline"}
 }
 
+type configModelReference struct {
+	path       string
+	raw        string
+	resolved   store.ModelRef
+	definition bool
+}
+
+func configModelReferences(cfg store.Config) []configModelReference {
+	refs := make([]configModelReference, 0, len(cfg.Models)+len(cfg.Agent.Subagents.Agents)+2)
+	for _, alias := range slices.Sorted(maps.Keys(cfg.Models)) {
+		mc := cfg.Models[alias]
+		refs = append(refs, configModelReference{
+			path:       "models." + alias,
+			raw:        alias,
+			resolved:   store.ModelRef{Provider: mc.Provider, Model: mc.Model, Alias: true},
+			definition: true,
+		})
+	}
+	add := func(path, raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		resolved, err := store.ResolveModelRef(cfg, raw)
+		if err != nil {
+			return
+		}
+		refs = append(refs, configModelReference{path: path, raw: raw, resolved: resolved})
+	}
+	add("agent.default_model", cfg.Agent.DefaultModel)
+	add("agent.compaction.model", cfg.Agent.Compaction.Model)
+	for _, name := range slices.Sorted(maps.Keys(cfg.Agent.Subagents.Agents)) {
+		add("agent.subagents.agents."+name+".model", cfg.Agent.Subagents.Agents[name].Model)
+	}
+	return refs
+}
+
 func providerReferencedBy(cfg store.Config, name string) []string {
 	refs := make([]string, 0)
-	for _, alias := range slices.Sorted(maps.Keys(cfg.Models)) {
-		if cfg.Models[alias].Provider == name {
-			refs = append(refs, "models."+alias)
-		}
-	}
-	if cfg.Agent.DefaultModel != "" {
-		if ref, err := store.ResolveModelRef(cfg, cfg.Agent.DefaultModel); err == nil && ref.Provider == name {
-			refs = append(refs, "agent.default_model")
-		}
-	}
-	if cfg.Agent.Compaction.Model != "" {
-		if ref, err := store.ResolveModelRef(cfg, cfg.Agent.Compaction.Model); err == nil && ref.Provider == name {
-			refs = append(refs, "agent.compaction.model")
+	for _, ref := range configModelReferences(cfg) {
+		if ref.resolved.Provider == name {
+			refs = append(refs, ref.path)
 		}
 	}
 	slices.Sort(refs)
@@ -180,11 +207,10 @@ func providerReferencedBy(cfg store.Config, name string) []string {
 
 func aliasReferencedBy(cfg store.Config, alias string) []string {
 	refs := make([]string, 0, 2)
-	if cfg.Agent.DefaultModel == alias {
-		refs = append(refs, "agent.default_model")
-	}
-	if cfg.Agent.Compaction.Model == alias {
-		refs = append(refs, "agent.compaction.model")
+	for _, ref := range configModelReferences(cfg) {
+		if !ref.definition && ref.resolved.Alias && ref.raw == alias {
+			refs = append(refs, ref.path)
+		}
 	}
 	slices.Sort(refs)
 	return slices.Compact(refs)

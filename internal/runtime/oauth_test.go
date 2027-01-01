@@ -838,7 +838,7 @@ func TestOAuthSignOutCancelDeleteAndRevisionConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.rt.SignOutProviderOAuth(context.Background(), "go", rev-1); err == nil {
+	if _, err := h.rt.SignOutProviderOAuth(context.Background(), "go", rev+1); err == nil {
 		t.Fatal("expected revision conflict")
 	} else {
 		_ = requireSettingsError(t, err, SettingsCodeRevisionConflict, "")
@@ -911,13 +911,12 @@ func TestOAuthProviderCreateUpdateAuthTransitions(t *testing.T) {
 
 	rev := settingsOf(t, h).Revision
 	if _, err := h.rt.CreateProvider(context.Background(), ProviderCreateRequest{
-		BaseRevision: u64Ptr(rev),
-		Name:         "go",
-		Type:         store.ProviderTypeOpenCodeGo,
-		BaseURL:      store.DefaultOpenCodeGoBaseURL,
-		AuthMethod:   "oauth",
-		APIKey:       secretWrite("set", "should-not-set"),
-	}); err == nil {
+		Name:       "go",
+		Type:       store.ProviderTypeOpenCodeGo,
+		BaseURL:    store.DefaultOpenCodeGoBaseURL,
+		AuthMethod: "oauth",
+		APIKey:     secretWrite("set", "should-not-set"),
+	}, rev); err == nil {
 		t.Fatal("oauth create with api key must fail")
 	} else {
 		sErr := requireSettingsError(t, err, SettingsCodeValidationFailed, "api_key")
@@ -926,23 +925,21 @@ func TestOAuthProviderCreateUpdateAuthTransitions(t *testing.T) {
 		}
 	}
 	if _, err := h.rt.CreateProvider(context.Background(), ProviderCreateRequest{
-		BaseRevision: u64Ptr(rev),
-		Name:         "go",
-		Type:         store.ProviderTypeOpenAI,
-		BaseURL:      "http://p/v1",
-		AuthMethod:   "oauth",
-	}); err == nil {
+		Name:       "go",
+		Type:       store.ProviderTypeOpenAI,
+		BaseURL:    "http://p/v1",
+		AuthMethod: "oauth",
+	}, rev); err == nil {
 		t.Fatal("oauth create on openai must fail")
 	} else {
 		_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "auth_method")
 	}
 	snapshot, err := h.rt.CreateProvider(context.Background(), ProviderCreateRequest{
-		BaseRevision: u64Ptr(rev),
-		Name:         "go",
-		Type:         store.ProviderTypeOpenCodeGo,
-		BaseURL:      store.DefaultOpenCodeGoBaseURL,
-		AuthMethod:   "oauth",
-	})
+		Name:       "go",
+		Type:       store.ProviderTypeOpenCodeGo,
+		BaseURL:    store.DefaultOpenCodeGoBaseURL,
+		AuthMethod: "oauth",
+	}, rev)
 	if err != nil {
 		t.Fatalf("create oauth provider: %v", err)
 	}
@@ -951,23 +948,21 @@ func TestOAuthProviderCreateUpdateAuthTransitions(t *testing.T) {
 	}
 	rev = snapshot.Revision
 	if _, err := h.rt.UpdateProvider(context.Background(), "go", ProviderUpdateRequest{
-		BaseRevision: u64Ptr(rev),
-		Type:         store.ProviderTypeOpenCodeGo,
-		BaseURL:      store.DefaultOpenCodeGoBaseURL,
-		AuthMethod:   "oauth",
-		APIKey:       secretWrite("keep", ""),
-	}); err == nil {
+		Type:       store.ProviderTypeOpenCodeGo,
+		BaseURL:    store.DefaultOpenCodeGoBaseURL,
+		AuthMethod: "oauth",
+		APIKey:     secretWrite("keep", ""),
+	}, rev); err == nil {
 		t.Fatal("oauth update with keep api key must fail")
 	} else {
 		_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "api_key")
 	}
 	snapshot, err = h.rt.UpdateProvider(context.Background(), "p", ProviderUpdateRequest{
-		BaseRevision: u64Ptr(rev),
-		Type:         store.ProviderTypeOpenAI,
-		BaseURL:      "http://p/v1",
-		AuthMethod:   "oauth",
-		APIKey:       secretWrite("clear", ""),
-	})
+		Type:       store.ProviderTypeOpenAI,
+		BaseURL:    "http://p/v1",
+		AuthMethod: "oauth",
+		APIKey:     secretWrite("clear", ""),
+	}, rev)
 	if err == nil {
 		t.Fatalf("switching openai provider to oauth should fail type validation: %+v", snapshot)
 	} else {
@@ -978,13 +973,12 @@ func TestOAuthProviderCreateUpdateAuthTransitions(t *testing.T) {
 	hSigned, _ := newOAuthRuntime(t, signedInCfg, newOAuthTestAuth(t).client(), &scriptedProvider{})
 	signedRev := settingsOf(t, hSigned).Revision
 	snapshot, err = hSigned.rt.UpdateProvider(context.Background(), "go", ProviderUpdateRequest{
-		BaseRevision:        u64Ptr(signedRev),
 		Type:                store.ProviderTypeOpenCodeGo,
 		BaseURL:             store.DefaultOpenCodeGoBaseURL,
 		AuthMethod:          "oauth",
 		HeaderTimeoutSec:    12,
 		ChunkIdleTimeoutSec: 13,
-	})
+	}, signedRev)
 	if err != nil {
 		t.Fatalf("preserve oauth update: %v", err)
 	}
@@ -994,23 +988,21 @@ func TestOAuthProviderCreateUpdateAuthTransitions(t *testing.T) {
 	}
 	signedRev = snapshot.Revision
 	if _, err := hSigned.rt.UpdateProvider(context.Background(), "go", ProviderUpdateRequest{
-		BaseRevision: u64Ptr(signedRev),
-		Type:         store.ProviderTypeOpenCodeGo,
-		BaseURL:      store.DefaultOpenCodeGoBaseURL,
-		AuthMethod:   "oauth",
-		APIKey:       secretWrite("keep", ""),
-	}); err == nil {
+		Type:       store.ProviderTypeOpenCodeGo,
+		BaseURL:    store.DefaultOpenCodeGoBaseURL,
+		AuthMethod: "oauth",
+		APIKey:     secretWrite("keep", ""),
+	}, signedRev); err == nil {
 		t.Fatal("oauth update with keep must fail")
 	} else {
 		_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "api_key")
 	}
 	snapshot, err = hSigned.rt.UpdateProvider(context.Background(), "go", ProviderUpdateRequest{
-		BaseRevision: u64Ptr(signedRev),
-		Type:         store.ProviderTypeOpenAI,
-		BaseURL:      "http://p/v1",
-		AuthMethod:   "api_key",
-		APIKey:       secretWrite("set", "new-key"),
-	})
+		Type:       store.ProviderTypeOpenAI,
+		BaseURL:    "http://p/v1",
+		AuthMethod: "api_key",
+		APIKey:     secretWrite("set", "new-key"),
+	}, signedRev)
 	if err != nil {
 		t.Fatalf("switch oauth to api_key: %v", err)
 	}

@@ -94,13 +94,13 @@ export function SettingsAgent({
     setFieldErrors({});
     setServerError(null);
     setSaved(false);
-    const result = agentUpdateBody(draft, snapshot.revision);
+    const result = agentUpdateBody(draft);
     if (!result.ok) {
       setFieldErrors(result.errors);
       focusFirstInvalidField(result.errors, fieldIds());
       return;
     }
-    const outcome = await actions.saveAgent(result.body);
+    const outcome = await actions.saveAgent(result.body, snapshot.revision);
     if (!outcome.ok) {
       setServerError(outcome.failure);
       return;

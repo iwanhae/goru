@@ -117,7 +117,7 @@ func (r *Runtime) StartProviderOAuth(ctx context.Context, name string) (OAuthLog
 	if !ok {
 		return OAuthLoginStart{}, errSettingsNotFound(fmt.Sprintf("provider %q not found", name))
 	}
-	if pcfg.Type != store.ProviderTypeOpenCodeGo || effectiveAuthMethod(pcfg.AuthMethod) != store.ProviderAuthMethodOAuth {
+	if pcfg.Type != store.ProviderTypeOpenCodeGo || pcfg.AuthMethod != store.ProviderAuthMethodOAuth {
 		return OAuthLoginStart{}, errSettingsValidation("auth_method", fmt.Sprintf("provider %q must use type %q and auth_method %q", name, store.ProviderTypeOpenCodeGo, store.ProviderAuthMethodOAuth))
 	}
 	if r.AnyRunning() {
@@ -150,7 +150,7 @@ func (r *Runtime) StartProviderOAuth(ctx context.Context, name string) (OAuthLog
 		r.oauthMu.Unlock()
 		return OAuthLoginStart{}, errSettingsNotFound(fmt.Sprintf("provider %q not found", name))
 	}
-	if currentProvider.Type != store.ProviderTypeOpenCodeGo || effectiveAuthMethod(currentProvider.AuthMethod) != store.ProviderAuthMethodOAuth {
+	if currentProvider.Type != store.ProviderTypeOpenCodeGo || currentProvider.AuthMethod != store.ProviderAuthMethodOAuth {
 		r.oauthMu.Unlock()
 		return OAuthLoginStart{}, errSettingsValidation("auth_method", fmt.Sprintf("provider %q must use type %q and auth_method %q", name, store.ProviderTypeOpenCodeGo, store.ProviderAuthMethodOAuth))
 	}
@@ -375,7 +375,7 @@ func (r *Runtime) persistOAuthCredential(name string, token llm.OpenCodeAuthToke
 		if !ok {
 			return errSettingsNotFound(fmt.Sprintf("provider %q not found", name))
 		}
-		if effectiveAuthMethod(p.AuthMethod) != store.ProviderAuthMethodOAuth {
+		if p.AuthMethod != store.ProviderAuthMethodOAuth {
 			return errSettingsValidation("auth_method", fmt.Sprintf("provider %q no longer uses OpenCode account authentication", name))
 		}
 		p.APIKey = ""
@@ -414,12 +414,12 @@ func (r *Runtime) SignOutProviderOAuth(_ context.Context, name string, baseRevis
 	r.oauthMu.Lock()
 	defer r.oauthMu.Unlock()
 	r.pruneExpiredLoginsLocked(r.currentTime())
-	snapshot, err := r.mutateSettingsRevision(baseRevision, func(cfg *store.Config) error {
+	snapshot, err := r.mutateSettings(baseRevision, func(cfg *store.Config) error {
 		p, ok := cfg.Providers[name]
 		if !ok {
 			return errSettingsNotFound(fmt.Sprintf("provider %q not found", name))
 		}
-		if effectiveAuthMethod(p.AuthMethod) != store.ProviderAuthMethodOAuth {
+		if p.AuthMethod != store.ProviderAuthMethodOAuth {
 			return errSettingsValidation("auth_method", fmt.Sprintf("provider %q does not use auth_method oauth", name))
 		}
 		p.OAuth = nil

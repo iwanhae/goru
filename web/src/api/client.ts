@@ -204,6 +204,10 @@ function providerSettingsUrl(name: string): string {
   return `/api/settings/providers/${encodeURIComponent(name)}`;
 }
 
+function withRevision(url: string, baseRevision: number): string {
+  return `${url}?base_revision=${baseRevision}`;
+}
+
 async function settingsRequest<T>(
   url: string,
   failure: string,
@@ -233,20 +237,16 @@ export function fetchSettings(): Promise<SettingsSnapshot> {
   return settingsRequest<SettingsSnapshot>('/api/settings', 'failed to load settings');
 }
 
-export function createProvider(body: ProviderCreateBody): Promise<SettingsSnapshot> {
-  return settingsRequest('/api/settings/providers', 'failed to create provider', 'POST', body);
+export function createProvider(body: ProviderCreateBody, baseRevision: number): Promise<SettingsSnapshot> {
+  return settingsRequest(withRevision('/api/settings/providers', baseRevision), 'failed to create provider', 'POST', body);
 }
 
-export function updateProvider(name: string, body: ProviderUpdateBody): Promise<SettingsSnapshot> {
-  return settingsRequest(providerSettingsUrl(name), 'failed to update provider', 'PATCH', body);
+export function updateProvider(name: string, body: ProviderUpdateBody, baseRevision: number): Promise<SettingsSnapshot> {
+  return settingsRequest(withRevision(providerSettingsUrl(name), baseRevision), 'failed to update provider', 'PATCH', body);
 }
 
 export function deleteProvider(name: string, baseRevision: number): Promise<SettingsSnapshot> {
-  return settingsRequest(
-    `${providerSettingsUrl(name)}?base_revision=${baseRevision}`,
-    'failed to delete provider',
-    'DELETE',
-  );
+  return settingsRequest(withRevision(providerSettingsUrl(name), baseRevision), 'failed to delete provider', 'DELETE');
 }
 
 export function testProvider(body: ProviderTestBody): Promise<ProviderTestResult> {
@@ -295,30 +295,25 @@ export function cancelProviderOAuth(name: string, loginId: string): Promise<void
 
 export function signOutProviderOAuth(name: string, baseRevision: number): Promise<SettingsSnapshot> {
   return settingsRequest(
-    `${providerSettingsUrl(name)}/oauth?base_revision=${baseRevision}`,
+    withRevision(`${providerSettingsUrl(name)}/oauth`, baseRevision),
     'failed to sign out of OpenCode',
     'DELETE',
   );
 }
 
-export function createModelAlias(body: ModelCreateBody): Promise<SettingsSnapshot> {
-  return settingsRequest('/api/settings/models', 'failed to create model alias', 'POST', body);
+export function createModelAlias(body: ModelCreateBody, baseRevision: number): Promise<SettingsSnapshot> {
+  return settingsRequest(withRevision('/api/settings/models', baseRevision), 'failed to create model alias', 'POST', body);
 }
 
-export function updateModelAlias(alias: string, body: ModelUpdateBody): Promise<SettingsSnapshot> {
+export function updateModelAlias(alias: string, body: ModelUpdateBody, baseRevision: number): Promise<SettingsSnapshot> {
   return settingsRequest(
-    `/api/settings/models/${encodeURIComponent(alias)}`,
-    'failed to update model alias',
-    'PATCH',
-    body,
+    withRevision(`/api/settings/models/${encodeURIComponent(alias)}`, baseRevision), 'failed to update model alias', 'PATCH', body,
   );
 }
 
 export function deleteModelAlias(alias: string, baseRevision: number): Promise<SettingsSnapshot> {
   return settingsRequest(
-    `/api/settings/models/${encodeURIComponent(alias)}?base_revision=${baseRevision}`,
-    'failed to delete model alias',
-    'DELETE',
+    withRevision(`/api/settings/models/${encodeURIComponent(alias)}`, baseRevision), 'failed to delete model alias', 'DELETE',
   );
 }
 
@@ -327,21 +322,25 @@ export function updateModelContextWindow(
   contextWindow: number,
   baseRevision: number,
 ): Promise<SettingsSnapshot> {
-  return settingsRequest('/api/settings/model-context', 'failed to update model context window', 'PATCH', {
-    base_revision: baseRevision,
-    model,
-    context_window: contextWindow,
-  });
+  return settingsRequest(
+    withRevision('/api/settings/model-context', baseRevision),
+    'failed to update model context window',
+    'PATCH',
+    {
+      model,
+      context_window: contextWindow,
+    },
+  );
 }
 
-export function updateAgentSettings(body: AgentUpdateBody): Promise<SettingsSnapshot> {
-  return settingsRequest('/api/settings/agent', 'failed to update agent settings', 'PATCH', body);
+export function updateAgentSettings(body: AgentUpdateBody, baseRevision: number): Promise<SettingsSnapshot> {
+  return settingsRequest(withRevision('/api/settings/agent', baseRevision), 'failed to update agent settings', 'PATCH', body);
 }
 
-export function updateToolsSettings(body: ToolsUpdateBody): Promise<SettingsSnapshot> {
-  return settingsRequest('/api/settings/tools', 'failed to update tools settings', 'PATCH', body);
+export function updateToolsSettings(body: ToolsUpdateBody, baseRevision: number): Promise<SettingsSnapshot> {
+  return settingsRequest(withRevision('/api/settings/tools', baseRevision), 'failed to update tools settings', 'PATCH', body);
 }
 
-export function updateServerSettings(body: ServerUpdateBody): Promise<SettingsSnapshot> {
-  return settingsRequest('/api/settings/server', 'failed to update server settings', 'PATCH', body);
+export function updateServerSettings(body: ServerUpdateBody, baseRevision: number): Promise<SettingsSnapshot> {
+  return settingsRequest(withRevision('/api/settings/server', baseRevision), 'failed to update server settings', 'PATCH', body);
 }

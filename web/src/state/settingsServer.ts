@@ -85,10 +85,10 @@ export function serverDraftFromSettings(server: ServerSettings): string {
   return server.addr;
 }
 
-export function serverUpdateBody(draft: string, baseRevision: number): DraftResult<ServerUpdateBody> {
+export function serverUpdateBody(draft: string): DraftResult<ServerUpdateBody> {
   const error = serverAddrError(draft);
   if (error) return { ok: false, errors: { addr: error } };
-  return { ok: true, body: { base_revision: baseRevision, addr: draft.trim() } };
+  return { ok: true, body: { addr: draft.trim() } };
 }
 
 export function isServerDraftDirty(draft: string, server: ServerSettings): boolean {

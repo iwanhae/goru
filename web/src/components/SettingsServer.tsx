@@ -70,13 +70,13 @@ export function SettingsServer({
     setServerError(null);
     setSaved(false);
     setBanner(null);
-    const result = serverUpdateBody(draft, snapshot.revision);
+    const result = serverUpdateBody(draft);
     if (!result.ok) {
       setFieldErrors(result.errors);
       focusFirstInvalidField(result.errors, FIELD_IDS);
       return;
     }
-    const outcome = await actions.saveServer(result.body);
+    const outcome = await actions.saveServer(result.body, snapshot.revision);
     if (!outcome.ok) {
       setServerError(outcome.failure);
       return;

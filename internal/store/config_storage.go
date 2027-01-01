@@ -38,11 +38,9 @@ func loadConfigFile(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %s: %w", path, err)
 	}
-	cfg := Config{
-		Agent: AgentConfig{
-			Subagents: SubagentsConfig{MaxDepth: defaultSubagentMaxDepth},
-		},
-	}
+	cfg := DefaultConfig()
+	cfg.Providers = nil
+	cfg.Models = nil
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
 	}

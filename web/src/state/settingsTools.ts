@@ -16,7 +16,7 @@ export function toolsDraftFromSettings(tools: ToolsSettings): ToolsDraft {
   };
 }
 
-export function toolsUpdateBody(draft: ToolsDraft, baseRevision: number): DraftResult<ToolsUpdateBody> {
+export function toolsUpdateBody(draft: ToolsDraft): DraftResult<ToolsUpdateBody> {
   const errors: FieldErrors = {};
   const defaults = parseInteger(draft.default_timeout_sec);
   if (defaults === null || defaults < 1) {
@@ -39,7 +39,6 @@ export function toolsUpdateBody(draft: ToolsDraft, baseRevision: number): DraftR
   return {
     ok: true,
     body: {
-      base_revision: baseRevision,
       shell: {
         default_timeout_sec: defaults,
         max_timeout_sec: max,

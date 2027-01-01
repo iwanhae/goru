@@ -170,11 +170,7 @@ func TestConfigHotReloadRebuildsProvidersAndDiscoveryCache(t *testing.T) {
 
 func strPtr(s string) *string { return &s }
 
-func envRef(name string) string { return "$" + name }
-
-func envBraceRef(name string) string { return "${" + name + "}" }
-
-func u64Ptr(v uint64) *uint64 { return &v }
+func envRef(name string) string { return "${" + name + "}" }
 
 func boolPointer(v bool) *bool { return &v }
 
@@ -232,12 +228,11 @@ func (h *harness) updateModelAliasContext(t *testing.T, alias string, window int
 		t.Fatalf("model alias %q not found", alias)
 	}
 	updated, err := h.rt.UpdateModelAlias(context.Background(), alias, ModelUpdateRequest{
-		BaseRevision:  u64Ptr(snapshot.Revision),
 		Provider:      existing.Provider,
 		Model:         existing.Model,
 		Name:          existing.Name,
 		ContextWindow: window,
-	})
+	}, snapshot.Revision)
 	if err != nil {
 		t.Fatalf("update model alias %q: %v", alias, err)
 	}
@@ -273,27 +268,27 @@ func TestUpdateModelAliasContextWindowValidatesAndPersists(t *testing.T) {
 
 	snapshot := settingsOf(t, restarted)
 	_, err = restarted.rt.UpdateModelAlias(context.Background(), "ghost", ModelUpdateRequest{
-		BaseRevision: u64Ptr(snapshot.Revision), Provider: "p", Model: "m1",
-	})
+		Provider: "p", Model: "m1",
+	}, snapshot.Revision)
 	_ = requireSettingsError(t, err, SettingsCodeNotFound, "")
 
 	_, err = restarted.rt.UpdateModelAlias(context.Background(), "local", ModelUpdateRequest{
-		BaseRevision: u64Ptr(snapshot.Revision), Provider: "p", Model: "m1", ContextWindow: -1,
-	})
+		Provider: "p", Model: "m1", ContextWindow: -1,
+	}, snapshot.Revision)
 	_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "context_window")
 
 	_, err = restarted.rt.UpdateModelAlias(context.Background(), "local", ModelUpdateRequest{
-		BaseRevision: u64Ptr(snapshot.Revision), Provider: "ghost", Model: "m1",
-	})
+		Provider: "ghost", Model: "m1",
+	}, snapshot.Revision)
 	_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "provider")
 
 	_, err = restarted.rt.UpdateModelAlias(context.Background(), "local", ModelUpdateRequest{
 		Provider: "p", Model: "m1",
-	})
+	}, 0)
 	_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "base_revision")
 }
 
-func TestUpdateModelContextWindowDirectRefAndLegacyEntries(t *testing.T) {
+func TestUpdateModelContextWindowDirectRefEntries(t *testing.T) {
 	cfg := testConfig()
 	pcfg := cfg.Providers["p"]
 	pcfg.AutoDiscover = true
@@ -304,10 +299,9 @@ func TestUpdateModelContextWindowDirectRefAndLegacyEntries(t *testing.T) {
 
 	snapshot := settingsOf(t, h)
 	updated, err := h.rt.UpdateModelContextWindow(ctx, ModelContextUpdateRequest{
-		BaseRevision:  u64Ptr(snapshot.Revision),
 		Model:         " p/dynamic ",
 		ContextWindow: 4096,
-	})
+	}, snapshot.Revision)
 	if err != nil {
 		t.Fatalf("update direct model context: %v", err)
 	}
@@ -328,10 +322,9 @@ func TestUpdateModelContextWindowDirectRefAndLegacyEntries(t *testing.T) {
 	}
 
 	updated, err = h.rt.UpdateModelContextWindow(ctx, ModelContextUpdateRequest{
-		BaseRevision:  u64Ptr(updated.Revision),
 		Model:         "p/dynamic",
 		ContextWindow: 0,
-	})
+	}, updated.Revision)
 	if err != nil {
 		t.Fatalf("reset direct model context: %v", err)
 	}
@@ -339,31 +332,11 @@ func TestUpdateModelContextWindowDirectRefAndLegacyEntries(t *testing.T) {
 		t.Fatalf("unexpected reset direct ref entry: %+v", model)
 	}
 
-	legacyCfg := testConfig()
-	legacyCfg.Models[" spaced "] = store.ModelConfig{Provider: "p", Model: "m1", Name: "Legacy Spaced", ContextWindow: 12345}
-	legacy := newHarness(t, legacyCfg, map[string]*scriptedProvider{"p": {}})
-	legacySnapshot := settingsOf(t, legacy)
-	if legacyModel := snapshotModel(legacySnapshot, " spaced "); legacyModel == nil || legacyModel.ContextWindow != 12345 || legacyModel.EffectiveContextWindow != 12345 {
-		t.Fatalf("legacy model key not loaded or honored: %+v", legacyModel)
-	}
-	legacyUpdated, err := legacy.rt.UpdateModelContextWindow(ctx, ModelContextUpdateRequest{
-		BaseRevision:  u64Ptr(legacySnapshot.Revision),
-		Model:         " spaced ",
-		ContextWindow: 888,
-	})
-	if err != nil {
-		t.Fatalf("update legacy key: %v", err)
-	}
-	legacyModel := snapshotModel(legacyUpdated, " spaced ")
-	if legacyModel == nil || legacyModel.ContextWindow != 888 || legacyModel.Name != "Legacy Spaced" {
-		t.Fatalf("unexpected updated legacy entry: %+v", legacyModel)
-	}
-
 	current := settingsOf(t, h)
 	staleRevision := current.Revision
 	if _, err := h.rt.UpdateModelContextWindow(ctx, ModelContextUpdateRequest{
-		BaseRevision: u64Ptr(staleRevision), Model: "p/dynamic", ContextWindow: 1000,
-	}); err != nil {
+		Model: "p/dynamic", ContextWindow: 1000,
+	}, staleRevision); err != nil {
 		t.Fatalf("update context before stale check: %v", err)
 	}
 	rawBefore, err := os.ReadFile(h.st.ConfigPath())
@@ -371,8 +344,8 @@ func TestUpdateModelContextWindowDirectRefAndLegacyEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = h.rt.UpdateModelContextWindow(ctx, ModelContextUpdateRequest{
-		BaseRevision: u64Ptr(staleRevision), Model: "p/dynamic", ContextWindow: 2000,
-	})
+		Model: "p/dynamic", ContextWindow: 2000,
+	}, staleRevision)
 	_ = requireSettingsError(t, err, SettingsCodeRevisionConflict, "")
 	rawAfter, err := os.ReadFile(h.st.ConfigPath())
 	if err != nil {
@@ -384,18 +357,62 @@ func TestUpdateModelContextWindowDirectRefAndLegacyEntries(t *testing.T) {
 
 	revision := settingsOf(t, h).Revision
 	for _, tc := range []struct {
-		name  string
-		req   ModelContextUpdateRequest
-		field string
+		name         string
+		baseRevision uint64
+		req          ModelContextUpdateRequest
+		field        string
 	}{
-		{name: "missing revision", req: ModelContextUpdateRequest{Model: "p/dynamic", ContextWindow: 1}, field: "base_revision"},
-		{name: "empty model", req: ModelContextUpdateRequest{BaseRevision: u64Ptr(revision), Model: "  ", ContextWindow: 1}, field: "model"},
-		{name: "negative context", req: ModelContextUpdateRequest{BaseRevision: u64Ptr(revision), Model: "p/dynamic", ContextWindow: -1}, field: "context_window"},
-		{name: "unknown alias", req: ModelContextUpdateRequest{BaseRevision: u64Ptr(revision), Model: "ghost", ContextWindow: 1}, field: "model"},
-		{name: "unknown provider ref", req: ModelContextUpdateRequest{BaseRevision: u64Ptr(revision), Model: "ghost/x", ContextWindow: 1}, field: "model"},
+		{name: "missing revision", baseRevision: 0, req: ModelContextUpdateRequest{Model: "p/dynamic", ContextWindow: 1}, field: "base_revision"},
+		{name: "empty model", baseRevision: revision, req: ModelContextUpdateRequest{Model: "  ", ContextWindow: 1}, field: "model"},
+		{name: "negative context", baseRevision: revision, req: ModelContextUpdateRequest{Model: "p/dynamic", ContextWindow: -1}, field: "context_window"},
+		{name: "unknown alias", baseRevision: revision, req: ModelContextUpdateRequest{Model: "ghost", ContextWindow: 1}, field: "model"},
+		{name: "unknown provider ref", baseRevision: revision, req: ModelContextUpdateRequest{Model: "ghost/x", ContextWindow: 1}, field: "model"},
 	} {
-		_, err := h.rt.UpdateModelContextWindow(ctx, tc.req)
+		_, err := h.rt.UpdateModelContextWindow(ctx, tc.req, tc.baseRevision)
 		_ = requireSettingsError(t, err, SettingsCodeValidationFailed, tc.field)
+	}
+}
+
+func TestUpdateModelAliasDirectRefKey(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	ctx := context.Background()
+
+	snapshot := settingsOf(t, h)
+	created, err := h.rt.UpdateModelContextWindow(ctx, ModelContextUpdateRequest{
+		Model:         "p/dynamic",
+		ContextWindow: 4096,
+	}, snapshot.Revision)
+	if err != nil {
+		t.Fatalf("create direct ref entry: %v", err)
+	}
+	if model := snapshotModel(created, "p/dynamic"); model == nil || model.ContextWindow != 4096 {
+		t.Fatalf("unexpected direct ref entry before update: %+v", model)
+	}
+
+	updated, err := h.rt.UpdateModelAlias(ctx, "p/dynamic", ModelUpdateRequest{
+		Provider:      "p",
+		Model:         "dynamic",
+		Name:          "Dynamic Model",
+		ContextWindow: 8192,
+	}, created.Revision)
+	if err != nil {
+		t.Fatalf("update direct ref entry: %v", err)
+	}
+	model := snapshotModel(updated, "p/dynamic")
+	if model == nil || model.Provider != "p" || model.Model != "dynamic" || model.Name != "Dynamic Model" || model.ContextWindow != 8192 || model.EffectiveContextWindow != 8192 {
+		t.Fatalf("unexpected direct ref entry after update: %+v", model)
+	}
+	persisted, err := h.st.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc := persisted.Models["p/dynamic"]
+	if mc.Provider != "p" || mc.Model != "dynamic" || mc.Name != "Dynamic Model" || mc.ContextWindow != 8192 {
+		t.Fatalf("direct ref update not persisted: %+v", mc)
+	}
+	restarted := h.restart(t)
+	if model := snapshotModel(settingsOf(t, restarted), "p/dynamic"); model == nil || model.Name != "Dynamic Model" || model.ContextWindow != 8192 {
+		t.Fatalf("direct ref update not reloaded: %+v", model)
 	}
 }
 
@@ -487,7 +504,7 @@ func TestCreateSessionAndChatOnDiscoveredModel(t *testing.T) {
 
 func TestConfigHotReloadRebuildsProviderFromUpdatedConfig(t *testing.T) {
 	cfg := testConfig()
-	swapRef := envRef("GORU_TEST_SWAP_KEY")
+	swapRef := envRef("GORU_TEST_SWAP_BEFORE")
 	cfg.Providers["p"] = store.ProviderConfig{Type: "openai", BaseURL: "http://one/v1", APIKey: swapRef}
 	var seen []store.ProviderConfig
 	p := &scriptedProvider{}
@@ -503,10 +520,10 @@ func TestConfigHotReloadRebuildsProviderFromUpdatedConfig(t *testing.T) {
 	h := startHarness(t, deps, map[string]*scriptedProvider{"p": p})
 	h.mustConfig(t, false)
 
-	bracedRef := envBraceRef("GORU_TEST_SWAP_KEY")
+	reloadedRef := envRef("GORU_TEST_SWAP_AFTER")
 	updated := cfg
 	updated.Providers = map[string]store.ProviderConfig{
-		"p": {Type: "openai", BaseURL: "http://two/v1", APIKey: bracedRef},
+		"p": {Type: "openai", BaseURL: "http://two/v1", APIKey: reloadedRef},
 	}
 	raw, err := json.Marshal(updated)
 	if err != nil {
@@ -524,8 +541,11 @@ func TestConfigHotReloadRebuildsProviderFromUpdatedConfig(t *testing.T) {
 	if len(seen) < 2 {
 		t.Fatalf("expected the factory to rebuild on reload, calls=%d", len(seen))
 	}
+	if seen[0].APIKey != swapRef {
+		t.Fatalf("expected initial provider API key reference %q, got %+v", swapRef, seen[0])
+	}
 	last := seen[len(seen)-1]
-	if last.BaseURL != "http://two/v1" || last.APIKey != bracedRef {
+	if last.BaseURL != "http://two/v1" || last.APIKey != reloadedRef || last.APIKey == swapRef {
 		t.Fatalf("expected the reloaded provider config passed to the factory, got %+v", last)
 	}
 }
@@ -592,9 +612,8 @@ func TestSettingsUpdateReportsIOFailuresAsInternal(t *testing.T) {
 	}
 
 	_, err := h.rt.UpdateToolsSettings(context.Background(), ToolsUpdateRequest{
-		BaseRevision: u64Ptr(snapshot.Revision),
-		Shell:        ShellUpdate{DefaultTimeoutSec: 10, MaxTimeoutSec: 20, SpillRetentionDays: 2},
-	})
+		Shell: ShellUpdate{DefaultTimeoutSec: 10, MaxTimeoutSec: 20, SpillRetentionDays: 2},
+	}, snapshot.Revision)
 	var settingsErr *SettingsError
 	if err == nil || errors.As(err, &settingsErr) {
 		t.Fatalf("expected an unwrapped I/O error for a config write failure, got %v", err)
@@ -614,9 +633,8 @@ func TestSettingsUpdateInvalidExternalConfigIsInternal(t *testing.T) {
 	}
 
 	_, err := h.rt.UpdateToolsSettings(context.Background(), ToolsUpdateRequest{
-		BaseRevision: u64Ptr(snapshot.Revision),
-		Shell:        ShellUpdate{DefaultTimeoutSec: 10, MaxTimeoutSec: 20, SpillRetentionDays: 2},
-	})
+		Shell: ShellUpdate{DefaultTimeoutSec: 10, MaxTimeoutSec: 20, SpillRetentionDays: 2},
+	}, snapshot.Revision)
 	var settingsErr *SettingsError
 	var fieldErr *store.FieldError
 	if err == nil || errors.As(err, &settingsErr) || errors.As(err, &fieldErr) {
@@ -643,7 +661,7 @@ func TestSettingsSnapshotReportsViewsReferencesAndCounts(t *testing.T) {
 	cfg.Providers = map[string]store.ProviderConfig{
 		"zeta":  {Type: store.ProviderTypeOpenCodeGo, APIKey: envRef("GORU_SETTINGS_PRESENT")},
 		"alpha": {Type: store.ProviderTypeOpenAI, BaseURL: "http://alpha/v1", APIKey: "inline-secret"},
-		"beta":  {Type: store.ProviderTypeOpenAI, BaseURL: "http://beta/v1", APIKey: envBraceRef("GORU_SETTINGS_ABSENT")},
+		"beta":  {Type: store.ProviderTypeOpenAI, BaseURL: "http://beta/v1", APIKey: envRef("GORU_SETTINGS_ABSENT")},
 	}
 	cfg.Models = map[string]store.ModelConfig{
 		"slow": {Provider: "beta", Model: "m2"},
@@ -781,13 +799,12 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 
 	initial := settingsOf(t, h)
 	created, err := h.rt.CreateProvider(ctx, ProviderCreateRequest{
-		BaseRevision: u64Ptr(initial.Revision),
 		Name:         "newp",
 		Type:         store.ProviderTypeOpenCodeGo,
 		BaseURL:      "",
 		AutoDiscover: true,
-		APIKey:       secretWrite("set", "$GORU_SETTINGS_NEW"),
-	})
+		APIKey:       secretWrite("set", "${GORU_SETTINGS_NEW}"),
+	}, initial.Revision)
 	if err != nil {
 		t.Fatalf("create provider: %v", err)
 	}
@@ -815,47 +832,55 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name  string
-		req   ProviderCreateRequest
-		field string
+		name         string
+		baseRevision uint64
+		req          ProviderCreateRequest
+		field        string
 	}{
 		{
-			name:  "keep on create",
-			req:   ProviderCreateRequest{BaseRevision: u64Ptr(revision), Name: "other", Type: "openai", BaseURL: "http://o/v1", APIKey: secretWrite("keep", "")},
-			field: "api_key",
+			name:         "keep on create",
+			baseRevision: revision,
+			req:          ProviderCreateRequest{Name: "other", Type: "openai", BaseURL: "http://o/v1", APIKey: secretWrite("keep", "")},
+			field:        "api_key",
 		},
 		{
-			name:  "missing api key",
-			req:   ProviderCreateRequest{BaseRevision: u64Ptr(revision), Name: "other", Type: "openai", BaseURL: "http://o/v1"},
-			field: "api_key",
+			name:         "missing api key",
+			baseRevision: revision,
+			req:          ProviderCreateRequest{Name: "other", Type: "openai", BaseURL: "http://o/v1"},
+			field:        "api_key",
 		},
 		{
-			name:  "invalid name",
-			req:   ProviderCreateRequest{BaseRevision: u64Ptr(revision), Name: "bad/name", Type: "openai", BaseURL: "http://o/v1", APIKey: secretWrite("clear", "")},
-			field: "name",
+			name:         "invalid name",
+			baseRevision: revision,
+			req:          ProviderCreateRequest{Name: "bad/name", Type: "openai", BaseURL: "http://o/v1", APIKey: secretWrite("clear", "")},
+			field:        "name",
 		},
 		{
-			name:  "duplicate name",
-			req:   ProviderCreateRequest{BaseRevision: u64Ptr(revision), Name: "p", Type: "openai", BaseURL: "http://o/v1", APIKey: secretWrite("clear", "")},
-			field: "name",
+			name:         "duplicate name",
+			baseRevision: revision,
+			req:          ProviderCreateRequest{Name: "p", Type: "openai", BaseURL: "http://o/v1", APIKey: secretWrite("clear", "")},
+			field:        "name",
 		},
 		{
-			name:  "missing type",
-			req:   ProviderCreateRequest{BaseRevision: u64Ptr(revision), Name: "other", BaseURL: "http://o/v1", APIKey: secretWrite("clear", "")},
-			field: "type",
+			name:         "missing type",
+			baseRevision: revision,
+			req:          ProviderCreateRequest{Name: "other", BaseURL: "http://o/v1", APIKey: secretWrite("clear", "")},
+			field:        "type",
 		},
 		{
-			name:  "invalid base url",
-			req:   ProviderCreateRequest{BaseRevision: u64Ptr(revision), Name: "other", Type: "openai", BaseURL: "ftp://o/v1", APIKey: secretWrite("clear", "")},
-			field: "base_url",
+			name:         "invalid base url",
+			baseRevision: revision,
+			req:          ProviderCreateRequest{Name: "other", Type: "openai", BaseURL: "ftp://o/v1", APIKey: secretWrite("clear", "")},
+			field:        "base_url",
 		},
 		{
-			name:  "missing base revision",
-			req:   ProviderCreateRequest{Name: "other", Type: "openai", BaseURL: "http://o/v1", APIKey: secretWrite("clear", "")},
-			field: "base_revision",
+			name:         "missing base revision",
+			baseRevision: 0,
+			req:          ProviderCreateRequest{Name: "other", Type: "openai", BaseURL: "http://o/v1", APIKey: secretWrite("clear", "")},
+			field:        "base_revision",
 		},
 	} {
-		_, err := h.rt.CreateProvider(ctx, tc.req)
+		_, err := h.rt.CreateProvider(ctx, tc.req, tc.baseRevision)
 		_ = requireSettingsError(t, err, SettingsCodeValidationFailed, tc.field)
 	}
 	rawAfter, err := os.ReadFile(h.st.ConfigPath())
@@ -869,14 +894,13 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 	snapshot := settingsOf(t, h)
 	updated, err := h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
 		AuthMethod:          store.ProviderAuthMethodAPIKey,
-		BaseRevision:        u64Ptr(snapshot.Revision),
 		Type:                "openai",
 		BaseURL:             " http://p2/v1 ",
 		AutoDiscover:        true,
 		HeaderTimeoutSec:    5,
 		ChunkIdleTimeoutSec: 6,
 		APIKey:              secretWrite("keep", ""),
-	})
+	}, snapshot.Revision)
 	if err != nil {
 		t.Fatalf("update provider: %v", err)
 	}
@@ -893,12 +917,11 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 	}
 
 	updated, err = h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
-		AuthMethod:   store.ProviderAuthMethodAPIKey,
-		BaseRevision: u64Ptr(updated.Revision),
-		Type:         "openai",
-		BaseURL:      "http://p2/v1",
-		APIKey:       secretWrite("clear", ""),
-	})
+		AuthMethod: store.ProviderAuthMethodAPIKey,
+		Type:       "openai",
+		BaseURL:    "http://p2/v1",
+		APIKey:     secretWrite("clear", ""),
+	}, updated.Revision)
 	if err != nil {
 		t.Fatalf("clear provider key: %v", err)
 	}
@@ -906,13 +929,20 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 		t.Fatalf("clear must remove the api key: %+v", p)
 	}
 
+	_, err = h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
+		AuthMethod: store.ProviderAuthMethodAPIKey,
+		Type:       "openai",
+		BaseURL:    "http://p2/v1",
+		APIKey:     secretWrite("set", "$GORU_SETTINGS_NEW"),
+	}, updated.Revision)
+	_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "api_key")
+
 	updated, err = h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
-		AuthMethod:   store.ProviderAuthMethodAPIKey,
-		BaseRevision: u64Ptr(updated.Revision),
-		Type:         "openai",
-		BaseURL:      "http://p2/v1",
-		APIKey:       secretWrite("set", "$GORU_SETTINGS_NEW"),
-	})
+		AuthMethod: store.ProviderAuthMethodAPIKey,
+		Type:       "openai",
+		BaseURL:    "http://p2/v1",
+		APIKey:     secretWrite("set", "${GORU_SETTINGS_NEW}"),
+	}, updated.Revision)
 	if err != nil {
 		t.Fatalf("set provider key: %v", err)
 	}
@@ -923,12 +953,11 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 
 	staleRevision := updated.Revision
 	_, err = h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
-		AuthMethod:   store.ProviderAuthMethodAPIKey,
-		BaseRevision: u64Ptr(staleRevision),
-		Type:         "openai",
-		BaseURL:      "http://p3/v1",
-		APIKey:       secretWrite("keep", ""),
-	})
+		AuthMethod: store.ProviderAuthMethodAPIKey,
+		Type:       "openai",
+		BaseURL:    "http://p3/v1",
+		APIKey:     secretWrite("keep", ""),
+	}, staleRevision)
 	if err != nil {
 		t.Fatalf("second update: %v", err)
 	}
@@ -937,12 +966,11 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
-		AuthMethod:   store.ProviderAuthMethodAPIKey,
-		BaseRevision: u64Ptr(staleRevision),
-		Type:         "openai",
-		BaseURL:      "http://stale/v1",
-		APIKey:       secretWrite("clear", ""),
-	})
+		AuthMethod: store.ProviderAuthMethodAPIKey,
+		Type:       "openai",
+		BaseURL:    "http://stale/v1",
+		APIKey:     secretWrite("clear", ""),
+	}, staleRevision)
 	_ = requireSettingsError(t, err, SettingsCodeRevisionConflict, "")
 	rawAfter, err = os.ReadFile(h.st.ConfigPath())
 	if err != nil {
@@ -953,21 +981,19 @@ func TestSettingsProviderCRUDAndValidation(t *testing.T) {
 	}
 
 	_, err = h.rt.UpdateProvider(ctx, "ghost", ProviderUpdateRequest{
-		AuthMethod:   store.ProviderAuthMethodAPIKey,
-		BaseRevision: u64Ptr(settingsOf(t, h).Revision),
-		Type:         "openai",
-		BaseURL:      "http://ghost/v1",
-		APIKey:       secretWrite("clear", ""),
-	})
+		AuthMethod: store.ProviderAuthMethodAPIKey,
+		Type:       "openai",
+		BaseURL:    "http://ghost/v1",
+		APIKey:     secretWrite("clear", ""),
+	}, settingsOf(t, h).Revision)
 	_ = requireSettingsError(t, err, SettingsCodeNotFound, "")
 
 	_, err = h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
-		AuthMethod:   store.ProviderAuthMethodAPIKey,
-		BaseRevision: u64Ptr(settingsOf(t, h).Revision),
-		Type:         "openai",
-		BaseURL:      "http://bad/v1?x=1",
-		APIKey:       secretWrite("clear", ""),
-	})
+		AuthMethod: store.ProviderAuthMethodAPIKey,
+		Type:       "openai",
+		BaseURL:    "http://bad/v1?x=1",
+		APIKey:     secretWrite("clear", ""),
+	}, settingsOf(t, h).Revision)
 	_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "base_url")
 }
 
@@ -979,12 +1005,11 @@ func TestSettingsModelAliasCRUDAndBlockers(t *testing.T) {
 
 	initial := settingsOf(t, h)
 	created, err := h.rt.CreateModelAlias(ctx, ModelCreateRequest{
-		BaseRevision: u64Ptr(initial.Revision),
-		Alias:        "fast",
-		Provider:     "q",
-		Model:        " model-q ",
-		Name:         " Fast Q ",
-	})
+		Alias:    "fast",
+		Provider: "q",
+		Model:    " model-q ",
+		Name:     " Fast Q ",
+	}, initial.Revision)
 	if err != nil {
 		t.Fatalf("create model alias: %v", err)
 	}
@@ -999,18 +1024,19 @@ func TestSettingsModelAliasCRUDAndBlockers(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name  string
-		req   ModelCreateRequest
-		field string
+		name         string
+		baseRevision uint64
+		req          ModelCreateRequest
+		field        string
 	}{
-		{name: "duplicate alias", req: ModelCreateRequest{BaseRevision: u64Ptr(revision), Alias: "fast", Provider: "q", Model: "m"}, field: "alias"},
-		{name: "invalid alias", req: ModelCreateRequest{BaseRevision: u64Ptr(revision), Alias: "bad/alias", Provider: "q", Model: "m"}, field: "alias"},
-		{name: "unknown provider", req: ModelCreateRequest{BaseRevision: u64Ptr(revision), Alias: "new", Provider: "ghost", Model: "m"}, field: "provider"},
-		{name: "missing model", req: ModelCreateRequest{BaseRevision: u64Ptr(revision), Alias: "new", Provider: "q", Model: "   "}, field: "model"},
-		{name: "negative context", req: ModelCreateRequest{BaseRevision: u64Ptr(revision), Alias: "new", Provider: "q", Model: "m", ContextWindow: -1}, field: "context_window"},
-		{name: "missing revision", req: ModelCreateRequest{Alias: "new", Provider: "q", Model: "m"}, field: "base_revision"},
+		{name: "duplicate alias", baseRevision: revision, req: ModelCreateRequest{Alias: "fast", Provider: "q", Model: "m"}, field: "alias"},
+		{name: "invalid alias", baseRevision: revision, req: ModelCreateRequest{Alias: "bad/alias", Provider: "q", Model: "m"}, field: "alias"},
+		{name: "unknown provider", baseRevision: revision, req: ModelCreateRequest{Alias: "new", Provider: "ghost", Model: "m"}, field: "provider"},
+		{name: "missing model", baseRevision: revision, req: ModelCreateRequest{Alias: "new", Provider: "q", Model: "   "}, field: "model"},
+		{name: "negative context", baseRevision: revision, req: ModelCreateRequest{Alias: "new", Provider: "q", Model: "m", ContextWindow: -1}, field: "context_window"},
+		{name: "missing revision", baseRevision: 0, req: ModelCreateRequest{Alias: "new", Provider: "q", Model: "m"}, field: "base_revision"},
 	} {
-		_, err := h.rt.CreateModelAlias(ctx, tc.req)
+		_, err := h.rt.CreateModelAlias(ctx, tc.req, tc.baseRevision)
 		_ = requireSettingsError(t, err, SettingsCodeValidationFailed, tc.field)
 	}
 	rawAfter, err := os.ReadFile(h.st.ConfigPath())
@@ -1023,23 +1049,22 @@ func TestSettingsModelAliasCRUDAndBlockers(t *testing.T) {
 
 	snapshot := settingsOf(t, h)
 	updated, err := h.rt.UpdateModelAlias(ctx, "alt", ModelUpdateRequest{
-		BaseRevision:  u64Ptr(snapshot.Revision),
 		Provider:      "q",
 		Model:         " model-q ",
 		Name:          " Alt Q ",
 		ContextWindow: 1000,
-	})
+	}, snapshot.Revision)
 	if err != nil {
 		t.Fatalf("update model alias: %v", err)
 	}
 	if alt := snapshotModel(updated, "alt"); alt == nil || alt.Provider != "q" || alt.Model != "model-q" || alt.Name != "Alt Q" || alt.ContextWindow != 1000 || alt.EffectiveContextWindow != 1000 {
 		t.Fatalf("unexpected updated alias: %+v", alt)
 	}
-	_, err = h.rt.UpdateModelAlias(ctx, "ghost", ModelUpdateRequest{BaseRevision: u64Ptr(updated.Revision), Provider: "q", Model: "m"})
+	_, err = h.rt.UpdateModelAlias(ctx, "ghost", ModelUpdateRequest{Provider: "q", Model: "m"}, updated.Revision)
 	_ = requireSettingsError(t, err, SettingsCodeNotFound, "")
-	_, err = h.rt.UpdateModelAlias(ctx, "alt", ModelUpdateRequest{BaseRevision: u64Ptr(updated.Revision), Provider: "q", Model: "m", ContextWindow: -1})
+	_, err = h.rt.UpdateModelAlias(ctx, "alt", ModelUpdateRequest{Provider: "q", Model: "m", ContextWindow: -1}, updated.Revision)
 	_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "context_window")
-	_, err = h.rt.UpdateModelAlias(ctx, "alt", ModelUpdateRequest{BaseRevision: u64Ptr(updated.Revision), Provider: "ghost", Model: "m"})
+	_, err = h.rt.UpdateModelAlias(ctx, "alt", ModelUpdateRequest{Provider: "ghost", Model: "m"}, updated.Revision)
 	_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "provider")
 
 	snapshot = settingsOf(t, h)
@@ -1051,7 +1076,6 @@ func TestSettingsModelAliasCRUDAndBlockers(t *testing.T) {
 
 	snapshot = settingsOf(t, h)
 	agentReq := AgentUpdateRequest{
-		BaseRevision:       u64Ptr(snapshot.Revision),
 		DefaultModel:       "fast",
 		MaxSteps:           snapshot.Agent.MaxSteps,
 		SystemPrompt:       snapshot.Agent.SystemPrompt,
@@ -1064,7 +1088,7 @@ func TestSettingsModelAliasCRUDAndBlockers(t *testing.T) {
 		},
 		Subagents: snapshot.Agent.Subagents,
 	}
-	snapshot, err = h.rt.UpdateAgentSettings(ctx, agentReq)
+	snapshot, err = h.rt.UpdateAgentSettings(ctx, agentReq, snapshot.Revision)
 	if err != nil {
 		t.Fatalf("update agent default model: %v", err)
 	}
@@ -1088,9 +1112,8 @@ func TestSettingsModelAliasCRUDAndBlockers(t *testing.T) {
 	}
 
 	snapshot = settingsOf(t, h)
-	agentReq.BaseRevision = u64Ptr(snapshot.Revision)
 	agentReq.DefaultModel = ""
-	snapshot, err = h.rt.UpdateAgentSettings(ctx, agentReq)
+	snapshot, err = h.rt.UpdateAgentSettings(ctx, agentReq, snapshot.Revision)
 	if err != nil {
 		t.Fatalf("clear agent default model: %v", err)
 	}
@@ -1116,6 +1139,44 @@ func TestSettingsModelAliasCRUDAndBlockers(t *testing.T) {
 	}
 }
 
+func TestSettingsSubagentModelReferencesBlockDeletes(t *testing.T) {
+	cfg := testConfig()
+	cfg.Agent.DefaultModel = ""
+	cfg.Models = map[string]store.ModelConfig{
+		"sub": {Provider: "p", Model: "m1"},
+	}
+	cfg.Agent.Subagents.Agents = map[string]store.SubagentConfig{
+		"reviewer": {
+			Description: "Reviews code",
+			Prompt:      "Review carefully.",
+			Tools:       []string{"read"},
+			Model:       "sub",
+		},
+	}
+	h := newHarness(t, cfg, map[string]*scriptedProvider{"p": {}})
+	ctx := context.Background()
+
+	snapshot := settingsOf(t, h)
+	provider := snapshotProvider(snapshot, "p")
+	if provider == nil || strings.Join(provider.ReferencedBy, ",") != "agent.subagents.agents.reviewer.model,models.sub" {
+		t.Fatalf("unexpected provider references: %+v", provider)
+	}
+	alias := snapshotModel(snapshot, "sub")
+	if alias == nil || strings.Join(alias.ReferencedBy, ",") != "agent.subagents.agents.reviewer.model" {
+		t.Fatalf("unexpected alias references: %+v", alias)
+	}
+	_, err := h.rt.DeleteModelAlias(ctx, "sub", snapshot.Revision)
+	settingsErr := requireSettingsError(t, err, SettingsCodeInUse, "")
+	if strings.Join(settingsErr.UsedBy, ",") != "agent.subagents.agents.reviewer.model" {
+		t.Fatalf("unexpected alias blockers: %v", settingsErr.UsedBy)
+	}
+	_, err = h.rt.DeleteProvider(ctx, "p", snapshot.Revision)
+	settingsErr = requireSettingsError(t, err, SettingsCodeInUse, "")
+	if strings.Join(settingsErr.UsedBy, ",") != "agent.subagents.agents.reviewer.model,models.sub" {
+		t.Fatalf("unexpected provider blockers: %v", settingsErr.UsedBy)
+	}
+}
+
 func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 	cfg := testConfig()
 	cfg.Agent.Subagents.Concurrency = 3
@@ -1127,7 +1188,6 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 
 	snapshot := settingsOf(t, h)
 	updated, err := h.rt.UpdateAgentSettings(ctx, AgentUpdateRequest{
-		BaseRevision:       u64Ptr(snapshot.Revision),
 		DefaultModel:       " alt ",
 		MaxSteps:           9,
 		SystemPrompt:       " sys ",
@@ -1139,7 +1199,7 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 			Model:            " local ",
 		},
 		Subagents: SubagentsSettings{MaxDepth: 2},
-	})
+	}, snapshot.Revision)
 	if err != nil {
 		t.Fatalf("update agent: %v", err)
 	}
@@ -1175,7 +1235,6 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	validAgent := AgentUpdateRequest{
-		BaseRevision: u64Ptr(revision),
 		DefaultModel: "local",
 		MaxSteps:     3,
 		Compaction: CompactionUpdate{
@@ -1201,7 +1260,7 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 	for _, tc := range agentCases {
 		req := validAgent
 		tc.edit(&req)
-		_, err := h.rt.UpdateAgentSettings(ctx, req)
+		_, err := h.rt.UpdateAgentSettings(ctx, req, revision)
 		_ = requireSettingsError(t, err, SettingsCodeValidationFailed, tc.field)
 	}
 	rawAfter, err := os.ReadFile(h.st.ConfigPath())
@@ -1213,9 +1272,8 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 	}
 
 	toolsUpdated, err := h.rt.UpdateToolsSettings(ctx, ToolsUpdateRequest{
-		BaseRevision: u64Ptr(revision),
-		Shell:        ShellUpdate{DefaultTimeoutSec: 10, MaxTimeoutSec: 20, SpillRetentionDays: 3},
-	})
+		Shell: ShellUpdate{DefaultTimeoutSec: 10, MaxTimeoutSec: 20, SpillRetentionDays: 3},
+	}, revision)
 	if err != nil {
 		t.Fatalf("update tools: %v", err)
 	}
@@ -1245,7 +1303,7 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 		{name: "zero retention", shell: ShellUpdate{DefaultTimeoutSec: 10, MaxTimeoutSec: 20, SpillRetentionDays: 0}, field: "tools.shell.spill_retention_days"},
 	}
 	for _, tc := range toolCases {
-		_, err := h.rt.UpdateToolsSettings(ctx, ToolsUpdateRequest{BaseRevision: u64Ptr(revision), Shell: tc.shell})
+		_, err := h.rt.UpdateToolsSettings(ctx, ToolsUpdateRequest{Shell: tc.shell}, revision)
 		_ = requireSettingsError(t, err, SettingsCodeValidationFailed, tc.field)
 	}
 	rawAfter, err = os.ReadFile(h.st.ConfigPath())
@@ -1257,9 +1315,8 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 	}
 
 	serverUpdated, err := h.rt.UpdateServerSettings(ctx, ServerUpdateRequest{
-		BaseRevision: u64Ptr(revision),
-		Addr:         " :9099 ",
-	})
+		Addr: " :9099 ",
+	}, revision)
 	if err != nil {
 		t.Fatalf("update server: %v", err)
 	}
@@ -1274,9 +1331,8 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 		t.Fatalf("server addr not persisted: %q", persisted.Server.Addr)
 	}
 	serverUpdated, err = h.rt.UpdateServerSettings(ctx, ServerUpdateRequest{
-		BaseRevision: u64Ptr(serverUpdated.Revision),
-		Addr:         "127.0.0.1:8080",
-	})
+		Addr: "127.0.0.1:8080",
+	}, serverUpdated.Revision)
 	if err != nil {
 		t.Fatalf("revert server addr: %v", err)
 	}
@@ -1284,9 +1340,8 @@ func TestSettingsAgentToolsServerUpdates(t *testing.T) {
 		t.Fatalf("matching active addr must clear restart_required: %+v", serverUpdated.Server)
 	}
 	_, err = h.rt.UpdateServerSettings(ctx, ServerUpdateRequest{
-		BaseRevision: u64Ptr(serverUpdated.Revision),
-		Addr:         "not-an-addr",
-	})
+		Addr: "not-an-addr",
+	}, serverUpdated.Revision)
 	_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "addr")
 }
 
@@ -1311,8 +1366,8 @@ func TestSettingsRunningGuardAllowsTestAndDiscover(t *testing.T) {
 			name: "create provider",
 			run: func() error {
 				_, err := h.rt.CreateProvider(ctx, ProviderCreateRequest{
-					BaseRevision: u64Ptr(revision), Name: "running-new", Type: "openai", BaseURL: "http://new/v1", APIKey: secretWrite("clear", ""),
-				})
+					Name: "running-new", Type: "openai", BaseURL: "http://new/v1", APIKey: secretWrite("clear", ""),
+				}, revision)
 				return err
 			},
 		},
@@ -1320,9 +1375,9 @@ func TestSettingsRunningGuardAllowsTestAndDiscover(t *testing.T) {
 			name: "update provider",
 			run: func() error {
 				_, err := h.rt.UpdateProvider(ctx, "p", ProviderUpdateRequest{
-					AuthMethod:   store.ProviderAuthMethodAPIKey,
-					BaseRevision: u64Ptr(revision), Type: "openai", BaseURL: "http://p/v1", APIKey: secretWrite("keep", ""),
-				})
+					AuthMethod: store.ProviderAuthMethodAPIKey,
+					Type:       "openai", BaseURL: "http://p/v1", APIKey: secretWrite("keep", ""),
+				}, revision)
 				return err
 			},
 		},
@@ -1337,8 +1392,8 @@ func TestSettingsRunningGuardAllowsTestAndDiscover(t *testing.T) {
 			name: "create alias",
 			run: func() error {
 				_, err := h.rt.CreateModelAlias(ctx, ModelCreateRequest{
-					BaseRevision: u64Ptr(revision), Alias: "running-alias", Provider: "p", Model: "m1",
-				})
+					Alias: "running-alias", Provider: "p", Model: "m1",
+				}, revision)
 				return err
 			},
 		},
@@ -1346,8 +1401,8 @@ func TestSettingsRunningGuardAllowsTestAndDiscover(t *testing.T) {
 			name: "update alias",
 			run: func() error {
 				_, err := h.rt.UpdateModelAlias(ctx, "local", ModelUpdateRequest{
-					BaseRevision: u64Ptr(revision), Provider: "p", Model: "m1",
-				})
+					Provider: "p", Model: "m1",
+				}, revision)
 				return err
 			},
 		},
@@ -1362,8 +1417,8 @@ func TestSettingsRunningGuardAllowsTestAndDiscover(t *testing.T) {
 			name: "update model context",
 			run: func() error {
 				_, err := h.rt.UpdateModelContextWindow(ctx, ModelContextUpdateRequest{
-					BaseRevision: u64Ptr(revision), Model: "local", ContextWindow: 4096,
-				})
+					Model: "local", ContextWindow: 4096,
+				}, revision)
 				return err
 			},
 		},
@@ -1371,7 +1426,6 @@ func TestSettingsRunningGuardAllowsTestAndDiscover(t *testing.T) {
 			name: "update agent",
 			run: func() error {
 				_, err := h.rt.UpdateAgentSettings(ctx, AgentUpdateRequest{
-					BaseRevision: u64Ptr(revision),
 					DefaultModel: "local",
 					MaxSteps:     snapshot.Agent.MaxSteps,
 					Compaction: CompactionUpdate{
@@ -1381,7 +1435,7 @@ func TestSettingsRunningGuardAllowsTestAndDiscover(t *testing.T) {
 						Model:            snapshot.Agent.Compaction.Model,
 					},
 					Subagents: snapshot.Agent.Subagents,
-				})
+				}, revision)
 				return err
 			},
 		},
@@ -1389,20 +1443,19 @@ func TestSettingsRunningGuardAllowsTestAndDiscover(t *testing.T) {
 			name: "update tools",
 			run: func() error {
 				_, err := h.rt.UpdateToolsSettings(ctx, ToolsUpdateRequest{
-					BaseRevision: u64Ptr(revision),
 					Shell: ShellUpdate{
 						DefaultTimeoutSec:  snapshot.Tools.Shell.DefaultTimeoutSec,
 						MaxTimeoutSec:      snapshot.Tools.Shell.MaxTimeoutSec,
 						SpillRetentionDays: snapshot.Tools.Shell.SpillRetentionDays,
 					},
-				})
+				}, revision)
 				return err
 			},
 		},
 		{
 			name: "update server",
 			run: func() error {
-				_, err := h.rt.UpdateServerSettings(ctx, ServerUpdateRequest{BaseRevision: u64Ptr(revision), Addr: snapshot.Server.Addr})
+				_, err := h.rt.UpdateServerSettings(ctx, ServerUpdateRequest{Addr: snapshot.Server.Addr}, revision)
 				return err
 			},
 		},
@@ -1449,7 +1502,7 @@ func TestProviderTestAndDiscover(t *testing.T) {
 	cfg := testConfig()
 	cfg.Providers = map[string]store.ProviderConfig{
 		"p":            {Type: "openai", BaseURL: "http://p/v1", APIKey: "inline-secret"},
-		"envp":         {Type: "openai", BaseURL: "http://env/v1", APIKey: envBraceRef("GORU_PROVIDER_TEST_KEY")},
+		"envp":         {Type: "openai", BaseURL: "http://env/v1", APIKey: envRef("GORU_PROVIDER_TEST_KEY")},
 		"fail":         {Type: "openai", BaseURL: "http://draft/v1", APIKey: "inline-secret"},
 		"short":        {Type: "openai", BaseURL: "http://short/v1", APIKey: "abc"},
 		"slowdiscover": {Type: "openai", BaseURL: "http://slow/v1", APIKey: "abc"},
@@ -1660,79 +1713,17 @@ func TestProviderTestAndDiscover(t *testing.T) {
 	_ = requireSettingsError(t, err, SettingsCodeNotFound, "")
 }
 
-func TestProviderTestAllowsLegacyProviderNames(t *testing.T) {
-	cfg := testConfig()
-	cfg.Providers["legacy/provider"] = store.ProviderConfig{Type: "openai", BaseURL: "http://legacy/v1", APIKey: "stored-slash"}
-	cfg.Providers["legacy provider"] = store.ProviderConfig{Type: "openai", BaseURL: "http://space/v1", APIKey: "stored-space"}
-	type factoryCall struct {
-		name    string
-		key     string
-		baseURL string
-	}
-	var calls []factoryCall
-	p := &scriptedProvider{models: infos("m1")}
-	deps := buildDependencies(t, "", "", nil)
-	deps.factory = func(name string, pcfg store.ProviderConfig) (provider, error) {
-		calls = append(calls, factoryCall{name: name, key: pcfg.APIKey, baseURL: pcfg.BaseURL})
-		switch name {
-		case "p", "legacy/provider", "legacy provider":
-			return p, nil
-		default:
-			return nil, fmt.Errorf("unknown provider %q", name)
-		}
-	}
-	deps.writeConfig(t, cfg)
-	h := startHarness(t, deps, map[string]*scriptedProvider{"p": p})
+func TestProviderTestRejectsLegacyProviderNames(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
 	ctx := context.Background()
-
-	for _, tc := range []struct {
-		name   string
-		stored string
-	}{
-		{name: "legacy/provider", stored: "stored-slash"},
-		{name: "legacy provider", stored: "stored-space"},
-	} {
-		result, err := h.rt.TestProvider(ctx, ProviderTestRequest{
-			Name: tc.name, Type: "openai", BaseURL: "http://legacy/v1", APIKey: secretWrite("keep", ""),
-		})
-		if err != nil || !result.OK {
-			t.Fatalf("keep legacy provider %q: result=%+v err=%v", tc.name, result, err)
-		}
-		if last := calls[len(calls)-1]; last.name != tc.name || last.key != tc.stored {
-			t.Fatalf("legacy keep %q built %+v", tc.name, last)
-		}
-		result, err = h.rt.TestProvider(ctx, ProviderTestRequest{
-			Name: tc.name, Type: "openai", BaseURL: "http://legacy/v1", APIKey: secretWrite("set", "new-secret"),
-		})
-		if err != nil || !result.OK {
-			t.Fatalf("set legacy provider %q: result=%+v err=%v", tc.name, result, err)
-		}
-		if last := calls[len(calls)-1]; last.name != tc.name || last.key != "new-secret" {
-			t.Fatalf("legacy set %q built %+v", tc.name, last)
-		}
-		result, err = h.rt.TestProvider(ctx, ProviderTestRequest{
-			Name: tc.name, Type: "openai", BaseURL: "http://legacy/v1", APIKey: secretWrite("clear", ""),
-		})
-		if err != nil || !result.OK {
-			t.Fatalf("clear legacy provider %q: result=%+v err=%v", tc.name, result, err)
-		}
-		if last := calls[len(calls)-1]; last.name != tc.name || last.key != "" {
-			t.Fatalf("legacy clear %q built %+v", tc.name, last)
+	for _, name := range []string{"legacy/provider", "legacy provider", " padding "} {
+		for _, action := range []*SecretWrite{secretWrite("clear", ""), secretWrite("set", "new-secret")} {
+			_, err := h.rt.TestProvider(ctx, ProviderTestRequest{
+				Name: name, Type: "openai", BaseURL: "http://legacy/v1", APIKey: action,
+			})
+			_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "name")
 		}
 	}
-
-	_, err := h.rt.TestProvider(ctx, ProviderTestRequest{
-		Name: "bad/name", Type: "openai", BaseURL: "http://draft/v1", APIKey: secretWrite("clear", ""),
-	})
-	_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "name")
-	_, err = h.rt.TestProvider(ctx, ProviderTestRequest{
-		Name: "bad/name", Type: "openai", BaseURL: "http://draft/v1", APIKey: secretWrite("set", "x"),
-	})
-	_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "name")
-	_, err = h.rt.TestProvider(ctx, ProviderTestRequest{
-		Name: "unknown legacy/name", Type: "openai", BaseURL: "http://draft/v1", APIKey: secretWrite("keep", ""),
-	})
-	_ = requireSettingsError(t, err, SettingsCodeNotFound, "")
 }
 
 func TestSecretWriteRequestDecoding(t *testing.T) {
@@ -1743,14 +1734,14 @@ func TestSecretWriteRequestDecoding(t *testing.T) {
 
 	snapshot := settingsOf(t, h)
 	var create ProviderCreateRequest
-	createRaw := fmt.Sprintf(`{"base_revision":%d,"name":"created","type":"openai","base_url":"http://created/v1","auto_discover":true,"header_timeout_sec":1,"chunk_idle_timeout_sec":2,"api_key":{"action":"set","value":"top-secret"}}`, snapshot.Revision)
+	createRaw := `{"name":"created","type":"openai","base_url":"http://created/v1","auto_discover":true,"header_timeout_sec":1,"chunk_idle_timeout_sec":2,"api_key":{"action":"set","value":"top-secret"}}`
 	if err := json.Unmarshal([]byte(createRaw), &create); err != nil {
 		t.Fatalf("unmarshal create request: %v", err)
 	}
 	if create.APIKey == nil || create.APIKey.action != "set" || create.APIKey.value != "top-secret" {
 		t.Fatalf("unexpected decoded secret write: %+v", create.APIKey)
 	}
-	created, err := h.rt.CreateProvider(ctx, create)
+	created, err := h.rt.CreateProvider(ctx, create, snapshot.Revision)
 	if err != nil {
 		t.Fatalf("create provider from JSON: %v", err)
 	}
@@ -1779,14 +1770,14 @@ func TestSecretWriteRequestDecoding(t *testing.T) {
 
 	snapshot = settingsOf(t, h)
 	var updateKeep ProviderUpdateRequest
-	updateKeepRaw := fmt.Sprintf(`{"base_revision":%d,"type":"openai","base_url":"http://p2/v1","auth_method":"api_key","api_key":{"action":"keep"}}`, snapshot.Revision)
+	updateKeepRaw := `{"type":"openai","base_url":"http://p2/v1","auth_method":"api_key","api_key":{"action":"keep"}}`
 	if err := json.Unmarshal([]byte(updateKeepRaw), &updateKeep); err != nil {
 		t.Fatalf("unmarshal update keep request: %v", err)
 	}
 	if updateKeep.APIKey == nil || updateKeep.APIKey.action != "keep" || updateKeep.APIKey.value != "" {
 		t.Fatalf("unexpected decoded update keep: %+v", updateKeep.APIKey)
 	}
-	updated, err := h.rt.UpdateProvider(ctx, "p", updateKeep)
+	updated, err := h.rt.UpdateProvider(ctx, "p", updateKeep, snapshot.Revision)
 	if err != nil {
 		t.Fatalf("update provider keep: %v", err)
 	}
@@ -1799,14 +1790,14 @@ func TestSecretWriteRequestDecoding(t *testing.T) {
 	}
 
 	var updateClear ProviderUpdateRequest
-	updateClearRaw := fmt.Sprintf(`{"base_revision":%d,"type":"openai","base_url":"http://p2/v1","auth_method":"api_key","api_key":{"action":"clear"}}`, updated.Revision)
+	updateClearRaw := `{"type":"openai","base_url":"http://p2/v1","auth_method":"api_key","api_key":{"action":"clear"}}`
 	if err := json.Unmarshal([]byte(updateClearRaw), &updateClear); err != nil {
 		t.Fatalf("unmarshal update clear request: %v", err)
 	}
 	if updateClear.APIKey == nil || updateClear.APIKey.action != "clear" || updateClear.APIKey.value != "" {
 		t.Fatalf("unexpected decoded update clear: %+v", updateClear.APIKey)
 	}
-	cleared, err := h.rt.UpdateProvider(ctx, "p", updateClear)
+	cleared, err := h.rt.UpdateProvider(ctx, "p", updateClear, updated.Revision)
 	if err != nil {
 		t.Fatalf("update provider clear: %v", err)
 	}
@@ -1815,14 +1806,14 @@ func TestSecretWriteRequestDecoding(t *testing.T) {
 	}
 
 	var createKeep ProviderCreateRequest
-	createKeepRaw := fmt.Sprintf(`{"base_revision":%d,"name":"keepnew","type":"openai","base_url":"http://keepnew/v1","api_key":{"action":"keep"}}`, cleared.Revision)
+	createKeepRaw := `{"name":"keepnew","type":"openai","base_url":"http://keepnew/v1","api_key":{"action":"keep"}}`
 	if err := json.Unmarshal([]byte(createKeepRaw), &createKeep); err != nil {
 		t.Fatalf("unmarshal create keep request: %v", err)
 	}
 	if createKeep.APIKey == nil || createKeep.APIKey.action != "keep" {
 		t.Fatalf("unexpected decoded create keep: %+v", createKeep.APIKey)
 	}
-	_, err = h.rt.CreateProvider(ctx, createKeep)
+	_, err = h.rt.CreateProvider(ctx, createKeep, cleared.Revision)
 	_ = requireSettingsError(t, err, SettingsCodeValidationFailed, "api_key")
 
 	var invalidAction ProviderTestRequest
@@ -1908,8 +1899,8 @@ func TestSettingsRunningGuardDuringCompaction(t *testing.T) {
 	}
 	ctx := context.Background()
 	_, err = h.rt.UpdateModelContextWindow(ctx, ModelContextUpdateRequest{
-		BaseRevision: u64Ptr(revision), Model: "p/dynamic", ContextWindow: 4096,
-	})
+		Model: "p/dynamic", ContextWindow: 4096,
+	}, revision)
 	settingsErr := requireSettingsError(t, err, SettingsCodeInUse, "")
 	if settingsErr.Message != settingsRunningMessage || len(settingsErr.UsedBy) != 0 {
 		t.Fatalf("unexpected compact running error: %v", settingsErr)

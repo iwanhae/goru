@@ -34,9 +34,8 @@ type provider interface {
 type ProviderFactory func(name string, cfg store.ProviderConfig) (provider, error)
 
 func DefaultProviderFactory(name string, cfg store.ProviderConfig) (provider, error) {
-	authMethod := effectiveAuthMethod(cfg.AuthMethod)
 	var apiKey, orgID string
-	if authMethod == store.ProviderAuthMethodOAuth {
+	if cfg.AuthMethod == store.ProviderAuthMethodOAuth {
 		if cfg.Type != store.ProviderTypeOpenCodeGo {
 			if cfg.Type != store.ProviderTypeOpenAI {
 				return nil, fmt.Errorf("provider %q has unsupported type %q", name, cfg.Type)
@@ -138,7 +137,7 @@ func providerConfigFingerprint(cfg store.ProviderConfig) string {
 	raw := strings.Join([]string{
 		cfg.Type,
 		cfg.BaseURL,
-		effectiveAuthMethod(cfg.AuthMethod),
+		cfg.AuthMethod,
 		cfg.APIKey,
 		accessToken,
 		refreshToken,
@@ -161,7 +160,7 @@ func providerMetadataFingerprint(cfg store.ProviderConfig) string {
 	raw := strings.Join([]string{
 		strings.TrimSpace(cfg.Type),
 		strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
-		effectiveAuthMethod(cfg.AuthMethod),
+		cfg.AuthMethod,
 		orgID,
 	}, "\x00")
 	sum := sha256.Sum256([]byte(raw))
@@ -415,9 +414,7 @@ func (c *modelCatalog) resolve(ctx context.Context, cfg store.Config, gen uint64
 }
 
 func (c *modelCatalog) contextWindow(cfg store.Config, key string) (int, bool) {
-	if _, exists := cfg.Models[key]; !exists {
-		key = strings.TrimSpace(key)
-	}
+	key = strings.TrimSpace(key)
 	if mc, ok := cfg.Models[key]; ok && mc.ContextWindow > 0 {
 		return mc.ContextWindow, false
 	}

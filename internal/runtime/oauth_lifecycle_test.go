@@ -294,12 +294,11 @@ func TestOAuthDeleteUpdateSignOutDuringInflightStartDiscardLogin(t *testing.T) {
 		waitOAuthSignal(t, started)
 		rev := settingsOf(t, h).Revision
 		if _, err := h.rt.UpdateProvider(context.Background(), "go", ProviderUpdateRequest{
-			BaseRevision: u64Ptr(rev),
-			Type:         store.ProviderTypeOpenAI,
-			BaseURL:      "http://p/v1",
-			AuthMethod:   store.ProviderAuthMethodAPIKey,
-			APIKey:       secretWrite("set", "key"),
-		}); err != nil {
+			Type:       store.ProviderTypeOpenAI,
+			BaseURL:    "http://p/v1",
+			AuthMethod: store.ProviderAuthMethodAPIKey,
+			APIKey:     secretWrite("set", "key"),
+		}, rev); err != nil {
 			t.Fatalf("update provider: %v", err)
 		}
 		unblock()
@@ -833,11 +832,10 @@ func TestUpdateProviderRequiresAuthMethodAndPreservesOAuth(t *testing.T) {
 	h.rt.now = func() time.Time { return now }
 	before := settingsOf(t, h)
 	if _, err := h.rt.UpdateProvider(context.Background(), "go", ProviderUpdateRequest{
-		BaseRevision:     u64Ptr(before.Revision),
 		Type:             store.ProviderTypeOpenCodeGo,
 		BaseURL:          store.DefaultOpenCodeGoBaseURL,
 		HeaderTimeoutSec: 10,
-	}); err == nil {
+	}, before.Revision); err == nil {
 		t.Fatal("update without auth_method must fail")
 	} else {
 		sErr := requireSettingsError(t, err, SettingsCodeValidationFailed, "auth_method")

@@ -147,7 +147,7 @@ export function SettingsModelForm({
   };
 
   const handleCreate = async () => {
-    const result = modelAliasCreateBody(draft, snapshot.revision);
+    const result = modelAliasCreateBody(draft);
     const errors: FieldErrors = result.ok ? {} : { ...result.errors };
     const trimmedAlias = draft.alias.trim();
     if (!errors.alias && snapshot.models.some((item) => item.alias === trimmedAlias)) {
@@ -159,7 +159,7 @@ export function SettingsModelForm({
       focusFirstInvalidField(errors, FIELD_IDS);
       return;
     }
-    const outcome = await actions.createModel(result.body);
+    const outcome = await actions.createModel(result.body, snapshot.revision);
     if (outcome.ok) {
       onDirtyChange(false);
       onSaved(trimmedAlias);
@@ -174,13 +174,13 @@ export function SettingsModelForm({
     setFieldErrors({});
     setServerError(null);
     if (model) {
-      const result = modelAliasUpdateBody(draft, snapshot.revision);
+      const result = modelAliasUpdateBody(draft);
       if (!result.ok) {
         setFieldErrors(result.errors);
         focusFirstInvalidField(result.errors, FIELD_IDS);
         return;
       }
-      const outcome = await actions.updateModel(model.alias, result.body);
+      const outcome = await actions.updateModel(model.alias, result.body, snapshot.revision);
       if (outcome.ok) {
         onDirtyChange(false);
         onSaved(model.alias);
