@@ -511,10 +511,10 @@ func TestWaitSubagentsTimeoutSnapshotIsMetadataOnlyAndNonConsuming(t *testing.T)
 		t.Fatalf("expected timed-out snapshot for both children, got %+v", waitRes)
 	}
 	settled := waitRes.Items[0]
-	if !settled.Settled || settled.Status != string(store.SubagentStatusFailed) {
-		t.Fatalf("expected settled failed child metadata, got %+v", settled)
+	if !settled.Settled || settled.Status != "" || settled.Error != "" {
+		t.Fatalf("timeout item must omit result status and error fields, got %+v", settled)
 	}
-	if settled.Inspection.Idle == nil || settled.Inspection.Idle.LastStatus != string(store.SubagentStatusFailed) {
+	if settled.Inspection.Idle == nil || settled.Inspection.Idle.LastStatus != store.SubagentStatusFailed {
 		t.Fatalf("expected idle status metadata, got %+v", settled.Inspection)
 	}
 	if settled.Inspection.Idle.Last != "" || settled.Inspection.Idle.LastError != "" {

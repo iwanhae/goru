@@ -50,7 +50,7 @@ The owning turn goroutine persists the assistant tool call before executing tool
 
 `task_create` creates a child session with a queued turn; `task_send` queues another child turn. When a child settles, its terminal turns are the result: failed or interrupted turns plus its final completed turn. A parent consumes results by persisting the result content to its chat turn or tool result in the same commit that records the consumed refs.
 
-`task_inspect` and `task_wait` render the latest result content and return consumption refs for the child's full result set when output is returned; timeout snapshots are metadata-only projections and do not consume results. The agent persists those refs with the tool result message. When a parent is idle with unconsumed child results, the engine starts a visible `continue` turn that persists the result inputs and consumed refs atomically. Cancel cascades through descendants, cancels active and queued turns, and dismisses pending results so no continuation starts after cancellation.
+`task_inspect` and `task_wait` render the latest result content and return consumption refs for the child's full result set when output is returned; timeout snapshots are metadata-only projections (status, byte counts, trace) that omit result/error text and do not consume results. The agent persists those refs with the tool result message. When a parent is idle with unconsumed child results, the engine starts a visible `continue` turn that persists the result inputs and consumed refs atomically. Cancel cascades through descendants, cancels active and queued turns, and dismisses pending results so no continuation starts after cancellation.
 
 ### Transport and UI
 

@@ -66,7 +66,7 @@ func fillMissingToolCallIDs(step int, calls []llm.ToolCall) {
 		if calls[i].ID != "" {
 			continue
 		}
-		calls[i].ID = unusedToolCallID(fmt.Sprintf("call_%d_%d", step, i+1), held, nil)
+		calls[i].ID = unusedToolCallID(fmt.Sprintf("call_%d_%d", step, i+1), held)
 		held[calls[i].ID] = true
 	}
 }
@@ -79,9 +79,9 @@ func heldToolCallIDs(calls []llm.ToolCall) map[string]bool {
 	return held
 }
 
-func unusedToolCallID(base string, held, recorded map[string]bool) string {
+func unusedToolCallID(base string, held map[string]bool) string {
 	id := base
-	for suffix := 2; held[id] || recorded[id]; suffix++ {
+	for suffix := 2; held[id]; suffix++ {
 		id = fmt.Sprintf("%s_%d", base, suffix)
 	}
 	return id

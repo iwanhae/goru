@@ -195,6 +195,23 @@ func (s *Store) CreateSession(meta SessionMeta) error {
 	return nil
 }
 
+func ApplyCommitMeta(meta *SessionMeta, commit Commit) {
+	if commit.Meta != nil {
+		*meta = *commit.Meta
+	}
+	for _, entry := range commit.Messages {
+		if entry.Timestamp.After(meta.UpdatedAt) {
+			meta.UpdatedAt = entry.Timestamp
+		}
+	}
+	if commit.Compaction != nil && commit.Compaction.Timestamp.After(meta.UpdatedAt) {
+		meta.UpdatedAt = commit.Compaction.Timestamp
+	}
+	if meta.UpdatedAt.IsZero() {
+		meta.UpdatedAt = meta.CreatedAt
+	}
+}
+
 func normalizeCommit(id string, commit Commit, now time.Time) (Commit, error) {
 	if commit.Meta != nil && commit.Meta.ID != "" && commit.Meta.ID != id {
 		return Commit{}, fmt.Errorf("session id mismatch: %q != %q", id, commit.Meta.ID)
@@ -432,23 +449,18 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 			for i := range rec.Messages {
 				entry := rec.Messages[i]
 				if entry.Timestamp.IsZero() {
-					entry.Timestamp = rec.TS
-				}
-				if entry.Timestamp.After(ss.Meta.UpdatedAt) {
-					ss.Meta.UpdatedAt = entry.Timestamp
+					return nil, fmt.Errorf("session %s line %d: message timestamp is required", id, lineNo)
 				}
 				ss.Messages = append(ss.Messages, entry)
 			}
 			if rec.Compaction != nil {
 				cp := *rec.Compaction
 				if cp.Timestamp.IsZero() {
-					cp.Timestamp = rec.TS
-				}
-				if cp.Timestamp.After(ss.Meta.UpdatedAt) {
-					ss.Meta.UpdatedAt = cp.Timestamp
+					return nil, fmt.Errorf("session %s line %d: compaction timestamp is required", id, lineNo)
 				}
 				ss.Compactions = append(ss.Compactions, cp)
 			}
+			ApplyCommitMeta(&ss.Meta, Commit{Messages: rec.Messages, Compaction: rec.Compaction})
 			for _, ref := range rec.Consumed {
 				if _, ok := consumedSeen[ref]; ok {
 					continue
@@ -464,9 +476,7 @@ func loadSessionFile(id, path string) (*StoredSession, error) {
 	if !seenMeta {
 		return nil, fmt.Errorf("session %s: missing schema %d meta record", id, SessionSchemaVersion)
 	}
-	if ss.Meta.UpdatedAt.IsZero() {
-		ss.Meta.UpdatedAt = ss.Meta.CreatedAt
-	}
+	ApplyCommitMeta(&ss.Meta, Commit{})
 	return ss, nil
 }
 

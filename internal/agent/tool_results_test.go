@@ -437,11 +437,11 @@ func TestRunRejectsInvalidStoredToolHistory(t *testing.T) {
 			if len(steps.records) != 0 {
 				t.Fatalf("invalid history must not persist messages: %+v", steps.records)
 			}
-			if got, want := strings.Join(eventTypes(events), ","), "step_start,error"; got != want {
+			if got, want := strings.Join(eventTypes(events), ","), "error"; got != want {
 				t.Fatalf("events = %s, want %s", got, want)
 			}
-			if events[1].Error != err.Error() {
-				t.Fatalf("error event = %q, want %q", events[1].Error, err.Error())
+			if events[0].Error != err.Error() {
+				t.Fatalf("error event = %q, want %q", events[0].Error, err.Error())
 			}
 		})
 	}
@@ -654,5 +654,84 @@ func assertToolPairing(t *testing.T, messages []llm.Message) {
 	t.Helper()
 	if violations := toolPairingViolations(messages); len(violations) != 0 {
 		t.Fatalf("every call needs a non-empty id answered by exactly one tool result, got %v: %+v", violations, messages)
+	}
+}
+
+func malformedToolHistory() []llm.Message {
+	return []llm.Message{
+		{Role: llm.RoleUser, Content: "run two tools"},
+		{Role: llm.RoleAssistant, ToolCalls: twoCallStep()},
+		{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "block", Content: "c1 ran"},
+	}
+}
+
+func TestValidateRunRequestRejectsMalformedHistory(t *testing.T) {
+	err := ValidateRunRequest(RunRequest{
+		Provider: &mockProvider{},
+		Model:    "test",
+		Registry: tool.NewRegistry(),
+		History:  MessagesHistory(malformedToolHistory()...),
+	})
+	if err == nil || !strings.Contains(err.Error(), "has no matching tool result") {
+		t.Fatalf("ValidateRunRequest must reject malformed tool history, got %v", err)
+	}
+}
+
+func TestRunRejectsMalformedHistoryBeforeStepStartAndAutoCompaction(t *testing.T) {
+	p := &mockProvider{
+		fn: func(_ context.Context, _ int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			return llm.ChatResponse{}, errors.New("provider must not be called for malformed history")
+		},
+	}
+	steps := &stepRecorder{}
+	var events []Event
+	_, err := mustNewAgent(t, Config{}).Run(context.Background(), RunRequest{
+		Provider:      p,
+		Model:         "test",
+		Registry:      tool.NewRegistry(),
+		History:       MessagesHistory(malformedToolHistory()...),
+		ContextWindow: 10,
+		Compaction: &CompactionRunConfig{
+			Enabled:          true,
+			ReserveTokens:    5,
+			KeepRecentTokens: 5,
+			Provider:         p,
+			Model:            "compact",
+		},
+		OnMessage: steps.onMessage,
+	}, func(ev Event) { events = append(events, ev) })
+	if err == nil || !strings.Contains(err.Error(), "has no matching tool result") {
+		t.Fatalf("malformed history must fail before the run loop, got %v", err)
+	}
+	if p.calls != 0 {
+		t.Fatalf("malformed history must fail before any provider call, got %d", p.calls)
+	}
+	if len(events) != 1 || events[0].Type != EventError || events[0].Error != err.Error() {
+		t.Fatalf("malformed history must fail before step_start, got events %+v", events)
+	}
+	if len(steps.records) != 0 {
+		t.Fatalf("malformed history must not persist messages: %+v", steps.records)
+	}
+}
+
+func TestCompactRejectsMalformedHistoryBeforeProviderCall(t *testing.T) {
+	p := &mockProvider{
+		fn: func(_ context.Context, _ int, _ llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+			return llm.ChatResponse{}, errors.New("compaction provider must not be called for malformed history")
+		},
+	}
+	_, err := Compact(context.Background(), CompactRequest{
+		Provider:         p,
+		Model:            "compact",
+		SessionID:        "session-1",
+		Messages:         MessagesHistory(malformedToolHistory()...),
+		KeepRecentTokens: 1,
+		Trigger:          TriggerManual,
+	})
+	if err == nil || !strings.Contains(err.Error(), "has no matching tool result") {
+		t.Fatalf("Compact must reject malformed tool history, got %v", err)
+	}
+	if p.calls != 0 {
+		t.Fatalf("malformed history must fail before the compaction provider is called, got %d", p.calls)
 	}
 }

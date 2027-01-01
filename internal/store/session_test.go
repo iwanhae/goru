@@ -454,3 +454,16 @@ func TestAppendCommitReturnsNormalizedCommitMatchingPersistedRecord(t *testing.T
 		t.Fatalf("removed message kind must not persist: %s", readTranscript(t, p))
 	}
 }
+
+func TestLoadSessionRejectsCommitRecordsWithoutTimestamps(t *testing.T) {
+	st, p := newSessionStore(t, "abab3434")
+	appendRaw(t, p, `{"type":"commit","messages":[{"role":"user","content":"missing timestamp"}]}`+"\n")
+	if _, err := st.LoadSession("abab3434"); err == nil || !strings.Contains(err.Error(), "message timestamp is required") {
+		t.Fatalf("v3 commit without a message timestamp must be rejected explicitly, got %v", err)
+	}
+	st, p = newSessionStore(t, "cdcd5656")
+	appendRaw(t, p, `{"type":"commit","compaction":{"id":"cmp","trigger":"manual","summary":"s"}}`+"\n")
+	if _, err := st.LoadSession("cdcd5656"); err == nil || !strings.Contains(err.Error(), "compaction timestamp is required") {
+		t.Fatalf("v3 commit without a compaction timestamp must be rejected explicitly, got %v", err)
+	}
+}

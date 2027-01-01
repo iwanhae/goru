@@ -101,7 +101,7 @@ type SubagentRunningState struct {
 
 type SubagentIdleState struct {
 	LastActivity time.Time
-	LastStatus   string
+	LastStatus   record.SubagentResultStatus
 	Last         string
 	LastError    string
 	OutputBytes  int
@@ -155,7 +155,7 @@ type WaitSubagentsRequest struct {
 type SubagentWaitItem struct {
 	Inspection SubagentInspection
 	Settled    bool
-	Status     string
+	Status     record.SubagentResultStatus
 	Error      string
 	Output     *SubagentOutputSlice
 }

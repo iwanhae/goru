@@ -167,6 +167,9 @@ func ValidateRunRequest(req RunRequest) error {
 			return fmt.Errorf("agent: compaction reserve_tokens must be positive when enabled")
 		}
 	}
+	if _, err := projectHistory(req.History); err != nil {
+		return err
+	}
 	return nil
 }
 

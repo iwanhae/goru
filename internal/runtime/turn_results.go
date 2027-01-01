@@ -57,16 +57,10 @@ func turnResultStatus(state store.TurnState) (record.SubagentResultStatus, bool)
 	return resultStatusForTurn(state)
 }
 
-func (r *Runtime) resultForTurnLocked(child *session, t *turn) (childResult, bool) {
+func turnResultContent(child *session, t *turn) (record.SubagentResultStatus, string, bool) {
 	status, ok := resultStatusForTurn(t.rec.State)
 	if !ok {
-		return childResult{}, false
-	}
-	res := childResult{
-		Ref:    record.ResultRef{ChildID: child.meta.ID, TurnID: t.rec.ID},
-		Child:  child,
-		Turn:   t,
-		Status: status,
+		return "", "", false
 	}
 	switch t.rec.State {
 	case store.TurnCompleted:
@@ -77,34 +71,38 @@ func (r *Runtime) resultForTurnLocked(child *session, t *turn) (childResult, boo
 		if strings.TrimSpace(content) == "" {
 			content = emptySubagentResponse
 		}
-		res.RawContent = content
-		res.OutputBytes = len(content)
-		summary, truncated := truncateNotificationContent(content, child.meta.ID)
-		res.Summary = summary
-		res.Truncated = truncated
+		return status, content, true
 	case store.TurnFailed:
 		errText := t.rec.Error
 		if strings.TrimSpace(errText) == "" {
 			errText = "subagent failed"
 		}
-		res.RawContent = errText
-		res.OutputBytes = len(errText)
-		summary, truncated := truncateNotificationContent(errText, child.meta.ID)
-		res.Summary = summary
-		res.Truncated = truncated
+		return status, errText, true
 	case store.TurnInterrupted:
 		errText := t.rec.Error
 		if strings.TrimSpace(errText) == "" {
 			errText = interruptedSubagentMessage
 		}
-		res.RawContent = errText
-		res.OutputBytes = len(errText)
-		summary, truncated := truncateNotificationContent(errText, child.meta.ID)
-		res.Summary = summary
-		res.Truncated = truncated
+		return status, errText, true
 	default:
+		return "", "", false
+	}
+}
+
+func (r *Runtime) resultForTurnLocked(child *session, t *turn) (childResult, bool) {
+	status, content, ok := turnResultContent(child, t)
+	if !ok {
 		return childResult{}, false
 	}
+	res := childResult{
+		Ref:         record.ResultRef{ChildID: child.meta.ID, TurnID: t.rec.ID},
+		Child:       child,
+		Turn:        t,
+		Status:      status,
+		RawContent:  content,
+		OutputBytes: len(content),
+	}
+	res.Summary, res.Truncated = truncateNotificationContent(content, child.meta.ID)
 	return res, true
 }
 
@@ -141,35 +139,16 @@ func (r *Runtime) settledChildResultsLocked(child *session) []childResult {
 	return results
 }
 
-type childIdleState struct {
-	last    *turn
-	status  record.SubagentResultStatus
-	errText string
-	results []childResult
-}
-
-func (r *Runtime) childIdleStateLocked(child *session) childIdleState {
-	state := childIdleState{
-		last:    lastTerminalTurn(child),
-		results: r.settledChildResultsLocked(child),
+func (r *Runtime) latestResultOutputBytesLocked(child *session) (int, bool) {
+	turns := childResultTurns(child)
+	if len(turns) == 0 {
+		return 0, false
 	}
-	if state.last == nil {
-		return state
+	_, content, ok := turnResultContent(child, turns[len(turns)-1])
+	if !ok {
+		return 0, false
 	}
-	if status, ok := turnResultStatus(state.last.rec.State); ok {
-		state.status = status
-	}
-	if state.last.rec.State == store.TurnFailed || state.last.rec.State == store.TurnInterrupted {
-		state.errText = boundLastError(state.last.rec.Error)
-	}
-	return state
-}
-
-func (s childIdleState) latestResult() (childResult, bool) {
-	if len(s.results) == 0 {
-		return childResult{}, false
-	}
-	return s.results[len(s.results)-1], true
+	return len(content), true
 }
 
 func resultConsumptionRefs(results []childResult) []tool.ResultRef {

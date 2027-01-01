@@ -473,7 +473,7 @@ func TestInspectToolFormatsStates(t *testing.T) {
 				Status: SubagentIdle,
 				Idle:   &SubagentIdleState{},
 			},
-			want: "id: task-1\nagent: coder\ntitle: Fix bug\nstatus: idle\nlast: ",
+			want: "id: task-1\nagent: coder\ntitle: Fix bug\nstatus: idle",
 		},
 		{
 			name: "idle with activity and error",
@@ -739,6 +739,25 @@ func TestWaitToolValidatesAndFormatsResults(t *testing.T) {
 	res = wait.Execute(ctx, json.RawMessage(`{"task_ids":["task-1"],"timeout_seconds":5}`))
 	if res.IsError || !strings.Contains(res.Output, "timed_out: true") || !strings.Contains(res.Output, "[Wait timed out after 5s]") || !strings.Contains(res.Output, "in_flight: shell") {
 		t.Fatalf("unexpected timeout output: %+v", res)
+	}
+
+	svc.waitResult = WaitSubagentsResult{
+		Mode:     WaitModeAll,
+		TimedOut: true,
+		Items: []SubagentWaitItem{{
+			Inspection: SubagentInspection{
+				ID:     "task-2",
+				Agent:  "general",
+				Title:  "Done",
+				Status: SubagentIdle,
+				Idle:   &SubagentIdleState{LastStatus: "failed", OutputBytes: 12},
+			},
+			Settled: true,
+		}},
+	}
+	res = wait.Execute(ctx, json.RawMessage(`{"task_ids":["task-2"],"timeout_seconds":5}`))
+	if res.IsError || !strings.Contains(res.Output, "timed_out: true") || !strings.Contains(res.Output, "last_status: failed") || !strings.Contains(res.Output, "output_bytes: 12") || strings.Contains(res.Output, "\nlast:") || strings.Contains(res.Output, "last_error:") || strings.Contains(res.Output, "result_status:") {
+		t.Fatalf("metadata-only timeout output leaked content or result fields: %+v", res)
 	}
 
 	svc.waitErr = context.Canceled

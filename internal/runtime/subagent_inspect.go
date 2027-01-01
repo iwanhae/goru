@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 
+	"goru/internal/record"
+	"goru/internal/store"
 	"goru/internal/textutil"
 	"goru/internal/tool"
 )
@@ -16,22 +18,42 @@ func lastTerminalTurn(sess *session) *turn {
 	return nil
 }
 
-func (r *Runtime) inspectChildLocked(child *session, maxDepth, concurrency int, metadataOnly bool) tool.SubagentInspection {
+type childSnapshot struct {
+	Inspection tool.SubagentInspection
+	Status     record.SubagentResultStatus
+	ErrText    string
+	Results    []childResult
+	Settled    bool
+}
+
+func (r *Runtime) snapshotChildLocked(child *session, maxDepth, concurrency int, metadataOnly bool) childSnapshot {
 	meta := child.meta
-	inspection := tool.SubagentInspection{
-		ID:       meta.ID,
-		Agent:    meta.Agent,
-		Title:    meta.Title,
-		Workdir:  meta.Workdir,
-		Shell:    normalizeSessionShell(meta.Shell),
-		Model:    meta.Model,
-		Depth:    meta.Depth,
-		MaxDepth: maxDepth,
+	snap := childSnapshot{
+		Settled: r.childQuiescentLocked(child),
+		Inspection: tool.SubagentInspection{
+			ID:       meta.ID,
+			Agent:    meta.Agent,
+			Title:    meta.Title,
+			Workdir:  meta.Workdir,
+			Shell:    normalizeSessionShell(meta.Shell),
+			Model:    meta.Model,
+			Depth:    meta.Depth,
+			MaxDepth: maxDepth,
+		},
+	}
+	last := lastTerminalTurn(child)
+	if last != nil {
+		if status, ok := turnResultStatus(last.rec.State); ok {
+			snap.Status = status
+		}
+		if !metadataOnly && (last.rec.State == store.TurnFailed || last.rec.State == store.TurnInterrupted) {
+			snap.ErrText = boundLastError(last.rec.Error)
+		}
 	}
 	if child.active != nil {
 		t := child.active
-		inspection.Status = tool.SubagentRunning
-		inspection.Running = &tool.SubagentRunningState{
+		snap.Inspection.Status = tool.SubagentRunning
+		snap.Inspection.Running = &tool.SubagentRunningState{
 			Step:            t.step,
 			MaxSteps:        t.maxSteps,
 			StartedAt:       t.rec.StartedAt,
@@ -41,7 +63,7 @@ func (r *Runtime) inspectChildLocked(child *session, maxDepth, concurrency int, 
 			Trace:           cloneTrace(t.trace),
 			PendingMessages: countQueuedTurns(child),
 		}
-		return inspection
+		return snap
 	}
 	if queued := firstQueuedTurn(child); queued != nil {
 		position, ahead := 0, 0
@@ -52,8 +74,8 @@ func (r *Runtime) inspectChildLocked(child *session, maxDepth, concurrency int, 
 				break
 			}
 		}
-		inspection.Status = tool.SubagentQueued
-		inspection.Queued = &tool.SubagentQueuedState{
+		snap.Inspection.Status = tool.SubagentQueued
+		snap.Inspection.Queued = &tool.SubagentQueuedState{
 			Position:    position,
 			Ahead:       ahead,
 			Running:     r.childActive,
@@ -61,19 +83,22 @@ func (r *Runtime) inspectChildLocked(child *session, maxDepth, concurrency int, 
 			Queued:      r.queuedChildCountLocked(),
 			Since:       queued.rec.QueuedAt,
 		}
-		return inspection
+		return snap
 	}
-	idleState := r.childIdleStateLocked(child)
 	idle := &tool.SubagentIdleState{}
-	if idleState.last != nil {
-		idle.LastActivity = idleState.last.rec.EndedAt
-		idle.LastStatus = string(idleState.status)
-		if !metadataOnly {
-			idle.LastError = idleState.errText
-		}
-		if res, ok := idleState.latestResult(); ok {
-			idle.OutputBytes = len(res.RawContent)
-			if !metadataOnly {
+	if last != nil {
+		idle.LastActivity = last.rec.EndedAt
+		idle.LastStatus = snap.Status
+		if metadataOnly {
+			if outputBytes, ok := r.latestResultOutputBytesLocked(child); ok {
+				idle.OutputBytes = outputBytes
+			}
+		} else {
+			idle.LastError = snap.ErrText
+			snap.Results = r.settledChildResultsLocked(child)
+			if len(snap.Results) > 0 {
+				res := snap.Results[len(snap.Results)-1]
+				idle.OutputBytes = res.OutputBytes
 				idle.Last = textutil.TrimTailUTF8(res.RawContent, idleLastMaxBytes)
 			}
 		}
@@ -82,9 +107,9 @@ func (r *Runtime) inspectChildLocked(child *session, maxDepth, concurrency int, 
 		idle.LastActivity = meta.UpdatedAt
 	}
 	idle.Trace = reconstructTraceFromEntries(child.entries)
-	inspection.Status = tool.SubagentIdle
-	inspection.Idle = idle
-	return inspection
+	snap.Inspection.Status = tool.SubagentIdle
+	snap.Inspection.Idle = idle
+	return snap
 }
 
 func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID string, opts tool.InspectSubagentOptions) (tool.SubagentInspection, error) {
@@ -101,9 +126,10 @@ func (r *Runtime) InspectSubagent(ctx context.Context, callerSessionID, taskID s
 		return tool.SubagentInspection{}, err
 	}
 	cfg, _ := r.config.CurrentWithGeneration()
-	inspection := r.inspectChildLocked(child, cfg.Agent.Subagents.MaxDepth, cfg.Agent.Subagents.Concurrency, false)
-	if opts.IncludeOutput && r.childQuiescentLocked(child) {
-		results := r.settledChildResultsLocked(child)
+	snap := r.snapshotChildLocked(child, cfg.Agent.Subagents.MaxDepth, cfg.Agent.Subagents.Concurrency, false)
+	inspection := snap.Inspection
+	if opts.IncludeOutput && snap.Settled {
+		results := snap.Results
 		raw := ""
 		if len(results) > 0 {
 			raw = results[len(results)-1].RawContent

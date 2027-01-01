@@ -556,25 +556,33 @@ func TestPatchSessionRejectsOverlongTitle(t *testing.T) {
 	}
 }
 
-func TestPersistedMalformedToolHistoryFailsTheTurnExplicitly(t *testing.T) {
-	const sessionID = "1111222233334444"
-	cfg := testConfig()
-	h := newSeededSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": {}}, func(st *store.Store, workdir string) {
+func malformedToolHistoryEntries() []store.MessageEntry {
+	return []store.MessageEntry{
+		{Message: llm.Message{Role: llm.RoleUser, Content: "first"}},
+		{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+			{ID: "c1", Name: "read", Arguments: `{"path":"x"}`},
+			{ID: "c2", Name: "read", Arguments: `{"path":"y"}`},
+		}}},
+		{Message: llm.Message{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "read", Content: "only one result"}},
+	}
+}
+
+func newMalformedHistoryHarness(t *testing.T, sessionID string) *harness {
+	t.Helper()
+	return newSeededSubagentHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}}, func(st *store.Store, workdir string) {
 		now := time.Now().UTC()
 		if err := st.CreateSession(store.SessionMeta{ID: sessionID, Workdir: workdir, Model: "local", Shell: "auto", CreatedAt: now, UpdatedAt: now}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.AppendCommit(sessionID, store.Commit{Messages: []store.MessageEntry{
-			{Message: llm.Message{Role: llm.RoleUser, Content: "first"}},
-			{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
-				{ID: "c1", Name: "read", Arguments: `{"path":"x"}`},
-				{ID: "c2", Name: "read", Arguments: `{"path":"y"}`},
-			}}},
-			{Message: llm.Message{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "read", Content: "only one result"}},
-		}}); err != nil {
+		if _, err := st.AppendCommit(sessionID, store.Commit{Messages: malformedToolHistoryEntries()}); err != nil {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestPersistedMalformedToolHistoryFailsTheTurnExplicitly(t *testing.T) {
+	const sessionID = "1111222233334444"
+	h := newMalformedHistoryHarness(t, sessionID)
 	res := h.chatRun(t, sessionID, "continue")
 	if res.err == nil || !strings.Contains(res.err.Error(), "has no matching tool result") {
 		t.Fatalf("malformed persisted history must fail the turn explicitly, got %v", res.err)
@@ -588,5 +596,87 @@ func TestPersistedMalformedToolHistoryFailsTheTurnExplicitly(t *testing.T) {
 	}
 	if detail.LastTurn == nil || detail.LastTurn.State != string(store.TurnFailed) || !strings.Contains(detail.LastTurn.Error, "has no matching tool result") {
 		t.Fatalf("turn failure must expose the history validation error, got %+v", detail.LastTurn)
+	}
+	if got, want := storedRoles(detail.Messages), "user,assistant,tool,user"; got != want {
+		t.Fatalf("failed turn must not synthesize a tool result after the new user message: got roles %s want %s (%+v)", got, want, detail.Messages)
+	}
+	if last := detail.Messages[len(detail.Messages)-1]; last.Role != llm.RoleUser || last.Content != "continue" {
+		t.Fatalf("the new user message must remain the transcript tail: %+v", last)
+	}
+
+	restarted := h.restart(t)
+	again := restarted.chatRun(t, sessionID, "continue again")
+	if again.err == nil || !strings.Contains(again.err.Error(), "has no matching tool result") || strings.Contains(again.err.Error(), "does not match any assistant tool call") {
+		t.Fatalf("reloaded malformed history must keep reporting the original validation error, got %v", again.err)
+	}
+	stored, err := restarted.st.LoadSession(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := storedRoles(stored.Messages), "user,assistant,tool,user,user"; got != want {
+		t.Fatalf("no synthetic tool result may be appended after either user message: got roles %s want %s (%+v)", got, want, stored.Messages)
+	}
+}
+
+func TestManualCompactRejectsMalformedPersistedHistory(t *testing.T) {
+	const sessionID = "5555666677778888"
+	h := newMalformedHistoryHarness(t, sessionID)
+	p := h.providers["p"]
+	_, err := compactSession(h, sessionID, "")
+	if err == nil || !strings.Contains(err.Error(), "has no matching tool result") {
+		t.Fatalf("manual compaction must reject malformed history explicitly, got %v", err)
+	}
+	if p.requestCount() != 0 {
+		t.Fatalf("malformed history compaction must not call any provider, got %d requests", p.requestCount())
+	}
+	detail, err := h.rt.GetSession(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Compactions) != 0 || detail.LastTurn == nil || detail.LastTurn.State != string(store.TurnFailed) || !strings.Contains(detail.LastTurn.Error, "has no matching tool result") {
+		t.Fatalf("failed manual compaction must persist nothing and stay visible: %+v last=%+v", detail.Compactions, detail.LastTurn)
+	}
+	persisted, err := h.st.LoadSession(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.Compactions) != 0 {
+		t.Fatalf("failed manual compaction must not persist a compaction: %+v", persisted.Compactions)
+	}
+}
+
+func TestCommitUpdatedAtMatchesReloadedMetaForNonMonotonicMessages(t *testing.T) {
+	h := newHarness(t, testConfig(), map[string]*scriptedProvider{"p": {}})
+	detail := h.createSession(t, "local")
+	newer := time.Now().UTC().Add(2 * time.Hour)
+	older := time.Now().UTC().Add(time.Hour)
+
+	h.rt.mu.Lock()
+	sess := h.rt.sessions[detail.ID]
+	_, err := h.rt.appendCommitLocked(sess, store.Commit{Messages: []store.MessageEntry{
+		{Message: llm.Message{Role: llm.RoleUser, Content: "newer first"}, Timestamp: newer},
+		{Message: llm.Message{Role: llm.RoleAssistant, Content: "older last"}, Timestamp: older},
+	}})
+	inMemory := sess.meta.UpdatedAt
+	h.rt.mu.Unlock()
+	if err != nil {
+		t.Fatalf("append non-monotonic commit: %v", err)
+	}
+	if !inMemory.Equal(newer) {
+		t.Fatalf("in-memory updated_at must use the max commit timestamp %v, got %v", newer, inMemory)
+	}
+	stored, err := h.st.LoadSession(detail.ID)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if !stored.Meta.UpdatedAt.Equal(inMemory) {
+		t.Fatalf("reloaded updated_at must match in-memory updated_at: loaded=%v memory=%v", stored.Meta.UpdatedAt, inMemory)
+	}
+	reloadedDetail, err := h.rt.GetSession(detail.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloadedDetail.UpdatedAt.Equal(inMemory) {
+		t.Fatalf("session detail updated_at must match in-memory updated_at: detail=%v memory=%v", reloadedDetail.UpdatedAt, inMemory)
 	}
 }

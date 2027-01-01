@@ -87,9 +87,6 @@ func (r *Runtime) appendCommitLocked(sess *session, commit store.Commit) (store.
 	if err != nil {
 		return store.Commit{}, err
 	}
-	if normalized.Meta != nil {
-		sess.meta = *normalized.Meta
-	}
 	if normalized.Turn != nil {
 		rec := *normalized.Turn
 		if t := findTurn(sess, rec.ID); t != nil {
@@ -100,17 +97,10 @@ func (r *Runtime) appendCommitLocked(sess *session, commit store.Commit) (store.
 	}
 	if len(normalized.Messages) > 0 {
 		sess.entries = append(sess.entries, normalized.Messages...)
-		lastTS := normalized.Messages[len(normalized.Messages)-1].Timestamp
-		if lastTS.After(sess.meta.UpdatedAt) {
-			sess.meta.UpdatedAt = lastTS
-		}
 	}
 	if normalized.Compaction != nil {
 		cp := *normalized.Compaction
 		sess.compactions = append(sess.compactions, cp)
-		if cp.Timestamp.After(sess.meta.UpdatedAt) {
-			sess.meta.UpdatedAt = cp.Timestamp
-		}
 	}
 	if len(normalized.Consumed) > 0 {
 		if sess.consumed == nil {
@@ -120,6 +110,7 @@ func (r *Runtime) appendCommitLocked(sess *session, commit store.Commit) (store.
 			sess.consumed[ref] = struct{}{}
 		}
 	}
+	store.ApplyCommitMeta(&sess.meta, normalized)
 	return normalized, nil
 }
 
@@ -327,24 +318,27 @@ func (r *Runtime) executeTurn(ctx context.Context, sess *session, t *turn) error
 }
 
 func unansweredToolCalls(entries []store.MessageEntry) []llm.ToolCall {
-	lastAssistant := -1
+	lastCalls := -1
 	for i := len(entries) - 1; i >= 0; i-- {
-		if entries[i].Role == llm.RoleAssistant {
-			lastAssistant = i
+		if entries[i].Role == llm.RoleAssistant && len(entries[i].ToolCalls) > 0 {
+			lastCalls = i
 			break
 		}
 	}
-	if lastAssistant < 0 || len(entries[lastAssistant].ToolCalls) == 0 {
+	if lastCalls < 0 {
 		return nil
 	}
 	answered := make(map[string]bool)
-	for i := lastAssistant + 1; i < len(entries); i++ {
-		if entries[i].Role == llm.RoleTool && entries[i].ToolCallID != "" {
+	for i := lastCalls + 1; i < len(entries); i++ {
+		if entries[i].Role != llm.RoleTool {
+			return nil
+		}
+		if entries[i].ToolCallID != "" {
 			answered[entries[i].ToolCallID] = true
 		}
 	}
 	var missing []llm.ToolCall
-	for _, call := range entries[lastAssistant].ToolCalls {
+	for _, call := range entries[lastCalls].ToolCalls {
 		if !answered[call.ID] {
 			missing = append(missing, call)
 		}

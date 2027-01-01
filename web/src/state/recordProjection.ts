@@ -2,13 +2,18 @@ import type {
   RunStatus,
   StoredMessage,
   SubagentResult,
+  SubagentResultStatus,
   TimelineItem,
   TimelineState,
   TurnView,
 } from './types.ts';
 
+export function subagentStatusIsError(status: SubagentResultStatus | undefined): boolean {
+  return status === 'failed' || status === 'interrupted';
+}
+
 export function subagentResultIsError(res: SubagentResult): boolean {
-  return res.status === 'failed' || res.status === 'interrupted';
+  return subagentStatusIsError(res.status);
 }
 
 export function runStatusFromTurn(

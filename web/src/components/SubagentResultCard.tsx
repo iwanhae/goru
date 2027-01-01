@@ -1,5 +1,6 @@
 import { Bot, ChevronRight, CircleAlert } from 'lucide-react';
 import { MarkdownView } from './MarkdownView';
+import { subagentStatusIsError } from '../state/recordProjection';
 import type { NotificationItem } from '../state/types';
 
 interface SubagentResultCardProps {
@@ -12,13 +13,14 @@ export function SubagentResultCard({ item, onOpenChild, disabled = false }: Suba
   const childId = item.childId;
   const agent = item.agent || 'Subagent';
   const title = item.title || 'Subagent result';
-  const body = item.text || (item.isError ? 'The subagent failed without output.' : 'The subagent returned no output.');
+  const failed = item.isError || subagentStatusIsError(item.status);
+  const body = item.text || (failed ? 'The subagent failed without output.' : 'The subagent returned no output.');
   const outcome =
     item.status === 'interrupted'
       ? 'interrupted'
       : item.status === 'canceled'
         ? 'canceled'
-        : item.isError
+        : failed
           ? 'failed'
           : 'result';
   const badgeLabel =
@@ -27,7 +29,7 @@ export function SubagentResultCard({ item, onOpenChild, disabled = false }: Suba
       : item.status === 'canceled'
         ? 'Canceled'
         : 'Failed';
-  const showErrorBadge = item.isError || item.status === 'interrupted' || item.status === 'canceled';
+  const showErrorBadge = failed || item.status === 'canceled';
   return (
     <article className={`subagent-card${showErrorBadge ? ' error' : ''}`} aria-label={`Subagent ${outcome} from ${agent}`}>
       <header className="subagent-card-head">

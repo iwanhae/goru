@@ -449,6 +449,25 @@ func TestChatReturnsTheCallersCancellationWhenModelResolutionFailsAfterIt(t *tes
 	}
 }
 
+func TestManualCompactReportsTokensBeforeFromMeasuredUsage(t *testing.T) {
+	h, p := discoveringCompactionHarness(t)
+	p.setQueue()
+	entry, err := compactSession(h, discoveringSessionID, "")
+	if err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	if entry.TokensBefore != measuredUsage {
+		t.Fatalf("tokens_before must describe the measured transcript, got %d want %d", entry.TokensBefore, measuredUsage)
+	}
+	persisted, err := h.st.LoadSession(discoveringSessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.Compactions) != 1 || persisted.Compactions[0].TokensBefore != measuredUsage {
+		t.Fatalf("persisted compaction must record tokens_before=%d, got %+v", measuredUsage, persisted.Compactions)
+	}
+}
+
 func TestSecondManualCompactionMergesPreviousSummary(t *testing.T) {
 	cfg := testConfig()
 	cfg.Agent.Compaction.KeepRecentTokens = 20

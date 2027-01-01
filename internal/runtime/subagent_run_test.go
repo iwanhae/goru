@@ -1030,7 +1030,7 @@ func TestSubagentRestartRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatalf("inspect interrupted child: %v", err)
 		}
-		if inspection.Status != tool.SubagentIdle || inspection.Idle == nil || inspection.Idle.LastStatus != string(store.SubagentStatusInterrupted) || inspection.Idle.LastError == "" {
+		if inspection.Status != tool.SubagentIdle || inspection.Idle == nil || inspection.Idle.LastStatus != store.SubagentStatusInterrupted || inspection.Idle.LastError == "" {
 			t.Fatalf("inspect after restart must report interrupted status and error, got %+v", inspection)
 		}
 	})
@@ -1191,7 +1191,7 @@ func TestSubagentRestartRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatalf("inspect canceled child: %v", err)
 		}
-		if inspection.Status != tool.SubagentIdle || inspection.Idle == nil || inspection.Idle.LastStatus != string(store.SubagentStatusCanceled) {
+		if inspection.Status != tool.SubagentIdle || inspection.Idle == nil || inspection.Idle.LastStatus != store.SubagentStatusCanceled {
 			t.Fatalf("inspect after restart must report canceled status, got %+v", inspection)
 		}
 	})

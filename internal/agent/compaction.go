@@ -356,6 +356,9 @@ func Compact(ctx context.Context, req CompactRequest) (CompactionResult, error) 
 	default:
 		return CompactionResult{}, fmt.Errorf("compaction: invalid trigger %q", req.Trigger)
 	}
+	if _, err := projectHistory(req.Messages); err != nil {
+		return CompactionResult{}, err
+	}
 	if len(req.Messages) == 0 {
 		return CompactionResult{}, ErrNothingToCompact
 	}

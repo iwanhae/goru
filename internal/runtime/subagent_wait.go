@@ -54,22 +54,22 @@ func (r *Runtime) WaitSubagents(ctx context.Context, callerSessionID string, req
 				r.mu.Unlock()
 				return tool.WaitSubagentsResult{}, err
 			}
-			inspection := r.inspectChildLocked(child, maxDepth, concurrency, false)
-			idleState := r.childIdleStateLocked(child)
-			settled := r.childQuiescentLocked(child)
+			snap := r.snapshotChildLocked(child, maxDepth, concurrency, false)
+			inspection := snap.Inspection
+			settled := snap.Settled
 			var output *tool.SubagentOutputSlice
 			if settled {
 				settledCount++
-				if len(idleState.results) > 0 {
-					output = sliceOutputUTF8(idleState.results[len(idleState.results)-1].RawContent, 0, waitOutputMaxBytes)
-					inspection.Consumed = resultConsumptionRefs(idleState.results)
+				if len(snap.Results) > 0 {
+					output = sliceOutputUTF8(snap.Results[len(snap.Results)-1].RawContent, 0, waitOutputMaxBytes)
+					inspection.Consumed = resultConsumptionRefs(snap.Results)
 				}
 			}
 			items[i] = tool.SubagentWaitItem{
 				Inspection: inspection,
 				Settled:    settled,
-				Status:     string(idleState.status),
-				Error:      idleState.errText,
+				Status:     snap.Status,
+				Error:      snap.ErrText,
 				Output:     output,
 			}
 		}
@@ -112,13 +112,10 @@ func (r *Runtime) waitTimeout(callerSessionID string, mode tool.WaitSubagentMode
 		if err != nil {
 			return tool.WaitSubagentsResult{}, err
 		}
-		inspection := r.inspectChildLocked(child, maxDepth, concurrency, true)
-		idleState := r.childIdleStateLocked(child)
+		snap := r.snapshotChildLocked(child, maxDepth, concurrency, true)
 		items[i] = tool.SubagentWaitItem{
-			Inspection: inspection,
-			Settled:    r.childQuiescentLocked(child),
-			Status:     string(idleState.status),
-			Error:      idleState.errText,
+			Inspection: snap.Inspection,
+			Settled:    snap.Settled,
 		}
 	}
 	return tool.WaitSubagentsResult{Mode: mode, TimedOut: true, Items: items}, nil
