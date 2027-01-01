@@ -44,7 +44,7 @@ Each session is an append-only commit log: meta, messages, compactions, turn sta
 
 Every unit of work is a turn: `chat`, `compact`, `child`, or `continue`. A session has at most one active turn. Root chat and compact submissions require an idle session and return immediately with the accepted turn; child turns are queued per child and dispatched under the global subagent concurrency limit. Turn contexts derive from the runtime lifetime, never from an HTTP request.
 
-The owning turn goroutine persists the assistant tool call before executing tools and each tool result as soon as it completes. Agent step closure commits synthetic results for unanswered tool calls when a step aborts; runtime terminal and recovery commits close any remaining unanswered calls.
+The owning turn goroutine persists the assistant tool call before executing tools and each tool result as soon as it completes. Agent step closure persists synthetic results for unanswered tool calls as it aborts; runtime terminal commits bundle remaining closures with the terminal turn record, and recovery commits bundle them with the interrupted turn record.
 
 ### Subagents and delivery
 

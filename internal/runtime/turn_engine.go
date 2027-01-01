@@ -81,6 +81,16 @@ func findTurn(sess *session, id string) *turn {
 	return nil
 }
 
+func (r *Runtime) sessionRunSnapshot(sess *session) (store.SessionMeta, []store.MessageEntry, []store.CompactionEntry, store.Config, uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	meta := sess.meta
+	entries := slices.Clone(sess.entries)
+	compactions := slices.Clone(sess.compactions)
+	cfg, gen := r.config.CurrentWithGeneration()
+	return meta, entries, compactions, cfg, gen
+}
+
 func (r *Runtime) appendCommitLocked(sess *session, commit store.Commit) (store.Commit, error) {
 	cfg, _ := r.config.CurrentWithGeneration()
 	commit = r.redactCommit(cfg, commit)
@@ -294,12 +304,16 @@ func (r *Runtime) startTurnLocked(sess *session, t *turn, commit store.Commit) e
 		}
 		return err
 	}
+	r.activateTurnLocked(sess, t, normalized)
+	return nil
+}
+
+func (r *Runtime) activateTurnLocked(sess *session, t *turn, normalized store.Commit) {
 	ctx, cancel := context.WithCancel(r.bgCtx)
 	t.cancel = func() { cancel() }
 	sess.active = t
 	r.notifyChangedLocked()
-	ev := SessionEvent{Type: "turn", Turn: t.view(), Messages: slices.Clone(normalized.Messages)}
-	r.publishLocked(sess.meta.ID, ev)
+	r.publishLocked(sess.meta.ID, SessionEvent{Type: "turn", Turn: t.view(), Messages: slices.Clone(normalized.Messages)})
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
@@ -308,7 +322,6 @@ func (r *Runtime) startTurnLocked(sess *session, t *turn, commit store.Commit) e
 			return
 		}
 	}()
-	return nil
 }
 
 func (r *Runtime) executeTurn(ctx context.Context, sess *session, t *turn) error {
@@ -438,10 +451,10 @@ func (r *Runtime) finishTurnLocked(sess *session, t *turn, state store.TurnState
 func unansweredToolContentForState(state store.TurnState, errText string) string {
 	switch state {
 	case store.TurnCanceled:
-		return record.CancelledToolResult
+		return record.ClosedToolContent(true, "")
 	case store.TurnInterrupted:
-		return record.NotRunToolContent(interruptedSubagentMessage)
+		return record.ClosedToolContent(false, interruptedSubagentMessage)
 	default:
-		return record.NotRunToolContent(errText)
+		return record.ClosedToolContent(false, errText)
 	}
 }

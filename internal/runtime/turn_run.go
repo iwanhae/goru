@@ -154,13 +154,8 @@ func sameTurnMessage(entry store.MessageEntry, msg llm.Message) bool {
 }
 
 func (r *Runtime) executeCompactTurn(ctx context.Context, sess *session, t *turn) error {
-	r.mu.Lock()
-	meta := sess.meta
-	entries := slices.Clone(sess.entries)
-	compactions := slices.Clone(sess.compactions)
-	cfg, gen := r.config.CurrentWithGeneration()
+	meta, entries, compactions, cfg, gen := r.sessionRunSnapshot(sess)
 	sessionKey := strings.TrimSpace(meta.Model)
-	r.mu.Unlock()
 
 	fail := func(modelKey, prefix string, err error) error {
 		if ctx.Err() != nil {
@@ -180,22 +175,9 @@ func (r *Runtime) executeCompactTurn(ctx context.Context, sess *session, t *turn
 	if err != nil {
 		return fail(rm.Key, "", err)
 	}
-	raw, latest, baseIndex := activeWindow(entries, compactions)
-	tokens := tokensBefore(entries, baseIndex, latest)
+	request := r.newCompactRequest(meta.ID, cfg, compactionModel, entries, compactions, agent.TriggerManual, t.instructions)
 	r.handleTurnEvent(sess, t, agent.Event{Type: agent.EventCompactionStart, Trigger: agent.TriggerManual})
-	res, err := agent.Compact(ctx, agent.CompactRequest{
-		Provider:           compactionModel.Provider,
-		Model:              compactionModel.ModelID,
-		SessionID:          meta.ID,
-		Messages:           raw,
-		BaseMessageIndex:   baseIndex,
-		PreviousCompaction: latest,
-		KeepRecentTokens:   cfg.Agent.Compaction.KeepRecentTokens,
-		Trigger:            agent.TriggerManual,
-		CustomInstructions: strings.TrimSpace(t.instructions),
-		TokensBefore:       tokens,
-		Redact:             func(text string) string { return r.redactRunText(cfg, compactionModel.Key, text) },
-	})
+	res, err := agent.Compact(ctx, request)
 	if err != nil {
 		prefix := "compaction failed"
 		if errors.Is(err, ErrNothingToCompact) {

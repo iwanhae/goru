@@ -26,12 +26,7 @@ type runRequestOptions struct {
 }
 
 func (r *Runtime) buildRunRequest(ctx context.Context, sess *session) (agent.RunRequest, string, error) {
-	r.mu.Lock()
-	meta := sess.meta
-	entries := slices.Clone(sess.entries)
-	compactions := slices.Clone(sess.compactions)
-	cfg, gen := r.config.CurrentWithGeneration()
-	r.mu.Unlock()
+	meta, entries, compactions, cfg, gen := r.sessionRunSnapshot(sess)
 	return r.buildRequestForMeta(ctx, cfg, gen, meta, entries, compactions)
 }
 
@@ -258,6 +253,23 @@ func tokensBefore(entries []store.MessageEntry, baseIndex int, latest *agent.Com
 		return baseline.Usage.EffectiveTotal()
 	}
 	return 0
+}
+
+func (r *Runtime) newCompactRequest(sessionID string, cfg store.Config, compactionModel resolvedModel, entries []store.MessageEntry, compactions []store.CompactionEntry, trigger, instructions string) agent.CompactRequest {
+	raw, latest, baseIndex := activeWindow(entries, compactions)
+	return agent.CompactRequest{
+		Provider:           compactionModel.Provider,
+		Model:              compactionModel.ModelID,
+		SessionID:          sessionID,
+		Messages:           raw,
+		BaseMessageIndex:   baseIndex,
+		PreviousCompaction: latest,
+		KeepRecentTokens:   cfg.Agent.Compaction.KeepRecentTokens,
+		Trigger:            trigger,
+		CustomInstructions: strings.TrimSpace(instructions),
+		TokensBefore:       tokensBefore(entries, baseIndex, latest),
+		Redact:             func(text string) string { return r.redactRunText(cfg, compactionModel.Key, text) },
+	}
 }
 
 func usageBaseline(entries []store.MessageEntry, baseIndex int, latest *agent.CompactionResult) *agent.UsageBaseline {

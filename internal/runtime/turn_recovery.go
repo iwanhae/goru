@@ -29,7 +29,7 @@ func (r *Runtime) recoverTurns() error {
 				continue
 			}
 			var messages []store.MessageEntry
-			content := record.NotRunToolContent(interruptedMessage)
+			content := record.ClosedToolContent(false, interruptedMessage)
 			for _, call := range unansweredToolCalls(sess.entries) {
 				messages = append(messages, syntheticToolEntry(call, content, now))
 			}
