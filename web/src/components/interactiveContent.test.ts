@@ -88,3 +88,18 @@ test('no element with an interactive role nests a button, link, or form control'
       'with sibling buttons (as the .session-item row in SessionSidebar.tsx)',
   );
 });
+
+
+test('nested interactive detection reports a form control inside an interactive role', () => {
+  const relPath = 'components/Probe.tsx';
+  const sourceFile = ts.createSourceFile(
+    relPath,
+    'export function Probe() {\n  return (\n    <div role="button">\n      <button type="button">Open</button>\n    </div>\n  );\n}\n',
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  assert.deepEqual(nestedInteractiveContent(relPath, sourceFile), [
+    { relPath, line: 4, tag: 'button', role: 'button' },
+  ]);
+});

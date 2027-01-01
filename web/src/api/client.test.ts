@@ -54,6 +54,13 @@ function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status });
 }
 
+function bodyOf(call: FetchCall): unknown {
+  const body = call.init?.body;
+  if (body === undefined) return undefined;
+  assert.equal(typeof body, 'string');
+  return JSON.parse(body as string);
+}
+
 async function withFetch(
   stub: FetchStub,
   run: (calls: FetchCall[]) => Promise<void>,
@@ -172,22 +179,22 @@ test('requests with a body and bodyless mutating requests send JSON content type
           call.url,
           call.init?.method,
           call.init?.headers,
-          call.init?.body,
+          bodyOf(call),
         ]),
         [
-          ['/api/sessions', 'POST', { 'Content-Type': 'application/json' }, '{"model":"fast"}'],
-          ['/api/sessions', 'POST', { 'Content-Type': 'application/json' }, '{}'],
+          ['/api/sessions', 'POST', { 'Content-Type': 'application/json' }, { model: 'fast' }],
+          ['/api/sessions', 'POST', { 'Content-Type': 'application/json' }, {}],
           [
             '/api/sessions/a%20b',
             'PATCH',
             { 'Content-Type': 'application/json' },
-            '{"model":"fast"}',
+            { model: 'fast' },
           ],
           [
             '/api/sessions/a%20b',
             'PATCH',
             { 'Content-Type': 'application/json' },
-            '{"shell":"powershell"}',
+            { shell: 'powershell' },
           ],
           ['/api/sessions/a%20b/cancel', 'POST', { 'Content-Type': 'application/json' }, undefined],
           ['/api/sessions/a%20b', 'DELETE', { 'Content-Type': 'application/json' }, undefined],
@@ -238,11 +245,11 @@ test('startChat and startCompact return the accepted turn view', async () => {
       assert.deepEqual(await startCompact('abc', 'focus'), { ...turn });
       assert.deepEqual(await startCompact('abc'), { ...turn });
       assert.deepEqual(
-        calls.map((call) => [call.url, call.init?.method, call.init?.body]),
+        calls.map((call) => [call.url, call.init?.method, bodyOf(call)]),
         [
-          ['/api/sessions/a%20b/chat', 'POST', '{"message":"hello"}'],
-          ['/api/sessions/abc/compact', 'POST', '{"instructions":"focus"}'],
-          ['/api/sessions/abc/compact', 'POST', '{}'],
+          ['/api/sessions/a%20b/chat', 'POST', { message: 'hello' }],
+          ['/api/sessions/abc/compact', 'POST', { instructions: 'focus' }],
+          ['/api/sessions/abc/compact', 'POST', {}],
         ],
       );
     },
@@ -365,7 +372,7 @@ test('provider oauth endpoints encode names and login ids, and cancel accepts 20
       assert.equal(calls[0].url, '/api/settings/providers/p%20q/oauth/device/l%2F1/org');
       assert.equal(calls[0].init?.method, 'POST');
       assert.deepEqual(calls[0].init?.headers, { 'Content-Type': 'application/json' });
-      assert.equal(calls[0].init?.body, '{"org_id":"org-1"}');
+      assert.deepEqual(bodyOf(calls[0]), { org_id: 'org-1' });
     },
   );
   await withFetch(
@@ -520,7 +527,7 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
           call.url,
           call.init?.method,
           call.init?.headers,
-          call.init?.body,
+          bodyOf(call),
           call.init?.cache,
         ]),
         [
@@ -529,14 +536,31 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
             '/api/settings/providers?base_revision=1',
             'POST',
             json,
-            '{"name":"p","type":"openai","auth_method":"api_key","base_url":"https://x.test/v1","auto_discover":true,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"clear"}}',
+            {
+              name: 'p',
+              type: 'openai',
+              auth_method: 'api_key',
+              base_url: 'https://x.test/v1',
+              auto_discover: true,
+              header_timeout_sec: 0,
+              chunk_idle_timeout_sec: 0,
+              api_key: { action: 'clear' },
+            },
             undefined,
           ],
           [
             '/api/settings/providers/a%20b?base_revision=2',
             'PATCH',
             json,
-            '{"type":"openai","auth_method":"api_key","base_url":"https://x.test/v1","auto_discover":false,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"keep"}}',
+            {
+              type: 'openai',
+              auth_method: 'api_key',
+              base_url: 'https://x.test/v1',
+              auto_discover: false,
+              header_timeout_sec: 0,
+              chunk_idle_timeout_sec: 0,
+              api_key: { action: 'keep' },
+            },
             undefined,
           ],
           ['/api/settings/providers/a%20b?base_revision=3', 'DELETE', json, undefined, undefined],
@@ -544,7 +568,16 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
             '/api/settings/providers/test',
             'POST',
             json,
-            '{"name":"p","type":"openai","auth_method":"api_key","base_url":"https://x.test/v1","auto_discover":true,"header_timeout_sec":0,"chunk_idle_timeout_sec":0,"api_key":{"action":"set","value":"k"}}',
+            {
+              name: 'p',
+              type: 'openai',
+              auth_method: 'api_key',
+              base_url: 'https://x.test/v1',
+              auto_discover: true,
+              header_timeout_sec: 0,
+              chunk_idle_timeout_sec: 0,
+              api_key: { action: 'set', value: 'k' },
+            },
             undefined,
           ],
           ['/api/settings/providers/a%20b/discover', 'POST', json, undefined, undefined],
@@ -552,14 +585,14 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
             '/api/settings/models?base_revision=4',
             'POST',
             json,
-            '{"alias":"fast","provider":"p","model":"m","name":"","context_window":0}',
+            { alias: 'fast', provider: 'p', model: 'm', name: '', context_window: 0 },
             undefined,
           ],
           [
             '/api/settings/models/a%2Fb?base_revision=5',
             'PATCH',
             json,
-            '{"provider":"p","model":"m","name":"N","context_window":64000}',
+            { provider: 'p', model: 'm', name: 'N', context_window: 64000 },
             undefined,
           ],
           ['/api/settings/models/a%2Fb?base_revision=6', 'DELETE', json, undefined, undefined],
@@ -567,28 +600,37 @@ test('every settings endpoint uses the expected method, encoded URL, headers, an
             '/api/settings/model-context?base_revision=7',
             'PATCH',
             json,
-            '{"model":"p/dynamic","context_window":32000}',
+            { model: 'p/dynamic', context_window: 32000 },
             undefined,
           ],
           [
             '/api/settings/agent?base_revision=8',
             'PATCH',
             json,
-            '{"default_model":"","max_steps":12,"system_prompt":"s","append_system_prompt":"a","compaction":{"enabled":true,"reserve_tokens":1,"keep_recent_tokens":2,"model":""},"subagents":{"max_depth":2}}',
+            {
+              default_model: '',
+              max_steps: 12,
+              system_prompt: 's',
+              append_system_prompt: 'a',
+              compaction: { enabled: true, reserve_tokens: 1, keep_recent_tokens: 2, model: '' },
+              subagents: { max_depth: 2 },
+            },
             undefined,
           ],
           [
             '/api/settings/tools?base_revision=9',
             'PATCH',
             json,
-            '{"shell":{"default_timeout_sec":1,"max_timeout_sec":2,"spill_retention_days":3}}',
+            {
+              shell: { default_timeout_sec: 1, max_timeout_sec: 2, spill_retention_days: 3 },
+            },
             undefined,
           ],
           [
             '/api/settings/server?base_revision=10',
             'PATCH',
             json,
-            '{"addr":"127.0.0.1:8080"}',
+            { addr: '127.0.0.1:8080' },
             undefined,
           ],
         ],
