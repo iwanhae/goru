@@ -1,7 +1,7 @@
 import type { ToolsSettings, ToolsUpdateBody } from './settingsTypes.ts';
 import type { DraftResult, FieldErrors, ToolsDraft } from './settingsDrafts.ts';
 import { draftFieldsDiffer } from './settingsForm.ts';
-import { requireInteger } from './settingsNumbers.ts';
+import { MAX_SPILL_RETENTION_DAYS, MAX_TIMEOUT_SEC, requireInteger } from './settingsNumbers.ts';
 
 export function toolsDraftFromSettings(tools: ToolsSettings): ToolsDraft {
   return {
@@ -19,6 +19,8 @@ export function toolsUpdateBody(draft: ToolsDraft): DraftResult<ToolsUpdateBody>
     draft.default_timeout_sec,
     1,
     'Enter a whole number, 1 or greater.',
+    MAX_TIMEOUT_SEC,
+    `Enter a whole number from 1 to ${MAX_TIMEOUT_SEC}.`,
   );
   const max = requireInteger(
     errors,
@@ -26,6 +28,8 @@ export function toolsUpdateBody(draft: ToolsDraft): DraftResult<ToolsUpdateBody>
     draft.max_timeout_sec,
     1,
     'Enter a whole number, 1 or greater.',
+    MAX_TIMEOUT_SEC,
+    `Enter a whole number from 1 to ${MAX_TIMEOUT_SEC}.`,
   );
   if (defaults !== null && max !== null && max < defaults) {
     errors['tools.shell.default_timeout_sec'] =
@@ -37,6 +41,8 @@ export function toolsUpdateBody(draft: ToolsDraft): DraftResult<ToolsUpdateBody>
     draft.spill_retention_days,
     1,
     'Enter a whole number, 1 or greater.',
+    MAX_SPILL_RETENTION_DAYS,
+    `Enter a whole number from 1 to ${MAX_SPILL_RETENTION_DAYS}.`,
   );
   if (Object.keys(errors).length > 0 || defaults === null || max === null || days === null) {
     return { ok: false, errors };
