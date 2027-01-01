@@ -136,6 +136,33 @@ func TestPersistedHistoryRecordsAndCompactionRedactConfiguredSecrets(t *testing.
 	assertNoKey(t, "compaction JSONL", transcript, key)
 }
 
+func TestSubagentTitleRedactedInPersistedSessionAndList(t *testing.T) {
+	const key = "k7x"
+	cfg := testConfig()
+	pcfg := cfg.Providers["p"]
+	pcfg.APIKey = key
+	cfg.Providers["p"] = pcfg
+	p := &scriptedProvider{}
+	p.setQueue(reply{text: "done", usage: llm.Usage{}})
+	h := newSubagentHarness(t, cfg, map[string]*scriptedProvider{"p": p})
+	parent, err := h.rt.CreateSession(context.Background(), "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	childID := scheduleSubagent(t, h, parent.ID, "summarize "+key, "child work")
+	child, err := h.rt.GetSession(childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNoKey(t, "subagent GetSession", child, key)
+	assertNoKey(t, "subagent ListSessions", h.rt.ListSessions(), key)
+	persisted, err := loadStoredSession(h.st, childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNoKey(t, "subagent persisted session", persisted, key)
+}
+
 func TestRedactionCoversDefaultModelAndInactiveProviderSecrets(t *testing.T) {
 	const sessionID = "0011223344556677"
 	cfg := testConfig()
