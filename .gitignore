@@ -1,5 +1,5 @@
-web/node_modules/
-internal/server/web/dist/
+apps/coding/web/node_modules/
+apps/coding/server/web/dist/
 *.tsbuildinfo
 /goru
 /gorulint

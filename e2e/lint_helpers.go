@@ -85,7 +85,7 @@ func setFixtureFileMtime(t *testing.T, path string, mtime time.Time) {
 func writeFakeWebFixture(t *testing.T, dir string) {
 	t.Helper()
 	writeFixtureFiles(t, dir, map[string]string{
-		"web/package.json": `{
+		"apps/coding/web/package.json": `{
   "name": "lint-fixture",
   "private": true,
   "scripts": {
@@ -97,23 +97,23 @@ func writeFakeWebFixture(t *testing.T, dir string) {
   }
 }
 `,
-		"web/package-lock.json":               `{"name":"lint-fixture","lockfileVersion":3,"requires":true,"packages":{}}`,
-		"web/node_modules/.package-lock.json": "{}\n",
+		"apps/coding/web/package-lock.json":               `{"name":"lint-fixture","lockfileVersion":3,"requires":true,"packages":{}}`,
+		"apps/coding/web/node_modules/.package-lock.json": "{}\n",
 	})
 	now := time.Now()
-	setFixtureFileMtime(t, filepath.Join(dir, "web/package.json"), now.Add(-2*time.Hour))
-	setFixtureFileMtime(t, filepath.Join(dir, "web/package-lock.json"), now.Add(-2*time.Hour))
-	setFixtureFileMtime(t, filepath.Join(dir, "web/node_modules/.package-lock.json"), now.Add(-time.Hour))
+	setFixtureFileMtime(t, filepath.Join(dir, "apps/coding/web/package.json"), now.Add(-2*time.Hour))
+	setFixtureFileMtime(t, filepath.Join(dir, "apps/coding/web/package-lock.json"), now.Add(-2*time.Hour))
+	setFixtureFileMtime(t, filepath.Join(dir, "apps/coding/web/node_modules/.package-lock.json"), now.Add(-time.Hour))
 	markWebDistBuilt(t, dir)
 }
 
 func markWebDistBuilt(t *testing.T, dir string) {
 	t.Helper()
 	writeFixtureFiles(t, dir, map[string]string{
-		"internal/server/web/dist/index.html": "<!doctype html>\n",
+		"apps/coding/server/web/dist/index.html": "<!doctype html>\n",
 	})
 	future := time.Now().Add(time.Hour)
-	setFixtureFileMtime(t, filepath.Join(dir, "internal/server/web/dist/index.html"), future)
+	setFixtureFileMtime(t, filepath.Join(dir, "apps/coding/server/web/dist/index.html"), future)
 }
 
 func readMakefile(t *testing.T) string {
@@ -175,13 +175,13 @@ func writeMakeBaseFixture(t *testing.T) string {
 	}
 	dir := t.TempDir()
 	writeFixtureFiles(t, dir, map[string]string{
-		"Makefile":                    readMakefile(t),
-		".golangci.yml":               string(golangciConfig),
-		"go.mod":                      "module goru\n\ngo 1.26\n",
-		"ARCHITECTURE.md":             "# Architecture\n\nLayers: server -> runtime.\n",
-		"main.go":                     "package main\n\nfunc main() {}\n",
-		"internal/runtime/runtime.go": "package runtime\n\nconst X = 1\n",
-		"e2e/doc.go":                  "package e2e\n\nconst X = 1\n",
+		"Makefile":                readMakefile(t),
+		".golangci.yml":           string(golangciConfig),
+		"go.mod":                  "module goru\n\ngo 1.26\n",
+		"ARCHITECTURE.md":         "# Architecture\n\nLayers: server -> runtime.\n",
+		"main.go":                 "package main\n\nfunc main() {}\n",
+		"core/session/session.go": "package session\n\nconst X = 1\n",
+		"e2e/doc.go":              "package e2e\n\nconst X = 1\n",
 	})
 	copyGorulintSources(t, dir)
 	return dir

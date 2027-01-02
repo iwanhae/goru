@@ -13,8 +13,8 @@ import (
 func writeMakeWebLintFixture(t *testing.T) string {
 	t.Helper()
 	dir := writeMakeBaseFixture(t)
-	staged := stageWebLintCopy(t, filepath.Join(findRepoRoot(t), "web"), nil)
-	if err := os.Rename(staged, filepath.Join(dir, "web")); err != nil {
+	staged := stageWebLintCopy(t, filepath.Join(findRepoRoot(t), "apps", "coding", "web"), nil)
+	if err := os.Rename(staged, filepath.Join(dir, "apps", "coding", "web")); err != nil {
 		t.Fatalf("move the staged web tree under the fixture root: %v", err)
 	}
 	markWebDistBuilt(t, dir)
@@ -28,7 +28,7 @@ func TestTier2_MakeBuildInstallsBuildsSkipsAndCleans(t *testing.T) {
 		"Makefile": readMakefile(t),
 		"go.mod":   "module goru\n\ngo 1.26\n",
 		"main.go":  "package main\n\nfunc main() {}\n",
-		"web/package.json": `{
+		"apps/coding/web/package.json": `{
   "name": "build-fixture",
   "private": true,
   "scripts": {
@@ -36,7 +36,7 @@ func TestTier2_MakeBuildInstallsBuildsSkipsAndCleans(t *testing.T) {
   }
 }
 `,
-		"web/package-lock.json": `{"name":"build-fixture","lockfileVersion":3,"requires":true,"packages":{}}`,
+		"apps/coding/web/package-lock.json": `{"name":"build-fixture","lockfileVersion":3,"requires":true,"packages":{}}`,
 	})
 
 	fakeBin := t.TempDir()
@@ -48,8 +48,8 @@ if [ "$1" = "install" ]; then
   exit 0
 fi
 if [ "$1" = "run" ] && [ "$2" = "build" ]; then
-  mkdir -p ../internal/server/web/dist
-  echo '<!doctype html>' > ../internal/server/web/dist/index.html
+  mkdir -p ../apps/coding/server/web/dist
+  echo '<!doctype html>' > ../apps/coding/server/web/dist/index.html
 fi
 `
 	npmPath := filepath.Join(fakeBin, "npm")
@@ -96,7 +96,7 @@ fi
 		t.Fatalf("repeated make build must skip npm install and npm run build, got %q", got)
 	}
 
-	for _, rel := range []string{"gorulint", "web/tsconfig.tsbuildinfo", "web/tsconfig.node.tsbuildinfo"} {
+	for _, rel := range []string{"gorulint", "apps/coding/web/tsconfig.tsbuildinfo", "apps/coding/web/tsconfig.node.tsbuildinfo"} {
 		if err := os.WriteFile(filepath.Join(dir, rel), []byte("stale\n"), 0o600); err != nil {
 			t.Fatalf("create stale artifact %s before make clean: %v", rel, err)
 		}
@@ -106,7 +106,7 @@ fi
 	if clean.ExitCode != 0 {
 		t.Fatalf("make clean must pass, got exit %d:\n%s", clean.ExitCode, clean.Combined)
 	}
-	for _, rel := range []string{"goru", "gorulint", "internal/server/web/dist", "web/node_modules", "web/tsconfig.tsbuildinfo", "web/tsconfig.node.tsbuildinfo"} {
+	for _, rel := range []string{"goru", "gorulint", "apps/coding/server/web/dist", "apps/coding/web/node_modules", "apps/coding/web/tsconfig.tsbuildinfo", "apps/coding/web/tsconfig.node.tsbuildinfo"} {
 		if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
 			t.Fatalf("make clean must remove %s, stat error: %v", rel, err)
 		}
@@ -123,7 +123,7 @@ func TestTier2_MakeLintCoversWebLintViolations(t *testing.T) {
 
 	broken := writeMakeWebLintFixture(t)
 	writeFixtureFiles(t, broken, map[string]string{
-		"web/src/hooks/probe.ts": "export const load = () => fetch('/api/config');\n",
+		"apps/coding/web/src/hooks/probe.ts": "export const load = () => fetch('/api/config');\n",
 	})
 	res := runCmd(t, broken, nil, "", 5*time.Minute, "make", "lint")
 	if res.ExitCode == 0 {

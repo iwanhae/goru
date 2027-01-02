@@ -23,7 +23,6 @@ func TestTier1_RequireCoverage_InvalidValueFailsThePackageBeforeAnyTestRuns(t *t
 		pattern    string
 		flags      []string
 	}{
-		{name: "runtime", importPath: "goru/internal/runtime", pattern: "./internal/runtime/"},
 		{name: "e2e", importPath: "goru/e2e", pattern: "./e2e/", flags: []string{"-tags=e2e"}},
 	} {
 		goTest := runCmd(t, repoRoot, env, "", 3*time.Minute, "go", slices.Concat([]string{"test", "-count=1", "-run", "TestNothing"}, pkg.flags, []string{pkg.pattern})...)

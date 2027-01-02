@@ -30,12 +30,12 @@ func TestTier1_GoLint_GolangciLintGosecRuleFiresUnderInternalTool(t *testing.T) 
 		}
 	}
 	writeFixtureFiles(t, scratch, map[string]string{
-		"internal/tool/zz_gosec_probe.go": "package tool\n\nimport \"os\"\n\nfunc ProbeSpill(name string) {\n\t_ = os.WriteFile(os.Getenv(\"PROBE_DIR\")+\"/\"+name, nil, 0o600)\n}\n",
+		"tools/fs/zz_gosec_probe.go": "package fs\n\nimport \"os\"\n\nfunc ProbeSpill(name string) {\n\t_ = os.WriteFile(os.Getenv(\"PROBE_DIR\")+\"/\"+name, nil, 0o600)\n}\n",
 	})
 
-	res := runCmd(t, scratch, nil, "", 3*time.Minute, "golangci-lint", "run", "./internal/tool/...")
-	if res.ExitCode == 0 || !strings.Contains(res.Combined, "internal/tool/zz_gosec_probe.go") || !strings.Contains(res.Combined, "G703") {
-		t.Fatalf("expected gosec G703 for the probe under internal/tool with the repository .golangci.yml (a path-based gosec exclusion for internal/tool must not come back), got exit %d:\n%s", res.ExitCode, res.Combined)
+	res := runCmd(t, scratch, nil, "", 3*time.Minute, "golangci-lint", "run", "./tools/fs/...")
+	if res.ExitCode == 0 || !strings.Contains(res.Combined, "tools/fs/zz_gosec_probe.go") || !strings.Contains(res.Combined, "G703") {
+		t.Fatalf("expected gosec G703 for the probe under tools/fs with the repository .golangci.yml (a path-based gosec exclusion for tools/fs must not come back), got exit %d:\n%s", res.ExitCode, res.Combined)
 	}
 }
 
@@ -69,9 +69,9 @@ func TestTier1_GoLint_MakeLintCoversEveryPackageAndRootGoFile(t *testing.T) {
 
 	t.Run("comment in a registered layer package", func(t *testing.T) {
 		commented := writeMakeLintFixture(t)
-		writeFixtureFiles(t, commented, map[string]string{"internal/runtime/zz_probe.go": "package runtime\n\n// stale comment\nconst Y = 1\n"})
+		writeFixtureFiles(t, commented, map[string]string{"core/session/zz_probe.go": "package session\n\n// stale comment\nconst Y = 1\n"})
 		res := runCmd(t, commented, nil, "", 3*time.Minute, "make", "lint")
-		if res.ExitCode == 0 || !strings.Contains(res.Combined, "internal/runtime/zz_probe.go") || !strings.Contains(res.Combined, "style/no-comments") {
+		if res.ExitCode == 0 || !strings.Contains(res.Combined, "core/session/zz_probe.go") || !strings.Contains(res.Combined, "style/no-comments") {
 			t.Fatalf("a comment in internal/runtime must fail make lint through gorulint, got exit %d:\n%s", res.ExitCode, res.Combined)
 		}
 	})
