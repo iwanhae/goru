@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -17,7 +18,9 @@ import (
 	"goru/apps/coding/config"
 	"goru/apps/coding/server"
 	"goru/apps/coding/workspace"
+	"goru/core/session"
 	"goru/core/tool"
+	"goru/store/jsonl"
 	"goru/tools/fs"
 	"goru/tools/shell"
 )
@@ -78,6 +81,12 @@ func run() error {
 		Shells:          shells,
 		Workdir:         absWorkdir,
 		ProviderFactory: workspace.DefaultProviderFactory,
+		SessionStoreFactory: func(id string) (session.Store, error) {
+			return jsonl.New(filepath.Join(paths.SessionsDir(), id+".jsonl"))
+		},
+		TaskStoreFactory: func(id string) (session.Store, error) {
+			return jsonl.New(filepath.Join(paths.TasksDir(), id+".jsonl"))
+		},
 	})
 	if err != nil {
 		return err

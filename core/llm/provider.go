@@ -70,9 +70,9 @@ type Provider interface {
 }
 
 type ModelInfo struct {
-	ID            string
-	Name          string
-	ContextWindow int
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	ContextWindow int    `json:"context_window,omitempty"`
 }
 
 type ModelLister interface {
@@ -80,11 +80,11 @@ type ModelLister interface {
 }
 
 type QuotaWindow struct {
-	Key      string
-	Label    string
-	UsedPct  int
-	Limited  bool
-	ResetsAt *time.Time
+	Key      string     `json:"key"`
+	Label    string     `json:"label"`
+	UsedPct  int        `json:"used_pct"`
+	Limited  bool       `json:"limited,omitempty"`
+	ResetsAt *time.Time `json:"resets_at,omitempty"`
 }
 
 type Quota struct {

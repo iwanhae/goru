@@ -74,10 +74,6 @@ type compactRequest struct {
 	Redact             func(string) string
 }
 
-func autoCompactionEnabled(cfg *CompactionConfig) bool {
-	return cfg != nil && cfg.Enabled
-}
-
 func effectiveCompactionReserve(reserve, contextWindow int) int {
 	if contextWindow <= 1 {
 		return reserve
@@ -323,7 +319,7 @@ func runCompact(ctx context.Context, req compactRequest) (record.CompactionEntry
 
 	records := make([]record.Record, len(req.Records))
 	for i, rec := range req.Records {
-		records[i] = redactRecord(req.Redact, rec)
+		records[i] = RedactRecord(req.Redact, rec)
 	}
 	var previous *record.CompactionEntry
 	if req.PreviousCompaction != nil {
@@ -331,7 +327,7 @@ func runCompact(ctx context.Context, req compactRequest) (record.CompactionEntry
 		previous = &cp
 	}
 
-	items, err := projectItems(records, req.BaseSeq, nil, true)
+	items, err := projectItems(records, req.BaseSeq, nil)
 	if err != nil {
 		return record.CompactionEntry{}, err
 	}

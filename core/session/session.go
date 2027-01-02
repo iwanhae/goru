@@ -22,31 +22,27 @@ const (
 var liveOutputPausedNote = fmt.Sprintf("\n[live output paused after %d MiB; tool_result carries the tail]", maxLiveToolOutputBytes>>20)
 
 type activeRunState struct {
-	id              string
-	kind            string
-	cancel          context.CancelFunc
-	cancelRequested bool
-	step            int
-	maxSteps        int
-	activity        string
-	startedAt       time.Time
-	instructions    string
-	cfg             RunConfig
+	id         string
+	kind       string
+	cancel     context.CancelFunc
+	step       int
+	maxSteps   int
+	activity   string
+	inFlight   *InFlightTool
+	startedAt  time.Time
+	text       string
+	chatCfg    RunConfig
+	compactCfg CompactConfig
 }
 
 type mailboxItem struct {
-	id           string
-	kind         string
-	inputKind    InputKind
-	text         string
-	instructions string
-	arrivalSeq   uint64
-	cfg          RunConfig
-}
-
-type subscriber struct {
-	ch     chan Event
-	closed bool
+	id         string
+	kind       string
+	inputKind  InputKind
+	text       string
+	arrivalSeq uint64
+	chatCfg    RunConfig
+	compactCfg CompactConfig
 }
 
 type Session struct {
@@ -57,7 +53,7 @@ type Session struct {
 	validator    *record.SequenceValidator
 	active       *activeRunState
 	mailbox      []mailboxItem
-	subs         map[*subscriber]struct{}
+	subs         map[chan Event]struct{}
 	nextInputSeq uint64
 	closed       bool
 	bgCtx        context.Context
@@ -87,7 +83,7 @@ func Open(ctx context.Context, store Store) (*Session, error) {
 		store:     store,
 		records:   records,
 		validator: validator,
-		subs:      make(map[*subscriber]struct{}),
+		subs:      make(map[chan Event]struct{}),
 		bgCtx:     bgCtx,
 		bgCancel:  bgCancel,
 	}
@@ -101,7 +97,7 @@ func Open(ctx context.Context, store Store) (*Session, error) {
 func (s *Session) recover(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	missing := unansweredToolCalls(s.records)
+	missing := s.validator.PendingToolCalls()
 	if len(missing) > 0 {
 		content := record.NotRunToolContent("interrupted by restart")
 		for _, call := range missing {
@@ -120,7 +116,7 @@ func (s *Session) recover(ctx context.Context) error {
 			}
 		}
 	}
-	if hasOpenRun(s.records) {
+	if s.validator.HasOpenRun() {
 		rec := record.Record{
 			Kind: record.KindSystem,
 			TS:   time.Now().UTC(),
@@ -145,11 +141,8 @@ func (s *Session) Close() {
 			cancel = s.active.cancel
 		}
 		s.mailbox = nil
-		for sub := range s.subs {
-			if !sub.closed {
-				sub.closed = true
-				close(sub.ch)
-			}
+		for ch := range s.subs {
+			close(ch)
 		}
 		clear(s.subs)
 		s.mu.Unlock()
@@ -170,10 +163,7 @@ func (s *Session) Records() []record.Record {
 func (s *Session) Status() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.active != nil {
-		return StatusRunning
-	}
-	return StatusIdle
+	return s.statusLocked()
 }
 
 func (s *Session) ActiveRun() *ActiveRun {
@@ -205,8 +195,8 @@ func (s *Session) Subscribe() (*Subscription, error) {
 	if s.closed {
 		return nil, ErrClosed
 	}
-	sub := &subscriber{ch: make(chan Event, subscriberBuffer)}
-	s.subs[sub] = struct{}{}
+	ch := make(chan Event, subscriberBuffer)
+	s.subs[ch] = struct{}{}
 	snap := Snapshot{
 		Records:      slices.Clone(s.records),
 		Status:       s.statusLocked(),
@@ -215,16 +205,13 @@ func (s *Session) Subscribe() (*Subscription, error) {
 	}
 	return &Subscription{
 		Snapshot: snap,
-		Events:   sub.ch,
+		Events:   ch,
 		Close: func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			if _, ok := s.subs[sub]; ok {
-				delete(s.subs, sub)
-				if !sub.closed {
-					sub.closed = true
-					close(sub.ch)
-				}
+			if _, ok := s.subs[ch]; ok {
+				delete(s.subs, ch)
+				close(ch)
 			}
 		},
 	}, nil
@@ -241,105 +228,77 @@ func (s *Session) Submit(ctx context.Context, input Input, cfg RunConfig) (Accep
 	if err := validateRunConfig(cfg); err != nil {
 		return AcceptedInput{}, err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return AcceptedInput{}, ErrClosed
-	}
-	s.nextInputSeq++
-	seq := s.nextInputSeq
-	id := newID("in_")
-	text := applyRedactor(cfg.Redact, input.Text)
-
-	if s.active != nil {
-		s.mailbox = append(s.mailbox, mailboxItem{
-			id:         id,
-			kind:       RunKindChat,
-			inputKind:  kind,
-			text:       text,
-			arrivalSeq: seq,
-			cfg:        cfg,
-		})
-		s.publishLocked(Event{Type: EventMailbox, QueuedInputs: s.queuedInputsLocked()})
-		return AcceptedInput{
-			ID:         id,
-			Kind:       RunKindChat,
-			Text:       text,
-			ArrivalSeq: seq,
-			State:      InputStateQueued,
-		}, nil
-	}
-
-	rec := inputRecord(kind, text)
-	if _, err := s.commitWithContextLocked(ctx, rec, cfg.Redact); err != nil {
-		return AcceptedInput{}, err
-	}
-	s.startRunLocked(RunKindChat, "", cfg)
-	return AcceptedInput{
-		ID:         id,
-		Kind:       RunKindChat,
-		Text:       text,
-		ArrivalSeq: seq,
-		State:      InputStateRunning,
-	}, nil
+	return s.enqueueOrStart(ctx, mailboxItem{
+		kind:      RunKindChat,
+		inputKind: kind,
+		text:      applyRedactor(cfg.Redact, input.Text),
+		chatCfg:   cfg,
+	})
 }
 
-func (s *Session) Compact(ctx context.Context, instructions string, cfg RunConfig) (AcceptedInput, error) {
+func (s *Session) Compact(ctx context.Context, instructions string, cfg CompactConfig) (AcceptedInput, error) {
 	if cfg.Provider == nil {
 		return AcceptedInput{}, errors.New("session: provider is required")
 	}
 	if strings.TrimSpace(cfg.Model) == "" {
 		return AcceptedInput{}, errors.New("session: model is required")
 	}
+	return s.enqueueOrStart(ctx, mailboxItem{
+		kind:       RunKindCompact,
+		text:       applyRedactor(cfg.Redact, strings.TrimSpace(instructions)),
+		compactCfg: cfg,
+	})
+}
+
+func (s *Session) enqueueOrStart(ctx context.Context, item mailboxItem) (AcceptedInput, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return AcceptedInput{}, ErrClosed
 	}
 	s.nextInputSeq++
-	seq := s.nextInputSeq
-	id := newID("in_")
-	text := applyRedactor(cfg.Redact, strings.TrimSpace(instructions))
+	item.arrivalSeq = s.nextInputSeq
+	item.id = newID("in_")
 
 	if s.active != nil {
-		s.mailbox = append(s.mailbox, mailboxItem{
-			id:           id,
-			kind:         RunKindCompact,
-			text:         text,
-			instructions: text,
-			arrivalSeq:   seq,
-			cfg:          cfg,
-		})
-		s.publishLocked(Event{Type: EventMailbox, QueuedInputs: s.queuedInputsLocked()})
+		s.mailbox = append(s.mailbox, item)
+		q := s.queuedInputsLocked()
+		s.publishLocked(Event{Type: EventMailbox, QueuedInputs: &q})
 		return AcceptedInput{
-			ID:         id,
-			Kind:       RunKindCompact,
-			Text:       text,
-			ArrivalSeq: seq,
-			State:      InputStateQueued,
+			ID:    item.id,
+			Kind:  item.kind,
+			Text:  item.text,
+			Seq:   item.arrivalSeq,
+			State: InputStateQueued,
 		}, nil
 	}
 
-	rec := record.Record{
-		Kind: record.KindSystem,
-		TS:   time.Now().UTC(),
-		System: &record.System{
-			Variant:      record.SystemCompactRequest,
-			Instructions: text,
-		},
-	}
-	if _, err := s.commitWithContextLocked(ctx, rec, cfg.Redact); err != nil {
+	rec, redact := item.initialRecord()
+	if _, err := s.commitWithContextLocked(ctx, rec, redact); err != nil {
 		return AcceptedInput{}, err
 	}
-	s.startRunLocked(RunKindCompact, text, cfg)
+	s.startRunLocked(item)
 	return AcceptedInput{
-		ID:         id,
-		Kind:       RunKindCompact,
-		Text:       text,
-		ArrivalSeq: seq,
-		State:      InputStateRunning,
+		ID:    item.id,
+		Kind:  item.kind,
+		Text:  item.text,
+		Seq:   item.arrivalSeq,
+		State: InputStateRunning,
 	}, nil
+}
+
+func (m mailboxItem) initialRecord() (record.Record, func(string) string) {
+	if m.kind == RunKindCompact {
+		return record.Record{
+			Kind: record.KindSystem,
+			TS:   time.Now().UTC(),
+			System: &record.System{
+				Variant:      record.SystemCompactRequest,
+				Instructions: m.text,
+			},
+		}, m.compactCfg.Redact
+	}
+	return inputRecord(m.inputKind, m.text), m.chatCfg.Redact
 }
 
 func (s *Session) Cancel() bool {
@@ -347,12 +306,12 @@ func (s *Session) Cancel() bool {
 	hadQueued := len(s.mailbox) > 0
 	if hadQueued {
 		s.mailbox = nil
-		s.publishLocked(Event{Type: EventMailbox, QueuedInputs: []QueuedInput{}})
+		empty := []QueuedInput{}
+		s.publishLocked(Event{Type: EventMailbox, QueuedInputs: &empty})
 	}
 	var cancel context.CancelFunc
 	hadActive := s.active != nil
 	if s.active != nil {
-		s.active.cancelRequested = true
 		cancel = s.active.cancel
 	}
 	s.mu.Unlock()
@@ -373,12 +332,18 @@ func (s *Session) activeRunLocked() *ActiveRun {
 	if s.active == nil {
 		return nil
 	}
+	var inFlight *InFlightTool
+	if s.active.inFlight != nil {
+		cp := *s.active.inFlight
+		inFlight = &cp
+	}
 	return &ActiveRun{
 		ID:        s.active.id,
 		Kind:      s.active.kind,
 		Step:      s.active.step,
 		MaxSteps:  s.active.maxSteps,
 		Activity:  s.active.activity,
+		InFlight:  inFlight,
 		StartedAt: s.active.startedAt,
 	}
 }
@@ -387,32 +352,28 @@ func (s *Session) queuedInputsLocked() []QueuedInput {
 	out := make([]QueuedInput, 0, len(s.mailbox))
 	for _, item := range s.mailbox {
 		out = append(out, QueuedInput{
-			ID:         item.id,
-			Kind:       item.kind,
-			Text:       item.text,
-			ArrivalSeq: item.arrivalSeq,
+			ID:   item.id,
+			Kind: item.kind,
+			Text: item.text,
+			Seq:  item.arrivalSeq,
 		})
 	}
 	return out
 }
 
 func (s *Session) publishLocked(ev Event) {
-	for sub := range s.subs {
-		if sub.closed {
-			continue
-		}
+	for ch := range s.subs {
 		select {
-		case sub.ch <- ev:
+		case ch <- ev:
 		default:
-			sub.closed = true
-			close(sub.ch)
-			delete(s.subs, sub)
+			delete(s.subs, ch)
+			close(ch)
 		}
 	}
 }
 
 func (s *Session) commitWithContextLocked(ctx context.Context, rec record.Record, redact func(string) string) (int, error) {
-	rec = redactRecord(redact, rec)
+	rec = RedactRecord(redact, rec)
 	nextVal := s.validator.Clone()
 	if err := nextVal.Apply(rec); err != nil {
 		return -1, err
@@ -424,7 +385,7 @@ func (s *Session) commitWithContextLocked(ctx context.Context, rec record.Record
 	s.records = append(s.records, rec)
 	*s.validator = nextVal
 	recCopy := rec
-	s.publishLocked(Event{Type: EventRecord, Seq: seq, Record: &recCopy})
+	s.publishLocked(Event{Type: EventRecord, Record: &recCopy})
 	return seq, nil
 }
 
@@ -434,16 +395,17 @@ func (s *Session) commit(rec record.Record, redact func(string) string) (int, er
 	return s.commitWithContextLocked(s.bgCtx, rec, redact)
 }
 
-func (s *Session) startRunLocked(kind, instructions string, cfg RunConfig) {
+func (s *Session) startRunLocked(item mailboxItem) {
 	runCtx, cancel := context.WithCancel(s.bgCtx)
 	ar := &activeRunState{
-		id:           newID("run_"),
-		kind:         kind,
-		cancel:       cancel,
-		maxSteps:     cfg.MaxSteps,
-		startedAt:    time.Now().UTC(),
-		instructions: instructions,
-		cfg:          cfg,
+		id:         newID("run_"),
+		kind:       item.kind,
+		cancel:     cancel,
+		maxSteps:   item.chatCfg.MaxSteps,
+		startedAt:  time.Now().UTC(),
+		text:       item.text,
+		chatCfg:    item.chatCfg,
+		compactCfg: item.compactCfg,
 	}
 	s.active = ar
 	s.publishLocked(Event{Type: EventRun, Run: s.activeRunLocked()})
@@ -456,13 +418,13 @@ func (s *Session) executeRun(runCtx context.Context, ar *activeRunState) {
 	defer ar.cancel()
 
 	var summary RunSummary
-	summary.RunID = ar.id
-	summary.Kind = ar.kind
-
+	var onComplete func(RunSummary)
 	if ar.kind == RunKindCompact {
 		summary = s.executeCompact(runCtx, ar)
+		onComplete = ar.compactCfg.OnRunComplete
 	} else {
 		summary = s.executeChat(runCtx, ar)
+		onComplete = ar.chatCfg.OnRunComplete
 	}
 
 	s.mu.Lock()
@@ -470,7 +432,6 @@ func (s *Session) executeRun(runCtx context.Context, ar *activeRunState) {
 		s.active = nil
 		s.publishLocked(Event{Type: EventRun})
 	}
-	onComplete := ar.cfg.OnRunComplete
 	s.startNextLocked()
 	s.mu.Unlock()
 
@@ -480,30 +441,22 @@ func (s *Session) executeRun(runCtx context.Context, ar *activeRunState) {
 }
 
 func (s *Session) startNextLocked() {
-	if s.closed || s.active != nil || len(s.mailbox) == 0 {
-		return
-	}
-	item := s.mailbox[0]
-	s.mailbox = s.mailbox[1:]
-	s.publishLocked(Event{Type: EventMailbox, QueuedInputs: s.queuedInputsLocked()})
+	for !s.closed && s.active == nil && len(s.mailbox) > 0 {
+		item := s.mailbox[0]
+		s.mailbox = s.mailbox[1:]
+		q := s.queuedInputsLocked()
+		s.publishLocked(Event{Type: EventMailbox, QueuedInputs: &q})
 
-	var rec record.Record
-	if item.kind == RunKindCompact {
-		rec = record.Record{
-			Kind: record.KindSystem,
-			TS:   time.Now().UTC(),
-			System: &record.System{
-				Variant:      record.SystemCompactRequest,
-				Instructions: item.instructions,
-			},
+		rec, redact := item.initialRecord()
+		if _, err := s.commitWithContextLocked(s.bgCtx, rec, redact); err != nil {
+			err = redactErrorWith(redact, err)
+			ev := AgentEvent{Type: AgentEventError, Error: err.Error()}
+			s.publishLocked(Event{Type: EventAgent, Event: &ev})
+			continue
 		}
-	} else {
-		rec = inputRecord(item.inputKind, item.text)
-	}
-	if _, err := s.commitWithContextLocked(s.bgCtx, rec, item.cfg.Redact); err != nil {
+		s.startRunLocked(item)
 		return
 	}
-	s.startRunLocked(item.kind, item.instructions, item.cfg)
 }
 
 func (s *Session) emitAgent(ar *activeRunState, ev AgentEvent) {
@@ -517,13 +470,23 @@ func (s *Session) emitAgent(ar *activeRunState, ev AgentEvent) {
 			s.publishLocked(Event{Type: EventRun, Run: s.activeRunLocked()})
 		case AgentEventToolCall:
 			ar.activity = "running " + ev.ToolName
+			ar.inFlight = &InFlightTool{
+				Tool:      ev.ToolName,
+				Arguments: trimHeadUTF8(ev.Arguments, 160),
+				StartedAt: time.Now().UTC(),
+			}
 			s.publishLocked(Event{Type: EventRun, Run: s.activeRunLocked()})
+		case AgentEventToolResult, AgentEventDone, AgentEventError:
+			if ar.inFlight != nil {
+				ar.inFlight = nil
+				s.publishLocked(Event{Type: EventRun, Run: s.activeRunLocked()})
+			}
 		case AgentEventCompactionStart:
 			ar.activity = "compacting"
 			s.publishLocked(Event{Type: EventRun, Run: s.activeRunLocked()})
 		}
 	}
 	evCopy := ev
-	s.publishLocked(Event{Type: EventAgent, Agent: &evCopy})
+	s.publishLocked(Event{Type: EventAgent, Event: &evCopy})
 	s.mu.Unlock()
 }

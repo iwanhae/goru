@@ -632,9 +632,14 @@ func TestErrorStatusMapping(t *testing.T) {
 	}
 }
 
-func sseSessionEvents(t *testing.T, body io.Reader) []workspace.SessionEvent {
+type sseFrame struct {
+	workspace.SessionEvent
+	Session *workspace.SessionDetail `json:"session,omitempty"`
+}
+
+func sseSessionEvents(t *testing.T, body io.Reader) []sseFrame {
 	t.Helper()
-	var events []workspace.SessionEvent
+	var events []sseFrame
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
 	for scanner.Scan() {
@@ -642,7 +647,7 @@ func sseSessionEvents(t *testing.T, body io.Reader) []workspace.SessionEvent {
 		if !strings.HasPrefix(line, "data: ") {
 			continue
 		}
-		var ev workspace.SessionEvent
+		var ev sseFrame
 		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
 			t.Fatalf("decode session event %q: %v", line, err)
 		}
@@ -1259,7 +1264,7 @@ func TestSettingsMutationBaseRevisionValidation(t *testing.T) {
 			if resp.Header.Get("Cache-Control") != "no-store" || !strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
 				t.Fatalf("unexpected headers: %v", resp.Header)
 			}
-			var body workspace.SettingsErrorBody
+			var body workspace.SettingsError
 			if err := json.Unmarshal([]byte(resp.Body), &body); err != nil {
 				t.Fatalf("decode error body: %v", err)
 			}
@@ -1367,7 +1372,7 @@ func TestSettingsErrorsAndMalformedJSON(t *testing.T) {
 				if resp.Header.Get("Cache-Control") != "no-store" || !strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
 					t.Fatalf("unexpected headers: %v", resp.Header)
 				}
-				var body workspace.SettingsErrorBody
+				var body workspace.SettingsError
 				if err := json.Unmarshal([]byte(resp.Body), &body); err != nil {
 					t.Fatalf("decode error body: %v", err)
 				}
@@ -1417,7 +1422,7 @@ func TestSettingsErrorsAndMalformedJSON(t *testing.T) {
 		if resp.Status != http.StatusUnprocessableEntity {
 			t.Fatalf("status=%d body=%s", resp.Status, resp.Body)
 		}
-		var body workspace.SettingsErrorBody
+		var body workspace.SettingsError
 		if err := json.Unmarshal([]byte(resp.Body), &body); err != nil {
 			t.Fatalf("decode error body: %v", err)
 		}
@@ -1431,32 +1436,32 @@ func TestSettingsErrorsAndMalformedJSON(t *testing.T) {
 			name   string
 			err    error
 			status int
-			want   workspace.SettingsErrorBody
+			want   workspace.SettingsError
 			plain  string
 		}{
 			{
 				name:   "revision conflict",
 				err:    &workspace.SettingsError{Code: workspace.SettingsCodeRevisionConflict, Message: "config revision conflict"},
 				status: http.StatusConflict,
-				want:   workspace.SettingsErrorBody{Code: workspace.SettingsCodeRevisionConflict, Message: "config revision conflict"},
+				want:   workspace.SettingsError{Code: workspace.SettingsCodeRevisionConflict, Message: "config revision conflict"},
 			},
 			{
 				name:   "in use",
 				err:    &workspace.SettingsError{Code: workspace.SettingsCodeInUse, Message: "used", UsedBy: []string{"models.fast"}},
 				status: http.StatusConflict,
-				want:   workspace.SettingsErrorBody{Code: workspace.SettingsCodeInUse, Message: "used", UsedBy: []string{"models.fast"}},
+				want:   workspace.SettingsError{Code: workspace.SettingsCodeInUse, Message: "used", UsedBy: []string{"models.fast"}},
 			},
 			{
 				name:   "validation failed",
 				err:    &workspace.SettingsError{Code: workspace.SettingsCodeValidationFailed, Message: "bad name", Field: "name"},
 				status: http.StatusUnprocessableEntity,
-				want:   workspace.SettingsErrorBody{Code: workspace.SettingsCodeValidationFailed, Message: "bad name", Field: "name"},
+				want:   workspace.SettingsError{Code: workspace.SettingsCodeValidationFailed, Message: "bad name", Field: "name"},
 			},
 			{
 				name:   "not found",
 				err:    &workspace.SettingsError{Code: workspace.SettingsCodeNotFound, Message: "missing"},
 				status: http.StatusNotFound,
-				want:   workspace.SettingsErrorBody{Code: workspace.SettingsCodeNotFound, Message: "missing"},
+				want:   workspace.SettingsError{Code: workspace.SettingsCodeNotFound, Message: "missing"},
 			},
 			{
 				name:   "internal",
@@ -1484,7 +1489,7 @@ func TestSettingsErrorsAndMalformedJSON(t *testing.T) {
 				if !strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
 					t.Fatalf("Content-Type = %q, want JSON", resp.Header.Get("Content-Type"))
 				}
-				var got workspace.SettingsErrorBody
+				var got workspace.SettingsError
 				if err := json.Unmarshal([]byte(resp.Body), &got); err != nil {
 					t.Fatalf("decode error body: %v", err)
 				}
@@ -1501,7 +1506,7 @@ func TestSettingsErrorsAndMalformedJSON(t *testing.T) {
 		if resp.Status != http.StatusNotFound || resp.Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("status=%d headers=%v body=%s", resp.Status, resp.Header, resp.Body)
 		}
-		var body workspace.SettingsErrorBody
+		var body workspace.SettingsError
 		if err := json.Unmarshal([]byte(resp.Body), &body); err != nil || body.Code != workspace.SettingsCodeNotFound || body.Message != "provider not found" {
 			t.Fatalf("unexpected body: %s err=%v", resp.Body, err)
 		}

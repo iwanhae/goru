@@ -17,17 +17,32 @@ import (
 
 const defaultOAuthPollInterval = 5
 
+type OAuthClient interface {
+	StartDeviceLogin(ctx context.Context) (opencode.OpenCodeDeviceLogin, error)
+	PollDeviceToken(ctx context.Context, deviceCode string) (opencode.OpenCodeDeviceTokenResult, error)
+	ListOrgs(ctx context.Context, accessToken string) ([]opencode.OpenCodeOrg, error)
+	RefreshToken(ctx context.Context, refreshToken string) (opencode.OpenCodeAuthToken, error)
+}
+
+type oauthPhase int
+
+const (
+	oauthPhasePollingDevice oauthPhase = iota
+	oauthPhaseFetchingOrgs
+	oauthPhaseChoosingOrg
+)
+
 type oauthLogin struct {
-	id          string
-	provider    string
-	deviceCode  string
-	expiresAt   time.Time
-	interval    int
-	nextPoll    time.Time
-	busy        bool
-	token       *opencode.OpenCodeAuthToken
-	orgs        []OAuthOrg
-	orgsFetched bool
+	id         string
+	provider   string
+	deviceCode string
+	expiresAt  time.Time
+	interval   int
+	nextPoll   time.Time
+	phase      oauthPhase
+	inFlight   bool
+	token      *opencode.OpenCodeAuthToken
+	orgs       []OAuthOrg
 }
 
 func errSettingsAuthFailed(message string) *SettingsError {
@@ -200,13 +215,14 @@ func (r *Workspace) PollProviderOAuth(ctx context.Context, name, loginID string)
 			r.oauthMu.Unlock()
 			return OAuthLoginStatus{}, errSettingsNotFound("OpenCode sign-in session not found")
 		}
-		if login.token == nil {
-			if login.busy || login.nextPoll.After(now) {
+		switch login.phase {
+		case oauthPhasePollingDevice:
+			if login.inFlight || login.nextPoll.After(now) {
 				status := OAuthLoginStatus{Status: "pending", Interval: login.interval}
 				r.oauthMu.Unlock()
 				return status, nil
 			}
-			login.busy = true
+			login.inFlight = true
 			deviceCode := login.deviceCode
 			r.oauthMu.Unlock()
 
@@ -217,7 +233,7 @@ func (r *Workspace) PollProviderOAuth(ctx context.Context, name, loginID string)
 				r.oauthMu.Unlock()
 				return OAuthLoginStatus{}, errSettingsNotFound("OpenCode sign-in session not found")
 			}
-			login.busy = false
+			login.inFlight = false
 			if err != nil {
 				switch {
 				case errors.Is(err, opencode.ErrOAuthAccessDenied):
@@ -260,21 +276,22 @@ func (r *Workspace) PollProviderOAuth(ctx context.Context, name, loginID string)
 			login.token = &token
 			login.expiresAt = after.Add(time.Duration(token.ExpiresIn) * time.Second)
 			login.nextPoll = time.Time{}
+			login.phase = oauthPhaseFetchingOrgs
 			r.oauthMu.Unlock()
 			continue
-		}
-		if r.AnyRunning() {
-			status := OAuthLoginStatus{Status: "pending", Interval: login.interval}
-			r.oauthMu.Unlock()
-			return status, nil
-		}
-		if !login.orgsFetched {
-			if login.busy || login.nextPoll.After(now) {
+
+		case oauthPhaseFetchingOrgs:
+			if r.AnyRunning() {
 				status := OAuthLoginStatus{Status: "pending", Interval: login.interval}
 				r.oauthMu.Unlock()
 				return status, nil
 			}
-			login.busy = true
+			if login.inFlight || login.nextPoll.After(now) {
+				status := OAuthLoginStatus{Status: "pending", Interval: login.interval}
+				r.oauthMu.Unlock()
+				return status, nil
+			}
+			login.inFlight = true
 			accessToken := login.token.AccessToken
 			r.oauthMu.Unlock()
 
@@ -285,7 +302,7 @@ func (r *Workspace) PollProviderOAuth(ctx context.Context, name, loginID string)
 				r.oauthMu.Unlock()
 				return OAuthLoginStatus{}, errSettingsNotFound("OpenCode sign-in session not found")
 			}
-			login.busy = false
+			login.inFlight = false
 			if err != nil {
 				login.nextPoll = after.Add(login.intervalDuration())
 				message := oauthUpstreamFailure("OpenCode sign-in failed", err, loginSecrets(login)...)
@@ -303,30 +320,31 @@ func (r *Workspace) PollProviderOAuth(ctx context.Context, name, loginID string)
 				}
 				filtered = append(filtered, OAuthOrg{ID: id, Name: strings.TrimSpace(org.Name)})
 			}
+			if len(filtered) == 0 {
+				delete(r.logins, loginID)
+				r.oauthMu.Unlock()
+				return OAuthLoginStatus{}, errSettingsValidation("oauth", "No available OpenCode workspace was found for this account")
+			}
+			if len(filtered) == 1 {
+				snapshot, err := r.persistOAuthCredential(name, *login.token, filtered[0])
+				delete(r.logins, loginID)
+				r.oauthMu.Unlock()
+				if err != nil {
+					return OAuthLoginStatus{}, err
+				}
+				return OAuthLoginStatus{Status: "complete", Snapshot: &snapshot}, nil
+			}
 			login.orgs = filtered
-			login.orgsFetched = true
+			login.phase = oauthPhaseChoosingOrg
+			orgsCopy := slices.Clone(login.orgs)
 			r.oauthMu.Unlock()
-			continue
-		}
-		if len(login.orgs) == 0 {
-			delete(r.logins, loginID)
+			return OAuthLoginStatus{Status: "choose_org", Orgs: orgsCopy}, nil
+
+		case oauthPhaseChoosingOrg:
+			orgsCopy := slices.Clone(login.orgs)
 			r.oauthMu.Unlock()
-			return OAuthLoginStatus{}, errSettingsValidation("oauth", "No available OpenCode workspace was found for this account")
+			return OAuthLoginStatus{Status: "choose_org", Orgs: orgsCopy}, nil
 		}
-		if len(login.orgs) > 1 {
-			orgs := slices.Clone(login.orgs)
-			r.oauthMu.Unlock()
-			return OAuthLoginStatus{Status: "choose_org", Orgs: orgs}, nil
-		}
-		snapshot, err := r.persistOAuthCredential(name, *login.token, login.orgs[0])
-		if err != nil {
-			delete(r.logins, loginID)
-			r.oauthMu.Unlock()
-			return OAuthLoginStatus{}, err
-		}
-		delete(r.logins, loginID)
-		r.oauthMu.Unlock()
-		return OAuthLoginStatus{Status: "complete", Snapshot: &snapshot}, nil
 	}
 }
 
@@ -343,7 +361,7 @@ func (r *Workspace) SelectProviderOAuthOrg(_ context.Context, name, loginID, org
 		delete(r.logins, loginID)
 		return SettingsSnapshot{}, errSettingsNotFound("OpenCode sign-in session not found")
 	}
-	if login.token == nil || !login.orgsFetched || len(login.orgs) <= 1 {
+	if login.phase != oauthPhaseChoosingOrg {
 		return SettingsSnapshot{}, errSettingsValidation("oauth", "OpenCode sign-in is not waiting for workspace selection")
 	}
 	trimmedOrgID := strings.TrimSpace(orgID)

@@ -1,9 +1,14 @@
 package record
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 type SequenceValidator struct {
-	pending map[string]string
+	pendingOrder []ToolCall
+	pending      map[string]string
+	openRun      string
 }
 
 func NewSequenceValidator() *SequenceValidator {
@@ -11,14 +16,34 @@ func NewSequenceValidator() *SequenceValidator {
 }
 
 func (v SequenceValidator) Clone() SequenceValidator {
+	out := SequenceValidator{
+		openRun: v.openRun,
+	}
+	if len(v.pending) > 0 {
+		out.pending = make(map[string]string, len(v.pending))
+		for id, name := range v.pending {
+			out.pending[id] = name
+		}
+		out.pendingOrder = slices.Clone(v.pendingOrder)
+	}
+	return out
+}
+
+func (v *SequenceValidator) PendingToolCalls() []ToolCall {
 	if len(v.pending) == 0 {
-		return SequenceValidator{}
+		return nil
 	}
-	pending := make(map[string]string, len(v.pending))
-	for id, name := range v.pending {
-		pending[id] = name
+	out := make([]ToolCall, 0, len(v.pending))
+	for _, call := range v.pendingOrder {
+		if _, ok := v.pending[call.ID]; ok {
+			out = append(out, call)
+		}
 	}
-	return SequenceValidator{pending: pending}
+	return out
+}
+
+func (v *SequenceValidator) HasOpenRun() bool {
+	return v.openRun != ""
 }
 
 func (v *SequenceValidator) Apply(rec Record) error {
@@ -37,6 +62,9 @@ func (v *SequenceValidator) Apply(rec Record) error {
 			return fmt.Errorf("tool record for call_id %q has name %q, want %q", rec.Tool.CallID, rec.Tool.Name, name)
 		}
 		delete(v.pending, rec.Tool.CallID)
+		if len(v.pending) == 0 {
+			v.pendingOrder = nil
+		}
 		return nil
 	}
 	if len(v.pending) > 0 {
@@ -48,6 +76,61 @@ func (v *SequenceValidator) Apply(rec Record) error {
 			pending[call.ID] = call.Name
 		}
 		v.pending = pending
+		v.pendingOrder = slices.Clone(rec.Model.ToolCalls)
 	}
+	v.advanceRunState(rec)
 	return nil
+}
+
+func (v *SequenceValidator) advanceRunState(rec Record) {
+	if v.openRun == "" {
+		switch rec.Kind {
+		case KindUser:
+			v.openRun = "chat"
+		case KindSystem:
+			if rec.System == nil {
+				return
+			}
+			switch rec.System.Variant {
+			case SystemCompactRequest:
+				v.openRun = "compact"
+			case SystemNote:
+				v.openRun = "chat"
+			case SystemError, SystemInterrupted, SystemCanceled:
+			}
+		case KindModel, KindTool, KindCompaction:
+		}
+		return
+	}
+	if v.openRun == "compact" {
+		switch rec.Kind {
+		case KindCompaction:
+			v.openRun = ""
+		case KindSystem:
+			if rec.System != nil {
+				switch rec.System.Variant {
+				case SystemError, SystemInterrupted, SystemCanceled:
+					v.openRun = ""
+				case SystemCompactRequest, SystemNote:
+				}
+			}
+		case KindUser, KindModel, KindTool:
+		}
+		return
+	}
+	switch rec.Kind {
+	case KindModel:
+		if rec.Model != nil && len(rec.Model.ToolCalls) == 0 {
+			v.openRun = ""
+		}
+	case KindSystem:
+		if rec.System != nil {
+			switch rec.System.Variant {
+			case SystemError, SystemInterrupted, SystemCanceled:
+				v.openRun = ""
+			case SystemCompactRequest, SystemNote:
+			}
+		}
+	case KindUser, KindTool, KindCompaction:
+	}
 }

@@ -64,13 +64,17 @@ func (r *Workspace) TestProvider(ctx context.Context, req ProviderTestRequest) (
 	if err != nil {
 		return ProviderTestResult{OK: false, Error: sanitizeProviderError(err, normalized.BaseURL, resolvedKey)}, nil
 	}
+	lister, ok := p.(llm.ModelLister)
+	if !ok {
+		return ProviderTestResult{OK: false, Error: fmt.Sprintf("provider %q does not support model listing", req.Name)}, nil
+	}
 	listCtx, cancel := context.WithTimeout(ctx, modelDiscoverTimeout)
-	models, err := p.ListModels(listCtx)
+	models, err := lister.ListModels(listCtx)
 	cancel()
 	if err != nil {
 		return ProviderTestResult{OK: false, Error: sanitizeProviderError(err, normalized.BaseURL, resolvedKey)}, nil
 	}
-	return ProviderTestResult{OK: true, Models: discoveredModels(models)}, nil
+	return ProviderTestResult{OK: true, Models: models}, nil
 }
 
 func (r *Workspace) DiscoverProvider(ctx context.Context, name string) (ProviderTestResult, error) {
@@ -86,17 +90,5 @@ func (r *Workspace) DiscoverProvider(ctx context.Context, name string) (Provider
 	if discoveryErr != nil {
 		return ProviderTestResult{OK: false, Error: discoveryErr.Error}, nil
 	}
-	return ProviderTestResult{OK: true, Models: discoveredModels(models)}, nil
-}
-
-func discoveredModels(models []llm.ModelInfo) []DiscoveredModel {
-	out := make([]DiscoveredModel, 0, len(models))
-	for _, model := range models {
-		out = append(out, DiscoveredModel{
-			ID:            model.ID,
-			Name:          model.Name,
-			ContextWindow: model.ContextWindow,
-		})
-	}
-	return out
+	return ProviderTestResult{OK: true, Models: models}, nil
 }

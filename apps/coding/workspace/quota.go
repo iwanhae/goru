@@ -184,32 +184,13 @@ func (r *Workspace) ProviderQuotas(ctx context.Context, forceRefresh bool) ([]Pr
 				}
 				result.Error = quotaDTOError(err, target.baseURL, secrets...)
 			} else {
-				result.Windows = quotaWindowsDTO(windows)
+				result.Windows = slices.Clone(windows)
 			}
 			results[i] = result
 		}()
 	}
 	wg.Wait()
 	return results, nil
-}
-
-func quotaWindowsDTO(windows []llm.QuotaWindow) []QuotaWindow {
-	out := make([]QuotaWindow, 0, len(windows))
-	for _, window := range windows {
-		var resetsAt *time.Time
-		if window.ResetsAt != nil {
-			value := *window.ResetsAt
-			resetsAt = &value
-		}
-		out = append(out, QuotaWindow{
-			Key:      window.Key,
-			Label:    window.Label,
-			UsedPct:  window.UsedPct,
-			Limited:  window.Limited,
-			ResetsAt: resetsAt,
-		})
-	}
-	return out
 }
 
 func quotaDTOError(err error, baseURL string, secrets ...string) *ProviderQuotaError {

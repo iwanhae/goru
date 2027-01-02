@@ -41,6 +41,12 @@ func TestEncodeDecodeRoundTripAndStrictValidation(t *testing.T) {
 func TestSequenceValidatorRejectsUnansweredToolCalls(t *testing.T) {
 	now := time.Now().UTC()
 	v := NewSequenceValidator()
+	if err := v.Apply(Record{Kind: KindUser, TS: now, User: &User{Text: "go"}}); err != nil {
+		t.Fatalf("apply user: %v", err)
+	}
+	if !v.HasOpenRun() {
+		t.Fatalf("expected open run after user record")
+	}
 	if err := v.Apply(Record{
 		Kind:  KindModel,
 		TS:    now,
@@ -48,13 +54,22 @@ func TestSequenceValidatorRejectsUnansweredToolCalls(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("apply model: %v", err)
 	}
+	if pending := v.PendingToolCalls(); len(pending) != 1 || pending[0].ID != "c1" {
+		t.Fatalf("PendingToolCalls = %+v, want [c1]", pending)
+	}
 	if err := v.Apply(Record{Kind: KindUser, TS: now, User: &User{Text: "interrupt"}}); err == nil {
 		t.Fatalf("expected user record while tool call is pending to fail")
 	}
 	if err := v.Apply(Record{Kind: KindTool, TS: now, Tool: &Tool{CallID: "c1", Name: "read", Content: "ok"}}); err != nil {
 		t.Fatalf("apply matching tool: %v", err)
 	}
-	if err := v.Apply(Record{Kind: KindUser, TS: now, User: &User{Text: "next"}}); err != nil {
-		t.Fatalf("apply user after tool closed: %v", err)
+	if len(v.PendingToolCalls()) != 0 {
+		t.Fatalf("expected no pending tool calls after closing c1")
+	}
+	if err := v.Apply(Record{Kind: KindModel, TS: now, Model: &Model{Text: "done"}}); err != nil {
+		t.Fatalf("apply final model: %v", err)
+	}
+	if v.HasOpenRun() {
+		t.Fatalf("expected closed run after terminal model record")
 	}
 }

@@ -1,6 +1,10 @@
 package workspace
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"goru/core/llm"
+)
 
 const (
 	SettingsCodeRevisionConflict = "revision_conflict"
@@ -11,21 +15,14 @@ const (
 )
 
 type SettingsError struct {
-	Code    string
-	Message string
-	Field   string
-	UsedBy  []string
-}
-
-func (e *SettingsError) Error() string {
-	return e.Message
-}
-
-type SettingsErrorBody struct {
 	Code    string   `json:"code"`
 	Message string   `json:"message"`
 	Field   string   `json:"field,omitempty"`
 	UsedBy  []string `json:"used_by,omitempty"`
+}
+
+func (e *SettingsError) Error() string {
+	return e.Message
 }
 
 type ApiKeyView struct {
@@ -134,11 +131,7 @@ func (s SecretWrite) MarshalJSON() ([]byte, error) {
 	return []byte("{}"), nil
 }
 
-type DiscoveredModel struct {
-	ID            string `json:"id"`
-	Name          string `json:"name,omitempty"`
-	ContextWindow int    `json:"context_window,omitempty"`
-}
+type DiscoveredModel = llm.ModelInfo
 
 type ProviderTestResult struct {
 	OK     bool
@@ -184,16 +177,7 @@ type ProviderUpdateRequest struct {
 	APIKey              *SecretWrite `json:"api_key"`
 }
 
-type ProviderTestRequest struct {
-	Name                string       `json:"name"`
-	Type                string       `json:"type"`
-	BaseURL             string       `json:"base_url"`
-	AuthMethod          string       `json:"auth_method"`
-	AutoDiscover        bool         `json:"auto_discover"`
-	HeaderTimeoutSec    int          `json:"header_timeout_sec"`
-	ChunkIdleTimeoutSec int          `json:"chunk_idle_timeout_sec"`
-	APIKey              *SecretWrite `json:"api_key"`
-}
+type ProviderTestRequest = ProviderCreateRequest
 
 type ModelCreateRequest struct {
 	Alias         string `json:"alias"`

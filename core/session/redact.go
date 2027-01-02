@@ -76,7 +76,7 @@ func redactCompaction(redact func(string) string, c record.CompactionEntry) reco
 	return out
 }
 
-func redactRecord(redact func(string) string, rec record.Record) record.Record {
+func RedactRecord(redact func(string) string, rec record.Record) record.Record {
 	if redact == nil {
 		return rec
 	}

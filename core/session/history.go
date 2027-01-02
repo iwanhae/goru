@@ -98,13 +98,10 @@ func projectRecord(rec record.Record, seq int) (historyItem, bool, error) {
 	}
 }
 
-func projectItems(records []record.Record, baseSeq int, previous *record.CompactionEntry, validate bool) ([]historyItem, error) {
+func projectItems(records []record.Record, baseSeq int, previous *record.CompactionEntry) ([]historyItem, error) {
 	items := make([]historyItem, 0, len(records))
 	for i, rec := range records {
 		seq := baseSeq + i
-		if err := rec.Validate(); err != nil {
-			return nil, fmt.Errorf("history: invalid record at seq %d: %w", seq, err)
-		}
 		item, ok, err := projectRecord(rec, seq)
 		if err != nil {
 			return nil, err
@@ -126,11 +123,6 @@ func projectItems(records []record.Record, baseSeq int, previous *record.Compact
 		out = append(out, items...)
 		items = out
 	}
-	if validate {
-		if err := validateToolHistory(historyMessages(items)); err != nil {
-			return nil, err
-		}
-	}
 	return items, nil
 }
 
@@ -147,52 +139,6 @@ func toolCallArguments(tc llm.ToolCall) string {
 		return args
 	}
 	return "{}"
-}
-
-func validateToolHistory(messages []llm.Message) error {
-	for i := 0; i < len(messages); {
-		msg := messages[i]
-		if msg.Role == llm.RoleTool {
-			return fmt.Errorf("history: tool result %q has no preceding assistant tool call", msg.ToolCallID)
-		}
-		if len(msg.ToolCalls) == 0 {
-			i++
-			continue
-		}
-		callMsg := i
-		calls := msg.ToolCalls
-		seen := make(map[string]bool, len(calls))
-		for _, call := range calls {
-			if strings.TrimSpace(call.ID) == "" {
-				return fmt.Errorf("history: assistant tool call %q at message %d has no id", call.Name, callMsg)
-			}
-			if seen[call.ID] {
-				return fmt.Errorf("history: assistant tool calls share id %q at message %d", call.ID, callMsg)
-			}
-			seen[call.ID] = true
-		}
-		i++
-		answered := make(map[string]int, len(calls))
-		for ; i < len(messages) && messages[i].Role == llm.RoleTool; i++ {
-			result := messages[i]
-			if strings.TrimSpace(result.ToolCallID) == "" {
-				return fmt.Errorf("history: tool result for %q at message %d has no tool_call_id", result.ToolName, i)
-			}
-			if !seen[result.ToolCallID] {
-				return fmt.Errorf("history: tool result %q at message %d does not match any assistant tool call", result.ToolCallID, i)
-			}
-			answered[result.ToolCallID]++
-			if answered[result.ToolCallID] > 1 {
-				return fmt.Errorf("history: tool call %q is answered more than once", result.ToolCallID)
-			}
-		}
-		for _, call := range calls {
-			if answered[call.ID] == 0 {
-				return fmt.Errorf("history: assistant tool call %q (%s) at message %d has no matching tool result", call.ID, call.Name, callMsg)
-			}
-		}
-	}
-	return nil
 }
 
 func fillMissingToolCallIDs(step int, calls []llm.ToolCall) {
@@ -212,89 +158,6 @@ func fillMissingToolCallIDs(step int, calls []llm.ToolCall) {
 		calls[i].ID = id
 		held[id] = true
 	}
-}
-
-func unansweredToolCalls(records []record.Record) []record.ToolCall {
-	for i := len(records) - 1; i >= 0; i-- {
-		rec := records[i]
-		if rec.Kind == record.KindTool {
-			continue
-		}
-		if rec.Kind != record.KindModel || rec.Model == nil || len(rec.Model.ToolCalls) == 0 {
-			return nil
-		}
-		answered := make(map[string]bool, len(records)-i-1)
-		for j := i + 1; j < len(records); j++ {
-			if records[j].Kind == record.KindTool && records[j].Tool != nil {
-				answered[records[j].Tool.CallID] = true
-			}
-		}
-		var missing []record.ToolCall
-		for _, call := range rec.Model.ToolCalls {
-			if !answered[call.ID] {
-				missing = append(missing, call)
-			}
-		}
-		return missing
-	}
-	return nil
-}
-
-func hasOpenRun(records []record.Record) bool {
-	open := ""
-	for _, rec := range records {
-		if open == "" {
-			switch rec.Kind {
-			case record.KindUser:
-				open = RunKindChat
-			case record.KindSystem:
-				if rec.System == nil {
-					continue
-				}
-				switch rec.System.Variant {
-				case record.SystemCompactRequest:
-					open = RunKindCompact
-				case record.SystemNote:
-					open = RunKindChat
-				case record.SystemError, record.SystemInterrupted, record.SystemCanceled:
-				}
-			case record.KindModel, record.KindTool, record.KindCompaction:
-			}
-			continue
-		}
-		if open == RunKindCompact {
-			switch rec.Kind {
-			case record.KindCompaction:
-				open = ""
-			case record.KindSystem:
-				if rec.System != nil {
-					switch rec.System.Variant {
-					case record.SystemError, record.SystemInterrupted, record.SystemCanceled:
-						open = ""
-					case record.SystemCompactRequest, record.SystemNote:
-					}
-				}
-			case record.KindUser, record.KindModel, record.KindTool:
-			}
-			continue
-		}
-		switch rec.Kind {
-		case record.KindModel:
-			if rec.Model != nil && len(rec.Model.ToolCalls) == 0 {
-				open = ""
-			}
-		case record.KindSystem:
-			if rec.System != nil {
-				switch rec.System.Variant {
-				case record.SystemError, record.SystemInterrupted, record.SystemCanceled:
-					open = ""
-				case record.SystemCompactRequest, record.SystemNote:
-				}
-			}
-		case record.KindUser, record.KindTool, record.KindCompaction:
-		}
-	}
-	return open != ""
 }
 
 type activeWindow struct {

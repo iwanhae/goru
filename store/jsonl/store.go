@@ -19,10 +19,9 @@ import (
 type Store struct {
 	path string
 
-	mu            sync.Mutex
-	truncateBytes int64
-	hasTruncate   bool
-	created       bool
+	mu              sync.Mutex
+	pendingTruncate *int64
+	needsNewline    bool
 }
 
 func New(path string) (*Store, error) {
@@ -43,26 +42,25 @@ func (s *Store) Load(_ context.Context) ([]record.Record, error) {
 	f, err := os.Open(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			s.created = false
-			s.hasTruncate = false
-			s.truncateBytes = 0
+			s.pendingTruncate = nil
+			s.needsNewline = false
 			return nil, nil
 		}
 		return nil, fmt.Errorf("jsonl store: open %s: %w", s.path, err)
 	}
 	defer func() { _ = f.Close() }()
 
-	s.created = true
-	records, validEnd, hadTorn, err := readRecords(f, s.path)
+	records, validEnd, hadTorn, missingNL, err := readRecords(f, s.path)
 	if err != nil {
 		return nil, err
 	}
 	if hadTorn {
-		s.hasTruncate = true
-		s.truncateBytes = validEnd
+		end := validEnd
+		s.pendingTruncate = &end
+		s.needsNewline = false
 	} else {
-		s.hasTruncate = false
-		s.truncateBytes = 0
+		s.pendingTruncate = nil
+		s.needsNewline = missingNL
 	}
 	return records, nil
 }
@@ -82,19 +80,15 @@ func (s *Store) Commit(_ context.Context, rec record.Record) error {
 		return fmt.Errorf("jsonl store: create dir %s: %w", dir, err)
 	}
 
-	existed := s.created
-	if !existed {
-		if _, err := os.Stat(s.path); err == nil {
-			existed = true
-		}
-	}
+	_, statErr := os.Stat(s.path)
+	existed := statErr == nil
 
-	if s.hasTruncate {
+	if s.pendingTruncate != nil {
 		f, err := os.OpenFile(s.path, os.O_WRONLY, 0o600)
 		if err != nil {
 			return fmt.Errorf("jsonl store: open for truncate %s: %w", s.path, err)
 		}
-		truncErr := f.Truncate(s.truncateBytes)
+		truncErr := f.Truncate(*s.pendingTruncate)
 		syncErr := f.Sync()
 		closeErr := f.Close()
 		if truncErr != nil {
@@ -106,15 +100,19 @@ func (s *Store) Commit(_ context.Context, rec record.Record) error {
 		if closeErr != nil {
 			return fmt.Errorf("jsonl store: close after truncate %s: %w", s.path, closeErr)
 		}
-		s.hasTruncate = false
-		s.truncateBytes = 0
+		s.pendingTruncate = nil
+	}
+
+	payload := raw
+	if s.needsNewline {
+		payload = append([]byte{'\n'}, raw...)
 	}
 
 	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("jsonl store: open %s: %w", s.path, err)
 	}
-	_, writeErr := f.Write(raw)
+	_, writeErr := f.Write(payload)
 	syncErr := f.Sync()
 	closeErr := f.Close()
 	if writeErr != nil {
@@ -126,16 +124,16 @@ func (s *Store) Commit(_ context.Context, rec record.Record) error {
 	if closeErr != nil {
 		return fmt.Errorf("jsonl store: close %s: %w", s.path, closeErr)
 	}
+	s.needsNewline = false
 	if !existed {
 		if err := syncDir(dir); err != nil {
 			return err
 		}
 	}
-	s.created = true
 	return nil
 }
 
-func readRecords(r io.Reader, path string) ([]record.Record, int64, bool, error) {
+func readRecords(r io.Reader, path string) ([]record.Record, int64, bool, bool, error) {
 	reader := bufio.NewReader(r)
 	var records []record.Record
 	var offset int64
@@ -144,7 +142,7 @@ func readRecords(r io.Reader, path string) ([]record.Record, int64, bool, error)
 	for {
 		line, err := reader.ReadBytes('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, 0, false, fmt.Errorf("jsonl store: read %s: %w", path, err)
+			return nil, 0, false, false, fmt.Errorf("jsonl store: read %s: %w", path, err)
 		}
 		if len(line) == 0 && errors.Is(err, io.EOF) {
 			break
@@ -159,11 +157,11 @@ func readRecords(r io.Reader, path string) ([]record.Record, int64, bool, error)
 			rec, decErr := record.Decode(trimmed)
 			if decErr != nil {
 				log.Printf("warning: jsonl store: dropping incomplete torn trailing line %d in %s: %v", lineNum, path, decErr)
-				return records, offset, true, nil
+				return records, offset, true, false, nil
 			}
 			records = append(records, rec)
 			offset += int64(len(line))
-			break
+			return records, offset, false, true, nil
 		}
 		if len(trimmed) == 0 {
 			offset += int64(len(line))
@@ -174,7 +172,7 @@ func readRecords(r io.Reader, path string) ([]record.Record, int64, bool, error)
 		}
 		rec, decErr := record.Decode(trimmed)
 		if decErr != nil {
-			return nil, 0, false, fmt.Errorf("jsonl store: %s line %d: %w", path, lineNum, decErr)
+			return nil, 0, false, false, fmt.Errorf("jsonl store: %s line %d: %w", path, lineNum, decErr)
 		}
 		records = append(records, rec)
 		offset += int64(len(line))
@@ -182,7 +180,7 @@ func readRecords(r io.Reader, path string) ([]record.Record, int64, bool, error)
 			break
 		}
 	}
-	return records, offset, false, nil
+	return records, offset, false, false, nil
 }
 
 func syncDir(dir string) error {

@@ -25,7 +25,7 @@ type oauthProvider struct {
 }
 
 func (r *Workspace) wrapProviderFactory(base ProviderFactory) ProviderFactory {
-	return func(name string, cfg config.ProviderConfig) (provider, error) {
+	return func(name string, cfg config.ProviderConfig) (llm.Provider, error) {
 		if cfg.AuthMethod == config.ProviderAuthMethodOAuth {
 			return &oauthProvider{rt: r, name: name, baseFactory: base}, nil
 		}
@@ -33,7 +33,7 @@ func (r *Workspace) wrapProviderFactory(base ProviderFactory) ProviderFactory {
 	}
 }
 
-func (p *oauthProvider) build(ctx context.Context) (provider, config.ProviderConfig, error) {
+func (p *oauthProvider) build(ctx context.Context) (llm.Provider, config.ProviderConfig, error) {
 	fresh, err := p.rt.resolveOAuthProvider(ctx, p.name)
 	if err != nil {
 		return nil, config.ProviderConfig{}, err
@@ -65,7 +65,11 @@ func (p *oauthProvider) ListModels(ctx context.Context) ([]llm.ModelInfo, error)
 	if err != nil {
 		return nil, err
 	}
-	models, err := prov.ListModels(ctx)
+	lister, ok := prov.(llm.ModelLister)
+	if !ok {
+		return nil, fmt.Errorf("provider %q does not support model listing", p.name)
+	}
+	models, err := lister.ListModels(ctx)
 	if err != nil {
 		return nil, llm.RedactError(err, providerSecrets(fresh)...)
 	}

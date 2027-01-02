@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -44,6 +45,11 @@ var (
 	ErrNothingCompact = errors.New("nothing to compact")
 )
 
+type ToolExecutor interface {
+	Specs() []llm.ToolSpec
+	Execute(ctx context.Context, name string, args json.RawMessage) tool.Result
+}
+
 type InputKind string
 
 const (
@@ -57,18 +63,26 @@ type Input struct {
 }
 
 type CompactionConfig struct {
-	Enabled          bool
 	ReserveTokens    int
 	KeepRecentTokens int
 	Provider         llm.Provider
 	Model            string
 }
 
+type CompactConfig struct {
+	Provider         llm.Provider
+	Model            string
+	SessionID        string
+	KeepRecentTokens int
+	Redact           func(string) string
+	OnRunComplete    func(RunSummary)
+}
+
 type RunConfig struct {
 	Provider             llm.Provider
 	Model                string
 	SessionID            string
-	Registry             *tool.Registry
+	Registry             ToolExecutor
 	MaxSteps             int
 	SystemPrompt         string
 	ContextWindow        int
@@ -97,27 +111,34 @@ type RunSummary struct {
 }
 
 type AcceptedInput struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"`
-	Text       string `json:"text"`
-	ArrivalSeq uint64 `json:"arrival_seq"`
-	State      string `json:"state"`
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Text  string `json:"text"`
+	Seq   uint64 `json:"seq"`
+	State string `json:"state"`
 }
 
 type QueuedInput struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"`
-	Text       string `json:"text"`
-	ArrivalSeq uint64 `json:"arrival_seq"`
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+	Seq  uint64 `json:"seq"`
+}
+
+type InFlightTool struct {
+	Tool      string    `json:"tool"`
+	Arguments string    `json:"arguments,omitempty"`
+	StartedAt time.Time `json:"started_at"`
 }
 
 type ActiveRun struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"`
-	Step      int       `json:"step,omitempty"`
-	MaxSteps  int       `json:"max_steps,omitempty"`
-	Activity  string    `json:"activity,omitempty"`
-	StartedAt time.Time `json:"started_at"`
+	ID        string        `json:"id"`
+	Kind      string        `json:"kind"`
+	Step      int           `json:"step,omitempty"`
+	MaxSteps  int           `json:"max_steps,omitempty"`
+	Activity  string        `json:"activity,omitempty"`
+	InFlight  *InFlightTool `json:"in_flight,omitempty"`
+	StartedAt time.Time     `json:"started_at,omitempty"`
 }
 
 type AgentEvent struct {
@@ -142,11 +163,10 @@ type AgentEvent struct {
 
 type Event struct {
 	Type         string         `json:"type"`
-	Seq          int            `json:"seq,omitempty"`
 	Record       *record.Record `json:"record,omitempty"`
 	Run          *ActiveRun     `json:"run,omitempty"`
-	QueuedInputs []QueuedInput  `json:"queued_inputs,omitempty"`
-	Agent        *AgentEvent    `json:"agent,omitempty"`
+	QueuedInputs *[]QueuedInput `json:"queued_inputs,omitempty"`
+	Event        *AgentEvent    `json:"event,omitempty"`
 }
 
 type Snapshot struct {

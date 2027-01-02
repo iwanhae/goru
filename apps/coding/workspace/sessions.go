@@ -4,13 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -19,7 +17,6 @@ import (
 	"goru/apps/coding/tasks"
 	"goru/core/record"
 	"goru/core/session"
-	"goru/store/jsonl"
 	"goru/tools/fs"
 	"goru/tools/shell"
 )
@@ -153,12 +150,13 @@ func (r *Workspace) DeleteSession(id string) error {
 		r.mu.Unlock()
 		return sessionNotFound(id)
 	}
+	sess := entry.sess
 	delete(r.sessions, id)
 	r.mu.Unlock()
 
 	r.tasks.CancelByOwner(id)
-	if entry.sess != nil {
-		entry.sess.Close()
+	if sess != nil {
+		sess.Close()
 	}
 	_ = os.Remove(filepath.Join(r.paths.SessionsDir(), id+".jsonl"))
 	_ = os.Remove(filepath.Join(r.paths.SessionsDir(), id+".meta.json"))
@@ -190,13 +188,7 @@ func (r *Workspace) StartChat(id, message string) (AcceptedInput, error) {
 		return AcceptedInput{}, err
 	}
 	r.touchUpdatedAt(entry)
-	return AcceptedInput{
-		ID:    acc.ID,
-		Kind:  acc.Kind,
-		Text:  acc.Text,
-		Seq:   acc.ArrivalSeq,
-		State: acc.State,
-	}, nil
+	return acc, nil
 }
 
 func (r *Workspace) StartCompact(id, instructions string) (AcceptedInput, error) {
@@ -212,34 +204,47 @@ func (r *Workspace) StartCompact(id, instructions string) (AcceptedInput, error)
 	meta := entry.meta
 	r.mu.Unlock()
 
-	runCfg, err := r.buildUserRunConfig(r.bgCtx, meta)
+	cfg, gen := r.config.CurrentWithGeneration()
+	modelKey := strings.TrimSpace(cfg.Agent.Compaction.Model)
+	if modelKey == "" {
+		modelKey = strings.TrimSpace(meta.Model)
+	}
+	if modelKey == "" {
+		modelKey = strings.TrimSpace(cfg.Agent.DefaultModel)
+	}
+	resolved, err := r.catalog.resolve(r.bgCtx, cfg, gen, modelKey)
 	if err != nil {
 		return AcceptedInput{}, err
 	}
-	acc, err := sess.Compact(r.bgCtx, instructions, runCfg)
+	acc, err := sess.Compact(r.bgCtx, instructions, session.CompactConfig{
+		Provider:         resolved.Provider,
+		Model:            resolved.ModelID,
+		SessionID:        meta.ID,
+		KeepRecentTokens: cfg.Agent.Compaction.KeepRecentTokens,
+		Redact:           func(s string) string { return r.redactRunText(cfg, s) },
+	})
 	if err != nil {
 		return AcceptedInput{}, err
 	}
 	r.touchUpdatedAt(entry)
-	return AcceptedInput{
-		ID:    acc.ID,
-		Kind:  acc.Kind,
-		Text:  acc.Text,
-		Seq:   acc.ArrivalSeq,
-		State: acc.State,
-	}, nil
+	return acc, nil
 }
 
 func (r *Workspace) CancelSession(id string) (bool, error) {
-	entry, err := r.lookupSession(id)
-	if err != nil {
-		return false, err
+	r.mu.Lock()
+	entry, ok := r.sessions[id]
+	if !ok {
+		r.mu.Unlock()
+		return false, sessionNotFound(id)
 	}
+	sess := entry.sess
+	r.mu.Unlock()
+
 	r.tasks.CancelByOwner(id)
-	if entry.sess == nil {
+	if sess == nil {
 		return false, nil
 	}
-	return entry.sess.Cancel(), nil
+	return sess.Cancel(), nil
 }
 
 func (r *Workspace) SubscribeSession(id string) (*SessionSubscription, error) {
@@ -255,69 +260,12 @@ func (r *Workspace) SubscribeSession(id string) (*SessionSubscription, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := r.config.Current()
-	snap := r.buildSessionDetailFromSnapshot(entry, sub.Snapshot, cfg)
-
-	out := make(chan SessionEvent, 256)
-	done := make(chan struct{})
-	go func() {
-		defer close(out)
-		for {
-			select {
-			case <-done:
-				return
-			case ev, ok := <-sub.Events:
-				if !ok {
-					return
-				}
-				wsEv := r.translateEvent(ev, r.config.Current())
-				select {
-				case out <- wsEv:
-				case <-done:
-					return
-				}
-			}
-		}
-	}()
-
-	var closeOnce sync.Once
+	snap := r.buildSessionDetailFromSnapshot(entry, sub.Snapshot, r.config.Current())
 	return &SessionSubscription{
 		Snapshot: snap,
-		Events:   out,
-		Close: func() {
-			closeOnce.Do(func() {
-				close(done)
-				sub.Close()
-			})
-		},
+		Events:   sub.Events,
+		Close:    sub.Close,
 	}, nil
-}
-
-func (r *Workspace) translateEvent(ev session.Event, cfg config.Config) SessionEvent {
-	out := SessionEvent{Type: ev.Type}
-	if ev.Record != nil {
-		rec := r.redactRecord(cfg, *ev.Record)
-		out.Record = &rec
-	}
-	if ev.Run != nil {
-		out.Run = r.redactRunView(cfg, &RunView{
-			ID:        ev.Run.ID,
-			Kind:      ev.Run.Kind,
-			Step:      ev.Run.Step,
-			MaxSteps:  ev.Run.MaxSteps,
-			Activity:  ev.Run.Activity,
-			StartedAt: ev.Run.StartedAt,
-		})
-	}
-	if ev.Type == session.EventMailbox {
-		q := translateQueuedInputs(ev.QueuedInputs)
-		out.QueuedInputs = &q
-	}
-	if ev.Agent != nil {
-		ae := r.redactAgentEvent(cfg, "", *ev.Agent)
-		out.Event = &ae
-	}
-	return out
 }
 
 func (r *Workspace) AnyRunning() bool {
@@ -364,7 +312,7 @@ func (r *Workspace) buildUserRunConfig(ctx context.Context, meta SessionMeta) (s
 		ContextWindow:        ctxWindow,
 		ContextWindowDefault: ctxDefault,
 		Compaction:           r.buildCompactionConfig(ctx, cfg, gen, resolved.Provider, resolved.ModelID),
-		Redact:               func(s string) string { return r.redactRunText(cfg, modelKey, s) },
+		Redact:               func(s string) string { return r.redactRunText(cfg, s) },
 		ToolContext: func(tctx context.Context) context.Context {
 			tctx = fs.WithWorkdir(tctx, meta.Workdir)
 			tctx = shell.WithRunner(tctx, sh)
@@ -392,6 +340,10 @@ func (r *Workspace) lookupSession(id string) (*sessionEntry, error) {
 
 func (r *Workspace) ensureSessionOpen(ctx context.Context, entry *sessionEntry) (*session.Session, error) {
 	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return nil, session.ErrClosed
+	}
 	if entry.sess != nil {
 		sess := entry.sess
 		r.mu.Unlock()
@@ -400,7 +352,7 @@ func (r *Workspace) ensureSessionOpen(ctx context.Context, entry *sessionEntry) 
 	id := entry.meta.ID
 	r.mu.Unlock()
 
-	st, err := jsonl.New(filepath.Join(r.paths.SessionsDir(), id+".jsonl"))
+	st, err := r.sessionStoreFactory(id)
 	if err != nil {
 		return nil, err
 	}
@@ -410,6 +362,11 @@ func (r *Workspace) ensureSessionOpen(ctx context.Context, entry *sessionEntry) 
 	}
 
 	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		sess.Close()
+		return nil, session.ErrClosed
+	}
 	if entry.sess != nil {
 		existing := entry.sess
 		r.mu.Unlock()
@@ -445,7 +402,7 @@ func (r *Workspace) sessionSummary(entry *sessionEntry, cfg config.Config) Sessi
 	}
 	return SessionSummary{
 		ID:        meta.ID,
-		Title:     r.redactRunText(cfg, "", title),
+		Title:     r.redactRunText(cfg, title),
 		Workdir:   meta.Workdir,
 		Model:     meta.Model,
 		Shell:     meta.Shell,
@@ -474,53 +431,30 @@ func (r *Workspace) buildSessionDetailFromSnapshot(entry *sessionEntry, snap ses
 	}
 	ctxWindow, isDefault := r.catalog.contextWindow(cfg, modelKey)
 
+	redact := func(s string) string { return r.redactRunText(cfg, s) }
 	recs := make([]record.Record, 0, len(snap.Records))
 	for _, rec := range snap.Records {
-		recs = append(recs, r.redactRecord(cfg, rec))
+		recs = append(recs, session.RedactRecord(redact, rec))
 	}
 	title := meta.Title
 	if title == "" {
 		title = deriveTitleFromRecords(snap.Records)
 	}
-	var activeRun *RunView
-	if snap.ActiveRun != nil {
-		activeRun = r.redactRunView(cfg, &RunView{
-			ID:        snap.ActiveRun.ID,
-			Kind:      snap.ActiveRun.Kind,
-			Step:      snap.ActiveRun.Step,
-			MaxSteps:  snap.ActiveRun.MaxSteps,
-			Activity:  snap.ActiveRun.Activity,
-			StartedAt: snap.ActiveRun.StartedAt,
-		})
-	}
 	return SessionDetail{
 		ID:                   meta.ID,
-		Title:                r.redactRunText(cfg, "", title),
+		Title:                r.redactRunText(cfg, title),
 		Workdir:              meta.Workdir,
 		Model:                meta.Model,
 		Shell:                meta.Shell,
 		Status:               snap.Status,
-		ActiveRun:            activeRun,
+		ActiveRun:            snap.ActiveRun,
 		ContextWindow:        ctxWindow,
 		ContextWindowDefault: isDefault,
 		CreatedAt:            meta.CreatedAt,
 		UpdatedAt:            meta.UpdatedAt,
 		Records:              recs,
-		QueuedInputs:         translateQueuedInputs(snap.QueuedInputs),
+		QueuedInputs:         snap.QueuedInputs,
 	}
-}
-
-func translateQueuedInputs(in []session.QueuedInput) []QueuedInput {
-	out := make([]QueuedInput, 0, len(in))
-	for _, item := range in {
-		out = append(out, QueuedInput{
-			ID:   item.ID,
-			Kind: item.Kind,
-			Text: item.Text,
-			Seq:  item.ArrivalSeq,
-		})
-	}
-	return out
 }
 
 func deriveTitleFromRecords(recs []record.Record) string {
@@ -556,5 +490,3 @@ type ValidationError struct {
 
 func (e *ValidationError) Error() string { return e.Message }
 func (e *ValidationError) Unwrap() error { return ErrInvalidInput }
-
-var _ = errors.New

@@ -12,7 +12,7 @@ func decodeSettingsJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if err := decodeJSON(w, r, dst, false); err != nil {
 		var reqErr *requestError
 		if errors.As(err, &reqErr) && reqErr.status == http.StatusBadRequest {
-			writeJSON(w, http.StatusBadRequest, workspace.SettingsErrorBody{
+			writeJSON(w, http.StatusBadRequest, workspace.SettingsError{
 				Code:    workspace.SettingsCodeValidationFailed,
 				Message: reqErr.message,
 			})
@@ -25,7 +25,7 @@ func decodeSettingsJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 func writeSettingsValidationError(w http.ResponseWriter, field, message string) {
-	writeJSON(w, http.StatusUnprocessableEntity, workspace.SettingsErrorBody{
+	writeJSON(w, http.StatusUnprocessableEntity, workspace.SettingsError{
 		Code:    workspace.SettingsCodeValidationFailed,
 		Message: message,
 		Field:   field,
@@ -73,7 +73,7 @@ func writeSettingsServiceError(w http.ResponseWriter, err error) {
 			writePlainText(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, status, workspace.SettingsErrorBody{
+		writeJSON(w, status, workspace.SettingsError{
 			Code:    settingsErr.Code,
 			Message: settingsErr.Message,
 			Field:   settingsErr.Field,

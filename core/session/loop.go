@@ -16,7 +16,7 @@ import (
 )
 
 func (s *Session) executeCompact(ctx context.Context, ar *activeRunState) RunSummary {
-	cfg := ar.cfg
+	cfg := ar.compactCfg
 	summary := RunSummary{RunID: ar.id, Kind: RunKindCompact}
 	s.emitAgent(ar, AgentEvent{Type: AgentEventCompactionStart, Trigger: TriggerManual})
 
@@ -24,35 +24,25 @@ func (s *Session) executeCompact(ctx context.Context, ar *activeRunState) RunSum
 	win := findActiveWindow(slices.Clone(s.records))
 	s.mu.Unlock()
 
-	keepRecent := 20000
-	provider := cfg.Provider
-	model := cfg.Model
-	if cfg.Compaction != nil {
-		if cfg.Compaction.KeepRecentTokens > 0 {
-			keepRecent = cfg.Compaction.KeepRecentTokens
-		}
-		if cfg.Compaction.Provider != nil {
-			provider = cfg.Compaction.Provider
-		}
-		if strings.TrimSpace(cfg.Compaction.Model) != "" {
-			model = strings.TrimSpace(cfg.Compaction.Model)
-		}
+	keepRecent := cfg.KeepRecentTokens
+	if keepRecent <= 0 {
+		keepRecent = 20000
 	}
 
 	entry, err := runCompact(ctx, compactRequest{
-		Provider:           provider,
-		Model:              model,
+		Provider:           cfg.Provider,
+		Model:              strings.TrimSpace(cfg.Model),
 		SessionID:          cfg.SessionID,
 		Records:            win.records,
 		BaseSeq:            win.baseSeq,
 		PreviousCompaction: win.previous,
 		KeepRecentTokens:   keepRecent,
 		Trigger:            TriggerManual,
-		CustomInstructions: ar.instructions,
+		CustomInstructions: ar.text,
 		Redact:             cfg.Redact,
 	})
 	if err != nil {
-		return s.finishFailedRun(ar, err, cfg.Redact)
+		return s.finishFailedRun(ctx, ar, err, cfg.Redact)
 	}
 	rec := record.Record{
 		Kind:       record.KindCompaction,
@@ -61,7 +51,7 @@ func (s *Session) executeCompact(ctx context.Context, ar *activeRunState) RunSum
 	}
 	seq, err := s.commit(rec, cfg.Redact)
 	if err != nil {
-		return s.finishFailedRun(ar, err, cfg.Redact)
+		return s.finishFailedRun(ctx, ar, err, cfg.Redact)
 	}
 	entryCopy := entry
 	s.emitAgent(ar, AgentEvent{Type: AgentEventCompactionEnd, Trigger: TriggerManual, Compaction: &entryCopy})
@@ -73,7 +63,7 @@ func (s *Session) executeCompact(ctx context.Context, ar *activeRunState) RunSum
 }
 
 func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummary {
-	cfg := ar.cfg
+	cfg := ar.chatCfg
 	redact := cfg.Redact
 	specs := cfg.Registry.Specs()
 	model := strings.TrimSpace(cfg.Model)
@@ -84,7 +74,7 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 		s.mu.Lock()
 		win := findActiveWindow(slices.Clone(s.records))
 		s.mu.Unlock()
-		items, err := projectItems(win.records, win.baseSeq, win.previous, true)
+		items, err := projectItems(win.records, win.baseSeq, win.previous)
 		if err != nil {
 			return nil, win, err
 		}
@@ -104,7 +94,7 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 		s.mu.Lock()
 		win := findActiveWindow(slices.Clone(s.records))
 		s.mu.Unlock()
-		items, err := projectItems(win.records, win.baseSeq, win.previous, false)
+		items, err := projectItems(win.records, win.baseSeq, win.previous)
 		if err != nil {
 			return 0, win, err
 		}
@@ -167,22 +157,22 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 
 	for step := 1; ; step++ {
 		if err := ctx.Err(); err != nil {
-			return s.finishFailedRun(ar, err, redact)
+			return s.finishFailedRun(ctx, ar, err, redact)
 		}
 
 		isLastStep := maxSteps > 0 && step == maxSteps
 		s.emitAgent(ar, AgentEvent{Type: AgentEventStepStart, Step: step, MaxSteps: maxSteps})
 
-		if autoCompactionEnabled(cfg.Compaction) && cfg.ContextWindow > 0 {
+		if cfg.Compaction != nil && cfg.ContextWindow > 0 {
 			reserve := effectiveCompactionReserve(cfg.Compaction.ReserveTokens, cfg.ContextWindow)
 			ctxTokens, _, err := currentContextTokens()
 			if err != nil {
-				return s.finishFailedRun(ar, err, redact)
+				return s.finishFailedRun(ctx, ar, err, redact)
 			}
 			if cfg.ContextWindow > reserve && ctxTokens > cfg.ContextWindow-reserve {
 				if err := doAutoCompact(TriggerAuto, ctxTokens); err != nil {
 					if !errors.Is(err, ErrNothingCompact) {
-						return s.finishFailedRun(ar, fmt.Errorf("auto compaction: %w", err), redact)
+						return s.finishFailedRun(ctx, ar, fmt.Errorf("auto compaction: %w", err), redact)
 					}
 					s.emitAgent(ar, AgentEvent{Type: AgentEventCompactionEnd, Trigger: TriggerAuto})
 				}
@@ -200,7 +190,7 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 		for {
 			reqMsgs, _, reqErr := buildRequestMessages(isLastStep && step > 1)
 			if reqErr != nil {
-				return s.finishFailedRun(ar, reqErr, redact)
+				return s.finishFailedRun(ctx, ar, reqErr, redact)
 			}
 			resp, err = cfg.Provider.Chat(ctx, llm.ChatRequest{
 				Model:     model,
@@ -218,11 +208,11 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 			if err == nil {
 				break
 			}
-			if !overflowRecovered && llm.IsContextOverflowError(err) && autoCompactionEnabled(cfg.Compaction) {
+			if !overflowRecovered && llm.IsContextOverflowError(err) && cfg.Compaction != nil {
 				overflowRecovered = true
 				ctxTokens, _, tokenErr := currentContextTokens()
 				if tokenErr != nil {
-					return s.finishFailedRun(ar, tokenErr, redact)
+					return s.finishFailedRun(ctx, ar, tokenErr, redact)
 				}
 				if cmpErr := doAutoCompact(TriggerOverflow, ctxTokens); cmpErr != nil {
 					if errors.Is(cmpErr, ErrNothingCompact) {
@@ -234,7 +224,7 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 					continue
 				}
 			}
-			return s.finishFailedRun(ar, err, redact)
+			return s.finishFailedRun(ctx, ar, err, redact)
 		}
 
 		responseMsg := resp.Message
@@ -264,10 +254,10 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 			}
 			finalSeq, err := s.commit(modelRec, redact)
 			if err != nil {
-				return s.finishFailedRun(ar, fmt.Errorf("persist step messages: %w", err), redact)
+				return s.finishFailedRun(ctx, ar, fmt.Errorf("persist step messages: %w", err), redact)
 			}
 			if err := emitUsage(usagePtr); err != nil {
-				return s.finishFailedRun(ar, err, redact)
+				return s.finishFailedRun(ctx, ar, err, redact)
 			}
 			s.emitAgent(ar, AgentEvent{Type: AgentEventDone})
 			return RunSummary{
@@ -308,10 +298,10 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 			},
 		}
 		if _, err := s.commit(modelRec, redact); err != nil {
-			return s.finishFailedRun(ar, fmt.Errorf("persist step messages: %w", err), redact)
+			return s.finishFailedRun(ctx, ar, fmt.Errorf("persist step messages: %w", err), redact)
 		}
 		if err := emitUsage(usagePtr); err != nil {
-			return s.finishFailedRun(ar, err, redact)
+			return s.finishFailedRun(ctx, ar, err, redact)
 		}
 
 		processed := 0
@@ -331,11 +321,11 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 					},
 				}
 				if _, err := s.commit(toolRec, redact); err != nil {
-					return s.finishFailedRun(ar, fmt.Errorf("persist step messages: %w", err), redact)
+					return s.finishFailedRun(ctx, ar, fmt.Errorf("persist step messages: %w", err), redact)
 				}
 				processed++
 			}
-			return s.finishFailedRun(ar, cause, redact)
+			return s.finishFailedRun(ctx, ar, cause, redact)
 		}
 
 		for callIndex, tc := range assistantMsg.ToolCalls {
@@ -397,21 +387,18 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 				},
 			}
 			if _, err := s.commit(toolRec, redact); err != nil {
-				return s.finishFailedRun(ar, fmt.Errorf("persist step messages: %w", err), redact)
+				return s.finishFailedRun(ctx, ar, fmt.Errorf("persist step messages: %w", err), redact)
 			}
 			processed++
 		}
 	}
 }
 
-func (s *Session) finishFailedRun(ar *activeRunState, err error, redact func(string) string) RunSummary {
+func (s *Session) finishFailedRun(ctx context.Context, ar *activeRunState, err error, redact func(string) string) RunSummary {
 	err = redactErrorWith(redact, err)
 	s.emitAgent(ar, AgentEvent{Type: AgentEventError, Error: err.Error()})
 
-	s.mu.Lock()
-	canceled := ar.cancelRequested || errors.Is(err, context.Canceled)
-	s.mu.Unlock()
-
+	canceled := errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
 	variant := record.SystemError
 	outcome := OutcomeFailed
 	msg := err.Error()
@@ -473,7 +460,7 @@ func validateRunConfig(cfg RunConfig) error {
 	if cfg.ContextWindow < 0 {
 		return errors.New("session: context_window must be non-negative")
 	}
-	if cfg.Compaction != nil && cfg.Compaction.Enabled {
+	if cfg.Compaction != nil {
 		if cfg.Compaction.Provider == nil {
 			return errors.New("session: compaction provider is required when enabled")
 		}

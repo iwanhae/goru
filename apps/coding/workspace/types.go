@@ -3,6 +3,7 @@ package workspace
 import (
 	"time"
 
+	"goru/core/llm"
 	"goru/core/record"
 	"goru/core/session"
 )
@@ -14,9 +15,6 @@ const (
 	SessionStatusRunning = session.StatusRunning
 	SessionStatusIdle    = session.StatusIdle
 
-	InputKindChat    = "chat"
-	InputKindCompact = "compact"
-
 	InputStateRunning = session.InputStateRunning
 	InputStateQueued  = session.InputStateQueued
 )
@@ -24,8 +22,13 @@ const (
 var UserAgent = "goru-coding/1.0"
 
 type (
-	Compaction = record.CompactionEntry
-	Event      = session.AgentEvent
+	Compaction    = record.CompactionEntry
+	Event         = session.AgentEvent
+	RunView       = session.ActiveRun
+	QueuedInput   = session.QueuedInput
+	AcceptedInput = session.AcceptedInput
+	QuotaWindow   = llm.QuotaWindow
+	SessionEvent  = session.Event
 )
 
 type SessionMeta struct {
@@ -52,14 +55,6 @@ type SessionSummary struct {
 type DiscoveryError struct {
 	Provider string `json:"provider"`
 	Error    string `json:"error"`
-}
-
-type QuotaWindow struct {
-	Key      string     `json:"key"`
-	Label    string     `json:"label"`
-	UsedPct  int        `json:"used_pct"`
-	Limited  bool       `json:"limited,omitempty"`
-	ResetsAt *time.Time `json:"resets_at,omitempty"`
 }
 
 type ProviderQuotaError struct {
@@ -95,30 +90,6 @@ type ConfigSnapshot struct {
 	DiscoveryErrors []DiscoveryError `json:"discovery_errors,omitempty"`
 }
 
-type RunView struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"`
-	Step      int       `json:"step,omitempty"`
-	MaxSteps  int       `json:"max_steps,omitempty"`
-	Activity  string    `json:"activity,omitempty"`
-	StartedAt time.Time `json:"started_at,omitempty"`
-}
-
-type QueuedInput struct {
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
-	Text string `json:"text"`
-	Seq  uint64 `json:"seq"`
-}
-
-type AcceptedInput struct {
-	ID    string `json:"id"`
-	Kind  string `json:"kind"`
-	Text  string `json:"text"`
-	Seq   uint64 `json:"seq"`
-	State string `json:"state"`
-}
-
 type SessionDetail struct {
 	ID                   string          `json:"id"`
 	Title                string          `json:"title"`
@@ -133,15 +104,6 @@ type SessionDetail struct {
 	UpdatedAt            time.Time       `json:"updated_at"`
 	Records              []record.Record `json:"records"`
 	QueuedInputs         []QueuedInput   `json:"queued_inputs"`
-}
-
-type SessionEvent struct {
-	Type         string         `json:"type"`
-	Session      *SessionDetail `json:"session,omitempty"`
-	Record       *record.Record `json:"record,omitempty"`
-	Run          *RunView       `json:"run,omitempty"`
-	QueuedInputs *[]QueuedInput `json:"queued_inputs,omitempty"`
-	Event        *Event         `json:"event,omitempty"`
 }
 
 type SessionSubscription struct {

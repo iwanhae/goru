@@ -54,3 +54,33 @@ func TestStoreRoundTripAndTornTailRecovery(t *testing.T) {
 		t.Fatalf("loaded after commit = %+v, want 2 records", recs)
 	}
 }
+
+func TestStoreAppendsNewlineWhenFinalLineLacksNewline(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "no_nl.jsonl")
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	first, err := record.Encode(record.Record{Kind: record.KindUser, TS: now, User: &record.User{Text: "first"}})
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if err := os.WriteFile(path, first, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	st, err := New(path)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	recs, err := st.Load(ctx)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("Load = (%d, %v), want 1 record", len(recs), err)
+	}
+	if err := st.Commit(ctx, record.Record{Kind: record.KindModel, TS: now, Model: &record.Model{Text: "second"}}); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	recs, err = st.Load(ctx)
+	if err != nil || len(recs) != 2 || recs[1].Model.Text != "second" {
+		t.Fatalf("reload = (%+v, %v), want 2 records", recs, err)
+	}
+}

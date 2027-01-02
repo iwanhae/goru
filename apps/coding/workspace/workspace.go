@@ -18,18 +18,23 @@ import (
 	"goru/core/session"
 	"goru/core/tool"
 	"goru/providers/opencode"
+	"goru/store/jsonl"
 	"goru/tools/fs"
 	"goru/tools/shell"
 )
 
+type StoreFactory func(id string) (session.Store, error)
+
 type Config struct {
-	Paths           config.Paths
-	ConfigManager   *config.ConfigManager
-	Registry        *tool.Registry
-	Shells          *shell.Catalog
-	Workdir         string
-	ProviderFactory ProviderFactory
-	OpenCodeAuth    *opencode.OpenCodeAuthClient
+	Paths               config.Paths
+	ConfigManager       *config.ConfigManager
+	Registry            *tool.Registry
+	Shells              *shell.Catalog
+	Workdir             string
+	ProviderFactory     ProviderFactory
+	OpenCodeAuth        OAuthClient
+	SessionStoreFactory StoreFactory
+	TaskStoreFactory    StoreFactory
 }
 
 type sessionEntry struct {
@@ -38,17 +43,18 @@ type sessionEntry struct {
 }
 
 type Workspace struct {
-	paths       config.Paths
-	config      *config.ConfigManager
-	catalog     *modelCatalog
-	quotas      *quotaManager
-	registry    *tool.Registry
-	shells      *shell.Catalog
-	tasks       *tasks.Manager
-	homeDir     string
-	workdir     string
-	auth        *opencode.OpenCodeAuthClient
-	baseFactory ProviderFactory
+	paths               config.Paths
+	config              *config.ConfigManager
+	catalog             *modelCatalog
+	quotas              *quotaManager
+	registry            *tool.Registry
+	shells              *shell.Catalog
+	tasks               *tasks.Manager
+	homeDir             string
+	workdir             string
+	auth                OAuthClient
+	baseFactory         ProviderFactory
+	sessionStoreFactory StoreFactory
 
 	refreshMu  sync.Mutex
 	oauthMu    sync.Mutex
@@ -85,39 +91,63 @@ func New(cfg Config) (*Workspace, error) {
 	if auth == nil {
 		auth = opencode.NewOpenCodeAuthClient()
 	}
+	sessFactory := cfg.SessionStoreFactory
+	if sessFactory == nil {
+		sessDir := cfg.Paths.SessionsDir()
+		sessFactory = func(id string) (session.Store, error) {
+			return jsonl.New(filepath.Join(sessDir, id+".jsonl"))
+		}
+	}
+	taskFactory := cfg.TaskStoreFactory
+	if taskFactory == nil {
+		tasksDir := cfg.Paths.TasksDir()
+		taskFactory = func(id string) (session.Store, error) {
+			return jsonl.New(filepath.Join(tasksDir, id+".jsonl"))
+		}
+	}
 
 	ws := &Workspace{
-		paths:       cfg.Paths,
-		config:      cfg.ConfigManager,
-		quotas:      newQuotaManager(),
-		registry:    cfg.Registry,
-		shells:      cfg.Shells,
-		homeDir:     cfg.Paths.HomeDir,
-		workdir:     cfg.Workdir,
-		auth:        auth,
-		baseFactory: cfg.ProviderFactory,
-		logins:      make(map[string]*oauthLogin),
-		oauthEpoch:  make(map[string]uint64),
-		now:         time.Now,
-		sessions:    make(map[string]*sessionEntry),
-		bgCtx:       bgCtx,
-		bgCancel:    bgCancel,
+		paths:               cfg.Paths,
+		config:              cfg.ConfigManager,
+		quotas:              newQuotaManager(),
+		registry:            cfg.Registry,
+		shells:              cfg.Shells,
+		homeDir:             cfg.Paths.HomeDir,
+		workdir:             cfg.Workdir,
+		auth:                auth,
+		baseFactory:         cfg.ProviderFactory,
+		sessionStoreFactory: sessFactory,
+		logins:              make(map[string]*oauthLogin),
+		oauthEpoch:          make(map[string]uint64),
+		now:                 time.Now,
+		sessions:            make(map[string]*sessionEntry),
+		bgCtx:               bgCtx,
+		bgCancel:            bgCancel,
 	}
 	ws.catalog = newModelCatalog(ws.wrapProviderFactory(cfg.ProviderFactory))
 
-	taskMgr, err := tasks.NewManager(
-		cfg.Paths.TasksDir(),
-		cfg.ConfigManager,
-		cfg.Shells,
-		ws.resolveTaskRunConfig,
-		ws.deliverTaskResult,
-	)
+	metaStore, err := tasks.NewDirMetaStore(cfg.Paths.TasksDir())
+	if err != nil {
+		bgCancel()
+		return nil, fmt.Errorf("workspace: init task meta store: %w", err)
+	}
+	taskMgr, err := tasks.NewManager(tasks.ManagerConfig{
+		StoreFactory: taskFactory,
+		MetaStore:    metaStore,
+		Config:       cfg.ConfigManager.Current,
+		ValidateShell: func(name string) error {
+			_, err := cfg.Shells.Resolve(name)
+			return err
+		},
+		Resolve: ws.resolveTaskRunConfig,
+		Deliver: ws.deliverTaskResult,
+	})
 	if err != nil {
 		bgCancel()
 		return nil, fmt.Errorf("workspace: init task manager: %w", err)
 	}
 	ws.tasks = taskMgr
-	for _, t := range tasks.Tools(taskMgr, cfg.ConfigManager) {
+	for _, t := range tasks.Tools(taskMgr) {
 		ws.registry.Register(t)
 	}
 
@@ -133,19 +163,19 @@ func (r *Workspace) Close() {
 	r.closeOnce.Do(func() {
 		r.mu.Lock()
 		r.closed = true
-		entries := make([]*sessionEntry, 0, len(r.sessions))
+		openSessions := make([]*session.Session, 0, len(r.sessions))
 		for _, e := range r.sessions {
-			entries = append(entries, e)
+			if e.sess != nil {
+				openSessions = append(openSessions, e.sess)
+			}
 		}
 		r.mu.Unlock()
 
 		if r.tasks != nil {
 			r.tasks.Close()
 		}
-		for _, e := range entries {
-			if e.sess != nil {
-				e.sess.Close()
-			}
+		for _, sess := range openSessions {
+			sess.Close()
 		}
 		r.bgCancel()
 	})
@@ -281,7 +311,7 @@ func (r *Workspace) resolveTaskRunConfig(ctx context.Context, meta tasks.Meta, r
 		ContextWindow:        ctxWindow,
 		ContextWindowDefault: ctxDefault,
 		Compaction:           r.buildCompactionConfig(ctx, cfg, gen, resolved.Provider, resolved.ModelID),
-		Redact:               func(s string) string { return r.redactRunText(cfg, modelKey, s) },
+		Redact:               func(s string) string { return r.redactRunText(cfg, s) },
 		ToolContext: func(tctx context.Context) context.Context {
 			tctx = fs.WithWorkdir(tctx, meta.Workdir)
 			tctx = shell.WithRunner(tctx, sh)
@@ -309,7 +339,10 @@ func (r *Workspace) deliverTaskResult(ownerSessionID, msg string) {
 		if err != nil {
 			return
 		}
-		runCfg, err := r.buildUserRunConfig(r.bgCtx, entry.meta)
+		r.mu.Lock()
+		meta := entry.meta
+		r.mu.Unlock()
+		runCfg, err := r.buildUserRunConfig(r.bgCtx, meta)
 		if err != nil {
 			return
 		}
@@ -349,7 +382,6 @@ func (r *Workspace) buildCompactionConfig(ctx context.Context, cfg config.Config
 		}
 	}
 	return &session.CompactionConfig{
-		Enabled:          true,
 		ReserveTokens:    cfg.Agent.Compaction.ReserveTokens,
 		KeepRecentTokens: cfg.Agent.Compaction.KeepRecentTokens,
 		Provider:         prov,

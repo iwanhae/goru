@@ -15,9 +15,9 @@ import (
 
 const resultDeliveryNote = "When the subagent finishes, its result is delivered to you automatically as a system note."
 
-func Tools(mgr *Manager, cfgMgr *config.ConfigManager) []tool.Tool {
+func Tools(mgr *Manager) []tool.Tool {
 	return []tool.Tool{
-		&createTool{mgr: mgr, cfgMgr: cfgMgr},
+		&createTool{mgr: mgr},
 		&sendTool{mgr: mgr},
 		&stopTool{mgr: mgr},
 		&listTool{mgr: mgr},
@@ -34,12 +34,11 @@ func callerFromCtx(ctx context.Context) (Caller, *tool.Result) {
 }
 
 type createTool struct {
-	mgr    *Manager
-	cfgMgr *config.ConfigManager
+	mgr *Manager
 }
 
 func (t *createTool) Spec() llm.ToolSpec {
-	cfg := t.cfgMgr.Current()
+	cfg := t.mgr.cfg()
 	var subagentTypes strings.Builder
 	subagentTypes.WriteString("Subagent type (default: general). Available agents:")
 	for _, agent := range config.EffectiveSubagents(cfg) {

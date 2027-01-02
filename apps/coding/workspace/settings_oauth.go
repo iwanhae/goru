@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"goru/apps/coding/config"
+	"goru/core/llm"
 )
 
 const oauthTestSignedOutMessage = "Sign in with your OpenCode account before testing this provider."
@@ -57,11 +58,15 @@ func (r *Workspace) testOAuthProvider(ctx context.Context, req ProviderTestReque
 	if err != nil {
 		return ProviderTestResult{OK: false, Error: sanitizeProviderError(err, normalized.BaseURL, secrets...)}, nil
 	}
+	lister, ok := p.(llm.ModelLister)
+	if !ok {
+		return ProviderTestResult{OK: false, Error: fmt.Sprintf("provider %q does not support model listing", req.Name)}, nil
+	}
 	listCtx, cancel := context.WithTimeout(ctx, modelDiscoverTimeout)
-	models, err := p.ListModels(listCtx)
+	models, err := lister.ListModels(listCtx)
 	cancel()
 	if err != nil {
 		return ProviderTestResult{OK: false, Error: sanitizeProviderError(err, normalized.BaseURL, secrets...)}, nil
 	}
-	return ProviderTestResult{OK: true, Models: discoveredModels(models)}, nil
+	return ProviderTestResult{OK: true, Models: models}, nil
 }

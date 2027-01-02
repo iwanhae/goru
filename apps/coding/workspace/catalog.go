@@ -26,14 +26,9 @@ const (
 	modelDiscoverTTL     = 30 * time.Second
 )
 
-type provider interface {
-	llm.Provider
-	llm.ModelLister
-}
+type ProviderFactory func(name string, cfg config.ProviderConfig) (llm.Provider, error)
 
-type ProviderFactory func(name string, cfg config.ProviderConfig) (provider, error)
-
-func DefaultProviderFactory(name string, cfg config.ProviderConfig) (provider, error) {
+func DefaultProviderFactory(name string, cfg config.ProviderConfig) (llm.Provider, error) {
 	var apiKey, orgID string
 	if cfg.AuthMethod == config.ProviderAuthMethodOAuth {
 		if cfg.Type != config.ProviderTypeOpenCodeGo {
@@ -118,7 +113,9 @@ type resolvedModel struct {
 type modelCacheEntry struct {
 	cfgFingerprint string
 	models         []llm.ModelInfo
+	contextWindows map[string]int
 	fetchedAt      time.Time
+	stale          bool
 }
 
 type providerFingerprintMode int
@@ -179,7 +176,7 @@ type modelCatalog struct {
 
 	mu        sync.Mutex
 	gen       uint64
-	providers map[string]provider
+	providers map[string]llm.Provider
 	models    map[string]modelCacheEntry
 }
 
@@ -191,13 +188,13 @@ func newModelCatalog(factory ProviderFactory) *modelCatalog {
 	}
 }
 
-func (c *modelCatalog) snapshot(cfg config.Config, gen uint64) (map[string]provider, error) {
+func (c *modelCatalog) snapshot(cfg config.Config, gen uint64) (map[string]llm.Provider, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.providers != nil && c.gen == gen {
 		return c.providers, nil
 	}
-	providers := make(map[string]provider, len(cfg.Providers))
+	providers := make(map[string]llm.Provider, len(cfg.Providers))
 	for name, pcfg := range cfg.Providers {
 		p, err := c.factory(name, pcfg)
 		if err != nil {
@@ -211,7 +208,7 @@ func (c *modelCatalog) snapshot(cfg config.Config, gen uint64) (map[string]provi
 			delete(c.models, name)
 			continue
 		}
-		entry.fetchedAt = time.Time{}
+		entry.stale = true
 		c.models[name] = entry
 	}
 	c.providers = providers
@@ -226,7 +223,7 @@ func (c *modelCatalog) cachedModels(gen uint64, provName string) ([]llm.ModelInf
 		return nil, false
 	}
 	entry, ok := c.models[provName]
-	if !ok || entry.fetchedAt.IsZero() || c.now().Sub(entry.fetchedAt) >= modelDiscoverTTL {
+	if !ok || entry.stale || c.now().Sub(entry.fetchedAt) >= modelDiscoverTTL {
 		return nil, false
 	}
 	return slices.Clone(entry.models), true
@@ -238,22 +235,34 @@ func (c *modelCatalog) storeModels(gen uint64, provName string, cfg config.Provi
 	if c.gen != gen {
 		return
 	}
+	windows := make(map[string]int, len(models))
+	for _, m := range models {
+		if m.ContextWindow > 0 {
+			windows[m.ID] = m.ContextWindow
+		}
+	}
 	c.models[provName] = modelCacheEntry{
 		cfgFingerprint: providerFingerprint(cfg, providerFingerprintMetadata),
 		models:         slices.Clone(models),
+		contextWindows: windows,
 		fetchedAt:      c.now(),
+		stale:          false,
 	}
 }
 
-func (c *modelCatalog) discover(ctx context.Context, cfg config.Config, gen uint64, providers map[string]provider, provName string, forceRefresh bool) ([]llm.ModelInfo, *DiscoveryError) {
+func (c *modelCatalog) discover(ctx context.Context, cfg config.Config, gen uint64, providers map[string]llm.Provider, provName string, forceRefresh bool) ([]llm.ModelInfo, *DiscoveryError) {
 	if !forceRefresh {
 		if models, ok := c.cachedModels(gen, provName); ok {
 			return models, nil
 		}
 	}
 	pcfg := cfg.Providers[provName]
+	lister, ok := providers[provName].(llm.ModelLister)
+	if !ok {
+		return nil, &DiscoveryError{Provider: provName, Error: fmt.Sprintf("provider %q does not support model listing", provName)}
+	}
 	dctx, cancel := context.WithTimeout(ctx, modelDiscoverTimeout)
-	fetched, err := providers[provName].ListModels(dctx)
+	fetched, err := lister.ListModels(dctx)
 	cancel()
 	if err != nil {
 		message := sanitizeProviderError(err, pcfg.BaseURL, providerSecrets(pcfg)...)
@@ -264,7 +273,7 @@ func (c *modelCatalog) discover(ctx context.Context, cfg config.Config, gen uint
 	return fetched, nil
 }
 
-func redactRunKeys(cfg config.Config, _ string) []string {
+func redactRunKeys(cfg config.Config) []string {
 	keys := make([]string, 0, len(cfg.Providers)*3)
 	for _, name := range slices.Sorted(maps.Keys(cfg.Providers)) {
 		for _, secret := range providerSecrets(cfg.Providers[name]) {
@@ -277,22 +286,22 @@ func redactRunKeys(cfg config.Config, _ string) []string {
 	return slices.Compact(keys)
 }
 
-func (r *Workspace) runRedactionKeys(cfg config.Config, modelKey string) []string {
-	keys := redactRunKeys(cfg, modelKey)
+func (r *Workspace) runRedactionKeys(cfg config.Config) []string {
+	keys := redactRunKeys(cfg)
 	if r != nil && r.config != nil {
 		latest, _ := r.config.CurrentWithGeneration()
-		keys = append(keys, redactRunKeys(latest, modelKey)...)
+		keys = append(keys, redactRunKeys(latest)...)
 	}
 	slices.Sort(keys)
 	return slices.Compact(keys)
 }
 
-func (r *Workspace) redactRunText(cfg config.Config, modelKey, text string) string {
-	return llm.RedactSecrets(text, r.runRedactionKeys(cfg, modelKey)...)
+func (r *Workspace) redactRunText(cfg config.Config, text string) string {
+	return llm.RedactSecrets(text, r.runRedactionKeys(cfg)...)
 }
 
-func (r *Workspace) redactRunError(cfg config.Config, modelKey string, err error) error {
-	return llm.RedactError(err, r.runRedactionKeys(cfg, modelKey)...)
+func (r *Workspace) redactRunError(cfg config.Config, err error) error {
+	return llm.RedactError(err, r.runRedactionKeys(cfg)...)
 }
 
 func sanitizeProviderError(err error, baseURL string, secrets ...string) string {
@@ -431,16 +440,11 @@ func (c *modelCatalog) knownContextWindow(cfg config.Config, ref config.ModelRef
 	if !ok {
 		return 0, false
 	}
-	pcfg, exists := cfg.Providers[ref.Provider]
-	if !exists || entry.cfgFingerprint != providerFingerprint(pcfg, providerFingerprintMetadata) {
+	if _, exists := cfg.Providers[ref.Provider]; !exists {
 		return 0, false
 	}
-	for _, model := range entry.models {
-		if model.ID == ref.Model && model.ContextWindow > 0 {
-			return model.ContextWindow, true
-		}
-	}
-	return 0, false
+	cw, found := entry.contextWindows[ref.Model]
+	return cw, found && cw > 0
 }
 
 func defaultModelKey(cfg config.Config, options []ModelOption) string {

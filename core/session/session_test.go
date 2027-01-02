@@ -147,3 +147,87 @@ func TestSessionOpenRecoversUnansweredToolCalls(t *testing.T) {
 		t.Fatalf("unexpected recovery system record: %+v", recs[3])
 	}
 }
+
+type failOnceStore struct {
+	inner      Store
+	mu         sync.Mutex
+	failOnText string
+	failed     bool
+}
+
+func (f *failOnceStore) Load(ctx context.Context) ([]record.Record, error) {
+	return f.inner.Load(ctx)
+}
+
+func (f *failOnceStore) Commit(ctx context.Context, rec record.Record) error {
+	f.mu.Lock()
+	shouldFail := !f.failed && rec.Kind == record.KindUser && rec.User != nil && rec.User.Text == f.failOnText
+	if shouldFail {
+		f.failed = true
+	}
+	f.mu.Unlock()
+	if shouldFail {
+		return context.DeadlineExceeded
+	}
+	return f.inner.Commit(ctx, rec)
+}
+
+func TestSessionMailboxDoesNotStrandOnCommitFailure(t *testing.T) {
+	ctx := context.Background()
+	st := &failOnceStore{inner: MemoryStore(), failOnText: "bad-queued"}
+	sess, err := Open(ctx, st)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer sess.Close()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	completed := make(chan RunSummary, 4)
+
+	prov := &scriptProvider{
+		steps: []func(context.Context, llm.ChatRequest, func(llm.StreamDelta)) (llm.ChatResponse, error){
+			func(context.Context, llm.ChatRequest, func(llm.StreamDelta)) (llm.ChatResponse, error) {
+				close(started)
+				<-release
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "first"}}, nil
+			},
+			func(context.Context, llm.ChatRequest, func(llm.StreamDelta)) (llm.ChatResponse, error) {
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "third"}}, nil
+			},
+		},
+	}
+
+	cfg := RunConfig{
+		Provider:      prov,
+		Model:         "test-model",
+		Registry:      tool.NewRegistry(),
+		OnRunComplete: func(sum RunSummary) { completed <- sum },
+	}
+
+	if _, err := sess.Submit(ctx, Input{Kind: InputUser, Text: "first"}, cfg); err != nil {
+		t.Fatalf("Submit 1: %v", err)
+	}
+	<-started
+	if _, err := sess.Submit(ctx, Input{Kind: InputUser, Text: "bad-queued"}, cfg); err != nil {
+		t.Fatalf("Submit 2: %v", err)
+	}
+	if _, err := sess.Submit(ctx, Input{Kind: InputUser, Text: "third-queued"}, cfg); err != nil {
+		t.Fatalf("Submit 3: %v", err)
+	}
+	close(release)
+
+	for i := 0; i < 2; i++ {
+		select {
+		case sum := <-completed:
+			if sum.Outcome != OutcomeCompleted {
+				t.Fatalf("run %d outcome = %s, want completed", i, sum.Outcome)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for queued item after commit failure (queue stranded)")
+		}
+	}
+	if len(sess.QueuedInputs()) != 0 {
+		t.Fatalf("expected empty mailbox, got %+v", sess.QueuedInputs())
+	}
+}
