@@ -11,7 +11,7 @@ import (
 
 func TestTier2_WebLint_LintScriptsCoverRootSourceAndModuleFiles(t *testing.T) {
 	t.Parallel()
-	webDir := filepath.Join(findRepoRoot(t), "web")
+	webDir := filepath.Join(findRepoRoot(t), "apps", "coding", "web")
 	lintCopy := stageWebLintCopy(t, webDir, map[string]string{
 		"eslint.config.js":     "/* stray note */\n",
 		"stylelint.config.mjs": "const unusedStyleOption = 1;\n",

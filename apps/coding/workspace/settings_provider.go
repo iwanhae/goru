@@ -1,0 +1,94 @@
+package workspace
+
+import (
+	"context"
+	"fmt"
+
+	"goru/apps/coding/config"
+	"goru/core/llm"
+)
+
+func (r *Workspace) TestProvider(ctx context.Context, req ProviderTestRequest) (ProviderTestResult, error) {
+	if req.Name != "" {
+		if err := config.ValidateName(req.Name, "name"); err != nil {
+			return ProviderTestResult{}, settingsErrorFromField(err)
+		}
+	}
+	authMethod, err := config.NormalizeAuthMethod(req.AuthMethod, false)
+	if err != nil {
+		return ProviderTestResult{}, settingsErrorFromField(err)
+	}
+	if authMethod == config.ProviderAuthMethodOAuth {
+		return r.testOAuthProvider(ctx, req)
+	}
+	pcfg := providerConfigFromRequest(req.Type, req.BaseURL, authMethod, req.AutoDiscover, req.HeaderTimeoutSec, req.ChunkIdleTimeoutSec)
+	normalized, err := config.ValidateProvider(req.Name, pcfg)
+	if err != nil {
+		return ProviderTestResult{}, settingsErrorFromField(err)
+	}
+
+	action := "keep"
+	if req.APIKey != nil {
+		action = req.APIKey.action
+	}
+	var cfg config.Config
+	if req.Name != "" {
+		cfg, _ = r.config.CurrentWithGeneration()
+	}
+	existing, nameExists := cfg.Providers[req.Name]
+	var rawKey string
+	switch action {
+	case "keep":
+		if req.Name == "" {
+			return ProviderTestResult{}, errSettingsValidation("name", "name is required to test the stored API key")
+		}
+		if !nameExists {
+			return ProviderTestResult{}, errSettingsNotFound(fmt.Sprintf("provider %q not found", req.Name))
+		}
+		rawKey = existing.APIKey
+	case "clear":
+	case "set":
+		normalizedKey, err := config.NormalizeAPIKeyValue(req.APIKey.value)
+		if err != nil {
+			return ProviderTestResult{}, settingsErrorFromField(err)
+		}
+		rawKey = normalizedKey
+	default:
+		return ProviderTestResult{}, errSettingsValidation("api_key", "api_key action must be keep, set, or clear")
+	}
+
+	resolvedKey := config.ResolveAPIKey(rawKey)
+	normalized.APIKey = resolvedKey
+	normalized.OAuth = nil
+	p, err := r.baseFactory(req.Name, normalized)
+	if err != nil {
+		return ProviderTestResult{OK: false, Error: sanitizeProviderError(err, normalized.BaseURL, resolvedKey)}, nil
+	}
+	lister, ok := p.(llm.ModelLister)
+	if !ok {
+		return ProviderTestResult{OK: false, Error: fmt.Sprintf("provider %q does not support model listing", req.Name)}, nil
+	}
+	listCtx, cancel := context.WithTimeout(ctx, modelDiscoverTimeout)
+	models, err := lister.ListModels(listCtx)
+	cancel()
+	if err != nil {
+		return ProviderTestResult{OK: false, Error: sanitizeProviderError(err, normalized.BaseURL, resolvedKey)}, nil
+	}
+	return ProviderTestResult{OK: true, Models: models}, nil
+}
+
+func (r *Workspace) DiscoverProvider(ctx context.Context, name string) (ProviderTestResult, error) {
+	cfg, gen := r.config.CurrentWithGeneration()
+	if _, ok := cfg.Providers[name]; !ok {
+		return ProviderTestResult{}, errSettingsNotFound(fmt.Sprintf("provider %q not found", name))
+	}
+	providers, err := r.catalog.snapshot(cfg, gen)
+	if err != nil {
+		return ProviderTestResult{}, err
+	}
+	models, discoveryErr := r.catalog.discover(ctx, cfg, gen, providers, name, true)
+	if discoveryErr != nil {
+		return ProviderTestResult{OK: false, Error: discoveryErr.Error}, nil
+	}
+	return ProviderTestResult{OK: true, Models: models}, nil
+}

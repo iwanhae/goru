@@ -104,7 +104,7 @@ func ensureGoruBinary(t *testing.T) string {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "go", "build", "-o", outPath, ".")
-		cmd.Dir = repoRoot
+		cmd.Dir = filepath.Join(repoRoot, "apps", "coding")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			goruBinErr = fmt.Errorf("build goru binary: %w\n%s", err, string(out))
