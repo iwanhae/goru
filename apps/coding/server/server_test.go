@@ -19,6 +19,9 @@ import (
 	"time"
 
 	"goru/apps/coding/workspace"
+	"goru/core/record"
+	"goru/core/session"
+	"goru/providers/opencode"
 )
 
 func sessionDetailJSON(t *testing.T, raw string) workspace.SessionDetail {
@@ -30,9 +33,9 @@ func sessionDetailJSON(t *testing.T, raw string) workspace.SessionDetail {
 	return detail
 }
 
-func sessionEventJSON(t *testing.T, raw string) workspace.SessionEvent {
+func sessionEventJSON(t *testing.T, raw string) session.Event {
 	t.Helper()
-	var ev workspace.SessionEvent
+	var ev session.Event
 	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
 		t.Fatalf("decode session event: %v", err)
 	}
@@ -76,11 +79,11 @@ type fakeService struct {
 	deleteErr       error
 	cancelled       bool
 	cancelErr       error
-	compact         workspace.Compaction
+	compact         record.CompactionEntry
 	compactErr      error
-	compactAccepted workspace.AcceptedInput
+	compactAccepted session.AcceptedInput
 	chatErr         error
-	chatAccepted    workspace.AcceptedInput
+	chatAccepted    session.AcceptedInput
 	subscribeFn     func(id string) (*workspace.SessionSubscription, error)
 	oauthStart      workspace.OAuthLoginStart
 	oauthStartErr   error
@@ -243,18 +246,18 @@ func (f *fakeService) DeleteSession(id string) error {
 	return f.deleteErr
 }
 
-func (f *fakeService) StartChat(id, message string) (workspace.AcceptedInput, error) {
+func (f *fakeService) StartChat(id, message string) (session.AcceptedInput, error) {
 	f.record(recordedCall{path: "chat", id: id, message: message})
 	if f.chatErr != nil {
-		return workspace.AcceptedInput{}, f.chatErr
+		return session.AcceptedInput{}, f.chatErr
 	}
 	return f.chatAccepted, nil
 }
 
-func (f *fakeService) StartCompact(id, instructions string) (workspace.AcceptedInput, error) {
+func (f *fakeService) StartCompact(id, instructions string) (session.AcceptedInput, error) {
 	f.record(recordedCall{path: "compact", id: id, instructions: instructions})
 	if f.compactErr != nil {
-		return workspace.AcceptedInput{}, f.compactErr
+		return session.AcceptedInput{}, f.compactErr
 	}
 	return f.compactAccepted, nil
 }
@@ -264,7 +267,7 @@ func (f *fakeService) SubscribeSession(id string) (*workspace.SessionSubscriptio
 	if f.subscribeFn != nil {
 		return f.subscribeFn(id)
 	}
-	ch := make(chan workspace.SessionEvent)
+	ch := make(chan session.Event)
 	return &workspace.SessionSubscription{Snapshot: workspace.SessionDetail{ID: id}, Events: ch}, nil
 }
 
@@ -437,7 +440,7 @@ func TestConfigRoutesDelegateToService(t *testing.T) {
 		}
 	}
 
-	svc.quotas = []workspace.ProviderQuota{{Provider: "go", Windows: []workspace.QuotaWindow{{Key: "rolling", Label: "5-hour", UsedPct: 30}}}}
+	svc.quotas = []workspace.ProviderQuota{{Provider: "go", Windows: []opencode.QuotaWindow{{Key: "rolling", Label: "5-hour", UsedPct: 30}}}}
 	for _, tc := range []struct {
 		query        string
 		forceRefresh bool
@@ -480,8 +483,8 @@ func TestSessionRoutesDelegateToService(t *testing.T) {
 		get:             sessionDetailJSON(t, `{"id":"sess1","title":"Detail","shell":"auto","status":"idle","created_at":"2027-01-01T00:00:00Z","updated_at":"2027-01-01T00:00:00Z","records":[{"kind":"user","ts":"2027-01-01T00:00:00Z","text":"hi"}],"queued_inputs":[]}`),
 		patch:           workspace.SessionSummary{ID: "sess1", Title: "Renamed", Model: "alt", Shell: "sh", Status: "idle", CreatedAt: now, UpdatedAt: now},
 		cancelled:       true,
-		compact:         workspace.Compaction{ID: "cmp1", Trigger: "manual", Summary: "summary"},
-		compactAccepted: workspace.AcceptedInput{ID: "in-compact", Kind: "compact", Text: "", Seq: 2, State: "queued"},
+		compact:         record.CompactionEntry{ID: "cmp1", Trigger: "manual", Summary: "summary"},
+		compactAccepted: session.AcceptedInput{ID: "in-compact", Kind: "compact", Text: "", Seq: 2, State: "queued"},
 	}
 	ts := newTestServer(t, svc)
 
@@ -633,7 +636,7 @@ func TestErrorStatusMapping(t *testing.T) {
 }
 
 type sseFrame struct {
-	workspace.SessionEvent
+	session.Event
 	Session *workspace.SessionDetail `json:"session,omitempty"`
 }
 
@@ -657,7 +660,7 @@ func sseSessionEvents(t *testing.T, body io.Reader) []sseFrame {
 }
 
 func TestChatSubmitReturnsAcceptedInput(t *testing.T) {
-	svc := &fakeService{chatAccepted: workspace.AcceptedInput{ID: "in-1", Kind: "chat", Text: "hello", Seq: 7, State: "queued"}}
+	svc := &fakeService{chatAccepted: session.AcceptedInput{ID: "in-1", Kind: "chat", Text: "hello", Seq: 7, State: "queued"}}
 	ts := newTestServer(t, svc)
 	resp := doRequest(t, ts, http.MethodPost, "/api/sessions/abc/chat", `{"message":"hello"}`)
 	if resp.Status != http.StatusAccepted {
@@ -688,7 +691,7 @@ func TestChatSubmitErrorsUseNormalStatusMapping(t *testing.T) {
 }
 
 func TestSessionEventsStreamSnapshotThenLiveEvents(t *testing.T) {
-	events := make(chan workspace.SessionEvent, 4)
+	events := make(chan session.Event, 4)
 	closed := make(chan struct{}, 1)
 	svc := &fakeService{}
 	svc.subscribeFn = func(id string) (*workspace.SessionSubscription, error) {
@@ -698,9 +701,9 @@ func TestSessionEventsStreamSnapshotThenLiveEvents(t *testing.T) {
 			Close:    func() { closed <- struct{}{} },
 		}, nil
 	}
-	empty := []workspace.QueuedInput{}
-	events <- workspace.SessionEvent{Type: "agent", Run: &workspace.RunView{ID: "run-1", Kind: "chat"}, Event: &workspace.Event{Type: "step_start", Step: 1}}
-	events <- workspace.SessionEvent{Type: "mailbox", QueuedInputs: &empty}
+	empty := []session.QueuedInput{}
+	events <- session.Event{Type: "agent", Run: &session.ActiveRun{ID: "run-1", Kind: "chat"}, Event: &session.AgentEvent{Type: "step_start", Step: 1}}
+	events <- session.Event{Type: "mailbox", QueuedInputs: &empty}
 	recEvent := sessionEventJSON(t, `{"type":"record","record":{"kind":"user","ts":"2027-01-01T00:00:00Z","text":"hi"}}`)
 	events <- recEvent
 	close(events)
@@ -716,7 +719,7 @@ func TestSessionEventsStreamSnapshotThenLiveEvents(t *testing.T) {
 	if len(parsed) != 4 || parsed[0].Type != "snapshot" || parsed[0].Session == nil || parsed[0].Session.ID != "abc" {
 		t.Fatalf("first event must be the session snapshot, got %+v", parsed)
 	}
-	if parsed[1].Type != "agent" || parsed[1].Event == nil || parsed[1].Event.Type != "step_start" || parsed[1].Run == nil || parsed[1].Run.ID != "run-1" {
+	if parsed[1].Type != "agent" || parsed[1].Event.Event == nil || parsed[1].Event.Event.Type != "step_start" || parsed[1].Run == nil || parsed[1].Run.ID != "run-1" {
 		t.Fatalf("unexpected agent event: %+v", parsed[1])
 	}
 	if parsed[2].Type != "mailbox" || parsed[2].QueuedInputs == nil || len(*parsed[2].QueuedInputs) != 0 {
@@ -745,7 +748,7 @@ func TestSessionEventsDisconnectOnlyClosesSubscription(t *testing.T) {
 	svc.subscribeFn = func(id string) (*workspace.SessionSubscription, error) {
 		return &workspace.SessionSubscription{
 			Snapshot: workspace.SessionDetail{ID: id},
-			Events:   make(chan workspace.SessionEvent),
+			Events:   make(chan session.Event),
 			Close:    func() { closed <- struct{}{} },
 		}, nil
 	}

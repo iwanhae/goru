@@ -16,7 +16,11 @@ export function runStatusFromRun(
   const startedAt = run.started_at ? Date.parse(run.started_at) : NaN;
   const inFlight = run.in_flight?.tool;
   const phase: RunStatus['phase'] =
-    run.kind === 'compact' ? 'compact' : inFlight ? 'tool' : 'model';
+    run.phase === 'compacting' || run.kind === 'compact'
+      ? 'compact'
+      : run.phase === 'tool' || inFlight
+        ? 'tool'
+        : 'model';
   const status: RunStatus = {
     step: run.step && run.step > 0 ? run.step : 1,
     maxSteps: run.max_steps && run.max_steps > 0 ? run.max_steps : defaultMaxSteps,

@@ -24,22 +24,18 @@ func (s *Session) executeCompact(ctx context.Context, ar *activeRunState) RunSum
 	win := findActiveWindow(slices.Clone(s.records))
 	s.mu.Unlock()
 
-	keepRecent := cfg.KeepRecentTokens
-	if keepRecent <= 0 {
-		keepRecent = 20000
+	if cfg.KeepRecentTokens <= 0 {
+		cfg.KeepRecentTokens = 20000
 	}
 
 	entry, err := runCompact(ctx, compactRequest{
-		Provider:           cfg.Provider,
-		Model:              strings.TrimSpace(cfg.Model),
-		SessionID:          cfg.SessionID,
+		CompactionConfig:   cfg,
+		SessionID:          s.id,
 		Records:            win.records,
 		BaseSeq:            win.baseSeq,
 		PreviousCompaction: win.previous,
-		KeepRecentTokens:   keepRecent,
 		Trigger:            TriggerManual,
 		CustomInstructions: ar.text,
-		Redact:             cfg.Redact,
 	})
 	if err != nil {
 		return s.finishFailedRun(ctx, ar, err, cfg.Redact)
@@ -49,7 +45,7 @@ func (s *Session) executeCompact(ctx context.Context, ar *activeRunState) RunSum
 		TS:         time.Now().UTC(),
 		Compaction: &entry,
 	}
-	seq, err := s.commit(rec, cfg.Redact)
+	seq, err := s.commit(rec, nil)
 	if err != nil {
 		return s.finishFailedRun(ctx, ar, err, cfg.Redact)
 	}
@@ -65,7 +61,10 @@ func (s *Session) executeCompact(ctx context.Context, ar *activeRunState) RunSum
 func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummary {
 	cfg := ar.chatCfg
 	redact := cfg.Redact
-	specs := cfg.Registry.Specs()
+	var specs []llm.ToolSpec
+	if cfg.Registry != nil {
+		specs = cfg.Registry.Specs()
+	}
 	model := strings.TrimSpace(cfg.Model)
 	maxSteps := cfg.MaxSteps
 	systemPrompt := cfg.SystemPrompt
@@ -110,11 +109,10 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 			return err
 		}
 		s.emitAgent(ar, AgentEvent{
-			Type:                 AgentEventUsage,
-			Usage:                usagePtr,
-			ContextTokens:        ctxTokens,
-			ContextWindow:        cfg.ContextWindow,
-			ContextWindowDefault: cfg.ContextWindowDefault,
+			Type:          AgentEventUsage,
+			Usage:         usagePtr,
+			ContextTokens: ctxTokens,
+			ContextWindow: cfg.ContextWindow,
 		})
 		return nil
 	}
@@ -124,17 +122,16 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 		s.mu.Lock()
 		win := findActiveWindow(slices.Clone(s.records))
 		s.mu.Unlock()
+		cmpCfg := *cfg.Compaction
+		cmpCfg.Redact = redact
 		entry, err := runCompact(ctx, compactRequest{
-			Provider:           cfg.Compaction.Provider,
-			Model:              strings.TrimSpace(cfg.Compaction.Model),
-			SessionID:          cfg.SessionID,
+			CompactionConfig:   cmpCfg,
+			SessionID:          s.id,
 			Records:            win.records,
 			BaseSeq:            win.baseSeq,
 			PreviousCompaction: win.previous,
-			KeepRecentTokens:   cfg.Compaction.KeepRecentTokens,
 			Trigger:            trigger,
 			TokensBefore:       tokensBefore,
-			Redact:             redact,
 		})
 		if err != nil {
 			return err
@@ -144,7 +141,7 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 			TS:         time.Now().UTC(),
 			Compaction: &entry,
 		}
-		if _, err := s.commit(rec, redact); err != nil {
+		if _, err := s.commit(rec, nil); err != nil {
 			return err
 		}
 		entryCopy := entry
@@ -196,7 +193,7 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 				Model:     model,
 				Messages:  reqMsgs,
 				Tools:     callTools,
-				SessionID: cfg.SessionID,
+				SessionID: s.id,
 			}, func(d llm.StreamDelta) {
 				if d.Reasoning != "" {
 					s.emitAgent(ar, AgentEvent{Type: AgentEventReasoningDelta, Text: applyRedactor(redact, d.Reasoning)})
@@ -252,7 +249,7 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 					Usage:     usageToRecord(resp.Usage),
 				},
 			}
-			finalSeq, err := s.commit(modelRec, redact)
+			finalSeq, err := s.commit(modelRec, nil)
 			if err != nil {
 				return s.finishFailedRun(ctx, ar, fmt.Errorf("persist step messages: %w", err), redact)
 			}
@@ -297,7 +294,7 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 				Usage:     usageToRecord(resp.Usage),
 			},
 		}
-		if _, err := s.commit(modelRec, redact); err != nil {
+		if _, err := s.commit(modelRec, nil); err != nil {
 			return s.finishFailedRun(ctx, ar, fmt.Errorf("persist step messages: %w", err), redact)
 		}
 		if err := emitUsage(usagePtr); err != nil {
@@ -320,7 +317,7 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 						IsError: true,
 					},
 				}
-				if _, err := s.commit(toolRec, redact); err != nil {
+				if _, err := s.commit(toolRec, nil); err != nil {
 					return s.finishFailedRun(ctx, ar, fmt.Errorf("persist step messages: %w", err), redact)
 				}
 				processed++
@@ -362,7 +359,12 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 			}
 
 			start := time.Now()
-			res := cfg.Registry.Execute(toolCtx, tc.Name, json.RawMessage(execArgs))
+			var res tool.Result
+			if cfg.Registry == nil {
+				res = tool.Result{Output: fmt.Sprintf("unknown tool: %s", tc.Name), IsError: true}
+			} else {
+				res = cfg.Registry.Execute(toolCtx, tc.Name, json.RawMessage(execArgs))
+			}
 			durationMs := time.Since(start).Milliseconds()
 			output := applyRedactor(redact, res.Output)
 
@@ -386,7 +388,7 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 					DurationMs: durationMs,
 				},
 			}
-			if _, err := s.commit(toolRec, redact); err != nil {
+			if _, err := s.commit(toolRec, nil); err != nil {
 				return s.finishFailedRun(ctx, ar, fmt.Errorf("persist step messages: %w", err), redact)
 			}
 			processed++
@@ -395,7 +397,7 @@ func (s *Session) executeChat(ctx context.Context, ar *activeRunState) RunSummar
 }
 
 func (s *Session) finishFailedRun(ctx context.Context, ar *activeRunState, err error, redact func(string) string) RunSummary {
-	err = redactErrorWith(redact, err)
+	err = llm.RedactErrorWith(err, redact)
 	s.emitAgent(ar, AgentEvent{Type: AgentEventError, Error: err.Error()})
 
 	canceled := errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
@@ -416,7 +418,7 @@ func (s *Session) finishFailedRun(ctx context.Context, ar *activeRunState, err e
 			Message: msg,
 		},
 	}
-	seq, _ := s.commit(sysRec, redact)
+	seq, _ := s.commit(sysRec, nil)
 	return RunSummary{
 		RunID:       ar.id,
 		Kind:        ar.kind,
@@ -450,9 +452,6 @@ func validateRunConfig(cfg RunConfig) error {
 	}
 	if strings.TrimSpace(cfg.Model) == "" {
 		return errors.New("session: model is required")
-	}
-	if cfg.Registry == nil {
-		return errors.New("session: tool registry is required")
 	}
 	if cfg.MaxSteps < 0 {
 		return errors.New("session: max_steps must be non-negative")

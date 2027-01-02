@@ -234,22 +234,24 @@ func (r *Workspace) loadSessionMetas() error {
 }
 
 func (r *Workspace) saveSessionMeta(meta SessionMeta) error {
-	data, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	dst := filepath.Join(r.paths.SessionsDir(), meta.ID+".meta.json")
-	tmp := dst + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, dst)
+	return config.WriteJSONAtomic(filepath.Join(r.paths.SessionsDir(), meta.ID+".meta.json"), meta)
 }
 
-func (r *Workspace) resolveTaskRunConfig(ctx context.Context, meta tasks.Meta, role config.EffectiveSubagent) (session.RunConfig, error) {
-	cfg, gen := r.config.CurrentWithGeneration()
-	modelKey := strings.TrimSpace(meta.Model)
+type runConfigParams struct {
+	id                 string
+	workdir            string
+	shell              string
+	model              string
+	depth              int
+	maxSteps           int
+	registry           session.ToolExecutor
+	toolSpecs          []llm.ToolSpec
+	customSystemPrompt string
+	subagent           *prompt.SubagentRole
+}
+
+func (r *Workspace) buildRunConfig(ctx context.Context, cfg config.Config, gen uint64, params runConfigParams) (session.RunConfig, error) {
+	modelKey := strings.TrimSpace(params.model)
 	if modelKey == "" {
 		modelKey = strings.TrimSpace(cfg.Agent.DefaultModel)
 	}
@@ -257,12 +259,52 @@ func (r *Workspace) resolveTaskRunConfig(ctx context.Context, meta tasks.Meta, r
 	if err != nil {
 		return session.RunConfig{}, err
 	}
-	ctxWindow, ctxDefault := r.catalog.contextWindow(cfg, resolved.Key)
+	ctxWindow, _ := r.catalog.contextWindow(cfg, resolved.Key)
+	sh, shellHint := r.resolveShell(params.shell)
+	sysPrompt := prompt.Build(prompt.Options{
+		Workdir:            params.workdir,
+		HomeDir:            r.homeDir,
+		Model:              resolved.ModelID,
+		Shell:              shellHint,
+		Depth:              params.depth,
+		MaxDepth:           cfg.Agent.Subagents.MaxDepth,
+		Tools:              params.toolSpecs,
+		CustomSystemPrompt: params.customSystemPrompt,
+		AppendSystemPrompt: cfg.Agent.AppendSystemPrompt,
+		Subagent:           params.subagent,
+	})
+	return session.RunConfig{
+		Provider:      resolved.Provider,
+		Model:         resolved.ModelID,
+		Registry:      params.registry,
+		MaxSteps:      params.maxSteps,
+		SystemPrompt:  sysPrompt,
+		ContextWindow: ctxWindow,
+		Compaction:    r.buildCompactionConfig(ctx, cfg, gen, resolved.Provider, resolved.ModelID),
+		Redact:        func(s string) string { return r.redactRunText(cfg, s) },
+		ToolContext: func(tctx context.Context) context.Context {
+			tctx = fs.WithWorkdir(tctx, params.workdir)
+			tctx = shell.WithRunner(tctx, sh)
+			tctx = tasks.WithCaller(tctx, tasks.Caller{
+				ID:      params.id,
+				Workdir: params.workdir,
+				Shell:   params.shell,
+				Model:   modelKey,
+				Depth:   params.depth,
+			})
+			return tctx
+		},
+	}, nil
+}
+
+func (r *Workspace) resolveTaskRunConfig(ctx context.Context, meta tasks.Meta, role config.EffectiveSubagent) (session.RunConfig, error) {
+	cfg, gen := r.config.CurrentWithGeneration()
 	toolNames := role.Tools
 	if meta.Depth < cfg.Agent.Subagents.MaxDepth {
 		toolNames = append(append([]string(nil), toolNames...), config.SubagentManagementToolNames()...)
 	}
-	var reg *tool.Registry
+	var reg session.ToolExecutor
+	var specs []llm.ToolSpec
 	if len(toolNames) > 0 {
 		available := make([]string, 0, len(toolNames))
 		allNames := make(map[string]bool)
@@ -274,57 +316,32 @@ func (r *Workspace) resolveTaskRunConfig(ctx context.Context, meta tasks.Meta, r
 				available = append(available, n)
 			}
 		}
-		reg, err = r.registry.Subset(available)
+		subset, err := r.registry.Subset(available)
 		if err != nil {
 			return session.RunConfig{}, err
 		}
-	} else {
-		reg = tool.NewRegistry()
+		reg = subset
+		specs = subset.Specs()
 	}
 
-	sh, shellHint := r.resolveShell(meta.Shell)
 	maxSteps := cfg.Agent.MaxSteps
 	if role.MaxSteps != nil {
 		maxSteps = *role.MaxSteps
 	}
-	sysPrompt := prompt.Build(prompt.Options{
-		Workdir:            meta.Workdir,
-		HomeDir:            r.homeDir,
-		Model:              resolved.ModelID,
-		Shell:              shellHint,
-		Depth:              meta.Depth,
-		MaxDepth:           cfg.Agent.Subagents.MaxDepth,
-		Tools:              reg.Specs(),
-		AppendSystemPrompt: cfg.Agent.AppendSystemPrompt,
-		Subagent: &prompt.SubagentRole{
+	return r.buildRunConfig(ctx, cfg, gen, runConfigParams{
+		id:        meta.ID,
+		workdir:   meta.Workdir,
+		shell:     meta.Shell,
+		model:     meta.Model,
+		depth:     meta.Depth,
+		maxSteps:  maxSteps,
+		registry:  reg,
+		toolSpecs: specs,
+		subagent: &prompt.SubagentRole{
 			Name:         role.Name,
 			Instructions: role.Prompt,
 		},
 	})
-	return session.RunConfig{
-		Provider:             resolved.Provider,
-		Model:                resolved.ModelID,
-		SessionID:            meta.ID,
-		Registry:             reg,
-		MaxSteps:             maxSteps,
-		SystemPrompt:         sysPrompt,
-		ContextWindow:        ctxWindow,
-		ContextWindowDefault: ctxDefault,
-		Compaction:           r.buildCompactionConfig(ctx, cfg, gen, resolved.Provider, resolved.ModelID),
-		Redact:               func(s string) string { return r.redactRunText(cfg, s) },
-		ToolContext: func(tctx context.Context) context.Context {
-			tctx = fs.WithWorkdir(tctx, meta.Workdir)
-			tctx = shell.WithRunner(tctx, sh)
-			tctx = tasks.WithCaller(tctx, tasks.Caller{
-				ID:      meta.ID,
-				Workdir: meta.Workdir,
-				Shell:   meta.Shell,
-				Model:   modelKey,
-				Depth:   meta.Depth,
-			})
-			return tctx
-		},
-	}, nil
 }
 
 func (r *Workspace) deliverTaskResult(ownerSessionID, msg string) {

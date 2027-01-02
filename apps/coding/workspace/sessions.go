@@ -13,12 +13,8 @@ import (
 	"unicode/utf8"
 
 	"goru/apps/coding/config"
-	"goru/apps/coding/prompt"
-	"goru/apps/coding/tasks"
 	"goru/core/record"
 	"goru/core/session"
-	"goru/tools/fs"
-	"goru/tools/shell"
 )
 
 const (
@@ -163,17 +159,17 @@ func (r *Workspace) DeleteSession(id string) error {
 	return nil
 }
 
-func (r *Workspace) StartChat(id, message string) (AcceptedInput, error) {
+func (r *Workspace) StartChat(id, message string) (session.AcceptedInput, error) {
 	if strings.TrimSpace(message) == "" {
-		return AcceptedInput{}, &ValidationError{Message: "message is required"}
+		return session.AcceptedInput{}, &ValidationError{Message: "message is required"}
 	}
 	entry, err := r.lookupSession(id)
 	if err != nil {
-		return AcceptedInput{}, err
+		return session.AcceptedInput{}, err
 	}
 	sess, err := r.ensureSessionOpen(r.bgCtx, entry)
 	if err != nil {
-		return AcceptedInput{}, err
+		return session.AcceptedInput{}, err
 	}
 	r.mu.Lock()
 	meta := entry.meta
@@ -181,24 +177,24 @@ func (r *Workspace) StartChat(id, message string) (AcceptedInput, error) {
 
 	runCfg, err := r.buildUserRunConfig(r.bgCtx, meta)
 	if err != nil {
-		return AcceptedInput{}, err
+		return session.AcceptedInput{}, err
 	}
 	acc, err := sess.Submit(r.bgCtx, session.Input{Kind: session.InputUser, Text: message}, runCfg)
 	if err != nil {
-		return AcceptedInput{}, err
+		return session.AcceptedInput{}, err
 	}
 	r.touchUpdatedAt(entry)
 	return acc, nil
 }
 
-func (r *Workspace) StartCompact(id, instructions string) (AcceptedInput, error) {
+func (r *Workspace) StartCompact(id, instructions string) (session.AcceptedInput, error) {
 	entry, err := r.lookupSession(id)
 	if err != nil {
-		return AcceptedInput{}, err
+		return session.AcceptedInput{}, err
 	}
 	sess, err := r.ensureSessionOpen(r.bgCtx, entry)
 	if err != nil {
-		return AcceptedInput{}, err
+		return session.AcceptedInput{}, err
 	}
 	r.mu.Lock()
 	meta := entry.meta
@@ -214,17 +210,16 @@ func (r *Workspace) StartCompact(id, instructions string) (AcceptedInput, error)
 	}
 	resolved, err := r.catalog.resolve(r.bgCtx, cfg, gen, modelKey)
 	if err != nil {
-		return AcceptedInput{}, err
+		return session.AcceptedInput{}, err
 	}
-	acc, err := sess.Compact(r.bgCtx, instructions, session.CompactConfig{
+	acc, err := sess.Compact(r.bgCtx, instructions, session.CompactionConfig{
 		Provider:         resolved.Provider,
 		Model:            resolved.ModelID,
-		SessionID:        meta.ID,
 		KeepRecentTokens: cfg.Agent.Compaction.KeepRecentTokens,
 		Redact:           func(s string) string { return r.redactRunText(cfg, s) },
 	})
 	if err != nil {
-		return AcceptedInput{}, err
+		return session.AcceptedInput{}, err
 	}
 	r.touchUpdatedAt(entry)
 	return acc, nil
@@ -272,7 +267,7 @@ func (r *Workspace) AnyRunning() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, e := range r.sessions {
-		if e.sess != nil && e.sess.Status() == SessionStatusRunning {
+		if e.sess != nil && e.sess.Status() == session.StatusRunning {
 			return true
 		}
 	}
@@ -281,51 +276,17 @@ func (r *Workspace) AnyRunning() bool {
 
 func (r *Workspace) buildUserRunConfig(ctx context.Context, meta SessionMeta) (session.RunConfig, error) {
 	cfg, gen := r.config.CurrentWithGeneration()
-	modelKey := strings.TrimSpace(meta.Model)
-	if modelKey == "" {
-		modelKey = strings.TrimSpace(cfg.Agent.DefaultModel)
-	}
-	resolved, err := r.catalog.resolve(ctx, cfg, gen, modelKey)
-	if err != nil {
-		return session.RunConfig{}, err
-	}
-	ctxWindow, ctxDefault := r.catalog.contextWindow(cfg, resolved.Key)
-	sh, shellHint := r.resolveShell(meta.Shell)
-	sysPrompt := prompt.Build(prompt.Options{
-		Workdir:            meta.Workdir,
-		HomeDir:            r.homeDir,
-		Model:              resolved.ModelID,
-		Shell:              shellHint,
-		Depth:              0,
-		MaxDepth:           cfg.Agent.Subagents.MaxDepth,
-		Tools:              r.registry.Specs(),
-		CustomSystemPrompt: cfg.Agent.SystemPrompt,
-		AppendSystemPrompt: cfg.Agent.AppendSystemPrompt,
+	return r.buildRunConfig(ctx, cfg, gen, runConfigParams{
+		id:                 meta.ID,
+		workdir:            meta.Workdir,
+		shell:              meta.Shell,
+		model:              meta.Model,
+		depth:              0,
+		maxSteps:           cfg.Agent.MaxSteps,
+		registry:           r.registry,
+		toolSpecs:          r.registry.Specs(),
+		customSystemPrompt: cfg.Agent.SystemPrompt,
 	})
-	return session.RunConfig{
-		Provider:             resolved.Provider,
-		Model:                resolved.ModelID,
-		SessionID:            meta.ID,
-		Registry:             r.registry,
-		MaxSteps:             cfg.Agent.MaxSteps,
-		SystemPrompt:         sysPrompt,
-		ContextWindow:        ctxWindow,
-		ContextWindowDefault: ctxDefault,
-		Compaction:           r.buildCompactionConfig(ctx, cfg, gen, resolved.Provider, resolved.ModelID),
-		Redact:               func(s string) string { return r.redactRunText(cfg, s) },
-		ToolContext: func(tctx context.Context) context.Context {
-			tctx = fs.WithWorkdir(tctx, meta.Workdir)
-			tctx = shell.WithRunner(tctx, sh)
-			tctx = tasks.WithCaller(tctx, tasks.Caller{
-				ID:      meta.ID,
-				Workdir: meta.Workdir,
-				Shell:   meta.Shell,
-				Model:   modelKey,
-				Depth:   0,
-			})
-			return tctx
-		},
-	}, nil
 }
 
 func (r *Workspace) lookupSession(id string) (*sessionEntry, error) {
@@ -356,7 +317,7 @@ func (r *Workspace) ensureSessionOpen(ctx context.Context, entry *sessionEntry) 
 	if err != nil {
 		return nil, err
 	}
-	sess, err := session.Open(ctx, st)
+	sess, err := session.Open(ctx, id, st)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +353,7 @@ func (r *Workspace) sessionSummary(entry *sessionEntry, cfg config.Config) Sessi
 	sess := entry.sess
 	r.mu.Unlock()
 
-	status := SessionStatusIdle
+	status := session.StatusIdle
 	title := meta.Title
 	if sess != nil {
 		status = sess.Status()

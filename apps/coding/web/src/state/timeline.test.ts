@@ -140,7 +140,6 @@ test('usage events prefer context_tokens, fall back to usage totals, and report 
     context_tokens: 5000,
     usage: { total_tokens: 9000 },
     context_window: 200000,
-    context_window_default: false,
   });
   state = first.state;
   assert.equal(state.contextTokens, 5000);

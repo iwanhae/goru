@@ -203,10 +203,10 @@ func (t *rgTool) Execute(ctx context.Context, raw json.RawMessage) tool.Result {
 }
 
 func formatRGOutput(output string, limit int) string {
-	lines := splitLines(output)
+	lines := tool.SplitLines(output)
 	for i, line := range lines {
 		if len(line) > maxRGLineBytes {
-			lines[i] = trimHeadUTF8(line, maxRGLineBytes) + "... [line truncated]"
+			lines[i] = tool.TrimHeadUTF8(line, maxRGLineBytes) + "... [line truncated]"
 		}
 	}
 	output = strings.Join(lines, "\n")

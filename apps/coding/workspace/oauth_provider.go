@@ -9,6 +9,7 @@ import (
 
 	"goru/apps/coding/config"
 	"goru/core/llm"
+	"goru/providers/opencode"
 )
 
 const oauthRefreshAhead = 5 * time.Minute
@@ -76,21 +77,21 @@ func (p *oauthProvider) ListModels(ctx context.Context) ([]llm.ModelInfo, error)
 	return models, nil
 }
 
-func (p *oauthProvider) Quota(ctx context.Context) (llm.Quota, error) {
+func (p *oauthProvider) Quota(ctx context.Context) (opencode.Quota, error) {
 	prov, fresh, err := p.build(ctx)
 	if err != nil {
-		return llm.Quota{}, err
+		return opencode.Quota{}, err
 	}
-	reporter, ok := prov.(llm.QuotaReporter)
+	reporter, ok := prov.(opencode.QuotaReporter)
 	if !ok {
-		return llm.Quota{}, &llm.QuotaError{
-			Code:    llm.QuotaErrorUnavailable,
+		return opencode.Quota{}, &opencode.QuotaError{
+			Code:    opencode.QuotaErrorUnavailable,
 			Message: fmt.Sprintf("provider %q does not support quota reporting", p.name),
 		}
 	}
 	quota, err := reporter.Quota(ctx)
 	if err != nil {
-		return llm.Quota{}, llm.RedactError(err, providerSecrets(fresh)...)
+		return opencode.Quota{}, llm.RedactError(err, providerSecrets(fresh)...)
 	}
 	return quota, nil
 }

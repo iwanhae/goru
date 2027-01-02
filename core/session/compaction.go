@@ -4,13 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
 	"goru/core/llm"
 	"goru/core/record"
+	"goru/core/tool"
 )
 
 const (
@@ -23,7 +23,7 @@ const (
 
 	summarizationSystemPrompt = `You are a context compaction assistant. Your only task is to produce a structured summary of the conversation history so an agent can continue seamlessly. Do NOT continue the conversation, do NOT answer user questions, and do NOT call tools. Output ONLY the summary.`
 
-	summarizationPromptTemplate = `Summarize the conversation inside <conversation> into the following exact Markdown structure. Preserve exact file paths, function/symbol names, commands, errors, and concrete facts.
+	summarizationPromptTemplate = `Summarize the conversation inside <conversation> into the following exact Markdown structure. Preserve exact identifiers, inputs, outputs, errors, and concrete facts.
 
 ## Goal
 ## Constraints & Preferences
@@ -61,17 +61,14 @@ type cutResult struct {
 }
 
 type compactRequest struct {
-	Provider           llm.Provider
-	Model              string
+	CompactionConfig
 	SessionID          string
 	Records            []record.Record
 	BaseSeq            int
 	PreviousCompaction *record.CompactionEntry
-	KeepRecentTokens   int
 	Trigger            string
 	CustomInstructions string
 	TokensBefore       int
-	Redact             func(string) string
 }
 
 func effectiveCompactionReserve(reserve, contextWindow int) int {
@@ -230,73 +227,7 @@ func clipToolText(s string) string {
 	if len(s) <= compactionToolTextMaxChars {
 		return s
 	}
-	return trimHeadUTF8(s, half) + "\n... [truncated] ...\n" + trimTailUTF8(s, half)
-}
-
-func extractFileOps(items []historyItem, prevRead, prevModified []string) (readFiles, modifiedFiles []string) {
-	readSet := make(map[string]struct{}, len(prevRead))
-	modSet := make(map[string]struct{}, len(prevModified))
-	for _, p := range prevRead {
-		if p = strings.TrimSpace(p); p != "" {
-			readSet[p] = struct{}{}
-		}
-	}
-	for _, p := range prevModified {
-		if p = strings.TrimSpace(p); p != "" {
-			modSet[p] = struct{}{}
-		}
-	}
-	var pathArg struct {
-		Path string `json:"path"`
-	}
-	for _, item := range items {
-		if item.IsNote || item.Message.Role != llm.RoleAssistant {
-			continue
-		}
-		for _, tc := range item.Message.ToolCalls {
-			switch tc.Name {
-			case "read", "write", "edit":
-				pathArg.Path = ""
-				if err := json.Unmarshal([]byte(tc.Arguments), &pathArg); err != nil {
-					continue
-				}
-				p := strings.TrimSpace(pathArg.Path)
-				if p == "" {
-					continue
-				}
-				if tc.Name == "read" {
-					readSet[p] = struct{}{}
-				} else {
-					modSet[p] = struct{}{}
-				}
-			}
-		}
-	}
-	modifiedFiles = make([]string, 0, len(modSet))
-	for p := range modSet {
-		modifiedFiles = append(modifiedFiles, p)
-	}
-	slices.Sort(modifiedFiles)
-
-	readFiles = make([]string, 0, len(readSet))
-	for p := range readSet {
-		if _, modified := modSet[p]; !modified {
-			readFiles = append(readFiles, p)
-		}
-	}
-	slices.Sort(readFiles)
-	return readFiles, modifiedFiles
-}
-
-func formatFileOperations(readFiles, modifiedFiles []string) string {
-	var parts []string
-	if len(readFiles) > 0 {
-		parts = append(parts, "<read-files>\n"+strings.Join(readFiles, "\n")+"\n</read-files>")
-	}
-	if len(modifiedFiles) > 0 {
-		parts = append(parts, "<modified-files>\n"+strings.Join(modifiedFiles, "\n")+"\n</modified-files>")
-	}
-	return strings.Join(parts, "\n\n")
+	return tool.TrimHeadUTF8(s, half) + "\n... [truncated] ...\n" + tool.TrimTailUTF8(s, half)
 }
 
 func runCompact(ctx context.Context, req compactRequest) (record.CompactionEntry, error) {
@@ -366,11 +297,8 @@ func runCompact(ctx context.Context, req compactRequest) (record.CompactionEntry
 	}
 
 	prevSummary := ""
-	var prevRead, prevModified []string
 	if previous != nil {
 		prevSummary = previous.Summary
-		prevRead = previous.ReadFiles
-		prevModified = previous.ModifiedFiles
 	}
 
 	var summaryParts []string
@@ -395,19 +323,7 @@ func runCompact(ctx context.Context, req compactRequest) (record.CompactionEntry
 		summaryParts = append(summaryParts, "---\n\n**Turn Context (split turn):**\n\n"+turnText)
 	}
 
-	summarizedAll := make([]historyItem, 0, len(historyItems)+len(turnPrefixItems))
-	summarizedAll = append(summarizedAll, historyItems...)
-	summarizedAll = append(summarizedAll, turnPrefixItems...)
-	readFiles, modifiedFiles := extractFileOps(summarizedAll, prevRead, prevModified)
-
 	summary := applyRedactor(req.Redact, strings.TrimSpace(strings.Join(summaryParts, "\n\n")))
-	if fileBlock := formatFileOperations(readFiles, modifiedFiles); fileBlock != "" {
-		if summary != "" {
-			summary += "\n\n" + fileBlock
-		} else {
-			summary = fileBlock
-		}
-	}
 
 	tokensBefore := req.TokensBefore
 	if tokensBefore <= 0 {
@@ -422,13 +338,11 @@ func runCompact(ctx context.Context, req compactRequest) (record.CompactionEntry
 	}
 
 	return record.CompactionEntry{
-		ID:            newID("cmp_"),
-		Trigger:       trigger,
-		Summary:       summary,
-		FirstKept:     firstKept,
-		TokensBefore:  tokensBefore,
-		ReadFiles:     readFiles,
-		ModifiedFiles: modifiedFiles,
+		ID:           newID("cmp_"),
+		Trigger:      trigger,
+		Summary:      summary,
+		FirstKept:    firstKept,
+		TokensBefore: tokensBefore,
 	}, nil
 }
 

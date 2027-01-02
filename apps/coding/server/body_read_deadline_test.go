@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"goru/apps/coding/workspace"
+	"goru/core/session"
 )
 
 const shortReadTimeout = 200 * time.Millisecond
@@ -260,13 +261,13 @@ func TestSessionEventsStreamLongerThanReadTimeoutIsNotCut(t *testing.T) {
 	const readTimeout = shortReadTimeout
 	const tolerance = 10 * readTimeout
 	const steps = 3
-	var events []workspace.SessionEvent
+	var events []session.Event
 	for step := 1; step <= steps; step++ {
-		ev := workspace.Event{Type: "step_start", Step: step}
-		events = append(events, workspace.SessionEvent{Type: "agent", Event: &ev})
+		ev := session.AgentEvent{Type: "step_start", Step: step}
+		events = append(events, session.Event{Type: "agent", Event: &ev})
 	}
 	release := make(chan struct{})
-	ch := make(chan workspace.SessionEvent)
+	ch := make(chan session.Event)
 	svc := &fakeService{list: []workspace.SessionSummary{}}
 	svc.subscribeFn = func(id string) (*workspace.SessionSubscription, error) {
 		return &workspace.SessionSubscription{Snapshot: workspace.SessionDetail{ID: id}, Events: ch}, nil
@@ -295,7 +296,7 @@ func TestSessionEventsStreamLongerThanReadTimeoutIsNotCut(t *testing.T) {
 	if _, err := stream.ReadString('\n'); err != nil {
 		t.Fatalf("read snapshot blank line: %v", err)
 	}
-	readEvent := func() workspace.SessionEvent {
+	readEvent := func() session.Event {
 		t.Helper()
 		setReadDeadline(t, conn, tolerance)
 		line, err := stream.ReadString('\n')
@@ -305,7 +306,7 @@ func TestSessionEventsStreamLongerThanReadTimeoutIsNotCut(t *testing.T) {
 		if _, err := stream.ReadString('\n'); err != nil {
 			t.Fatalf("read event terminator: %v", err)
 		}
-		var ev workspace.SessionEvent
+		var ev session.Event
 		if err := json.Unmarshal([]byte(strings.TrimSuffix(strings.TrimPrefix(line, "data: "), "\n")), &ev); err != nil {
 			t.Fatalf("decode event %q: %v", line, err)
 		}

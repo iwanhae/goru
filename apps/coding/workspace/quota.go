@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"goru/core/llm"
+	"goru/providers/opencode"
 )
 
 const (
@@ -42,7 +42,7 @@ func (m *quotaManager) state(name string) *quotaProviderState {
 
 type quotaCacheEntry struct {
 	cfgFingerprint string
-	windows        []llm.QuotaWindow
+	windows        []opencode.QuotaWindow
 	fetchedAt      time.Time
 }
 
@@ -50,7 +50,7 @@ type quotaCall struct {
 	cfgFingerprint string
 	seq            uint64
 	done           chan struct{}
-	windows        []llm.QuotaWindow
+	windows        []opencode.QuotaWindow
 	err            error
 }
 
@@ -66,8 +66,8 @@ func (s *quotaProviderState) get(
 	cfgFingerprint string,
 	force bool,
 	now func() time.Time,
-	fetch func(context.Context) ([]llm.QuotaWindow, error),
-) ([]llm.QuotaWindow, error) {
+	fetch func(context.Context) ([]opencode.QuotaWindow, error),
+) ([]opencode.QuotaWindow, error) {
 	s.mu.Lock()
 	requiredAfter := s.seq
 	for {
@@ -142,11 +142,11 @@ func (r *Workspace) ProviderQuotas(ctx context.Context, forceRefresh bool) ([]Pr
 		baseURL        string
 		secrets        []string
 		cfgFingerprint string
-		reporter       llm.QuotaReporter
+		reporter       opencode.QuotaReporter
 	}
 	var targets []quotaTarget
 	for _, name := range slices.Sorted(maps.Keys(providers)) {
-		reporter, ok := providers[name].(llm.QuotaReporter)
+		reporter, ok := providers[name].(opencode.QuotaReporter)
 		if !ok {
 			continue
 		}
@@ -167,7 +167,7 @@ func (r *Workspace) ProviderQuotas(ctx context.Context, forceRefresh bool) ([]Pr
 		go func() {
 			defer wg.Done()
 			now := func() time.Time { return r.quotas.now() }
-			windows, err := r.quotas.state(target.name).get(ctx, target.cfgFingerprint, forceRefresh, now, func(fetchCtx context.Context) ([]llm.QuotaWindow, error) {
+			windows, err := r.quotas.state(target.name).get(ctx, target.cfgFingerprint, forceRefresh, now, func(fetchCtx context.Context) ([]opencode.QuotaWindow, error) {
 				quota, err := target.reporter.Quota(fetchCtx)
 				if err != nil {
 					return nil, err
@@ -194,7 +194,7 @@ func (r *Workspace) ProviderQuotas(ctx context.Context, forceRefresh bool) ([]Pr
 }
 
 func quotaDTOError(err error, baseURL string, secrets ...string) *ProviderQuotaError {
-	var quotaErr *llm.QuotaError
+	var quotaErr *opencode.QuotaError
 	if errors.As(err, &quotaErr) {
 		return &ProviderQuotaError{
 			Code:    quotaErr.Code,
@@ -202,7 +202,7 @@ func quotaDTOError(err error, baseURL string, secrets ...string) *ProviderQuotaE
 		}
 	}
 	return &ProviderQuotaError{
-		Code:    llm.QuotaErrorUnavailable,
+		Code:    opencode.QuotaErrorUnavailable,
 		Message: sanitizeProviderError(err, baseURL, secrets...),
 	}
 }

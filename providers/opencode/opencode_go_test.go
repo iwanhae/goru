@@ -142,11 +142,11 @@ func TestProviderQuotaFailures(t *testing.T) {
 		wantCode string
 		wantText string
 	}{
-		{name: "unauthorized", status: http.StatusUnauthorized, body: `{"error":{"message":"bad key ` + secret + `"}}`, wantCode: llm.QuotaErrorUnauthorized, wantText: "bad key ***"},
-		{name: "forbidden", status: http.StatusForbidden, body: `{"error":{"message":"OpenCode Go subscription required."}}`, wantCode: llm.QuotaErrorUnauthorized, wantText: "OpenCode Go subscription required."},
-		{name: "unavailable", status: http.StatusServiceUnavailable, body: "upstream down", wantCode: llm.QuotaErrorUnavailable, wantText: "HTTP 503"},
-		{name: "invalid json", status: http.StatusOK, body: `{broken`, wantCode: llm.QuotaErrorInvalidResponse, wantText: "decode quota response"},
-		{name: "unexpected status", status: http.StatusOK, body: `{"usage":{"rolling":{"status":"paused","percent":1},"weekly":{"status":"ok","percent":0},"monthly":{"status":"ok","percent":0}}}`, wantCode: llm.QuotaErrorInvalidResponse, wantText: "unexpected status"},
+		{name: "unauthorized", status: http.StatusUnauthorized, body: `{"error":{"message":"bad key ` + secret + `"}}`, wantCode: QuotaErrorUnauthorized, wantText: "bad key ***"},
+		{name: "forbidden", status: http.StatusForbidden, body: `{"error":{"message":"OpenCode Go subscription required."}}`, wantCode: QuotaErrorUnauthorized, wantText: "OpenCode Go subscription required."},
+		{name: "unavailable", status: http.StatusServiceUnavailable, body: "upstream down", wantCode: QuotaErrorUnavailable, wantText: "HTTP 503"},
+		{name: "invalid json", status: http.StatusOK, body: `{broken`, wantCode: QuotaErrorInvalidResponse, wantText: "decode quota response"},
+		{name: "unexpected status", status: http.StatusOK, body: `{"usage":{"rolling":{"status":"paused","percent":1},"weekly":{"status":"ok","percent":0},"monthly":{"status":"ok","percent":0}}}`, wantCode: QuotaErrorInvalidResponse, wantText: "unexpected status"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -160,9 +160,9 @@ func TestProviderQuotaFailures(t *testing.T) {
 				t.Fatalf("new provider: %v", err)
 			}
 			_, err = p.Quota(context.Background())
-			var quotaErr *llm.QuotaError
+			var quotaErr *QuotaError
 			if !errors.As(err, &quotaErr) {
-				t.Fatalf("expected *llm.QuotaError, got %T %v", err, err)
+				t.Fatalf("expected *QuotaError, got %T %v", err, err)
 			}
 			if quotaErr.Code != tc.wantCode {
 				t.Fatalf("code = %q, want %q", quotaErr.Code, tc.wantCode)

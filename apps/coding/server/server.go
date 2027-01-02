@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"goru/apps/coding/workspace"
+	"goru/core/session"
 )
 
 //go:embed all:web/dist
@@ -25,24 +26,18 @@ const (
 	statusCancelled = 499
 )
 
-type ConfigService interface {
+type Service interface {
 	Config(ctx context.Context, forceRefresh bool) (workspace.ConfigSnapshot, error)
 	ProviderQuotas(ctx context.Context, forceRefresh bool) ([]workspace.ProviderQuota, error)
-}
-
-type SessionService interface {
 	ListSessions() []workspace.SessionSummary
 	CreateSession(ctx context.Context, model string) (workspace.SessionDetail, error)
 	GetSession(id string) (workspace.SessionDetail, error)
 	PatchSession(ctx context.Context, id string, patch workspace.PatchSessionInput) (workspace.SessionSummary, error)
 	DeleteSession(id string) error
-	StartChat(id string, message string) (workspace.AcceptedInput, error)
-	StartCompact(id string, instructions string) (workspace.AcceptedInput, error)
+	StartChat(id string, message string) (session.AcceptedInput, error)
+	StartCompact(id string, instructions string) (session.AcceptedInput, error)
 	SubscribeSession(id string) (*workspace.SessionSubscription, error)
 	CancelSession(id string) (bool, error)
-}
-
-type SettingsService interface {
 	GetSettings(ctx context.Context) (workspace.SettingsSnapshot, error)
 	CreateProvider(ctx context.Context, req workspace.ProviderCreateRequest, baseRevision uint64) (workspace.SettingsSnapshot, error)
 	UpdateProvider(ctx context.Context, name string, req workspace.ProviderUpdateRequest, baseRevision uint64) (workspace.SettingsSnapshot, error)
@@ -56,21 +51,11 @@ type SettingsService interface {
 	UpdateAgentSettings(ctx context.Context, req workspace.AgentUpdateRequest, baseRevision uint64) (workspace.SettingsSnapshot, error)
 	UpdateToolsSettings(ctx context.Context, req workspace.ToolsUpdateRequest, baseRevision uint64) (workspace.SettingsSnapshot, error)
 	UpdateServerSettings(ctx context.Context, req workspace.ServerUpdateRequest, baseRevision uint64) (workspace.SettingsSnapshot, error)
-}
-
-type OAuthService interface {
 	StartProviderOAuth(ctx context.Context, name string) (workspace.OAuthLoginStart, error)
 	PollProviderOAuth(ctx context.Context, name, loginID string) (workspace.OAuthLoginStatus, error)
 	SelectProviderOAuthOrg(ctx context.Context, name, loginID, orgID string) (workspace.SettingsSnapshot, error)
 	CancelProviderOAuth(ctx context.Context, name, loginID string) error
 	SignOutProviderOAuth(ctx context.Context, name string, baseRevision uint64) (workspace.SettingsSnapshot, error)
-}
-
-type Service interface {
-	ConfigService
-	SessionService
-	SettingsService
-	OAuthService
 }
 
 type Server struct {

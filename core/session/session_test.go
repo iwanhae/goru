@@ -47,7 +47,7 @@ func (echoTool) Execute(_ context.Context, raw json.RawMessage) tool.Result {
 func TestSessionLifecycleToolLoopAndMailbox(t *testing.T) {
 	ctx := context.Background()
 	st := MemoryStore()
-	sess, err := Open(ctx, st)
+	sess, err := Open(ctx, "sess-1", st)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestSessionOpenRecoversUnansweredToolCalls(t *testing.T) {
 		},
 	})
 
-	sess, err := Open(ctx, st)
+	sess, err := Open(ctx, "sess-2", st)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -175,7 +175,7 @@ func (f *failOnceStore) Commit(ctx context.Context, rec record.Record) error {
 func TestSessionMailboxDoesNotStrandOnCommitFailure(t *testing.T) {
 	ctx := context.Background()
 	st := &failOnceStore{inner: MemoryStore(), failOnText: "bad-queued"}
-	sess, err := Open(ctx, st)
+	sess, err := Open(ctx, "sess-3", st)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -201,7 +201,6 @@ func TestSessionMailboxDoesNotStrandOnCommitFailure(t *testing.T) {
 	cfg := RunConfig{
 		Provider:      prov,
 		Model:         "test-model",
-		Registry:      tool.NewRegistry(),
 		OnRunComplete: func(sum RunSummary) { completed <- sum },
 	}
 
@@ -229,5 +228,61 @@ func TestSessionMailboxDoesNotStrandOnCommitFailure(t *testing.T) {
 	}
 	if len(sess.QueuedInputs()) != 0 {
 		t.Fatalf("expected empty mailbox, got %+v", sess.QueuedInputs())
+	}
+}
+
+func TestSessionSubmitWithoutRegistry(t *testing.T) {
+	ctx := context.Background()
+	sess, err := Open(ctx, "toolless-sess", MemoryStore())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer sess.Close()
+
+	completed := make(chan RunSummary, 1)
+	var seenSessionID string
+	prov := &scriptProvider{
+		steps: []func(context.Context, llm.ChatRequest, func(llm.StreamDelta)) (llm.ChatResponse, error){
+			func(_ context.Context, req llm.ChatRequest, _ func(llm.StreamDelta)) (llm.ChatResponse, error) {
+				seenSessionID = req.SessionID
+				if len(req.Tools) != 0 {
+					t.Errorf("expected no tools when Registry is nil, got %d", len(req.Tools))
+				}
+				return llm.ChatResponse{
+					Message: llm.Message{
+						Role:      llm.RoleAssistant,
+						ToolCalls: []llm.ToolCall{{ID: "c1", Name: "missing_tool", Arguments: `{}`}},
+					},
+				}, nil
+			},
+			func(context.Context, llm.ChatRequest, func(llm.StreamDelta)) (llm.ChatResponse, error) {
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "recovered"}}, nil
+			},
+		},
+	}
+
+	_, err = sess.Submit(ctx, Input{Kind: InputUser, Text: "hi"}, RunConfig{
+		Provider:      prov,
+		Model:         "test-model",
+		OnRunComplete: func(sum RunSummary) { completed <- sum },
+	})
+	if err != nil {
+		t.Fatalf("Submit with nil Registry: %v", err)
+	}
+
+	select {
+	case sum := <-completed:
+		if sum.Outcome != OutcomeCompleted || sum.Text != "recovered" {
+			t.Fatalf("summary = %+v, want completed/recovered", sum)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for tool-less run")
+	}
+	if seenSessionID != "toolless-sess" {
+		t.Fatalf("SessionID = %q, want %q", seenSessionID, "toolless-sess")
+	}
+	recs := sess.Records()
+	if len(recs) != 4 || recs[2].Kind != record.KindTool || !recs[2].Tool.IsError || !strings.Contains(recs[2].Tool.Content, "unknown tool: missing_tool") {
+		t.Fatalf("unexpected records: %+v", recs)
 	}
 }

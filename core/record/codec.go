@@ -21,7 +21,7 @@ var (
 	userKeySet          = keySet("kind", "ts", "text")
 	modelKeySet         = keySet("kind", "ts", "text", "reasoning", "tool_calls", "usage")
 	toolKeySet          = keySet("kind", "ts", "call_id", "name", "content", "is_error", "duration_ms")
-	compactionKeySet    = keySet("kind", "ts", "id", "trigger", "summary", "first_kept", "tokens_before", "read_files", "modified_files")
+	compactionKeySet    = keySet("kind", "ts", "id", "trigger", "summary", "first_kept", "tokens_before")
 	compactSystemKeySet = keySet("kind", "ts", "variant", "instructions")
 	messageSystemKeySet = keySet("kind", "ts", "variant", "message")
 	toolCallKeySet      = keySet("id", "name", "arguments")
@@ -30,7 +30,7 @@ var (
 	userRequired          = []string{"kind", "ts", "text"}
 	modelRequired         = []string{"kind", "ts", "text", "reasoning", "tool_calls", "usage"}
 	toolRequired          = []string{"kind", "ts", "call_id", "name", "content", "is_error", "duration_ms"}
-	compactionRequired    = []string{"kind", "ts", "id", "trigger", "summary", "first_kept", "tokens_before", "read_files", "modified_files"}
+	compactionRequired    = []string{"kind", "ts", "id", "trigger", "summary", "first_kept", "tokens_before"}
 	compactSystemRequired = []string{"kind", "ts", "variant"}
 	messageSystemRequired = []string{"kind", "ts", "variant", "message"}
 	toolCallRequired      = []string{"id", "name", "arguments"}
@@ -142,15 +142,13 @@ type toolWire struct {
 }
 
 type compactionWire struct {
-	Kind          Kind      `json:"kind"`
-	TS            time.Time `json:"ts"`
-	ID            string    `json:"id"`
-	Trigger       string    `json:"trigger"`
-	Summary       string    `json:"summary"`
-	FirstKept     int       `json:"first_kept"`
-	TokensBefore  int       `json:"tokens_before"`
-	ReadFiles     []string  `json:"read_files"`
-	ModifiedFiles []string  `json:"modified_files"`
+	Kind         Kind      `json:"kind"`
+	TS           time.Time `json:"ts"`
+	ID           string    `json:"id"`
+	Trigger      string    `json:"trigger"`
+	Summary      string    `json:"summary"`
+	FirstKept    int       `json:"first_kept"`
+	TokensBefore int       `json:"tokens_before"`
 }
 
 type systemDecodeWire struct {
@@ -269,7 +267,7 @@ func Decode(line []byte) (Record, error) {
 		if err := decodeStrict(trimmed, &wire); err != nil {
 			return Record{}, err
 		}
-		rec = Record{Kind: KindCompaction, TS: wire.TS, Compaction: &CompactionEntry{ID: wire.ID, Trigger: wire.Trigger, Summary: wire.Summary, FirstKept: wire.FirstKept, TokensBefore: wire.TokensBefore, ReadFiles: wire.ReadFiles, ModifiedFiles: wire.ModifiedFiles}}
+		rec = Record{Kind: KindCompaction, TS: wire.TS, Compaction: &CompactionEntry{ID: wire.ID, Trigger: wire.Trigger, Summary: wire.Summary, FirstKept: wire.FirstKept, TokensBefore: wire.TokensBefore}}
 	case KindSystem:
 		var wire systemDecodeWire
 		if err := decodeStrict(trimmed, &wire); err != nil {
@@ -314,24 +312,14 @@ func Encode(rec Record) ([]byte, error) {
 			DurationMs: rec.Tool.DurationMs,
 		})
 	case KindCompaction:
-		readFiles := rec.Compaction.ReadFiles
-		if readFiles == nil {
-			readFiles = []string{}
-		}
-		modifiedFiles := rec.Compaction.ModifiedFiles
-		if modifiedFiles == nil {
-			modifiedFiles = []string{}
-		}
 		return json.Marshal(compactionWire{
-			Kind:          rec.Kind,
-			TS:            rec.TS,
-			ID:            rec.Compaction.ID,
-			Trigger:       rec.Compaction.Trigger,
-			Summary:       rec.Compaction.Summary,
-			FirstKept:     rec.Compaction.FirstKept,
-			TokensBefore:  rec.Compaction.TokensBefore,
-			ReadFiles:     readFiles,
-			ModifiedFiles: modifiedFiles,
+			Kind:         rec.Kind,
+			TS:           rec.TS,
+			ID:           rec.Compaction.ID,
+			Trigger:      rec.Compaction.Trigger,
+			Summary:      rec.Compaction.Summary,
+			FirstKept:    rec.Compaction.FirstKept,
+			TokensBefore: rec.Compaction.TokensBefore,
 		})
 	case KindSystem:
 		switch rec.System.Variant {

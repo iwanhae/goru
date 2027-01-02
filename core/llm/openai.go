@@ -51,6 +51,22 @@ func (p *OpenAIProvider) redactErr(err error) error {
 	return RedactError(err, p.apiKey)
 }
 
+func DefaultHTTPClient(headerTimeout time.Duration) *http.Client {
+	if headerTimeout <= 0 {
+		headerTimeout = defaultHeaderTimeout
+	}
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr := dt.Clone()
+		tr.ResponseHeaderTimeout = headerTimeout
+		return &http.Client{Transport: tr}
+	}
+	return &http.Client{
+		Transport: &http.Transport{
+			ResponseHeaderTimeout: headerTimeout,
+		},
+	}
+}
+
 func NewOpenAIProvider(cfg OpenAIConfig) *OpenAIProvider {
 	headerTimeout := cfg.HeaderTimeout
 	if headerTimeout <= 0 {
@@ -63,17 +79,7 @@ func NewOpenAIProvider(cfg OpenAIConfig) *OpenAIProvider {
 
 	client := cfg.HTTPClient
 	if client == nil {
-		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
-			tr := dt.Clone()
-			tr.ResponseHeaderTimeout = headerTimeout
-			client = &http.Client{Transport: tr}
-		} else {
-			client = &http.Client{
-				Transport: &http.Transport{
-					ResponseHeaderTimeout: headerTimeout,
-				},
-			}
-		}
+		client = DefaultHTTPClient(headerTimeout)
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	extraHeaders := make(map[string]string, len(cfg.ExtraHeaders))
@@ -282,16 +288,23 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, onDelta func
 	return p.decodeSSEResponse(ctx, resp.Body, contentType, onDelta)
 }
 
-func (p *OpenAIProvider) statusError(resp *http.Response, prefix string, bodyLimit int64) error {
+func HTTPStatusError(resp *http.Response, prefix string, bodyLimit int64, secrets ...string) error {
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, bodyLimit))
 	if readErr != nil {
-		return fmt.Errorf("%s %d (read body failed: %w)", prefix, resp.StatusCode, p.redactErr(readErr))
+		return fmt.Errorf("%s %d (read body failed: %w)", prefix, resp.StatusCode, RedactError(readErr, secrets...))
 	}
-	snippet := p.redact(strings.TrimSpace(string(respBody)))
+	snippet := RedactSecrets(strings.TrimSpace(string(respBody)), secrets...)
 	if len(snippet) > maxErrorSnippetBytes {
 		snippet = snippet[:maxErrorSnippetBytes] + "..."
 	}
+	if snippet == "" {
+		return fmt.Errorf("%s %d", prefix, resp.StatusCode)
+	}
 	return fmt.Errorf("%s %d: %s", prefix, resp.StatusCode, snippet)
+}
+
+func (p *OpenAIProvider) statusError(resp *http.Response, prefix string, bodyLimit int64) error {
+	return HTTPStatusError(resp, prefix, bodyLimit, p.apiKey)
 }
 
 func (p *OpenAIProvider) decodeJSONResponse(r io.Reader, onDelta func(StreamDelta)) (ChatResponse, error) {
@@ -390,10 +403,10 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	for _, m := range parsed.Data {
 		models = append(models, ModelInfo{ID: m.ID})
 	}
-	return normalizeModels(models), nil
+	return NormalizeModels(models), nil
 }
 
-func normalizeModels(models []ModelInfo) []ModelInfo {
+func NormalizeModels(models []ModelInfo) []ModelInfo {
 	seen := make(map[string]struct{}, len(models))
 	out := make([]ModelInfo, 0, len(models))
 	for _, model := range models {

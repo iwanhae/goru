@@ -2,41 +2,16 @@ package session
 
 import (
 	"slices"
-	"unicode/utf8"
 
 	"goru/core/llm"
 	"goru/core/record"
 )
-
-type redactedError struct {
-	err error
-	msg string
-}
-
-func (e *redactedError) Error() string {
-	return e.msg
-}
-
-func (e *redactedError) Unwrap() error {
-	return e.err
-}
 
 func applyRedactor(redact func(string) string, text string) string {
 	if redact == nil || text == "" {
 		return text
 	}
 	return redact(text)
-}
-
-func redactErrorWith(redact func(string) string, err error) error {
-	if err == nil || redact == nil {
-		return err
-	}
-	sanitized := redact(err.Error())
-	if sanitized == err.Error() {
-		return err
-	}
-	return &redactedError{err: err, msg: sanitized}
 }
 
 func redactMessage(redact func(string) string, msg llm.Message) llm.Message {
@@ -61,18 +36,6 @@ func redactCompaction(redact func(string) string, c record.CompactionEntry) reco
 	}
 	out := c
 	out.Summary = redact(out.Summary)
-	if len(out.ReadFiles) > 0 {
-		out.ReadFiles = slices.Clone(out.ReadFiles)
-		for i := range out.ReadFiles {
-			out.ReadFiles[i] = redact(out.ReadFiles[i])
-		}
-	}
-	if len(out.ModifiedFiles) > 0 {
-		out.ModifiedFiles = slices.Clone(out.ModifiedFiles)
-		for i := range out.ModifiedFiles {
-			out.ModifiedFiles[i] = redact(out.ModifiedFiles[i])
-		}
-	}
 	return out
 }
 
@@ -121,32 +84,4 @@ func RedactRecord(redact func(string) string, rec record.Record) record.Record {
 		}
 	}
 	return out
-}
-
-func trimHeadUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) == 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
-}
-
-func trimTailUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) == 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	start := len(s) - maxBytes
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return s[start:]
 }

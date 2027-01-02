@@ -78,8 +78,6 @@ export interface CompactionRecord extends RecordBase {
   summary: string;
   first_kept: number;
   tokens_before: number;
-  read_files?: string[];
-  modified_files?: string[];
 }
 
 export interface CompactRequestRecord extends RecordBase {
@@ -124,12 +122,14 @@ export interface RunToolInFlight {
 
 export type RunKind = 'chat' | 'compact' | 'child' | 'wake';
 
+export type RunPhase = 'thinking' | 'tool' | 'compacting';
+
 export interface RunView {
   id: string;
   kind: RunKind;
   step?: number;
   max_steps?: number;
-  activity?: string;
+  phase?: RunPhase;
   latest?: string;
   in_flight?: RunToolInFlight;
   trace?: unknown[];
@@ -183,7 +183,6 @@ export interface ContextUsageFields {
   usage?: Usage;
   context_tokens?: number;
   context_window?: number;
-  context_window_default?: boolean;
 }
 
 export type AgentEvent =

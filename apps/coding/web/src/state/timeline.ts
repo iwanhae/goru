@@ -258,7 +258,6 @@ export function reduceAgentEvent(
         typeof reportedWindow === 'number' && reportedWindow > 0
           ? deriveContextWindow({
               context_window: reportedWindow,
-              context_window_default: event.context_window_default,
             })
           : undefined;
       const nextState = contextTokens === state.contextTokens ? state : { ...state, contextTokens };

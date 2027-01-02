@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"goru/core/llm"
 	"goru/core/record"
 )
 
@@ -27,12 +28,12 @@ type activeRunState struct {
 	cancel     context.CancelFunc
 	step       int
 	maxSteps   int
-	activity   string
+	phase      RunPhase
 	inFlight   *InFlightTool
 	startedAt  time.Time
 	text       string
 	chatCfg    RunConfig
-	compactCfg CompactConfig
+	compactCfg CompactionConfig
 }
 
 type mailboxItem struct {
@@ -42,10 +43,11 @@ type mailboxItem struct {
 	text       string
 	arrivalSeq uint64
 	chatCfg    RunConfig
-	compactCfg CompactConfig
+	compactCfg CompactionConfig
 }
 
 type Session struct {
+	id    string
 	store Store
 
 	mu           sync.Mutex
@@ -62,7 +64,7 @@ type Session struct {
 	wg           sync.WaitGroup
 }
 
-func Open(ctx context.Context, store Store) (*Session, error) {
+func Open(ctx context.Context, id string, store Store) (*Session, error) {
 	if store == nil {
 		return nil, errors.New("session: store is required")
 	}
@@ -80,6 +82,7 @@ func Open(ctx context.Context, store Store) (*Session, error) {
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s := &Session{
+		id:        strings.TrimSpace(id),
 		store:     store,
 		records:   records,
 		validator: validator,
@@ -236,7 +239,7 @@ func (s *Session) Submit(ctx context.Context, input Input, cfg RunConfig) (Accep
 	})
 }
 
-func (s *Session) Compact(ctx context.Context, instructions string, cfg CompactConfig) (AcceptedInput, error) {
+func (s *Session) Compact(ctx context.Context, instructions string, cfg CompactionConfig) (AcceptedInput, error) {
 	if cfg.Provider == nil {
 		return AcceptedInput{}, errors.New("session: provider is required")
 	}
@@ -273,8 +276,7 @@ func (s *Session) enqueueOrStart(ctx context.Context, item mailboxItem) (Accepte
 		}, nil
 	}
 
-	rec, redact := item.initialRecord()
-	if _, err := s.commitWithContextLocked(ctx, rec, redact); err != nil {
+	if _, err := s.commitWithContextLocked(ctx, item.initialRecord(), nil); err != nil {
 		return AcceptedInput{}, err
 	}
 	s.startRunLocked(item)
@@ -287,7 +289,7 @@ func (s *Session) enqueueOrStart(ctx context.Context, item mailboxItem) (Accepte
 	}, nil
 }
 
-func (m mailboxItem) initialRecord() (record.Record, func(string) string) {
+func (m mailboxItem) initialRecord() record.Record {
 	if m.kind == RunKindCompact {
 		return record.Record{
 			Kind: record.KindSystem,
@@ -296,9 +298,16 @@ func (m mailboxItem) initialRecord() (record.Record, func(string) string) {
 				Variant:      record.SystemCompactRequest,
 				Instructions: m.text,
 			},
-		}, m.compactCfg.Redact
+		}
 	}
-	return inputRecord(m.inputKind, m.text), m.chatCfg.Redact
+	return inputRecord(m.inputKind, m.text)
+}
+
+func (m mailboxItem) redactor() func(string) string {
+	if m.kind == RunKindCompact {
+		return m.compactCfg.Redact
+	}
+	return m.chatCfg.Redact
 }
 
 func (s *Session) Cancel() bool {
@@ -342,7 +351,7 @@ func (s *Session) activeRunLocked() *ActiveRun {
 		Kind:      s.active.kind,
 		Step:      s.active.step,
 		MaxSteps:  s.active.maxSteps,
-		Activity:  s.active.activity,
+		Phase:     s.active.phase,
 		InFlight:  inFlight,
 		StartedAt: s.active.startedAt,
 	}
@@ -447,9 +456,8 @@ func (s *Session) startNextLocked() {
 		q := s.queuedInputsLocked()
 		s.publishLocked(Event{Type: EventMailbox, QueuedInputs: &q})
 
-		rec, redact := item.initialRecord()
-		if _, err := s.commitWithContextLocked(s.bgCtx, rec, redact); err != nil {
-			err = redactErrorWith(redact, err)
+		if _, err := s.commitWithContextLocked(s.bgCtx, item.initialRecord(), nil); err != nil {
+			err = llm.RedactErrorWith(err, item.redactor())
 			ev := AgentEvent{Type: AgentEventError, Error: err.Error()}
 			s.publishLocked(Event{Type: EventAgent, Event: &ev})
 			continue
@@ -466,23 +474,29 @@ func (s *Session) emitAgent(ar *activeRunState, ev AgentEvent) {
 		case AgentEventStepStart:
 			ar.step = ev.Step
 			ar.maxSteps = ev.MaxSteps
-			ar.activity = "thinking"
+			ar.phase = PhaseThinking
 			s.publishLocked(Event{Type: EventRun, Run: s.activeRunLocked()})
 		case AgentEventToolCall:
-			ar.activity = "running " + ev.ToolName
+			ar.phase = PhaseTool
 			ar.inFlight = &InFlightTool{
 				Tool:      ev.ToolName,
-				Arguments: trimHeadUTF8(ev.Arguments, 160),
+				Arguments: ev.Arguments,
 				StartedAt: time.Now().UTC(),
 			}
 			s.publishLocked(Event{Type: EventRun, Run: s.activeRunLocked()})
-		case AgentEventToolResult, AgentEventDone, AgentEventError:
+		case AgentEventToolResult:
+			if ar.inFlight != nil || ar.phase != PhaseThinking {
+				ar.inFlight = nil
+				ar.phase = PhaseThinking
+				s.publishLocked(Event{Type: EventRun, Run: s.activeRunLocked()})
+			}
+		case AgentEventDone, AgentEventError:
 			if ar.inFlight != nil {
 				ar.inFlight = nil
 				s.publishLocked(Event{Type: EventRun, Run: s.activeRunLocked()})
 			}
 		case AgentEventCompactionStart:
-			ar.activity = "compacting"
+			ar.phase = PhaseCompacting
 			s.publishLocked(Event{Type: EventRun, Run: s.activeRunLocked()})
 		}
 	}

@@ -11,7 +11,7 @@ func TestEncodeDecodeRoundTripAndStrictValidation(t *testing.T) {
 		{Kind: KindUser, TS: now, User: &User{Text: "hello"}},
 		{Kind: KindModel, TS: now, Model: &Model{Text: "hi", ToolCalls: []ToolCall{{ID: "c1", Name: "read", Arguments: `{"path":"a.go"}`}}, Usage: Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}}},
 		{Kind: KindTool, TS: now, Tool: &Tool{CallID: "c1", Name: "read", Content: "ok", DurationMs: 4}},
-		{Kind: KindCompaction, TS: now, Compaction: &CompactionEntry{ID: "cmp_1", Trigger: "manual", Summary: "sum", FirstKept: 2, TokensBefore: 100, ReadFiles: []string{"a.go"}, ModifiedFiles: []string{}}},
+		{Kind: KindCompaction, TS: now, Compaction: &CompactionEntry{ID: "cmp_1", Trigger: "manual", Summary: "sum", FirstKept: 2, TokensBefore: 100}},
 		{Kind: KindSystem, TS: now, System: &System{Variant: SystemNote, Message: "task completed"}},
 		{Kind: KindSystem, TS: now, System: &System{Variant: SystemCompactRequest, Instructions: "keep errors"}},
 	}

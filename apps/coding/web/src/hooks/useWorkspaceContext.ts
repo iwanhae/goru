@@ -132,9 +132,23 @@ export function useWorkspaceContext(options: UseWorkspaceContextOptions) {
       if (sessionId && sessionId !== sessionIdRef.current) return;
       const activeTarget = currentTarget();
       const target = { sessionId: activeTarget.sessionId, model: activeTarget.model };
-      applyLocalContextUpdate(update, target, activeTarget);
+      const recorded = recordLocalContextUpdate(
+        freshnessRef.current,
+        update,
+        target,
+        activeTarget,
+      );
+      freshnessRef.current = recorded.freshness;
+      if (!recorded.apply) return;
+      setContextState((current) => {
+        const merged =
+          current.update && current.update.contextWindow === update.contextWindow
+            ? { ...update, isDefault: current.update.isDefault }
+            : update;
+        return applyContextWindowUpdate(current, { update: merged, target }, activeTarget);
+      });
     },
-    [applyLocalContextUpdate, currentTarget, sessionIdRef],
+    [currentTarget, sessionIdRef],
   );
 
   const captureRevision = useCallback(

@@ -25,7 +25,7 @@ var allowedLayerImports = map[string]map[string]bool{
 	"core/session":       {"core/llm": true, "core/record": true, "core/tool": true},
 	"providers/opencode": {"core/llm": true},
 	"tools/fs":           {"core/llm": true, "core/tool": true},
-	"tools/shell":        {"core/llm": true, "core/tool": true, "tools/fs": true},
+	"tools/shell":        {"core/llm": true, "core/tool": true},
 	"store/jsonl":        {"core/record": true},
 	"config":             {},
 	"prompt":             {},

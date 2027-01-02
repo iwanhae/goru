@@ -152,7 +152,7 @@ func readFile(path string, offset, limit int) tool.Result {
 	}
 
 	content := strings.ReplaceAll(string(data), "\r\n", "\n")
-	lines := splitLines(content)
+	lines := tool.SplitLines(content)
 	total := len(lines)
 
 	startIdx := offset - 1

@@ -8,13 +8,13 @@ Dependencies point downward.
 
 Root module (`goru`, Go standard library only):
 
-- `core/llm` — `Provider`, `ModelLister`, `QuotaReporter`, and OpenAI-compatible HTTP client (leaf).
+- `core/llm` — `Provider`, `ModelLister`, and OpenAI-compatible HTTP client (leaf).
 - `core/record` — domain-neutral append-only conversation journal (`user`, `model`, `tool`, `compaction`, `system`) and strict codec/sequence validator (leaf).
 - `core/tool` — `Tool` interface, `Registry`, `Result`, streaming `OutputCallback`, and argument decoder (`core/tool → core/llm`).
 - `core/session` — unified single-session lifecycle engine: `Store` (`Load`/`Commit`) port, ReAct loop, history projection, compaction, volatile mailbox, cancellation, live event subscriptions, and single-session idempotent crash recovery (`core/session → {core/llm, core/record, core/tool}`).
 - `providers/opencode` — OpenCode Go provider, OAuth device-flow client, and quota client (`providers/opencode → core/llm`).
 - `tools/fs` — `read`, `write`, `edit`, `rg`, and atomic file helpers (`tools/fs → {core/llm, core/tool}`).
-- `tools/shell` — `shell` tool and OS-specific shell detection/process-group runners (`tools/shell → {core/llm, core/tool, tools/fs}`).
+- `tools/shell` — `shell` tool and OS-specific shell detection/process-group runners (`tools/shell → {core/llm, core/tool}`).
 - `store/jsonl` — fsynced append-only JSONL `core/session.Store` with torn-tail recovery (`store/jsonl → core/record`).
 - `lint/gorulint` — architecture and style linter enforcing `arch/zero-external-deps` on the root module and the package DAG in `allowedLayerImports` (`lint/gorulint/rules_arch.go`).
 

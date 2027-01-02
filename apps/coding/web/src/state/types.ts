@@ -139,8 +139,6 @@ export interface CompactionItem {
   trigger: string;
   tokensBefore: number;
   summary: string;
-  readFiles?: string[];
-  modifiedFiles?: string[];
 }
 
 interface ErrorItem {

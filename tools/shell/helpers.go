@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"unicode/utf8"
+
+	"goru/core/tool"
 )
 
 const (
@@ -25,30 +27,8 @@ func RunnerFromContext(ctx context.Context) Runner {
 	return r
 }
 
-func splitLines(s string) []string {
-	if s == "" {
-		return nil
-	}
-	trimmed := strings.TrimSuffix(s, "\n")
-	return strings.Split(trimmed, "\n")
-}
-
-func trimTailUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) == 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	start := len(s) - maxBytes
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return s[start:]
-}
-
 func truncateTail(s string, maxLines, maxBytes int) (out string, truncated bool, keptLines int, totalLines int) {
-	lines := splitLines(s)
+	lines := tool.SplitLines(s)
 	totalLines = len(lines)
 	if totalLines == 0 {
 		return "", false, 0, 0
@@ -68,7 +48,7 @@ func truncateTail(s string, maxLines, maxBytes int) (out string, truncated bool,
 		if maxBytes > 0 && totalBytes+addBytes > maxBytes {
 			truncated = true
 			if keptLines == 0 {
-				return trimTailUTF8(lines[i], maxBytes), true, 1, totalLines
+				return tool.TrimTailUTF8(lines[i], maxBytes), true, 1, totalLines
 			}
 			break
 		}

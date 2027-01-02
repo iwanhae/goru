@@ -241,7 +241,6 @@ test('send waits for the snapshot, posts chat, and reconciles live events with c
       type: 'usage',
       context_tokens: 123,
       context_window: 64000,
-      context_window_default: false,
     },
   });
   const assistants = h.current.items.filter((item) => item.kind === 'assistant');

@@ -5,7 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
+
+	"goru/core/tool"
 )
 
 const (
@@ -56,30 +57,8 @@ func resolvePath(workdir, p string) string {
 	return filepath.Clean(p)
 }
 
-func splitLines(s string) []string {
-	if s == "" {
-		return nil
-	}
-	trimmed := strings.TrimSuffix(s, "\n")
-	return strings.Split(trimmed, "\n")
-}
-
-func trimHeadUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) == 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
-}
-
 func truncateHead(s string, maxLines, maxBytes int) (out string, truncated bool, shownLines int, totalLines int) {
-	lines := splitLines(s)
+	lines := tool.SplitLines(s)
 	totalLines = len(lines)
 	if totalLines == 0 {
 		return "", false, 0, 0
@@ -96,7 +75,7 @@ func truncateHead(s string, maxLines, maxBytes int) (out string, truncated bool,
 		}
 		if maxBytes > 0 && b.Len()+addBytes > maxBytes {
 			if i == 0 {
-				return trimHeadUTF8(line, maxBytes), true, 1, totalLines
+				return tool.TrimHeadUTF8(line, maxBytes), true, 1, totalLines
 			}
 			return b.String(), true, i, totalLines
 		}

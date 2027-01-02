@@ -3,33 +3,12 @@ package workspace
 import (
 	"time"
 
-	"goru/core/llm"
 	"goru/core/record"
 	"goru/core/session"
-)
-
-const (
-	RunKindChat    = session.RunKindChat
-	RunKindCompact = session.RunKindCompact
-
-	SessionStatusRunning = session.StatusRunning
-	SessionStatusIdle    = session.StatusIdle
-
-	InputStateRunning = session.InputStateRunning
-	InputStateQueued  = session.InputStateQueued
+	"goru/providers/opencode"
 )
 
 var UserAgent = "goru-coding/1.0"
-
-type (
-	Compaction    = record.CompactionEntry
-	Event         = session.AgentEvent
-	RunView       = session.ActiveRun
-	QueuedInput   = session.QueuedInput
-	AcceptedInput = session.AcceptedInput
-	QuotaWindow   = llm.QuotaWindow
-	SessionEvent  = session.Event
-)
 
 type SessionMeta struct {
 	ID        string    `json:"id"`
@@ -63,9 +42,9 @@ type ProviderQuotaError struct {
 }
 
 type ProviderQuota struct {
-	Provider string              `json:"provider"`
-	Windows  []QuotaWindow       `json:"windows,omitempty"`
-	Error    *ProviderQuotaError `json:"error,omitempty"`
+	Provider string                 `json:"provider"`
+	Windows  []opencode.QuotaWindow `json:"windows,omitempty"`
+	Error    *ProviderQuotaError    `json:"error,omitempty"`
 }
 
 type ModelOption struct {
@@ -91,24 +70,24 @@ type ConfigSnapshot struct {
 }
 
 type SessionDetail struct {
-	ID                   string          `json:"id"`
-	Title                string          `json:"title"`
-	Workdir              string          `json:"workdir,omitempty"`
-	Model                string          `json:"model,omitempty"`
-	Shell                string          `json:"shell"`
-	Status               string          `json:"status"`
-	ActiveRun            *RunView        `json:"active_run,omitempty"`
-	ContextWindow        int             `json:"context_window"`
-	ContextWindowDefault bool            `json:"context_window_default,omitempty"`
-	CreatedAt            time.Time       `json:"created_at"`
-	UpdatedAt            time.Time       `json:"updated_at"`
-	Records              []record.Record `json:"records"`
-	QueuedInputs         []QueuedInput   `json:"queued_inputs"`
+	ID                   string                `json:"id"`
+	Title                string                `json:"title"`
+	Workdir              string                `json:"workdir,omitempty"`
+	Model                string                `json:"model,omitempty"`
+	Shell                string                `json:"shell"`
+	Status               string                `json:"status"`
+	ActiveRun            *session.ActiveRun    `json:"active_run,omitempty"`
+	ContextWindow        int                   `json:"context_window"`
+	ContextWindowDefault bool                  `json:"context_window_default,omitempty"`
+	CreatedAt            time.Time             `json:"created_at"`
+	UpdatedAt            time.Time             `json:"updated_at"`
+	Records              []record.Record       `json:"records"`
+	QueuedInputs         []session.QueuedInput `json:"queued_inputs"`
 }
 
 type SessionSubscription struct {
 	Snapshot SessionDetail
-	Events   <-chan SessionEvent
+	Events   <-chan session.Event
 	Close    func()
 }
 

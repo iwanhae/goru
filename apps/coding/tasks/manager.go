@@ -14,6 +14,7 @@ import (
 
 	"goru/apps/coding/config"
 	"goru/core/session"
+	"goru/core/tool"
 )
 
 const (
@@ -101,17 +102,7 @@ func (s *dirMetaStore) LoadAll() ([]Meta, error) {
 }
 
 func (s *dirMetaStore) Save(meta Meta) error {
-	data, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	dst := filepath.Join(s.dir, meta.ID+".meta.json")
-	tmp := dst + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, dst)
+	return config.WriteJSONAtomic(filepath.Join(s.dir, meta.ID+".meta.json"), meta)
 }
 
 type CreateRequest struct {
@@ -487,14 +478,34 @@ func (m *Manager) Inspect(ctx context.Context, caller Caller, taskID string) (In
 		insp.Step = snap.ActiveRun.Step
 		insp.MaxSteps = snap.ActiveRun.MaxSteps
 		insp.StartedAt = snap.ActiveRun.StartedAt
-		insp.Activity = snap.ActiveRun.Activity
+		insp.Activity = formatRunActivity(snap.ActiveRun)
 		insp.PendingMessages = len(snap.QueuedInputs)
-		insp.InFlight = snap.ActiveRun.InFlight
+		if snap.ActiveRun.InFlight != nil {
+			inFlight := *snap.ActiveRun.InFlight
+			inFlight.Arguments = tool.TrimHeadUTF8(inFlight.Arguments, 160)
+			insp.InFlight = &inFlight
+		}
 	} else if len(snap.Records) > 0 {
 		insp.LastActivity = snap.Records[len(snap.Records)-1].TS
 		insp.LastStatus, insp.OutputBytes, insp.LastError = deriveLastOutcome(snap.Records)
 	}
 	return insp, nil
+}
+
+func formatRunActivity(run *session.ActiveRun) string {
+	switch run.Phase {
+	case session.PhaseTool:
+		if run.InFlight != nil && run.InFlight.Tool != "" {
+			return "running " + run.InFlight.Tool
+		}
+		return "running tool"
+	case session.PhaseCompacting:
+		return "compacting"
+	case session.PhaseThinking:
+		return "thinking"
+	default:
+		return ""
+	}
 }
 
 func (m *Manager) lookupOwned(ownerID, taskID string) (*taskEntry, error) {
@@ -523,7 +534,7 @@ func (m *Manager) openSession(ctx context.Context, entry *taskEntry) (*session.S
 	if err != nil {
 		return nil, err
 	}
-	sess, err := session.Open(ctx, st)
+	sess, err := session.Open(ctx, entry.meta.ID, st)
 	if err != nil {
 		return nil, err
 	}

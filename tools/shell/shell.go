@@ -15,7 +15,6 @@ import (
 
 	"goru/core/llm"
 	"goru/core/tool"
-	"goru/tools/fs"
 )
 
 const (
@@ -28,18 +27,20 @@ const (
 )
 
 type ShellOptions struct {
-	Workdir           string
-	SpillDir          string
-	DefaultTimeoutSec func() int
-	MaxTimeoutSec     func() int
+	Workdir            string
+	WorkdirFromContext func(ctx context.Context, fallback string) string
+	SpillDir           string
+	DefaultTimeoutSec  func() int
+	MaxTimeoutSec      func() int
 }
 
 type shellTool struct {
-	workdir           string
-	spillDir          string
-	defaultTimeoutSec func() int
-	maxTimeoutSec     func() int
-	newSpillFile      func(dir string) (spillWriter, error)
+	workdir            string
+	workdirFromContext func(ctx context.Context, fallback string) string
+	spillDir           string
+	defaultTimeoutSec  func() int
+	maxTimeoutSec      func() int
+	newSpillFile       func(dir string) (spillWriter, error)
 }
 
 type spillWriter interface {
@@ -99,12 +100,20 @@ func NewShellToolWithOptions(opts ShellOptions) (tool.Tool, error) {
 		return nil, fmt.Errorf("shell tool: max_timeout_sec getter is required")
 	}
 	return &shellTool{
-		workdir:           opts.Workdir,
-		spillDir:          opts.SpillDir,
-		defaultTimeoutSec: opts.DefaultTimeoutSec,
-		maxTimeoutSec:     opts.MaxTimeoutSec,
-		newSpillFile:      createSpillFile,
+		workdir:            opts.Workdir,
+		workdirFromContext: opts.WorkdirFromContext,
+		spillDir:           opts.SpillDir,
+		defaultTimeoutSec:  opts.DefaultTimeoutSec,
+		maxTimeoutSec:      opts.MaxTimeoutSec,
+		newSpillFile:       createSpillFile,
 	}, nil
+}
+
+func (t *shellTool) workdirFor(ctx context.Context) string {
+	if t.workdirFromContext != nil {
+		return t.workdirFromContext(ctx, t.workdir)
+	}
+	return t.workdir
 }
 
 func (t *shellTool) timeouts() (defaultTimeoutSec, maxTimeoutSec int) {
@@ -329,7 +338,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) tool.Resul
 	}
 
 	buf := newSyncBuffer(ctx, t.spillDir, t.newSpillFile)
-	req := Request{Command: args.Command, Dir: fs.WorkdirFromContext(ctx, t.workdir), Stdout: buf, Stderr: buf}
+	req := Request{Command: args.Command, Dir: t.workdirFor(ctx), Stdout: buf, Stderr: buf}
 
 	done := make(chan Outcome, 1)
 	go func() {

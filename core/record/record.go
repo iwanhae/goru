@@ -106,13 +106,11 @@ func (t Tool) validate() error {
 }
 
 type CompactionEntry struct {
-	ID            string   `json:"id"`
-	Trigger       string   `json:"trigger"`
-	Summary       string   `json:"summary"`
-	FirstKept     int      `json:"first_kept"`
-	TokensBefore  int      `json:"tokens_before"`
-	ReadFiles     []string `json:"read_files"`
-	ModifiedFiles []string `json:"modified_files"`
+	ID           string `json:"id"`
+	Trigger      string `json:"trigger"`
+	Summary      string `json:"summary"`
+	FirstKept    int    `json:"first_kept"`
+	TokensBefore int    `json:"tokens_before"`
 }
 
 func (c CompactionEntry) validate() error {

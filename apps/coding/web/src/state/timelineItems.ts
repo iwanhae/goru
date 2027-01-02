@@ -108,8 +108,6 @@ export function compactionItem(id: string, record: CompactionRecord): Compaction
     trigger: record.trigger || 'manual',
     tokensBefore: record.tokens_before || 0,
     summary: record.summary || '',
-    readFiles: record.read_files,
-    modifiedFiles: record.modified_files,
   };
 }
 

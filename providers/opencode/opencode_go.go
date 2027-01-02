@@ -1,14 +1,12 @@
 package opencode
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -20,7 +18,6 @@ const (
 	defaultHeaderTimeout    = 5 * time.Minute
 	maxModelsErrorBodyBytes = 1 << 20
 	maxModelsResponseBytes  = 10 << 20
-	maxErrorSnippetBytes    = 512
 )
 
 type Config struct {
@@ -71,13 +68,7 @@ func NewProvider(cfg Config) (*Provider, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
-			tr := dt.Clone()
-			tr.ResponseHeaderTimeout = headerTimeout
-			client = &http.Client{Transport: tr}
-		} else {
-			client = &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: headerTimeout}}
-		}
+		client = llm.DefaultHTTPClient(headerTimeout)
 	}
 	chat := llm.NewOpenAIProvider(llm.OpenAIConfig{
 		BaseURL:          chatBase,
@@ -128,7 +119,7 @@ func (p *Provider) ListModels(ctx context.Context) ([]llm.ModelInfo, error) {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, p.statusError(resp, "opencode-go provider: list models HTTP")
+		return nil, llm.HTTPStatusError(resp, "opencode-go provider: list models HTTP", maxModelsErrorBodyBytes, p.apiKey)
 	}
 
 	var parsed openCodeGoModelsResponse
@@ -150,7 +141,7 @@ func (p *Provider) ListModels(ctx context.Context) ([]llm.ModelInfo, error) {
 			ContextWindow: m.Limit.Context,
 		})
 	}
-	return normalizeModels(models), nil
+	return llm.NormalizeModels(models), nil
 }
 
 type openCodeGoUsageMeter struct {
@@ -170,38 +161,38 @@ type openCodeGoUsageResponse struct {
 	} `json:"error,omitempty"`
 }
 
-func (p *Provider) Quota(ctx context.Context) (llm.Quota, error) {
+func (p *Provider) Quota(ctx context.Context) (Quota, error) {
 	req, err := p.newRequest(ctx, http.MethodGet, p.usageURL)
 	if err != nil {
-		return llm.Quota{}, quotaError(llm.QuotaErrorUnavailable, "opencode-go provider: create quota request: %v", err)
+		return Quota{}, quotaError(QuotaErrorUnavailable, "opencode-go provider: create quota request: %v", err)
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return llm.Quota{}, quotaError(llm.QuotaErrorUnavailable, "opencode-go provider: quota request failed: %v", llm.RedactError(err, p.apiKey))
+		return Quota{}, quotaError(QuotaErrorUnavailable, "opencode-go provider: quota request failed: %v", llm.RedactError(err, p.apiKey))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		message := p.quotaErrorMessage(resp, resp.StatusCode)
-		return llm.Quota{}, &llm.QuotaError{Code: llm.QuotaErrorUnauthorized, Message: message}
+		return Quota{}, &QuotaError{Code: QuotaErrorUnauthorized, Message: message}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		statusErr := p.statusError(resp, "opencode-go provider: quota HTTP")
-		return llm.Quota{}, &llm.QuotaError{Code: llm.QuotaErrorUnavailable, Message: statusErr.Error()}
+		statusErr := llm.HTTPStatusError(resp, "opencode-go provider: quota HTTP", maxModelsErrorBodyBytes, p.apiKey)
+		return Quota{}, &QuotaError{Code: QuotaErrorUnavailable, Message: statusErr.Error()}
 	}
 
 	var parsed openCodeGoUsageResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxModelsResponseBytes)).Decode(&parsed); err != nil {
-		return llm.Quota{}, quotaError(llm.QuotaErrorInvalidResponse, "opencode-go provider: decode quota response: %v", llm.RedactError(err, p.apiKey))
+		return Quota{}, quotaError(QuotaErrorInvalidResponse, "opencode-go provider: decode quota response: %v", llm.RedactError(err, p.apiKey))
 	}
 	if parsed.Error != nil && parsed.Error.Message != "" {
-		return llm.Quota{}, &llm.QuotaError{Code: llm.QuotaErrorInvalidResponse, Message: llm.RedactSecrets(parsed.Error.Message, p.apiKey)}
+		return Quota{}, &QuotaError{Code: QuotaErrorInvalidResponse, Message: llm.RedactSecrets(parsed.Error.Message, p.apiKey)}
 	}
 	if parsed.Usage == nil || parsed.Usage.Rolling == nil || parsed.Usage.Weekly == nil || parsed.Usage.Monthly == nil {
-		return llm.Quota{}, &llm.QuotaError{Code: llm.QuotaErrorInvalidResponse, Message: "opencode-go provider: quota response is missing usage meters"}
+		return Quota{}, &QuotaError{Code: QuotaErrorInvalidResponse, Message: "opencode-go provider: quota response is missing usage meters"}
 	}
 
-	windows := make([]llm.QuotaWindow, 0, 3)
+	windows := make([]QuotaWindow, 0, 3)
 	for _, entry := range []struct {
 		key   string
 		label string
@@ -213,16 +204,16 @@ func (p *Provider) Quota(ctx context.Context) (llm.Quota, error) {
 	} {
 		window, err := convertQuotaWindow(entry.key, entry.label, entry.meter)
 		if err != nil {
-			return llm.Quota{}, err
+			return Quota{}, err
 		}
 		windows = append(windows, window)
 	}
-	return llm.Quota{Windows: windows}, nil
+	return Quota{Windows: windows}, nil
 }
 
-func convertQuotaWindow(key, label string, meter *openCodeGoUsageMeter) (llm.QuotaWindow, error) {
+func convertQuotaWindow(key, label string, meter *openCodeGoUsageMeter) (QuotaWindow, error) {
 	if meter.Percent == nil {
-		return llm.QuotaWindow{}, &llm.QuotaError{Code: llm.QuotaErrorInvalidResponse, Message: fmt.Sprintf("opencode-go provider: quota window %q is missing percent", key)}
+		return QuotaWindow{}, &QuotaError{Code: QuotaErrorInvalidResponse, Message: fmt.Sprintf("opencode-go provider: quota window %q is missing percent", key)}
 	}
 	var limited bool
 	switch strings.TrimSpace(meter.Status) {
@@ -230,7 +221,7 @@ func convertQuotaWindow(key, label string, meter *openCodeGoUsageMeter) (llm.Quo
 	case "rate-limited":
 		limited = true
 	default:
-		return llm.QuotaWindow{}, &llm.QuotaError{Code: llm.QuotaErrorInvalidResponse, Message: fmt.Sprintf("opencode-go provider: quota window %q has unexpected status %q", key, meter.Status)}
+		return QuotaWindow{}, &QuotaError{Code: QuotaErrorInvalidResponse, Message: fmt.Sprintf("opencode-go provider: quota window %q has unexpected status %q", key, meter.Status)}
 	}
 	pct := *meter.Percent
 	if pct < 0 {
@@ -239,7 +230,7 @@ func convertQuotaWindow(key, label string, meter *openCodeGoUsageMeter) (llm.Quo
 	if pct > 100 {
 		pct = 100
 	}
-	return llm.QuotaWindow{
+	return QuotaWindow{
 		Key:      key,
 		Label:    label,
 		UsedPct:  pct,
@@ -259,8 +250,8 @@ func (p *Provider) quotaErrorMessage(resp *http.Response, status int) string {
 	return fmt.Sprintf("opencode-go provider: quota request unauthorized (HTTP %d)", status)
 }
 
-func quotaError(code, format string, args ...any) *llm.QuotaError {
-	return &llm.QuotaError{Code: code, Message: fmt.Sprintf(format, args...)}
+func quotaError(code, format string, args ...any) *QuotaError {
+	return &QuotaError{Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
 func (p *Provider) newRequest(ctx context.Context, method, endpoint string) (*http.Request, error) {
@@ -291,41 +282,4 @@ func (p *Provider) get(ctx context.Context, endpoint, prefix string) (*http.Resp
 		return nil, fmt.Errorf("%s failed: %w", prefix, llm.RedactError(err, p.apiKey))
 	}
 	return resp, nil
-}
-
-func (p *Provider) statusError(resp *http.Response, prefix string) error {
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelsErrorBodyBytes))
-	if err != nil {
-		return fmt.Errorf("%s %d (failed reading error body: %w)", prefix, resp.StatusCode, llm.RedactError(err, p.apiKey))
-	}
-	snippet := strings.TrimSpace(string(body))
-	if len(snippet) > maxErrorSnippetBytes {
-		snippet = snippet[:maxErrorSnippetBytes] + "..."
-	}
-	snippet = llm.RedactSecrets(snippet, p.apiKey)
-	if snippet == "" {
-		return fmt.Errorf("%s %d", prefix, resp.StatusCode)
-	}
-	return fmt.Errorf("%s %d: %s", prefix, resp.StatusCode, snippet)
-}
-
-func normalizeModels(models []llm.ModelInfo) []llm.ModelInfo {
-	seen := make(map[string]struct{}, len(models))
-	out := make([]llm.ModelInfo, 0, len(models))
-	for _, m := range models {
-		id := strings.TrimSpace(m.ID)
-		if id == "" {
-			continue
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		m.ID = id
-		out = append(out, m)
-	}
-	slices.SortFunc(out, func(a, b llm.ModelInfo) int {
-		return cmp.Compare(a.ID, b.ID)
-	})
-	return out
 }

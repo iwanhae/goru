@@ -65,10 +65,16 @@ func RedactSecrets(text string, secrets ...string) string {
 }
 
 func RedactError(err error, secrets ...string) error {
-	if err == nil {
-		return nil
+	return RedactErrorWith(err, func(text string) string {
+		return RedactSecrets(text, secrets...)
+	})
+}
+
+func RedactErrorWith(err error, redact func(string) string) error {
+	if err == nil || redact == nil {
+		return err
 	}
-	sanitized := RedactSecrets(err.Error(), secrets...)
+	sanitized := redact(err.Error())
 	if sanitized == err.Error() {
 		return err
 	}

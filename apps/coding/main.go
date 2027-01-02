@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -18,9 +17,7 @@ import (
 	"goru/apps/coding/config"
 	"goru/apps/coding/server"
 	"goru/apps/coding/workspace"
-	"goru/core/session"
 	"goru/core/tool"
-	"goru/store/jsonl"
 	"goru/tools/fs"
 	"goru/tools/shell"
 )
@@ -81,12 +78,6 @@ func run() error {
 		Shells:          shells,
 		Workdir:         absWorkdir,
 		ProviderFactory: workspace.DefaultProviderFactory,
-		SessionStoreFactory: func(id string) (session.Store, error) {
-			return jsonl.New(filepath.Join(paths.SessionsDir(), id+".jsonl"))
-		},
-		TaskStoreFactory: func(id string) (session.Store, error) {
-			return jsonl.New(filepath.Join(paths.TasksDir(), id+".jsonl"))
-		},
 	})
 	if err != nil {
 		return err
@@ -171,10 +162,11 @@ func newHTTPServer(addr string, handler http.Handler, connCtx context.Context) *
 
 func buildRegistry(workdir string, paths config.Paths, cfgMgr *config.ConfigManager) (*tool.Registry, error) {
 	sh, err := shell.NewShellToolWithOptions(shell.ShellOptions{
-		Workdir:           workdir,
-		SpillDir:          paths.ShellSpillDir(),
-		DefaultTimeoutSec: func() int { return cfgMgr.Current().Tools.Shell.DefaultTimeoutSec },
-		MaxTimeoutSec:     func() int { return cfgMgr.Current().Tools.Shell.MaxTimeoutSec },
+		Workdir:            workdir,
+		WorkdirFromContext: fs.WorkdirFromContext,
+		SpillDir:           paths.ShellSpillDir(),
+		DefaultTimeoutSec:  func() int { return cfgMgr.Current().Tools.Shell.DefaultTimeoutSec },
+		MaxTimeoutSec:      func() int { return cfgMgr.Current().Tools.Shell.MaxTimeoutSec },
 	})
 	if err != nil {
 		return nil, err

@@ -63,34 +63,25 @@ type Input struct {
 }
 
 type CompactionConfig struct {
+	Provider         llm.Provider
+	Model            string
 	ReserveTokens    int
-	KeepRecentTokens int
-	Provider         llm.Provider
-	Model            string
-}
-
-type CompactConfig struct {
-	Provider         llm.Provider
-	Model            string
-	SessionID        string
 	KeepRecentTokens int
 	Redact           func(string) string
 	OnRunComplete    func(RunSummary)
 }
 
 type RunConfig struct {
-	Provider             llm.Provider
-	Model                string
-	SessionID            string
-	Registry             ToolExecutor
-	MaxSteps             int
-	SystemPrompt         string
-	ContextWindow        int
-	ContextWindowDefault bool
-	Compaction           *CompactionConfig
-	Redact               func(string) string
-	ToolContext          func(context.Context) context.Context
-	OnRunComplete        func(RunSummary)
+	Provider      llm.Provider
+	Model         string
+	Registry      ToolExecutor
+	MaxSteps      int
+	SystemPrompt  string
+	ContextWindow int
+	Compaction    *CompactionConfig
+	Redact        func(string) string
+	ToolContext   func(context.Context) context.Context
+	OnRunComplete func(RunSummary)
 }
 
 type RunOutcome string
@@ -99,6 +90,14 @@ const (
 	OutcomeCompleted RunOutcome = "completed"
 	OutcomeFailed    RunOutcome = "failed"
 	OutcomeCanceled  RunOutcome = "canceled"
+)
+
+type RunPhase string
+
+const (
+	PhaseThinking   RunPhase = "thinking"
+	PhaseTool       RunPhase = "tool"
+	PhaseCompacting RunPhase = "compacting"
 )
 
 type RunSummary struct {
@@ -136,29 +135,28 @@ type ActiveRun struct {
 	Kind      string        `json:"kind"`
 	Step      int           `json:"step,omitempty"`
 	MaxSteps  int           `json:"max_steps,omitempty"`
-	Activity  string        `json:"activity,omitempty"`
+	Phase     RunPhase      `json:"phase,omitempty"`
 	InFlight  *InFlightTool `json:"in_flight,omitempty"`
 	StartedAt time.Time     `json:"started_at,omitempty"`
 }
 
 type AgentEvent struct {
-	Type                 string                  `json:"type"`
-	Step                 int                     `json:"step,omitempty"`
-	MaxSteps             int                     `json:"max_steps,omitempty"`
-	Text                 string                  `json:"text,omitempty"`
-	ToolCallID           string                  `json:"tool_call_id,omitempty"`
-	ToolName             string                  `json:"tool_name,omitempty"`
-	Arguments            string                  `json:"arguments,omitempty"`
-	Output               string                  `json:"output,omitempty"`
-	IsError              bool                    `json:"is_error,omitempty"`
-	DurationMs           int64                   `json:"duration_ms,omitempty"`
-	Usage                *llm.Usage              `json:"usage,omitempty"`
-	ContextTokens        int                     `json:"context_tokens,omitempty"`
-	ContextWindow        int                     `json:"context_window,omitempty"`
-	ContextWindowDefault bool                    `json:"context_window_default,omitempty"`
-	Trigger              string                  `json:"trigger,omitempty"`
-	Compaction           *record.CompactionEntry `json:"compaction,omitempty"`
-	Error                string                  `json:"error,omitempty"`
+	Type          string                  `json:"type"`
+	Step          int                     `json:"step,omitempty"`
+	MaxSteps      int                     `json:"max_steps,omitempty"`
+	Text          string                  `json:"text,omitempty"`
+	ToolCallID    string                  `json:"tool_call_id,omitempty"`
+	ToolName      string                  `json:"tool_name,omitempty"`
+	Arguments     string                  `json:"arguments,omitempty"`
+	Output        string                  `json:"output,omitempty"`
+	IsError       bool                    `json:"is_error,omitempty"`
+	DurationMs    int64                   `json:"duration_ms,omitempty"`
+	Usage         *llm.Usage              `json:"usage,omitempty"`
+	ContextTokens int                     `json:"context_tokens,omitempty"`
+	ContextWindow int                     `json:"context_window,omitempty"`
+	Trigger       string                  `json:"trigger,omitempty"`
+	Compaction    *record.CompactionEntry `json:"compaction,omitempty"`
+	Error         string                  `json:"error,omitempty"`
 }
 
 type Event struct {
